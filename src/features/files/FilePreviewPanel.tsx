@@ -9,7 +9,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, FileText, FolderOpen, Maximize2, Minimize2, RefreshCw, Save } from "lucide-react";
 import React, { Suspense, useEffect, useRef, useState } from "react";
-import { importImageFile } from "../../lib/ipc";
+import { importImageFile, validatePath } from "../../lib/ipc";
 import { copyText, errMsg } from "../../lib/dialogs";
 import { basename, shortPath } from "../../lib/paths";
 import { useHomeDir } from "../../lib/hooks";
@@ -293,6 +293,30 @@ function TextBody({ tab }: { tab: FileTab }) {
 	);
 }
 
+function SniffedFileBody({ tab }: { tab: FileTab }) {
+	const [isImage, setIsImage] = useState<boolean | null>(tab.isImage ?? null);
+	useEffect(() => {
+		if (tab.isImage !== undefined) {
+			setIsImage(tab.isImage);
+			return;
+		}
+		let cancelled = false;
+		void validatePath(tab.path)
+			.then((c) => {
+				if (!cancelled) setIsImage(!!c.isImage);
+			})
+			.catch(() => {
+				if (!cancelled) setIsImage(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [tab.path, tab.isImage]);
+
+	if (isImage === null) return null;
+	return isImage ? <ImageBody path={tab.path} /> : <TextBody tab={tab} />;
+}
+
 export function FilePreviewPanel() {
 	const { t } = useT();
 	const tabs = useFilePreview((s) => s.tabs);
@@ -310,9 +334,16 @@ export function FilePreviewPanel() {
 	}
 
 	const kind = previewKind(active.path);
+	const isImageByExt = kind === "image" && !isHtmlPreviewPath(active.path);
 	return (
 		<React.Fragment key={active.path}>
-			{kind === "image" && !isHtmlPreviewPath(active.path) ? <ImageBody path={active.path} /> : <TextBody tab={active} />}
+			{isImageByExt || active.isImage ? (
+				<ImageBody path={active.path} />
+			) : kind === "external" ? (
+				<SniffedFileBody tab={active} />
+			) : (
+				<TextBody tab={active} />
+			)}
 		</React.Fragment>
 	);
 }

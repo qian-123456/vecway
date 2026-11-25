@@ -528,12 +528,15 @@ export function PromptComposer({
 
 	const attachPath = async (filePath: string) => {
 		let isDir = false;
+		let isImage = false;
 		try {
-			isDir = (await validatePath(filePath)).isDir;
+			const check = await validatePath(filePath);
+			isDir = check.isDir;
+			isImage = !!check.isImage;
 		} catch {
 			isDir = false;
 		}
-		if (!isDir && IMAGE_EXT_RE.test(filePath)) {
+		if (!isDir && (IMAGE_EXT_RE.test(filePath) || isImage)) {
 			await insertImagePath(filePath);
 		} else {
 			insertFilePath(

@@ -99,6 +99,34 @@ pub async fn fs_read_dir(
     .map_err(|e| e.to_string())?
 }
 
+fn is_known_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif" | "ico" | "svg"
+    )
+}
+
+/// Detect image format from magic bytes for extensionless cache files (e.g. OMP
+/// blob cache). Reads at most 12 bytes.
+fn sniff_image_ext(path: &std::path::Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 12];
+    let n = f.read(&mut buf).ok()?;
+    let b = &buf[..n];
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if b.starts_with(b"GIF8") {
+        Some("gif")
+    } else if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
 pub fn validate_path_internal(path: &str) -> PathCheck {
     let p = if let Some(rest) = path.strip_prefix("~/") {
         dirs::home_dir()
@@ -110,15 +138,27 @@ pub fn validate_path_internal(path: &str) -> PathCheck {
         std::path::PathBuf::from(path)
     };
     match std::fs::metadata(&p) {
-        Ok(m) => PathCheck {
-            exists: true,
-            is_dir: m.is_dir(),
-            size: if m.is_file() { m.len() } else { 0 },
-        },
+        Ok(m) => {
+            let is_image = if m.is_file() {
+                match p.extension().and_then(|e| e.to_str()) {
+                    Some(ext) if !ext.is_empty() => is_known_image_ext(ext),
+                    _ => sniff_image_ext(&p).is_some(),
+                }
+            } else {
+                false
+            };
+            PathCheck {
+                exists: true,
+                is_dir: m.is_dir(),
+                size: if m.is_file() { m.len() } else { 0 },
+                is_image,
+            }
+        }
         Err(_) => PathCheck {
             exists: false,
             is_dir: false,
             size: 0,
+            is_image: false,
         },
     }
 }
@@ -187,8 +227,9 @@ pub fn import_image_file_internal(
     let ext = src_path
         .extension()
         .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
         .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| "png".to_string());
+        .unwrap_or_else(|| sniff_image_ext(src_path).unwrap_or("png").to_string());
     let dest = clip_dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
     let mut source = std::fs::File::open(src_path).map_err(|e| format!("读取图片失败：{e}"))?;
     let mut file = std::fs::OpenOptions::new()
@@ -699,6 +740,33 @@ mod tests {
         let check_nonexistent = validate_path_internal("/nonexistent_path_xyz_12345");
         assert!(!check_nonexistent.exists);
         assert!(!check_nonexistent.is_dir);
+    }
+
+    #[test]
+    fn extensionless_webp_detected_by_validate_and_import() {
+        let base = std::env::temp_dir().join(format!("ompws-sniff-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let webp_blob = base.join("362de34b6d6060e375bdab3063dde0c6");
+        std::fs::write(&webp_blob, b"RIFF\x24\x00\x00\x00WEBPVP8 ").unwrap();
+        let text_blob = base.join("plainhashfile");
+        std::fs::write(&text_blob, b"hello world").unwrap();
+
+        let webp_check = validate_path_internal(webp_blob.to_str().unwrap());
+        assert!(webp_check.exists);
+        assert!(!webp_check.is_dir);
+        assert!(webp_check.is_image);
+
+        let text_check = validate_path_internal(text_blob.to_str().unwrap());
+        assert!(text_check.exists);
+        assert!(!text_check.is_image);
+
+        let cache = base.join("cache");
+        let images = base.join("images");
+        let copied =
+            import_image_file_internal(&cache, &images, webp_blob.to_str().unwrap()).unwrap();
+        assert!(copied.ends_with(".webp"), "expected .webp, got {copied}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -154,4 +154,23 @@ describe("openFileLink directory routing and security guard", () => {
 			text: tNow("shell.blockedPreviewNonTextOrImage", { name: "tool.bin" }),
 		});
 	});
+
+	it("opens extensionless image blobs when validatePath detects image magic bytes", async () => {
+		h.validatePath.mockImplementation(async () => ({
+			exists: true,
+			isDir: false,
+			size: 54100,
+			isImage: true,
+		}));
+		await openFileLink("/Users/me/.omp/cache/362de34b6d6060e375bdab3063dde0c6");
+		expect(useFilePreview.getState().tabs).toEqual([
+			{
+				path: "/Users/me/.omp/cache/362de34b6d6060e375bdab3063dde0c6",
+				cwd: null,
+				mode: "preview",
+				isImage: true,
+			},
+		]);
+		expect(useToasts.getState().items).toEqual([]);
+	});
 });

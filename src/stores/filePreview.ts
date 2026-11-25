@@ -29,13 +29,15 @@ export interface FileTab {
 	/** Directory relative link targets are resolved against. */
 	cwd: string | null;
 	mode: FileViewMode;
+	/** True when magic-byte sniffing identified an extensionless image. */
+	isImage?: boolean;
 }
 
 interface FilePreviewState {
 	tabs: FileTab[];
 	activePath: string | null;
 	/** Open (or focus) a file tab; text files start in preview. */
-	openFile(path: string, opts?: { cwd?: string | null; mode?: FileViewMode }): void;
+	openFile(path: string, opts?: { cwd?: string | null; mode?: FileViewMode; isImage?: boolean }): void;
 	closeFile(path: string): void;
 	setActive(path: string): void;
 	setMode(path: string, mode: FileViewMode): void;
@@ -59,10 +61,10 @@ export const useFilePreview = create<FilePreviewState>((set, get) => ({
 			const tabs = existing
 				? s.tabs.map((t) =>
 						t.path === path
-							? { ...t, cwd: cwd ?? t.cwd, mode: opts?.mode ?? t.mode }
+							? { ...t, cwd: cwd ?? t.cwd, mode: opts?.mode ?? t.mode, isImage: opts?.isImage ?? t.isImage }
 							: t,
 					)
-				: [...s.tabs, { path, cwd, mode: opts?.mode ?? "preview" }];
+				: [...s.tabs, { path, cwd, mode: opts?.mode ?? "preview", isImage: opts?.isImage }];
 			return { tabs, activePath: path };
 		});
 		useUi.getState().setRightTab("files");
@@ -93,12 +95,12 @@ interface OpenFileLinkOptions {
 	sessionId?: string | null;
 }
 
-async function checkPath(path: string): Promise<{ exists: boolean; isDir: boolean }> {
+async function checkPath(path: string): Promise<{ exists: boolean; isDir: boolean; isImage: boolean }> {
 	try {
 		const check = await validatePath(path);
-		return { exists: check.exists, isDir: check.isDir };
+		return { exists: check.exists, isDir: check.isDir, isImage: !!check.isImage };
 	} catch {
-		return { exists: false, isDir: false };
+		return { exists: false, isDir: false, isImage: false };
 	}
 }
 
@@ -172,7 +174,7 @@ async function resolveSessionLocalFile(
 async function locateFile(
 	raw: string,
 	opts: OpenFileLinkOptions,
-): Promise<{ path: string; found: boolean; isDir: boolean }> {
+): Promise<{ path: string; found: boolean; isDir: boolean; isImage: boolean }> {
 	const rawToken = decodeFilePath(stripMentionPrefix(
 		stripLineSuffix(raw.trim())
 			.replace(/^file:\/\//i, "")
@@ -183,19 +185,19 @@ async function locateFile(
 	if (/^local:\/\//i.test(token)) {
 		const rel = token.replace(/^local:\/\//i, "");
 		const resolved = await resolveSessionLocalFile(rel, opts.sessionId, { matchBasename: false });
-		if (resolved.found && resolved.path) return { path: resolved.path, found: true, isDir: false };
-		return { path: resolved.path || token, found: false, isDir: false };
+		if (resolved.found && resolved.path) return { path: resolved.path, found: true, isDir: false, isImage: false };
+		return { path: resolved.path || token, found: false, isDir: false, isImage: false };
 	}
 	if (token.startsWith("/")) {
 		const normalized = normalizeCandidatePath(token);
 		const status = await checkPath(normalized);
-		if (status.exists) return { path: normalized, found: true, isDir: status.isDir };
+		if (status.exists) return { path: normalized, found: true, isDir: status.isDir, isImage: status.isImage };
 		if (!hadTrailingSlash) {
 			const fallback = await resolveSessionLocalFile(normalized, opts.sessionId, { matchBasename: true });
-			if (fallback.found && fallback.path) return { path: fallback.path, found: true, isDir: false };
-			return { path: normalized, found: true, isDir: false };
+			if (fallback.found && fallback.path) return { path: fallback.path, found: true, isDir: false, isImage: false };
+			return { path: normalized, found: true, isDir: false, isImage: false };
 		}
-		return { path: normalized, found: false, isDir: false };
+		return { path: normalized, found: false, isDir: false, isImage: false };
 	}
 	const candidates: string[] = [];
 	const add = (p: string | undefined | null) => {
@@ -212,8 +214,8 @@ async function locateFile(
 				: normalizeCandidatePath(`${opts.home.replace(/\/+$/, "")}/${token.slice(2)}`)
 			: token;
 		const status = await checkPath(expanded);
-		if (status.exists) return { path: expanded, found: true, isDir: status.isDir };
-		return { path: expanded, found: false, isDir: false };
+		if (status.exists) return { path: expanded, found: true, isDir: status.isDir, isImage: status.isImage };
+		return { path: expanded, found: false, isDir: false, isImage: false };
 	}
 	// Agents often prefix the repo name (`omp-workspace/src/x.ts`) while the
 	// session runs inside a worktree, so try the cwd's ancestors as well.
@@ -233,7 +235,7 @@ async function locateFile(
 
 	for (const candidate of candidates) {
 		const status = await checkPath(candidate);
-		if (status.exists) return { path: candidate, found: true, isDir: status.isDir };
+		if (status.exists) return { path: candidate, found: true, isDir: status.isDir, isImage: status.isImage };
 	}
 	if (!hadTrailingSlash) {
 		for (const root of roots) {
@@ -247,14 +249,14 @@ async function locateFile(
 					.filter((f) => f === rel || f === local || f.endsWith(`/${rel}`))
 					.sort((a, b) => a.length - b.length);
 				if (matches[0]) {
-					return { path: `${root.replace(/\/+$/, "")}/${matches[0]}`, found: true, isDir: false };
+					return { path: `${root.replace(/\/+$/, "")}/${matches[0]}`, found: true, isDir: false, isImage: false };
 				}
 			} catch {
 				/* listing is best-effort */
 			}
 		}
 	}
-	return { path: candidates[0] || resolveFilePath(raw, opts) || token, found: false, isDir: false };
+	return { path: candidates[0] || resolveFilePath(raw, opts) || token, found: false, isDir: false, isImage: false };
 }
 
 /**
@@ -267,7 +269,7 @@ export async function openFileLink(
 	raw: string,
 	opts: OpenFileLinkOptions = {},
 ): Promise<void> {
-	const { path, found, isDir } = await locateFile(raw, opts);
+	const { path, found, isDir, isImage } = await locateFile(raw, opts);
 	if (!path) {
 		toast.error(tNow("shell.cannotLocateFileNoCwd", { raw }));
 		return;
@@ -280,9 +282,9 @@ export async function openFileLink(
 		useExplorer.getState().openDirectory(path);
 		return;
 	}
-	if (!canPreviewFile(path)) {
+	if (!canPreviewFile(path) && !isImage) {
 		toast.error(tNow("shell.blockedPreviewNonTextOrImage", { name: basename(path) }));
 		return;
 	}
-	useFilePreview.getState().openFile(path, { cwd: opts.cwd ?? null });
+	useFilePreview.getState().openFile(path, { cwd: opts.cwd ?? null, isImage: isImage || undefined });
 }

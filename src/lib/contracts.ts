@@ -1120,6 +1120,8 @@ export interface PathCheck {
 	isDir: boolean;
 	/** File size in bytes (0 for directories / missing paths). */
 	size: number;
+	/** True when the file is a known image (by extension, or magic bytes when extensionless). */
+	isImage?: boolean;
 }
 
 export interface DirEntry {

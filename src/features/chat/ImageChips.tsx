@@ -9,6 +9,7 @@ import { formatBytes } from "../../lib/format";
 import { errMsg } from "../../lib/dialogs";
 import { validatePath } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
+import { useFilePreview } from "../../stores/filePreview";
 import { useT } from "../../stores/language";
 
 /**
@@ -150,21 +151,30 @@ export function FileChip({
 }) {
 	const { t } = useT();
 	const [size, setSize] = useState<number | null>(null);
+	const [isImage, setIsImage] = useState(false);
 	useEffect(() => {
 		let alive = true;
 		void validatePath(path)
 			.then((c) => {
-				if (alive && c.exists && !c.isDir) setSize(c.size);
+				if (!alive) return;
+				if (c.exists && !c.isDir) {
+					setSize(c.size);
+					setIsImage(!!c.isImage);
+				}
 			})
 			.catch(() => {});
 		return () => {
 			alive = false;
 		};
 	}, [path]);
-	const kind = fileKindOf(path);
+	const kind = isImage ? { label: "IMG", bg: "#2563EB" } : fileKindOf(path);
 	const open = () => {
 		if (onOpen) {
 			onOpen();
+			return;
+		}
+		if (isImage) {
+			useFilePreview.getState().openFile(path, { isImage: true });
 			return;
 		}
 		void openPath(path).catch((e: unknown) =>

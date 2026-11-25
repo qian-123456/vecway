@@ -673,8 +673,8 @@ export function Composer({
 	/** Attach a pasted/dropped path as an inline token instead of a doc
 	 * annotation: images get the 🖼️ gallery, everything else a 📎#N token
 	 * carrying the REAL path (omp reads the file when the prompt is sent). */
-	const attachPastedPath = async (filePath: string, isDir = false) => {
-		if (!isDir && IMAGE_EXT_RE.test(filePath)) {
+	const attachPastedPath = async (filePath: string, isDir = false, isImage = false) => {
+		if (!isDir && (IMAGE_EXT_RE.test(filePath) || isImage)) {
 			await insertImageToken(filePath);
 			return;
 		}
@@ -686,7 +686,7 @@ export function Composer({
 		if (readonly) return;
 		try {
 			const info = await validatePath(filePath);
-			await attachPastedPath(filePath, info.isDir);
+			await attachPastedPath(filePath, info.isDir, info.isImage);
 		} catch {
 			await attachPastedPath(filePath, false);
 		}
@@ -702,7 +702,7 @@ export function Composer({
 			});
 			if (!selected) return;
 			const paths = typeof selected === "string" ? [selected] : selected;
-			for (const p of paths) await attachPastedPath(p);
+			for (const p of paths) await attachDroppedPath(p);
 			if (paths.length > 0) toast.success(t("composer.addedFileRefs", { count: paths.length }));
 		} catch (dialogErr) {
 			toast.error(t("composer.openFileDialogFailed", { error: errMsg(dialogErr) }));
@@ -2080,6 +2080,9 @@ export function Composer({
 			if (piece.kind === "text") {
 				insertMarkerAtCursor(piece.text);
 				// Let the caret land after the text before the next piece reads it.
+				await new Promise<void>((resolve) => setTimeout(resolve, 20));
+			} else if (piece.kind === "image") {
+				await insertImageToken(piece.path);
 				await new Promise<void>((resolve) => setTimeout(resolve, 20));
 			} else {
 				await attachDroppedPath(piece.path);

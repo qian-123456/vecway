@@ -1433,6 +1433,9 @@ pub struct PathCheck {
     pub is_dir: bool,
     /// File size in bytes (0 for directories / missing paths).
     pub size: u64,
+    /// True when the file is a known image (by extension, or magic bytes when extensionless).
+    #[serde(default)]
+    pub is_image: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
