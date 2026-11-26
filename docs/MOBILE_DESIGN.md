@@ -1,25 +1,23 @@
 # Phone app design contract (src-mobile)
 
-This is the visual and interaction contract of the phone web app. `docs/MOBILE_PRD.md` says
-*what* exists; this file says *how it looks and behaves*. Every screen uses the primitives in
+This is the visual and interaction contract of the phone UI, shared by web and native clients. `docs/MOBILE_PRD.md` says
+*what* exists; this file says *how it looks and behaves*. User-confirmed choices live in [Design Intent](DESIGN_INTENT.md). Every screen uses the primitives in
 `src-mobile/ui/` and the tokens in `src-mobile/styles/tokens.css` — no hand-rolled lookalikes.
 
-Reference material (read, do not copy assets): Gemini iOS screenshots
-`~/.omp-workspace/images/1793024036951.png` (home), `…049723.png` (drawer), `…087803.png`
-(settings sheet); static replica `.cache/gemini-ios-layout-draft/` (if present).
 The repo is public (MIT): never bundle Google Sans, the Gemini sparkle, ChatGPT/APK icons or any
 other third-party brand asset. System fonts + `lucide-react` icons + our own `AppMark` only.
 
 ## 1. Personality
 
-**Agentic coding & AI-first workbench; Gemini iOS look, ChatGPT iOS interaction logic.**
+**A calm, AI-first workbench for the phone.**
 
 - **Agentic coding & AI-first** (see [`AGENTS.md`](../AGENTS.md#product-direction)): this mobile client is built for directing, reviewing, annotating, and steering AI coding agents—not as a traditional manual-coding IDE. Do not carry over legacy manual-coding IDE chrome; keep workspace surfaces focused on review, annotation, steering, and verification.
-- Calm, borderless, generous. Separation comes from surface tone and spacing, not outlines.
-  Hairline borders only for inset list separators and inputs.
-- Big round shapes: default 44px circle icon buttons (small discs can sit inside the same hit
-  area), capsule composer, 24px-radius grouped cards, 28px-radius sheets. Compact control
-  sizes are documented below; do not replace the shared primitives with square boxes.
+- Use alignment, spacing, weight and soft row tone for hierarchy; do not nest shells.
+  Toolbars, headings, rows and inline controls are shell-free by default. A 44×44px
+  touch target does not require a visible capsule. Keep the rounded composer body and
+  shaped actions in structured forms. Liquid glass is reserved for the designated
+  floating/navigation surfaces; on mobile, the workspace active-tab lens and subagent
+  overview are the designated surfaces, not the composer.
 - Few colours. Neutral greys + one blue accent. Status colours only in small chips/dots.
 - Content first: assistant text is plain full-width text on the page; the user's message is a
   soft capsule bubble on the right. Machine detail (tools, thinking) is one quiet line that
@@ -33,7 +31,7 @@ other third-party brand asset. System fonts + `lucide-react` icons + our own `Ap
   Stop control (`externalStopBar` keeps the send circle as Send/Queue while a quiet red `停止`
   action in the ear bar lets users abort an active turn without crowding the composer row).
 
-## 2. Tokens (`styles/tokens.css`)
+## 2. Tokens (`src-mobile/styles/tokens.css`)
 
 One design, two schemes: `html[data-scheme="dark|light"]` (follows system unless the user picks
 one in Settings ▸ 外观). There is no skin switch or separate selectable legacy skin; the
@@ -105,7 +103,7 @@ Elevation: `--m-shadow-card` is `none` in dark mode and a subtle
 
 | primitive | look | API notes |
 |---|---|---|
-| `IconButton` | 44px-high, ≥44px-wide hit area; default 44px disc, `size="sm"` 36px disc inside the same target. `variant="filled"` = `--m-surface`, `"plain"` = transparent, `"tinted"` = `--m-accent-soft` | `icon`, `label` (aria), `onClick`, `badge?` |
+| `IconButton` | 44px-high, ≥44px-wide hit area; use the plain variant for lightweight triggers; where a shaped action is appropriate, the disc is 44px (36px for `size="sm"`) inside the same target. `variant="filled"` = `--m-surface`, `"plain"` = transparent, `"tinted"` = `--m-accent-soft` | `icon`, `label` (aria), `onClick`, `badge?` |
 | `TopBar` | 56px row under safe area: left slot, flexible centre, right slot; page background, no border | used by home + chat |
 | `PageHeader` | sub-page header: filled circle back button, 17/600 centred title (+ optional subtitle), right slot; `large` adds a 28px left-aligned title below the bar | `onBack={false}` hides back |
 | `BottomSheet` | `--m-bg-elev`, top radius 28, grab handle 36×5. Default (menu) sheet: auto height, centred 17/600 title. `fullHeight`: visual viewport height minus safe top and 12px; handle, close circle top-right, large left title | drag header down / scrim / back closes |
@@ -117,7 +115,7 @@ Elevation: `--m-shadow-card` is `none` in dark mode and a subtle
 | `ThinkingLevelPopover` + `EffortSlider` | desktop-parity thinking picker inside `AnchoredPopover`: centered level button toggling a full `listbox` of levels, single description line, and interactive 3D slider (`EffortSlider`) with no bottom tick labels or footer hint | composer, Plan approval, Role thinking |
 | `CompactModelPane` | compact two-pane model browser (`常用` + configured providers + collapsible `更多 (N)` on left; single-line monospace model ID rows on right, provider caption only in `常用`/search) | `ModelThinkingSheet`, `PlanApprovalControls`, `ModelPicker` |
 | `Switch`, `Stepper` | switch: 51×31 track in a ≥44px-high target; stepper: non-shrinking 44×44 circle ± buttons and a 44px-high numeric input with ≥44px width. (`Segmented` and native `<Select>` are deprecated/unused in `src-mobile/`; enum choices use `SelectRow`, `TitleSwitcher`, or visual cards such as `SchemeSelector`) | shared `controls.tsx` |
-| `Button` | capsule. `primary` (`--m-text` bg, `--m-bg` text), `tonal` (`--m-surface`, default), `accent` (`--m-accent-soft`), `danger` (danger text on danger-bg), `ghost`; both `size="md"` and `"sm"` reserve ≥44×44px layout targets; `"sm"` uses smaller text/padding; `block` stretches | never "…" in labels; busy disables the action |
+| `Button` | Shaped for structured forms; use `ghost` for lightweight controls. `primary` (`--m-text` bg, `--m-bg` text), `tonal` (`--m-surface`, default), `accent` (`--m-accent-soft`), `danger` (danger text on danger-bg), `ghost`; both `size="md"` and `"sm"` reserve ≥44×44px layout targets; `"sm"` uses smaller text/padding; `block` stretches | never "…" in labels; busy disables the action |
 | `Chip` | noninteractive: 24px-high capsule; clickable: ≥44×44px layout bounds, not an overlapping negative-inset hit extension; 13px text, tones neutral/accent/success/warn/danger | clickable layout must reserve the full target |
 | `TextField` / `inputCls` | ≥48px high, radius 14, `--m-surface` fill, borderless with an accent focus ring | `Field` supplies label, hint or error |
 | `Dialog` / `confirm()` | centred 28-radius `--m-bg-elev` card, 20px title, body, capsule buttons | |
@@ -141,8 +139,8 @@ Home and any empty newly-created chat share the **same starter canvas**:
 Black (or white) canvas; dark mode gets a very soft blue radial glow rising from the bottom,
 light mode a faint pastel one. Centre: `AppMark` 40px + greeting 「今天想做点什么？」 in
 `--m-fs-display`. No starter suggestions, mode tabs or username.
-Above the composer, an active project directory pill/switch shows the selected directory and
-opens the directory/worktree picker via anchored popover. Selecting a directory on Home does not
+The starter sentence shows the current directory as a borderless, capsule-free inline
+switcher that opens the anchored directory/worktree picker. Keep the recent conversations list. Selecting a directory on Home does not
 create a session prematurely. Send and file actions revalidate the exact selected `cwd`; they must
 not silently substitute the default or main project directory. Home plan mode is local draft
 state until sending.
@@ -154,7 +152,7 @@ the user's text appears optimistically.
 The `--m-bg` panel is 88% of the viewport, capped at 360px, leaving a translucent
 `--m-scrim` backdrop. Tap the scrim, swipe left or tap ✕ to close. A vertical list scroll
 must not be mistaken for a close gesture; a cancelled horizontal swipe springs back.
-- Header: 48px row with a 24px `AppMark` + medium-weight 「OMP」 brand in `--m-fs-md`;
+- Header: 48px row with a 24px `AppMark` + medium-weight 「Vecway」 brand in `--m-fs-md`;
   plain search and close icons each retain an independent ≥44×44px target.
 - 「发起新对话」 full-width, 44px-high `--m-surface` button with softly rounded corners
   (pencil icon, left aligned), followed by side-by-side secondary shortcuts 「定时任务」
@@ -179,8 +177,8 @@ must not be mistaken for a close gesture; a cancelled horizontal swipe springs b
   Right swipe toggles the real read/unread state. Left swipe only reveals an archive/unarchive
   button, even for a full swipe; only tapping that button changes archive state. Tapping the
   revealed row or swiping it right closes the action without opening the session or changing
-  read state. Drafts do not offer swipe actions. Expansion uses quiet hairline 「+ 展开 N 条」 / 「收起」 dividers with reduced
-  vertical spacing, alongside compact project/subgroup gaps; all interactive targets remain ≥44×44px.
+  read state. Drafts do not offer swipe actions. Expansion uses unboxed 「+ 展开 N 条」 / 「收起」 controls; the tree spine ends at the last
+  session row, not at pagination. All interactive targets remain ≥44×44px.
 - 按时间 groups recent sessions by date, then older sessions by 「YYYY年M月」 with sticky,
   softly blurred headers rather than one unbounded 「更早」 group.
 - Bottom bar (pinned, `--m-bg` with top hairline and safe-area padding): 收件箱 (bell +
@@ -188,10 +186,13 @@ must not be mistaken for a close gesture; a cancelled horizontal swipe springs b
 
 ### 4.4 Composer
 Floating capsule at the bottom, 16px side margin, `--m-composer-bg` with `--m-composer-shadow` (no
-`focus-within` glow), radius 28, min height 56: textarea at top (with compact `Maximize2` trigger
-to open a full-height `编辑消息` sheet for long drafts), and bottom action row `[+] [model] [thinking] … [ctx ring] [🎤] [primary Send/Stop]`.
+`focus-within` glow), radius 28, min height 56: primary input row `[+] [textarea + Maximize2] [🎤] [primary Send/Stop]`
+at top, and collapsible options row `[model] [thinking] … [ctx ring]` below.
 Actual textarea height determines multiline layout; the capsule grows up to 40% of the viewport
-and bottom controls stay anchored without pushing above the keyboard.
+and primary controls stay anchored to the visible input area. As the soft keyboard rises,
+the model/thinking/context row collapses fluidly with it and restores when it closes, keeping
+`+`, voice, and Send/Stop stationary and tappable throughout the transition. Model, thinking,
+context and voice triggers remain shell-free.
 - `+` opens a ChatGPT-style **actions sheet**: compact 4-column tile grid (`拍照` with
   `capture="environment"`, `相册`, `文件`, `草图`) followed by grouped menu rows for `电脑端文件`,
   directory selection, `目标`, and the `规划模式` toggle switch.
@@ -227,13 +228,13 @@ and bottom controls stay anchored without pushing above the keyboard.
   tool row has a disclosure arrow; structured/code output uses `CodeBlock` (with `tool.status === "error"`
   always rendered via `<Pre err />` rather than syntax-highlighted), results have
   `复制完整输出`, and full errors remain readable rather than clipped (`[overflow-wrap:anywhere]`).
-- Turn footer: plain copy/retry/more actions plus quiet time/token stats. The message actions
+- Turn footer: plain copy/retry/more actions plus quiet request metrics, aligned with desktop. Streaming presentation follows desktop. The message actions
   menu includes 「引用回复」 to insert a quotation into the composer without sending it.
 - Selection annotation (unified desktop & mobile): selecting text in a message thread suppresses
   the native iOS selection callout (`-webkit-touch-callout: none`) and presents a custom
   contextual toolbar/popover with **「批注」** (stages quote to main chat composer),
   **「批注到辅助对话」** (opens `RightWorkspaceDrawer` on the `sidechat` tab with the quote),
-  **「复制」**, and **「全选」**. No inbox/collector flow.
+  **「复制」** only. Whole-message copy stays in the footer; no inbox/collector flow.
 - Plan, question and approval cards use 24-radius `--m-surface` cards and capsule actions.
   Questions show progress and explicit single/multiple-choice hints; focused answers scroll
   into view above the keyboard. Long-path approval actions stack rather than clip labels.
@@ -313,9 +314,9 @@ from the right edge) access.
   alive while the drawer is collapsed. Direct tool routes remain compatible for deep links, while
   primary workspace navigation lives inside `RightWorkspaceDrawer`.
 - Loaded content remains visible during refresh or refresh errors; changing resources clears
-  stale data and cancels the old request. Lists use `ListGroup`; code/diffs use shared renderers.
-- **辅助对话 (`sidechat`)**: uses `TitleSwitcher` in the drawer header (`新建辅助对话`, swipe step,
-  swipe-left delete) + `moreActions`; reuses `ComposerCapsule` (with split model/thinking triggers),
+  stale data and cancels the old request. Lists use `ListGroup`; file and chat code previews use shared renderers.
+- **辅助对话 (`sidechat`)**: uses a back button and the full title 「辅助对话」 with an inline chevron
+  switcher (`TitleSwitcher`: `新建辅助对话`, swipe step, swipe-left delete) + `moreActions`; reuses `ComposerCapsule` (with split model/thinking triggers),
   including voice insertion and real uploads. First-send uploads belong to the parent; native images
   use the additive `imagePaths` create field. Later uploads/prompts belong to the child, with native
   image blocks and follow-up mode while working. Generic files keep real uploaded-path tokens. Only
@@ -323,11 +324,10 @@ from the right edge) access.
   cancel/revoke owned upload resources on teardown. No send modifies the main chat's draft/store.
   Receives 「批注到辅助对话」 payloads (`openSidechatWithAnnotation`) and exposes hand-back to return
   conclusions to the main chat composer.
-- **Git (`git`)**: Option A single-scroll view featuring desktop-parity `工作树` section hydrated
-  from `GET /left/sessions` (tapping a worktree opens its sessions/create `BottomSheet`), colored
-  monospace status letters (`M`/`A`/`?`/`D`/`R`), inline commit actions (`AI 生成并提交` +
-  `填写说明提交`), recent commits list, and collapsed `分支与拓扑` disclosure by default. No
-  per-file switches; destructive discard lives only in per-row action menus with confirmation.
+- **Git (`git`)**: changed-file scope summary, worktree switching, recent commit history,
+  default-collapsed branch topology, and AI review and commit actions. No raw file or commit
+  code diff views. Destructive discard is not a primary or bulk action; it is available only
+  from the exact file’s action menu and requires explicit confirmation naming the file.
 - **文件 (`files`)**: clean header-driven browser with ancestor path `TitleSwitcher`, header
   `rightAction` search toggle (no bulky secondary `本次改动 | 全部文件` segmented bar), a single
   slim `N 个文件还没提交` Git jump strip when dirty, and direct `CodeBlock` / Markdown preview.
@@ -441,10 +441,3 @@ desktop-managed read-only views otherwise. Static current-configuration examples
 notices and placeholder metrics are not substitutes for working APIs. The settings and quota
 requirements in `MOBILE_PRD.md` remain in force; unsupported capabilities must be explained,
 not silently presented as completed functionality.
-
-Keep runtime regression evidence separate from visual acceptance. Browser coverage reported
-for this reconciliation is limited to the phase-1 dark-scheme smoke; later HTTP/ReactDOM
-lifecycle checks do not establish mobile geometry, native keyboard/selection, canvas raster
-pixels, rendering performance or a full light/dark screen pass. The 390×844 checks in §5
-remain acceptance requirements. Record actual exercised checks and limitations separately;
-overlapping phase test suites must not be summed into an invented total.

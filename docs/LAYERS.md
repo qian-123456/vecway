@@ -13,7 +13,7 @@ fails if they drift or if any raw z-index appears in `src/`.
 | `drawer` | 100 | Side sheets that overlay the window but are not blocking dialogs. | Skills detail drawer |
 | `popover` | 200 | Anchored panels opened by a click: pickers, stats, ideas panel, slash menu, terminal find bar. | `FloatingLayer layer="popover"`, sidebar mode menu |
 | `menu` | 300 | Action/context menus; above popovers they may be opened from. | `FloatingLayer layer="menu"`, queued-message menu, selection bubble |
-| `modal` | 400 | Blocking dialogs with a backdrop: `confirmDialog`/`promptDialog`, settings, provider/oauth/model dialogs, session dialogs, diff modal, sketch editor. | `lib/dialogs.tsx`, `SettingsOverlay`, `*Dialog`, `*Modal` |
+| `modal` | 400 | Blocking dialogs with a backdrop: `confirmDialog`/`promptDialog`, settings, provider/oauth/model dialogs, session dialogs, diff modal, sketch editor. | `src/lib/dialogs.tsx`, `SettingsOverlay`, `*Dialog`, `*Modal` |
 | `hovercard` | 500 | Hover-only previews. Hidden by `FloatingLayer` while a modal is open. | `SessionHoverCard`, stats hover, chat-trace tooltip |
 | `lightbox` | 600 | Full-screen image viewer; must cover whatever spawned it. | `ImagePreviewModal` |
 | `toast` | 700 | Always on top. | `Toaster`, undo toast in settings |
@@ -33,13 +33,15 @@ z-index ≥ `drawer` (`nestedZ`). Consequences:
   `IdeasCapsule`) renders above the panel and its backdrop covers it; while it is open the
   panel does not dismiss on clicks/Escape handled by the dialog (`modalAbove`).
 - A menu opened from a popover stays above it.
+- An `InfoTip` inside a modal must open through an anchored portal above the modal and outside
+  its clipped content. Keep warnings and first-decision context inline (Design Intent DI-05).
 
 Rect/point anchors (context menus at the cursor) have no parent and use their own tier.
 
 ## Adding a new overlay
 
 1. Anchored popover/menu/hover card → `<FloatingLayer layer="popover|menu|hovercard" …>`.
-2. Blocking dialog or other full-screen surface → use `components/Modal.tsx` (portal to
+2. Blocking dialog or other full-screen surface → use `src/components/Modal.tsx` (portal to
    `document.body` on `Z_LAYER.modal`, backdrop/Escape/focus-restore built in). Hand-rolled
    surfaces portal to `document.body` and set `className="… z-(--z-modal)"` (or
    `style={{ zIndex: Z_LAYER.modal }}`).

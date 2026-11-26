@@ -1,6 +1,6 @@
 # Vecway 发版与 Release 规范指南
 
-本文档定义 Vecway（原 `omp-workspace` / `omp-studio`，基于 `oh-my-pi` / `omp`）项目在 GitHub Releases 上的发版标准、内容规范及发布流程。所有发版者与 CI/CD 自动化流水线必须严格遵循本规范。
+本文档定义 Vecway（基于 `oh-my-pi` / `omp`）项目在 GitHub Releases 上的发版标准、内容规范及发布流程。所有发版者与 CI/CD 自动化流水线必须严格遵循本规范。
 
 ---
 
@@ -78,7 +78,7 @@
 3. `src-tauri/Cargo.toml` 中的 `version = "x.y.z"`
 
 ### 3.2 发版标准步骤
-1. 完成代码修改并通过全量测试与构建校验（`pnpm tsc --noEmit`、`pnpm vitest run`、`cargo check`）；
+1. 完成代码修改并通过全量测试与构建校验（`pnpm tsc --noEmit`、`pnpm vitest run`、`cargo check`）；核对 [设计意图](DESIGN_INTENT.md) 与 [自动更新配置](AUTO_UPDATE.md)；
 2. 更新上述三个文件的版本号；
 3. 提交变更：`git commit -m "chore(release): bump to vx.y.z"`；
 4. 打标签：`git tag -a vx.y.z -m "Vecway vx.y.z"`；
@@ -92,7 +92,7 @@
 - 正式版继续使用 `ai.omp.workspace`、`Vecway.app` 和原图标；不得通过修改正式版标识、签名公钥或用户 Dock 偏好来掩盖重复图标。
 - `pnpm tauri dev`、`pnpm dev:preview` 和 `scripts/open-worktree.mjs` 的开发启动统一经过 `scripts/tauri.mjs`，自动先合并 `src-tauri/tauri.dev.conf.json`，再合并调用方的端口等配置。
 - 开发版使用 `ai.omp.workspace.dev`、`Vecway Dev`，以及带橙色 DEV 标签的独立 PNG/ICNS 图标。`pnpm tauri build` 和 `pnpm build:app` 不自动合并开发配置。
-- 修改开发图标时，在仓库根目录执行 `swift scripts/generate-dev-icon.swift`，只更新 `src-tauri/icons/dev.png` 和 `dev.icns`，不修改正式版素材。
+- 修改开发图标时，在仓库根目录执行 `swift scripts/generate-dev-icon.swift`，只更新 `src-tauri/icons/dev.png` 和 `src-tauri/icons/dev.icns`，不修改正式版素材。
 - 不使用 `pnpm exec tauri dev` 绕过项目入口；已经运行的开发进程需要在其下一次正常启动时加载新配置，不为更换图标强制重启用户实例。
 
 ### 4.2 原生发布门槛

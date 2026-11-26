@@ -16,10 +16,10 @@ Source filters and path searches include every discovered location, not only the
 
 The detail panel preserves the actual description and rendered SKILL.md. Storage and installation metadata are collapsed under **Storage and installation locations (advanced)**. Every discovered location remains inspectable, including standby entries, symlink targets, provider/source and location-specific issues. Opening a location reads its own document. Deletion requires a confirmation naming its exact directory; symlink deletion keeps the target files. Deleting a real directory can affect links pointing to it, and deleting the active location can allow another location to take precedence. Same-name locations are not classified as redundant and there is no bulk cleanup.
 
-Regression coverage: `src/features/skills/SkillsPage.test.tsx` and existing `src/features/skills/store.test.ts`.
+## Verification
 
-Suggested verification (not run as part of the implementation):
-
-- `pnpm tsc --noEmit`
-- `pnpm vitest run src/features/skills/SkillsPage.test.tsx src/features/skills/store.test.ts`
-- Native acceptance: selection versus switching, all filters/sorts, usage loading/error/zero, global/project override warnings, extension toggles, and each advanced location's inspection and confirmation. Do not delete real skill data during acceptance.
+Run `pnpm tsc --noEmit` and the focused cases in `src/features/skills/SkillsPage.test.tsx`
+and `src/features/skills/store.test.ts`. For UI changes, verify selection versus switching,
+usage loading/error/zero, project warnings, extension toggles and location confirmation in
+the target native window. Use fixture data for destructive paths. Shared design boundaries
+are in [Design Intent](DESIGN_INTENT.md).

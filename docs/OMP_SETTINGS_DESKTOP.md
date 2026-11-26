@@ -25,7 +25,7 @@
 - **专用编辑器键**（`EDITOR_KEYS` / `EDITOR_PREFIXES`，不进入通用行）：`modelRoles` `task.agentModelOverrides` `retry.fallbackChains` `retry.modelFallback` `retry.fallbackOn` `retry.fallbackRevertPolicy` `retry.usageAwareFallback` `retry.usageReservePct` `retry.usageReservePolicy` `cycleOrder` `modelRoleStorage` `extendedContext`，前缀 `compaction.` `contextPromotion.`。它们分别由「模型角色」「备用模型与重试」「上下文窗口」页维护（§4）。
 - **放出的键**（旧版误隐藏）：`readLineNumbers`（改变模型可见的读取文本）、`shellMinimizer.*`（作用于 bash 工具）、`ttsr.*`（构建系统提示与会话判定时读取）。
 
-证据摘要（对照 omp 18.8.0 源码与 18.12.2 二进制，共 557 个键）：
+判定依据：以 [oh-my-pi GitHub 源码](https://github.com/can1357/oh-my-pi) 为准，核对目标版本声明及配置键在 RPC、TUI 和 CLI 中的实际读取路径。
 
 - 桌面启动命令是 `omp --mode rpc --approval-mode <m> --cwd <dir>`（`src-tauri/src/rpc/process.rs`），不是 `rpc-ui`，因此 `hasUI=false`、`tuiTranscript=false`；仅在交互 / TUI 路径读取的键（状态栏、`/loop`、协作、空闲回顾、分支摘要弹窗、通知等）在桌面无效，故隐藏。`/loop`、`/collab` 只有 `handleTui`，RPC 不执行。
 - `gc.` / `stream.` / `commit.` 只被 `omp gc` / `omp stream`、`omp clip` / `omp commit` 这类 CLI 命令读取，桌面从不调用。
@@ -172,21 +172,8 @@ omp config set cycleOrder '["default","smol"]'                              # �
 omp 升级后按序执行：
 
 1. 重新跑 `omp config list --json`，对比键集合变化（新增 / 改名 / 删除）。
-2. 按 `ompConfigMeta.ts` 头部注释重新生成元数据：从已安装 omp 二进制中重新提取内嵌 settings schema 的条目（`strings ~/.local/bin/omp`，条目形如 `"key.path": { type, default, ui: { tab, group, label, description, options, warning, condition } }`），生成 `ompConfigMeta.ts`（含 `tab` / `warning` / `condition`，分别用于 TUI 位置提示、⚠ 警告与条件可见）；同一来源的 `default` 重新生成到 `ompConfigDefaults.ts`（`omp config list --json` 不含默认值，「已修改」判定与条件求值依赖此表；缺失的键不显示标记）。
+2. 在 [oh-my-pi GitHub 仓库](https://github.com/can1357/oh-my-pi) 检查目标版本的 settings schema 源码。用条目的 `type` 和 `ui`（含 `tab`、`warning`、`condition`）更新 `ompConfigMeta.ts`，用同一源码的 `default` 更新 `ompConfigDefaults.ts`。`omp config list --json` 用于核对键集合，不是默认值来源；不要从本机二进制提取元数据。
 3. 新键在 `src/features/settings/ompPlacement.ts` 里二选一：放进某个小节的 `exact` / `prefixes`（§3），或是仅终端生效的键则补进 `HIDDEN_PREFIXES` / `HIDDEN_KEYS`（§2，需先核对 omp 源码里该键的读取路径在 RPC 下是否生效）。新增 `ui.condition` 时在 `CONDITIONS` 补一条（含中文提示），纯终端 / 平台条件加入 `ALWAYS_MET`。
 4. 新键的中文标题与描述分别补到 `ompConfigZh.ts`、`ompConfigDescZh.ts`。
 5. 运行 `pnpm vitest run src/features/settings/ompPlacement.test.ts`：桌面相关的键若落入兜底小节 `advanced.other`（「其他」）会使测试失败，按第 3 步补放置规则。
 6. 小节增删、改名或调整匹配规则时，同步更新本文 §3 的表与 §2 的隐藏清单。
-
-## 6. 变更记录
-
-- 2026-09-28：初始拆分（分支 `omp/desktop-settings`）——omp 配置键按桌面相关性重排为 8 个类目，TUI 专用键隐藏，`modelRoles` / `retry.fallbackChains` 抽出为独立编辑器。
-- 2026-10-02：设置页整体改版——`SettingsPage` 拆为 `sections/*` + 共享原语（`ui.tsx`）；模型角色支持「当前项目」作用范围；OMP 配置行内直接编辑（数组/记录用结构化编辑器，保留「编辑 JSON」兜底）、「默认 / 已修改」徽标与「本项目已覆盖」提示；新增「规则文件 AGENTS.md」编辑页；「通用」页收拢 omp 程序位置、新会话默认模型/思考深度/审批模式与快捷键。
-- 2026-10-11：模型角色改为代理与角色模型分配面板（`omp-roles`），经 `omp_model_roles_read/set` 保格式写入 `modelRoles` 与 `task.agentModelOverrides`，支持全局/项目作用范围、代理实际模型与生效层、点名表；回退链、`cycleOrder`、`modelRoleStorage` 迁入独立页「回退链与切换」（`model-fallback`）；「通用」页的全局默认模型改为只读并跳转本页，消除第二个 `modelRoles` 编辑入口；移除旧编辑器 `ModelRolesSection.tsx` 与前端 YAML 项目改写（`applyProjectRole`）。
-- 2026-10-11（体验纠正）：经逐题需求访谈，改为默认全局的全局/项目 Tab、项目自由选择、角色名加用途的简洁单范围列表、图形化模型选择与即时保存；代理解析依据和高级点名默认折叠。修正选择器的项目别名来源、保存中禁用、失败后菜单状态，以及大量引用挤掉模型列表的问题；既有 IPC、安全写入与固定优先级不变。
-- 2026-10-11（单表角色分配）：模型角色页合并为一张「角色分配」表：角色与子智能体同表，每行展开为「专属模型 / 复用角色模型」两种方式，可切换任意 `@角色`；ⓘ 面板列出读写字段、配置路径与 4 层优先级。移除「配置解析结果」卡片、「高级：点名表」与新增条目表单；IPC 与后端不变。
-- 2026-10-11（单表细节纠正）：①「项目」Tab 默认选中当前会话项目，不再要求先手动选；②去掉两种方式前的 1/2 序号，改为底色 + 「正在使用」标记，用途小字展开后才显示；③未设置的行两种方式都不标「正在使用」。
-- 2026-10-11（单表细节纠正 2）：「专属模型」旁的「不使用」按钮改名「清除」，避免与「正在使用」并排矛盾；「复用角色模型」下拉里的「（正在使用专属模型）」与「不复用（未设置）」合并为一项「无」（项目范围的角色行为「无（继承全局）」）；去掉展开区左侧粗线，收起行里思考等级紧跟模型名。
-- 2026-10-19（设置页按用户意图重组）：导航改为 6 组（常规 / 模型 / 会话 / Agent 能力 / 连接 / 高级），每页带一句引导语；omp 配置键不再按 8 个类目堆成扁平列表，而由 `ompPlacement.ts` 一处定义「键 → 页面 / 小节」，在对应桌面页面内按小节展示（`OmpSections` / `OmpSettingsPage`，`sections/OmpPages.tsx`）。新增页面：思考与采样、辅助模型、工具、文件读写、命令行、子代理、记忆、技能与命令、联网搜索；「回退链与切换」改名「备用模型与重试」并吸收重试 / 超时 / 防死循环小节。移除 `OmpConfigSection.tsx`、`ompDesktopCategories.ts`、`ompCategoryOf` / `ompSectionId`，以及原 `omp-model` / `omp-thinking` / `omp-retry` / `omp-context` / `omp-tools` / `omp-tasks` / `omp-providers` / `omp-advanced` 类目页。对齐 TUI：只标记已修改的行（圆点 + tooltip 里的默认值 + 重置）、TUI 警告显示 ⚠、TUI 条件可见（不满足时隐藏并给出提示）、导航显示各页已修改数量、小节标题附 TUI 分组名；搜索同时匹配中文、英文 TUI 标签与配置键。可见性重新核对（桌面以 `omp --mode rpc` 运行、`hasUI=false`）：新增隐藏 `loop.` `gc.` `stream.` `collab.` `recap.` `commit.` 与一批仅 TUI 生效的键，放出 `readLineNumbers`、`shellMinimizer.*`、`ttsr.*`，`tools.approvalMode` 因被 `--approval-mode` 覆盖而隐藏。
-- 2026-10-22（添加角色）：模型角色页恢复新建自定义角色入口——页头「添加角色」按钮 + 表格上方行内表单（名称 + 模型），写入当前范围的 `modelRoles.<名字>`，拒绝重复名与非法名；表单与自定义角色行说明「只有被 `@名字` 引用才会被调用」，并显示当前引用方或「未被引用」警告；IPC 与后端不变。
-- 2026-10-22（新建子代理）：纠正上一条的理解——用户要的是能被主 AI 派发的子代理，而不只是模型角色。「子代理」页的「新建子代理」从只填名字改为完整表单（名字、负责什么、工作要求、工具、模型），直接生成可用的 `agents/<名字>.md`；新增「让 AI 帮我写」，新开会话并把需求草稿填入输入框。「自己选」工具改为分组点选（不再手填工具名）。IPC 与后端不变。

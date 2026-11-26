@@ -8,8 +8,8 @@
 
 1. **非对称加密签名（Minisign / Ed25519）**：
    - 桌面应用客户端内置**公钥** (`plugins.updater.pubkey`)。
-   - 每次编译发布时，构建系统使用**私钥**对安装包签名，生成签名文件并把校验散列记录在 `latest.json` 中。
-   - 客户端下载更新后会先校验签名，杜绝任何中间人篡改或恶意劫持。
+   - 每次编译发布时，构建系统使用**私钥**对安装包签名，生成签名文件并把更新包的签名记录在 `latest.json` 中。
+   - 客户端下载更新后会先校验签名，拒绝签名不匹配的更新包。
 
 2. **版本分发与清单（GitHub Release）**：
    - 发布端（GitHub Actions）打包并上传 macOS 安装包（`.dmg`、`.tar.gz` 及签名 `.sig`）到 GitHub Releases。
@@ -30,49 +30,15 @@
 
 ---
 
-## 二、密钥配置（已就绪）
+## 二、签名密钥和仓库配置
 
-本项目的签名密钥对已使用 Tauri CLI 生成：
-- **公钥（已配置进代码库）**：
-  文件：`src-tauri/tauri.conf.json`
-  ```
-  dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFEOEJDNUFBRUJBRTNCRkEKUldUNk82N3Jxc1dMcmZtQzRucWpQaHRmY3NEUEthaHRHRitPT2VuazUvVytGbFczS1RqSGRFc2QK
-  ```
-- **私钥（保存在本机，绝不可提交到 Git 仓库）**：
-  路径：`~/.omp-workspace-updater.key`
-
-### 必须完成的 GitHub 仓库配置：
-前往 GitHub 仓库设置：`https://github.com/qian-123456/omp-studio/settings/secrets/actions`
-添加以下 Repository Secret：
-- `TAURI_SIGNING_PRIVATE_KEY`：将 `~/.omp-workspace-updater.key` 文件的完整文本内容复制进去。
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：如果生成私钥时未设置密码，留空即可（或设置为 `""`）。
+- 公钥在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。发布时使用与该公钥配对的私钥；不要为发版临时生成新密钥。
+- 私钥存放在发布人员保管的安全位置，路径由各自环境决定；不要提交到 Git、贴到日志或写进往来消息。
+- 在 [Vecway 仓库的 Actions secrets](https://github.com/qian-123456/vecway/settings/secrets/actions) 设置 `TAURI_SIGNING_PRIVATE_KEY` 为配套私钥文件全文。私钥有密码时，同时设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
 
 ---
 
-## 三、发版操作流程（如何发布新版本）
+## 三、发版与验收
 
-当你准备发布一个新版本（如 `v0.1.1`）时，只需三步：
-
-### 1. 更新版本号
-在以下文件中将版本号改为新版本（例如 `0.1.1`）：
-- `package.json` 中的 `"version": "0.1.1"`
-- `src-tauri/tauri.conf.json` 中的 `"version": "0.1.1"`
-- `src-tauri/Cargo.toml` 中的 `version = "0.1.1"`
-
-### 2. 提交并打 Git Tag
-```bash
-git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
-git commit -m "chore(release): v0.1.1"
-git tag v0.1.1
-git push origin main
-git push origin v0.1.1
-```
-
-### 3. GitHub Actions 自动构建与发布
-推送 `v*` tag 后，GitHub Actions 会自动触发 `.github/workflows/release.yml`：
-- 在云端 macOS（Apple Silicon 与 Intel）构建应用安装包；
-- 使用私钥完成包签名；
-- 自动生成 `latest.json`；
-- 在 GitHub 仓库自动创建 Release 并上传安装包和清单。
-
-发布成功后，所有用户的客户端即可检测到更新并直接升级！
+版本对齐、标签、CI 构建和原生发布验收以 [发版指南](RELEASE_GUIDE.md) 为准。
+核对 Release 已上传平台对应的安装包、更新包、签名和 `latest.json`；再按发版指南验证从安装到重启的实际流程。

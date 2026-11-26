@@ -2,11 +2,27 @@
 
 Tauri 2 + React 19 + TS + Vite + Tailwind v4 desktop workbench for OMP agent sessions.
 
-## The contract
+## Documentation map
 
-**`docs/ARCHITECTURE.md` is the contract.** Types (§4), commands (§7), events (§5),
-DB schema (§6), file layout (§2), and cross-module APIs (§9) are pinned there.
-Do not change a contract silently — report any needed diff under "Contract changes".
+| Read | For |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Types (§4), events (§5), DB (§6), commands (§7), module APIs (§9) |
+| [Design intent](docs/DESIGN_INTENT.md) | User-confirmed UX, visual, copy, and product decisions |
+| [Mobile design](docs/MOBILE_DESIGN.md) · [Mobile PRD](docs/MOBILE_PRD.md) | Phone UI and acceptance · capabilities |
+| [Layers](docs/LAYERS.md) · [Desktop OMP settings](docs/OMP_SETTINGS_DESKTOP.md) | Floating UI · settings placement |
+| [Auto-update](docs/AUTO_UPDATE.md) · [Release guide](docs/RELEASE_GUIDE.md) | Signing and update behavior · release workflow |
+
+Archived audits, plans and handoffs under `docs/archive/` are historical, not active contracts.
+Report exact architecture contract changes under “Contract changes” and keep the contract in sync.
+
+## Design intent & maintenance discipline
+
+- Before UI/UX overhauls, style unification, or removing seemingly unused UI/logic, read
+  `docs/DESIGN_INTENT.md`. Surface affected decision IDs, new visual shells and implicit
+  side effects before acting; never override a choice silently.
+- When the user rejects a proposal, chooses between alternatives or overrides a preference,
+  update the relevant entry in place. Do not add AI defaults or one-off audit notes to active docs.
+- For a periodic or pre-release review, use `vecway-design-intent-audit`.
 
 ## Product direction
 
@@ -19,13 +35,12 @@ Always inspect GitHub source directly (via `gh api`, web fetch, or repo search);
 
 ## Module boundaries
 
-Cross-module Rust calls go through each module's `pub` API (§9 in `docs/ARCHITECTURE.md`); frontend cross-feature interaction goes through `src/stores/*` and `src/lib/ipc.ts`. Keep shared contracts in `docs/ARCHITECTURE.md` synchronized when changing types, commands, events, or DB schema. Closed historical audits, repair logs, and handoffs live in `docs/archive/` and are not active contracts.
+Cross-module Rust calls go through each module's `pub` API (§9 in `docs/ARCHITECTURE.md`); frontend cross-feature interaction goes through `src/stores/*` and `src/lib/ipc.ts`. Keep the architecture contract synchronized when changing types, commands, events, or DB schema.
 
 ## Build / verify
 
 ```bash
 source ~/.cargo/env          # Rust toolchain (rustup minimal profile)
-
 pnpm install                 # frontend deps
 pnpm tsc --noEmit            # typecheck
 pnpm vitest run              # unit tests
@@ -37,9 +52,12 @@ cargo clippy                 # lint (must be clean)
 cargo fmt                    # format (CI expects fmt-clean)
 ```
 
-Use official Cargo from `~/.cargo/bin` with Kache selected by the user's Cargo configuration (`~/.cargo/config.toml`, `[build].rustc-wrapper` pointing to the installed Kache executable). This Mac uses pinned Kache 2.0.0 and a shared local-only cache across worktrees. Do not export compiler-wrapper overrides; for direct `cargo` commands, first run `unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. The project Tauri launcher clears those inherited overrides and puts the official rustup proxy first on `PATH`; `pnpm tauri`, `pnpm dev:preview`, `pnpm build:app`, and `open-worktree.mjs` all use it. No alternate Cargo installation or opt-in wrapper is needed.
+Use official Cargo from `~/.cargo/bin` with the user-configured Kache 2.0.0 shared local cache.
+Before direct Cargo calls: `unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`.
+The project Tauri launchers do this automatically; never export alternate wrappers.
 
-**Live dev app check.** Tier UI verification by scope: for small copy, spacing, or visual tweaks, targeted tests + `pnpm tsc --noEmit` (plus a quick visual check in an already-open preview/window when convenient) suffice without spawning a new heavy desktop subagent each round; for multi-step interactions, floating layers, native shell changes, or final delivery sign-off, visually verify the live window (no white screen; for blank-window recovery or full native acceptance use skill `vecway-native-ui-acceptance`). Reuse an existing idle subagent for follow-up checks on the same window, and stop immediately to report the blocker if the accessibility tree is unavailable rather than scripting pixel scans or guessing coordinates. Avoid concurrent edits to mutually-imported files while live app is watching.
+**Live UI:** small copy/spacing/style changes: targeted tests + `pnpm tsc --noEmit`; visually spot-check an existing preview when convenient.
+Multi-step interactions, floating layers, native shell changes or final sign-off: verify the live target window; use `vecway-native-ui-acceptance` for full native checks or white screens. Reuse the same idle verifier for follow-up; stop and report inaccessible UI rather than guessing coordinates. Avoid concurrent edits to mutually imported files while watching.
 
 ## Git worktrees
 
@@ -50,12 +68,9 @@ Use official Cargo from `~/.cargo/bin` with Kache selected by the user's Cargo c
   工作树 → `~/.vecway-dev-<目录名>`）；脚本会等到窗口真的出现再回报窗口标题。
 - **Naming**: Use clear, task-specific path and branch names (e.g. `.worktrees/<slug>` on `omp/<slug>`), never generic names.
 - **Port & window isolation**: Run dev instances on distinct ports (e.g. `pnpm dev:preview`), and confirm the inspected window matches target worktree.
-- **Stage isolation & cleanup**: Stage only modified files for current task (`git add <paths>`, never `git add -A`). Remove finished worktrees promptly.
+- **Stage isolation & cleanup**: Stage only modified files for current task (`git add <paths>`, never `git add -A`). After merge, remove finished worktrees and merged task branches promptly.
 
-## Style
-
-- No floating `latest`/`*` dependency versions.
-- `src-tauri/prompts/*.md` are LLM prompt templates loaded via `include_str!`.
+Use pinned dependencies (no `latest` or `*`). LLM prompt templates in `src-tauri/prompts/*.md` are loaded via `include_str!`.
 
 ## UI rules (check every UI change against these)
 
@@ -63,7 +78,7 @@ Use official Cargo from `~/.cargo/bin` with Kache selected by the user's Cargo c
 - **Model picker**: Use app's grouped two-pane picker (`ModelMenuContent` / `ModelSelect`), never a flat linear list.
 - **No text truncation**: Important text (model names, locations, diffs, errors) must be fully readable (wrap or expandable 「全部 N 处」 control); errors shown in full.
 - **Button labels**: No trailing ellipsis (use 「替换」, not 「替换…」); use plain labels (「换成别的模型」, not jargon).
-- **Action appearance**: Buttons and status must have visible shape (tinted/filled primary, bordered/pill secondary, chips for counts), never plain text blending into rows.
+- **Action appearance**: Actions must be recognizable; choose shape by context. Never wrap shell-free toolbars, list rows or pagination in capsules/boxes (see Design intent).
 - **Wizard navigation**: Multi-step flows must allow going back (「上一步」) and keep previous choices.
 - **Capabilities from data**: Choices like thinking levels must be derived from model capabilities (`resolveThinkingLevels` in `src/lib/models.ts`).
 - **Floating UI layers**: Popovers, modals, drawers, toasts must use `FloatingLayer` / `Z_LAYER` (`docs/LAYERS.md`), never raw `z-*` classes (enforced by `zLayerGuard.test.ts`).

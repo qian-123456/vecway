@@ -1,6 +1,6 @@
 # Vecway
 
-> Vecway (formerly omp-workspace / omp-studio) is the native macOS desktop GUI and intelligent routing workbench for `oh-my-pi` (`omp`) AI coding agent sessions. Built with Tauri 2, Rust, React 19, and Tailwind CSS v4.
+> Vecway is the native macOS desktop GUI and intelligent routing workbench for `oh-my-pi` (`omp`) AI coding agent sessions. Built with Tauri 2, Rust, React 19, and Tailwind CSS v4.
 
 ## Identity & Ecosystem Relationship
 - **Product Name**: Vecway
@@ -19,16 +19,18 @@ Vecway treats AI engineering as a routing problem rather than a single linear ch
 
 ## Key Features
 - Bidirectional real-time sync with `omp` terminal sessions
-- Visual thinking/reasoning trace, structured tool cards, live diffs, and inline code annotations
+- Visual thinking/reasoning trace, structured tool cards, desktop diff review, and inline code annotations
 - Time-Machine per-turn checkpoints with safe rollback
 - Built-in project file explorer, CodeMirror Markdown split-pane editor, persistent PTY terminal, and local port/service guard
-- Cron scheduled tasks, global idea backlog, privacy placeholder vault, and mobile remote access (LAN, Cloudflare Tunnel, IPv6 HTTPS)
+- Cron scheduled tasks, global idea backlog, privacy placeholder vault, and remote mobile access (LAN, Cloudflare Tunnel, IPv6 HTTPS). Mobile Git focuses on change scope, history, worktrees, and AI review rather than raw code diffs
 
 ## Documentation
 - [README](https://github.com/qian-123456/vecway/blob/main/README.md): Overview, features, installation, and FAQ
 - [English User Guide](https://github.com/qian-123456/vecway/tree/main/docs/guide/en): 7-chapter comprehensive manual
 - [中文使用指南](https://github.com/qian-123456/vecway/tree/main/docs/guide/zh): 7 章完整中文使用手册
 - [Architecture Contract](https://github.com/qian-123456/vecway/blob/main/docs/ARCHITECTURE.md): Rust + Tauri + React module contracts
+
+- [Design Intent](https://github.com/qian-123456/vecway/blob/main/docs/DESIGN_INTENT.md): User-confirmed UX and product boundaries
 
 ## Installation (macOS)
 1. Download `Vecway_<version>_aarch64.dmg` (Apple Silicon) or `Vecway_<version>_x64.dmg` (Intel) from GitHub Releases.
