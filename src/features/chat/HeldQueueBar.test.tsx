@@ -17,6 +17,7 @@ vi.mock("../settings/store", () => ({
 	useSettings: Object.assign(() => false, { getState: () => ({ settings: { queueAutoSend: false } }) }),
 }));
 
+import { useComposer } from "../../stores/composer";
 import { tNow } from "../../stores/language";
 import { useLive } from "../../stores/live";
 import { HeldQueueBar } from "./HeldQueueBar";
@@ -44,6 +45,7 @@ beforeEach(() => {
 	testGlobal.IS_REACT_ACT_ENVIRONMENT = true;
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useQueuedBusy.setState({ busy: {} });
+	useComposer.setState({ drafts: {}, images: {}, focusNonce: {} });
 	useLive.setState({ sessions: {} });
 	container = document.createElement("div");
 	root = createRoot(container);
@@ -84,11 +86,11 @@ describe("HeldQueueBar individual send versus Composer batch reservation", () =>
 		expect(takeReadyHeldBatch(SID)).toBeNull();
 		const typedImage = { id: "typed-image", path: "/typed.png", marker: "[Image #1]" };
 		const merged = mergeHeldItems([
-			{ id: "typed", text: "[Image #1: /typed.png] typed first", images: [typedImage] },
 			...reserved.items,
+			{ id: "typed", text: "[Image #1: /typed.png] typed last", images: [typedImage] },
 		]);
-		expect(merged.text).toBe("[Image #1: /typed.png] typed first\n\n---\n\nfirst ready\n\n---\n\n[Image #2: /ready.png] last ready");
-		expect(merged.images).toEqual([typedImage, { ...readyImage, marker: "[Image #2]" }]);
+		expect(merged.text).toBe("first ready\n\n---\n\n[Image #1: /ready.png] last ready\n\n---\n\n[Image #2: /typed.png] typed last");
+		expect(merged.images).toEqual([readyImage, { ...typedImage, marker: "[Image #2]" }]);
 
 		if (outcome === "success") {
 			// Complete the individual send while the batch remains reserved; a later
@@ -153,25 +155,28 @@ describe("held queue deferred mutations", () => {
 		expect(container.querySelector("textarea")).toBeNull();
 	});
 
-	it.each([false, true])("never deletes C when B confirmation outlives A removal (B already removed: %s)", async (alreadyRemoved) => {
-		const request = deferred<void>();
-		const confirmation = deferred<boolean>();
-		sendPrompt.mockReturnValueOnce(request.promise);
-		confirmDialog.mockReturnValueOnce(confirmation.promise);
-		for (const text of ["A", "B", "C"]) useHeldQueue.getState().push(SID, text);
-		const original = heldQueueItems(SID).slice();
+	it("only offers withdrawal to the composer, retaining images and existing draft content", () => {
+		const queue = useHeldQueue.getState();
+		queue.push(SID, "leave queued");
+		queue.push(SID, "held 🖼️#1", [{ id: "held", path: "/held.png", marker: "[Image #1]" }]);
+		const composer = useComposer.getState();
+		composer.setDraft(SID, "already typed 🖼️#1");
+		composer.setImages(SID, [{ id: "existing", path: "/existing.png" }]);
 		act(() => root.render(createElement(HeldQueueBar, { sessionId: SID, streaming: false })));
+		expect(container.querySelectorAll("button")).toHaveLength(3);
 		click(tNow("chat.heldQueue.reviewOneByOne"));
-		click(tNow("chat.heldQueue.sendThis"));
-		click(tNow("chat.heldQueue.deleteThis"), 1);
-		expect(confirmDialog.mock.calls[0][0]).toContain("B");
-		if (alreadyRemoved) act(() => useHeldQueue.getState().remove(SID, 1));
-		await act(async () => { request.resolve(); await request.promise; });
-		expect(Array.from(container.querySelectorAll("textarea"), (textarea) => textarea.value)).toEqual(alreadyRemoved ? ["C"] : ["B", "C"]);
-		await act(async () => { confirmation.resolve(true); await confirmation.promise; });
-		expect(heldQueueItems(SID)).toEqual([original[2]]);
-		expect(Array.from(container.querySelectorAll("textarea"), (textarea) => textarea.value)).toEqual(["C"]);
-		expect(toast.info).toHaveBeenCalledTimes(alreadyRemoved ? 0 : 1);
+
+		const buttons = Array.from(container.querySelectorAll("button"));
+		expect(buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent)).not.toEqual(expect.arrayContaining([expect.stringMatching(/clear|delete|discard|清空|删除|丢弃/i)]));
+		expect(buttons).toHaveLength(11);
+		click(tNow("chatView.queue.removeFromQueue"), 1);
+
+		expect(confirmDialog).not.toHaveBeenCalled();
+		expect(sendPrompt).not.toHaveBeenCalled();
+		expect(heldQueueItems(SID).map(({ text }) => text)).toEqual(["leave queued"]);
+		expect(useComposer.getState().drafts[SID]).toBe("already typed 🖼️#1\n\nheld 🖼️#2");
+		expect(useComposer.getState().images[SID]?.map(({ path }) => path)).toEqual(["/existing.png", "/held.png"]);
+		expect(useComposer.getState().focusNonce[SID]).toBe(1);
 	});
 
 	it.each(["individual", "merged"] as const)("refuses a cleared image item through the %s action and retains it for repair", async (mode) => {

@@ -248,7 +248,6 @@ describe("RightWorkspaceDrawer & panel overhaul", () => {
 			if (method === "POST" && path.endsWith("/git/suggest")) return { suggestion: "feat: polish mobile ux" };
 			if (method === "POST" && path.endsWith("/git/stage")) return { ok: true };
 			if (method === "POST" && path.endsWith("/git/commit")) return { output: "[feat/ux 1234] feat: polish mobile ux" };
-			if (method === "GET" && path.includes("/git/diff?")) return { diff: "+const a = 1;" };
 			if (method === "GET" && path.includes("/git/log")) {
 				return [{ sha: "abcdef123456", short: "abcdef1", subject: "initial commit", author: "Alice", ts: "2026-11-22T09:00:00Z" }];
 			}
@@ -263,14 +262,11 @@ describe("RightWorkspaceDrawer & panel overhaul", () => {
 		expect(screen.queryByRole("switch")).toBeNull();
 		expect(screen.queryByRole("textbox", { name: "提交说明" })).toBeNull();
 
-		// Open diff and send to AI
 		fireEvent.click(screen.getByText("app.ts"));
-		await screen.findByText("改动差异");
-		fireEvent.click(screen.getByRole("button", { name: /让 AI 修改/ }));
+		fireEvent.click(await screen.findByRole("button", { name: /让 Agent 审查或修改此文件/ }));
 		expect(useRightDrawer.getState().pendingMain?.payload.sourceLabel).toBe("Git 改动 · src/app.ts");
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-		// Close diff and test commit-all modal
-		fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
 		fireEvent.click(screen.getByRole("button", { name: "填写说明提交" }));
 		await waitFor(() => expect((screen.getByRole("textbox", { name: "提交说明" }) as HTMLTextAreaElement).value).toBe("feat: polish mobile ux"));
 		fireEvent.click(screen.getByRole("button", { name: "确认提交" }));
@@ -283,6 +279,12 @@ describe("RightWorkspaceDrawer & panel overhaul", () => {
 		await screen.findByText("initial commit");
 		expect(screen.getByText("Alice")).toBeTruthy();
 		expect(screen.getByText("abcdef1")).toBeTruthy();
+
+		fireEvent.click(screen.getByText("initial commit"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "让 AI 审查提交 abcdef1" }));
+		expect(useRightDrawer.getState().pendingMain?.payload.quote).toBe("Commit abcdef123456 (initial commit)");
+		expect(apiSpy.mock.calls.some(([, path]) => path.includes("/git/diff"))).toBe(false);
 
 		// Switch to Branches/Topology tab to verify current branch
 		fireEvent.click(screen.getByRole("tab", { name: /分支/ }));

@@ -9,8 +9,9 @@ import { isResumeCancelled } from "../../lib/ensureLive";
 import { toast } from "../../lib/toast";
 import { tNow } from "../../stores/language";
 import { useSettings } from "../settings/store";
-import { dropEchoesForTexts, isFlowBusy, restoreTextsToDraft, useLive } from "../../stores/live";
+import { dropEchoesForTexts, isFlowBusy, type UserEcho, useLive } from "../../stores/live";
 import { type HeldItem, hasPromptPayload, heldQueueItems, isHeldAutoSendPaused, mergeHeldItems, useHeldQueue } from "./heldQueue";
+import { restoreQueuedMessageToComposer } from "./restoreQueuedMessage";
 import { sendPrompt } from "./send";
 
 const EMPTY_LIST: HeldItem[] = [];
@@ -149,16 +150,19 @@ export async function sendQueuedNow(sid: string, item: HeldItem, steer: boolean)
 /** Take an omp-side queued echo back out of omp's queue and into the composer draft. */
 export async function removeOmpQueued(
 	sid: string,
-	echo: { id: string; text?: string | null },
+	echo: Pick<UserEcho, "id" | "text" | "images">,
 	queue: "steering" | "followUp",
 ): Promise<void> {
 	if (echo.id in useQueuedBusy.getState().busy) return;
 	const text = echo.text ?? "";
 	setBusy(echo.id, true);
 	try {
-		await rpcSend(sid, { type: "remove_queued_message", message: text, queue });
+		const response = await rpcSend(sid, { type: "remove_queued_message", message: text, queue }) as
+			| { data?: { removed?: boolean } }
+			| undefined;
+		if (response?.data?.removed === false) return;
 		dropEchoesForTexts(sid, [text]);
-		restoreTextsToDraft(sid, [text]);
+		restoreQueuedMessageToComposer(sid, echo);
 	} catch (err) {
 		toast.error(tNow("chatView.queue.removeFailed", { error: errMsg(err) }));
 	} finally {

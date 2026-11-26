@@ -75,7 +75,11 @@ export function ThinkingLevelPicker({
 }) {
 	const { t } = useT();
 	const ref = useRef<HTMLDivElement>(null);
+	// Keep unsupported thinking visible and show raw level names in English.
+	// Ghost toolbar statuses should stay flat, never filled or bordered capsules.
 	const cur = thinkingLabel(value);
+	const ghostPadding = tight ? "px-1.5" : "px-2";
+	const ghostStatus = clsx(ghostPadding, "py-1 text-[12px] text-[var(--text-30,var(--text-dim))]");
 	if (levels.length === 0 && (loading || reasoning === undefined)) {
 		return (
 			<span
@@ -86,7 +90,7 @@ export function ThinkingLevelPicker({
 					"shrink-0 select-none whitespace-nowrap",
 					variant === "pill"
 						? "flex h-8 items-center gap-1 rounded-lg hairline bg-[var(--bg-active-fill)] px-2.5 text-xs text-neutral-500 opacity-70"
-						: "rounded-full bg-[var(--well-bg,var(--bg-hover))] px-2 py-0.5 text-[12px] text-[var(--text-30,var(--text-dim))]",
+						: ghostStatus,
 				)}
 			>
 				{t("chat.loadingShort")}
@@ -102,7 +106,7 @@ export function ThinkingLevelPicker({
 					"shrink-0 select-none whitespace-nowrap",
 					variant === "pill"
 						? "flex h-8 items-center gap-1 rounded-lg hairline bg-[var(--bg-active-fill)] px-2.5 text-xs text-neutral-500 opacity-60"
-						: "rounded-full bg-[var(--well-bg,var(--bg-hover))] px-2 py-0.5 text-[12px] text-[var(--text-30,var(--text-dim))]",
+						: ghostStatus,
 				)}
 			>
 				{t("components.thinkingUnsupported")}
@@ -119,7 +123,10 @@ export function ThinkingLevelPicker({
 					"shrink-0 select-none whitespace-nowrap transition-colors",
 					variant === "pill"
 						? "flex h-8 items-center gap-1 rounded-lg border border-dashed border-[var(--border-divider)] bg-[var(--bg-active-fill)] px-2.5 text-xs text-amber-600 dark:text-amber-400/90 hover:border-amber-500 hover:text-amber-700 dark:hover:text-amber-300"
-						: "rounded-full border border-[var(--line,var(--border-divider))] bg-[var(--well-bg,var(--bg-hover))] px-2 py-0.5 text-[12px] text-[var(--text-40,var(--text-dim))] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)]",
+						: clsx(
+								ghostPadding,
+								"rounded-md py-1 text-[12px] text-[var(--text-40,var(--text-dim))] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)]",
+							),
 				)}
 			>
 				{t("components.thinkingUnconfigured")}
@@ -138,7 +145,7 @@ export function ThinkingLevelPicker({
 						? "h-8 gap-1.5 rounded-lg hairline bg-[var(--bg-active-fill)] px-2.5 text-xs text-[var(--text)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)] active:scale-[0.98]"
 						: clsx(
 								"gap-1 rounded-md py-1 text-[12px] text-[var(--text-60,var(--text-muted))] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)]",
-								tight ? "px-1.5" : "px-2",
+								ghostPadding,
 						  ),
 				)}
 			>

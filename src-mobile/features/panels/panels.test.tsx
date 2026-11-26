@@ -121,7 +121,6 @@ describe("panel presentation contracts", () => {
 			if (method === "POST" && path.endsWith("/git/suggest")) return { suggestion: "feat: one tap ai save" };
 			if (method === "POST" && path.endsWith("/git/stage")) return { ok: true };
 			if (method === "POST" && path.endsWith("/git/commit")) return { ok: true };
-			if (method === "GET" && path.includes("/git/diff?")) return { diff: "+export const ok = true;" };
 			return {};
 		});
 
@@ -141,19 +140,18 @@ describe("panel presentation contracts", () => {
 		fireEvent.click(screen.getByRole("button", { name: "确认提交" }));
 		await waitFor(() => expect(apiSpy).toHaveBeenCalledWith("POST", "/sessions/s-git-1/git/commit", { message: "fix: manual override" }));
 
-		// Per-file BottomSheet action menu -> DiffOverlay with 发给主对话
-		fireEvent.click(screen.getByRole("button", { name: "操作 app.ts" }));
-		await screen.findByText("让 Agent 审查或修改此文件");
-		fireEvent.click(screen.getByRole("button", { name: /查看改动差异/ }));
-		await screen.findByText("改动差异");
-		expect(screen.getByRole("button", { name: /发给主对话/ })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
-
-		// Per-file BottomSheet -> send file directly to main chat and close drawer
-		fireEvent.click(screen.getByRole("button", { name: "操作 app.ts" }));
-		fireEvent.click(await screen.findByRole("button", { name: /让 Agent 审查或修改此文件/ }));
+		fireEvent.click(screen.getByRole("button", { name: "操作 src/app.ts" }));
+		const review = await screen.findByRole("button", { name: /让 Agent 审查或修改此文件/ });
+		expect(screen.getByRole("button", { name: /复制文件路径/ })).toBeTruthy();
+		expect(screen.getByRole("button", { name: /丢弃工作区改动/ })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /查看改动差异/ })).toBeNull();
+		fireEvent.click(review);
 		expect(useRightDrawer.getState().open).toBe(false);
-		expect(useRightDrawer.getState().pendingMain?.payload.sourceLabel).toBe("Git 改动 · src/app.ts");
+		expect(useRightDrawer.getState().pendingMain?.payload).toMatchObject({
+			sourceLabel: "Git 改动 · src/app.ts",
+			quote: "文件：`src/app.ts`",
+		});
+		expect(apiSpy.mock.calls.some(([, path]) => path.includes("/git/diff"))).toBe(false);
 	});
 
 	it("renders compact 2-row sticky PlanPanel header with TOC popover and progress pill", async () => {

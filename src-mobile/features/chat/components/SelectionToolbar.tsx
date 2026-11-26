@@ -1,6 +1,7 @@
-import { ArrowUp, Copy, MessageSquareQuote, MessagesSquare, TextSelect, X } from "lucide-react";
+import { ArrowUp, Copy, MessageSquareQuote, MessagesSquare, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { subscribeKeyboardOpen } from "../../../app/viewport";
 import { copyText } from "../../../core/lib/format";
 import { toast } from "../../../ui";
 import { readSafeAreaInsets } from "../../../ui/AnchoredPopover";
@@ -10,6 +11,8 @@ import { ChatCtx } from "../ChatContext";
 const EDGE_PAD = 12;
 const ANCHOR_GAP = 10;
 const COMMENT_MAX_HEIGHT = 120;
+const ACTION_CLASS = "inline-flex min-h-11 min-w-11 flex-[1_0_auto] items-center justify-center gap-1 px-2 text-m-sm font-medium whitespace-nowrap text-m-text active:bg-m-surface-hover";
+const EDITABLE_SELECTOR = "input, textarea, [contenteditable]:not([contenteditable='false'])";
 
 type TargetMode = "main" | "sidechat";
 
@@ -34,12 +37,7 @@ function clearNativeSelection(container: HTMLElement | null): void {
 	}
 }
 
-/**
- * Selection-anchored floating bubble for chat messages:
- * Row 1: 批注 | 批注到辅助对话 (when outside side chat and sessionId exists)
- * Row 2: 复制 | 全选
- * Clicking an annotate action expands an inline comment box anchored to the selection.
- */
+/** Message selection actions; annotation expands in place into a comment box. */
 export function SelectionToolbar({
 	containerRef,
 	sessionId,
@@ -50,7 +48,7 @@ export function SelectionToolbar({
 	const [selected, setSelected] = useState<SelectedInfo | null>(null);
 	const [target, setTarget] = useState<TargetMode | null>(null);
 	const [draft, setDraft] = useState("");
-	const [pos, setPos] = useState<{ left: number; top: number }>({ left: EDGE_PAD, top: EDGE_PAD });
+	const [pos, setPos] = useState({ left: EDGE_PAD, top: EDGE_PAD, maxWidth: 312 });
 
 	const bubbleRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -77,7 +75,11 @@ export function SelectionToolbar({
 		}
 		const range = s.getRangeAt(0);
 		const text = s.toString().trim();
-		if (!text || !container.contains(range.commonAncestorContainer)) {
+		const start = range.startContainer;
+		const end = range.endContainer;
+		const asElement = (node: Node) => node instanceof Element ? node : node.parentElement;
+		if (!text || !container.contains(range.commonAncestorContainer) ||
+			asElement(start)?.closest(EDITABLE_SELECTOR) || asElement(end)?.closest(EDITABLE_SELECTOR)) {
 			setSelected(null);
 			return;
 		}
@@ -157,14 +159,19 @@ export function SelectionToolbar({
 		const vh = window.innerHeight || 844;
 		const vv = window.visualViewport;
 		const safe = readSafeAreaInsets();
+		const kb = document.documentElement.dataset.kbNative === "1"
+			? Number.parseFloat(document.documentElement.style.getPropertyValue("--m-kb")) || 0
+			: 0;
 		const visTop = Math.max(vv?.offsetTop ?? 0, safe.top) + EDGE_PAD;
-		const visBottom = (vv ? vv.offsetTop + vv.height : vh - safe.bottom) - EDGE_PAD;
+		const visBottom = Math.min(vh - Math.max(kb, safe.bottom), vv ? vv.offsetTop + vv.height : vh) - EDGE_PAD;
+		const visLeft = Math.max(vv?.offsetLeft ?? 0, safe.left) + EDGE_PAD;
+		const visRight = Math.min(vw - safe.right, vv ? vv.offsetLeft + vv.width : vw) - EDGE_PAD;
+		const maxWidth = Math.max(0, visRight - visLeft);
 		const el = bubbleRef.current;
-		const fallbackW = target !== null ? Math.min(312, vw - EDGE_PAD * 2) : 252;
-		const fallbackH = target !== null ? 148 : 84;
-		const bubbleW = el?.offsetWidth || fallbackW;
+		const fallbackW = target !== null ? 312 : sessionId && !inSideChat ? 240 : 120;
+		const fallbackH = target !== null ? 148 : 46;
+		const bubbleW = Math.min(el?.offsetWidth || fallbackW, maxWidth);
 		const bubbleH = el?.offsetHeight || fallbackH;
-
 		const rect = cur.rect;
 		const spaceAbove = rect.top - visTop - ANCHOR_GAP;
 		const spaceBelow = visBottom - rect.bottom - ANCHOR_GAP;
@@ -173,20 +180,25 @@ export function SelectionToolbar({
 		const top = Math.max(visTop, Math.min(rawTop, visBottom - bubbleH));
 
 		const rawLeft = rect.left + rect.width / 2 - bubbleW / 2;
-		const left = Math.max(EDGE_PAD, Math.min(rawLeft, vw - EDGE_PAD - bubbleW));
+		const left = Math.max(visLeft, Math.min(rawLeft, visRight - bubbleW));
 
-		setPos({ left, top });
-	}, [target]);
+		setPos((prev) => prev.left === left && prev.top === top && prev.maxWidth === maxWidth ? prev : { left, top, maxWidth });
+	}, [inSideChat, sessionId, target]);
 
 	useLayoutEffect(() => {
 		if (!selected) return;
 		computePosition();
 		const raf = requestAnimationFrame(computePosition);
+		const observer = new ResizeObserver(computePosition);
+		const unsubscribeKeyboard = subscribeKeyboardOpen(computePosition);
+		if (bubbleRef.current) observer.observe(bubbleRef.current);
 		window.addEventListener("resize", computePosition);
 		window.visualViewport?.addEventListener("resize", computePosition);
 		window.visualViewport?.addEventListener("scroll", computePosition);
 		return () => {
 			cancelAnimationFrame(raf);
+			observer.disconnect();
+			unsubscribeKeyboard();
 			window.removeEventListener("resize", computePosition);
 			window.visualViewport?.removeEventListener("resize", computePosition);
 			window.visualViewport?.removeEventListener("scroll", computePosition);
@@ -208,29 +220,6 @@ export function SelectionToolbar({
 		void copyText(text).then((ok) => {
 			toast(ok ? "已复制" : "复制失败", { kind: ok ? "success" : "error" });
 		});
-	};
-
-	const handleSelectAll = () => {
-		const container = containerRef.current;
-		if (!container) return;
-		const node = selected.range.commonAncestorContainer;
-		const anchorEl = node instanceof Element ? node : node.parentElement;
-		const candidate = anchorEl?.closest<HTMLElement>(".m-selectable, [data-message-item-id], [id^='msg-']");
-		const selectRoot = candidate && container.contains(candidate) ? candidate : container;
-
-		const nextRange = document.createRange();
-		nextRange.selectNodeContents(selectRoot);
-		const s = window.getSelection();
-		if (s) {
-			s.removeAllRanges();
-			s.addRange(nextRange);
-		}
-		const nextText = (s?.toString() || selectRoot.textContent || selected.text).trim();
-		const nextRect = nextRange.getBoundingClientRect();
-		const validRect = nextRect.width > 0 || nextRect.height > 0 ? nextRect : selected.rect;
-		if (nextText) {
-			setSelected({ text: nextText, rect: validRect, range: nextRange.cloneRange() });
-		}
 	};
 
 	const submitComment = () => {
@@ -260,12 +249,12 @@ export function SelectionToolbar({
 			style={{
 				left: `${pos.left}px`,
 				top: `${pos.top}px`,
-				maxWidth: `calc(100vw - ${EDGE_PAD * 2}px)`,
+				maxWidth: `${pos.maxWidth}px`,
 			}}
 			className="m-popover-surface fixed z-(--z-modal) overflow-hidden rounded-m-lg border border-m-border bg-m-bg-elev text-m-text"
 		>
 			{target !== null ? (
-				<div className="flex w-[min(312px,calc(100vw-24px))] flex-col gap-2 p-2.5">
+				<div className="flex w-[312px] max-w-full flex-col gap-2 p-2.5">
 					<div className="flex items-start justify-between gap-2">
 						<div className="min-w-0 flex-1 space-y-1">
 							<div className="text-m-xs font-medium whitespace-nowrap text-m-accent">
@@ -279,7 +268,7 @@ export function SelectionToolbar({
 							type="button"
 							onClick={close}
 							aria-label="取消批注"
-							className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
 						>
 							<X size={14} strokeWidth={2} />
 						</button>
@@ -304,61 +293,28 @@ export function SelectionToolbar({
 							type="button"
 							onClick={submitComment}
 							aria-label="确认批注"
-							className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-m-text text-m-bg active:scale-95"
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-m-text text-m-bg active:scale-95"
 						>
 							<ArrowUp size={14} strokeWidth={2.25} />
 						</button>
 					</div>
 				</div>
 			) : (
-				<div className="flex flex-col">
-					<div className="flex items-center">
-						<button
-							type="button"
-							onPointerDown={preventSteal}
-							onClick={() => openComment("main")}
-							className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 px-3.5 text-m-sm font-medium whitespace-nowrap text-m-text active:bg-m-surface-hover"
-						>
-							<MessageSquareQuote size={14} strokeWidth={2} aria-hidden className="shrink-0 text-m-accent" />
-							批注
+				<div className="flex flex-wrap">
+					<button type="button" onPointerDown={preventSteal} onClick={() => openComment("main")} className={ACTION_CLASS}>
+						<MessageSquareQuote size={14} strokeWidth={2} aria-hidden className="shrink-0 text-m-accent" />
+						批注
+					</button>
+					{canSideChat && (
+						<button type="button" onPointerDown={preventSteal} onClick={() => openComment("sidechat")} className={ACTION_CLASS}>
+							<MessagesSquare size={14} strokeWidth={2} aria-hidden className="shrink-0 text-m-accent" />
+							批注到辅助对话
 						</button>
-						{canSideChat && (
-							<>
-								<span aria-hidden className="h-4 w-px shrink-0 bg-m-border" />
-								<button
-									type="button"
-									onPointerDown={preventSteal}
-									onClick={() => openComment("sidechat")}
-									className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 px-3.5 text-m-sm font-medium whitespace-nowrap text-m-text active:bg-m-surface-hover"
-								>
-									<MessagesSquare size={14} strokeWidth={2} aria-hidden className="shrink-0 text-m-accent" />
-									批注到辅助对话
-								</button>
-							</>
-						)}
-					</div>
-					<div className="h-px bg-m-border" />
-					<div className="flex items-center">
-						<button
-							type="button"
-							onPointerDown={preventSteal}
-							onClick={handleCopy}
-							className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 px-3.5 text-m-xs font-medium whitespace-nowrap text-m-text-2 active:bg-m-surface-hover active:text-m-text"
-						>
-							<Copy size={13} strokeWidth={2} aria-hidden className="shrink-0" />
-							复制
-						</button>
-						<span aria-hidden className="h-4 w-px shrink-0 bg-m-border" />
-						<button
-							type="button"
-							onPointerDown={preventSteal}
-							onClick={handleSelectAll}
-							className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 px-3.5 text-m-xs font-medium whitespace-nowrap text-m-text-2 active:bg-m-surface-hover active:text-m-text"
-						>
-							<TextSelect size={13} strokeWidth={2} aria-hidden className="shrink-0" />
-							全选
-						</button>
-					</div>
+					)}
+					<button type="button" onPointerDown={preventSteal} onClick={handleCopy} className={ACTION_CLASS}>
+						<Copy size={13} strokeWidth={2} aria-hidden className="shrink-0" />
+						复制
+					</button>
 				</div>
 			)}
 		</div>,

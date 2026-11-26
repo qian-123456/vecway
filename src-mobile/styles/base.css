@@ -140,6 +140,16 @@ body {
 	-webkit-touch-callout: default;
 }
 
+.m-message-selection :where(.m-selectable, .m-selectable *) {
+	-webkit-touch-callout: none;
+}
+
+:is(input, textarea, [contenteditable]:not([contenteditable="false"])),
+.m-message-selection :is(input, textarea, [contenteditable]:not([contenteditable="false"])),
+.m-message-selection [contenteditable]:not([contenteditable="false"]) * {
+	-webkit-touch-callout: default;
+}
+
 /* Element resets live in the base layer so Tailwind utilities (text colour/size on buttons) win. */
 @layer base {
 	button,
@@ -213,6 +223,24 @@ html[data-kb-native="1"] .m-kb-lift {
 .m-kb-pad {
 	padding-bottom: 16px;
 }
+
+.m-composer-options {
+	height: 3rem;
+	flex: none;
+	overflow: hidden;
+	opacity: 1;
+	visibility: visible;
+	transition: height var(--m-dur-fast) var(--m-ease), opacity var(--m-dur-fast) var(--m-ease);
+}
+.m-composer-options[data-collapsed="true"] {
+	height: 0;
+	opacity: 0;
+	pointer-events: none;
+	visibility: hidden;
+	transition: height var(--m-dur-fast) var(--m-ease), opacity var(--m-dur-fast) var(--m-ease),
+		visibility 0s var(--m-dur-fast);
+}
+
 html[data-kb-native="1"] .m-kb-pad {
 	padding-bottom: calc(var(--m-kb, 0px) + 16px);
 }
@@ -485,6 +513,10 @@ html[data-scheme="light"] .m-glass-btn:active {
 	}
 	html[data-kb-native="1"] .m-kb-dock,
 	html[data-kb-native="1"] .m-kb-lift {
+		transition: none;
+	}
+	.m-composer-options,
+	.m-composer-options[data-collapsed="true"] {
 		transition: none;
 	}
 	.m-shimmer {

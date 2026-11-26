@@ -79,7 +79,7 @@ export interface SessionRowProps {
  * Status marks — final spec (RFC P8):
  * - working: neutral monochrome spinner, label reveals on hover.
  * - awaiting_approval/awaiting_answer: persistent sky-blue 待回复 pill, no dot.
- * - review: no status mark — merged into the trailing blue unread dot.
+ * - Review shares the blue unread dot by design (2026-11-26); do not restore a green mark without user confirmation.
  * - error/interrupted: solid red #ef4444 dot (bare mark).
  * - suspended/external/idle: no mark at all.
  * - Unread (incl. 待验收) is a blue dot in the trailing zone (rendered by SessionRow).
@@ -794,7 +794,7 @@ function SessionRowComponent({
 				)}
 			</div>
 
-			{/* Trailing zone: permanent relative-time stamp with time-swap hover tray (T2, Q12) */}
+			{/* The overflow trigger intentionally borrows the timestamp slot without reserving extra width or adding a boxed frame. */}
 			<div className="relative flex shrink-0 items-center ml-1 @max-[220px]:ml-0.5">
 				{/* Unread dot (unread or 待验收): show alongside any status mark —
 				 * peeking at a row must not silently drop the unread cue. */}

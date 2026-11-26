@@ -709,7 +709,7 @@ describe("held queue included in the next Composer send", () => {
 	const queuedImage = { id: "queued-image", path: "/queued.png", marker: "[Image #1]" };
 	const currentImage = { id: "current-image", path: "/current.png", marker: "[Image #1]" };
 
-	it("sends queued messages in order with the typed prompt and renumbered images", async () => {
+	it("sends held messages before the typed prompt and renumbers all attached images", async () => {
 		const addUserEcho = vi.spyOn(useLive.getState(), "addUserEcho");
 		act(() => {
 			useHeldQueue.getState().push(SESSION, "[Image #1: /queued.png] first", [queuedImage]);
@@ -722,16 +722,16 @@ describe("held queue included in the next Composer send", () => {
 
 		fireEvent.keyDown(ta(), { key: "Enter" });
 		const expected =
-			"current [Image #1: /current.png]\n\n---\n\n[Image #2: /queued.png] first\n\n---\n\n[Image #3: /second.png] second";
+			"[Image #1: /queued.png] first\n\n---\n\n[Image #2: /second.png] second\n\n---\n\ncurrent [Image #3: /current.png]";
 		await waitFor(() => expect(prompts()).toEqual([expected]));
 		expect(useHeldQueue.getState().queues[SESSION]).toEqual([]);
 		expect(addUserEcho).toHaveBeenCalledWith(
 			SESSION,
 			expected,
 			[
-				{ ...currentImage, marker: "[Image #1]", width: undefined, height: undefined },
-				{ ...queuedImage, marker: "[Image #2]" },
-				{ id: "second-image", path: "/second.png", marker: "[Image #3]" },
+				queuedImage,
+				{ id: "second-image", path: "/second.png", marker: "[Image #2]" },
+				{ ...currentImage, marker: "[Image #3]", width: undefined, height: undefined },
 			],
 			false,
 		);

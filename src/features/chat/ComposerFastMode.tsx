@@ -121,7 +121,8 @@ export function useFastModeActive(sessionId: string, modelKey: string): boolean 
 	return isDraft ? draftFastMode === true : state?.fastModeActive === true;
 }
 
-/** Top-left one-click fast-mode toggle inside the thinking-level card for supported first-party GPT models. */
+// Fast mode is an intentional one-click in-place toggle; show state via the icon/slider
+// without adding a box, submenu, footer line, or corner toast.
 export function ComposerFastMode({ sessionId, modelKey }: { sessionId: string; modelKey: string }) {
 	const ctrl = useFastModeControl(sessionId, modelKey);
 	if (!ctrl) return null;

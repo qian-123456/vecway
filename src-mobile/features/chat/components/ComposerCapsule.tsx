@@ -1,5 +1,6 @@
 import { ArrowUp, ChevronDown, Maximize2, Mic, Plus, Square } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { isKeyboardOpenNow, subscribeKeyboardOpen } from "../../../app/viewport";
 import { BottomSheet, Button, Spinner } from "../../../ui";
 import { desktopThinkingLabel, parseModelRef, shortModel } from "../lib/models";
 import { ContextIndicator } from "./ContextIndicator";
@@ -19,12 +20,8 @@ export interface ComposerApi {
 const LINE_PX = 42;
 const MAX_INPUT = "calc(var(--m-vh, 100dvh) * 0.4 - 64px)";
 
-/**
- * Desktop-style stable 2-row composer card:
- * - Top row: full-width auto-growing textarea only.
- * - Bottom toolbar row (always mounted, never jumps/unmounts on keyboard open/close):
- *   Left: [+], [Model ⌄], [Thinking ⌄], extra chips; Right: Context, [Mic], [Stop?], [Send].
- */
+// The composer container is the rounded surface; model, thinking, context, and voice stay shell-free.
+// The keyboard collapses the Model/Thinking row without moving + out of reach.
 export function ComposerCapsule({
 	apiRef,
 	initialText = "",
@@ -94,6 +91,7 @@ export function ComposerCapsule({
 	extraLeft?: ReactNode;
 }) {
 	const ta = useRef<HTMLTextAreaElement>(null);
+	const keyboardOpen = useSyncExternalStore(subscribeKeyboardOpen, isKeyboardOpenNow);
 	const composing = useRef(false);
 	const raf = useRef(0);
 	const [hasText, setHasText] = useState(() => initialText.trim() !== "");
@@ -257,181 +255,186 @@ export function ComposerCapsule({
 			)}
 			<div className="relative flex flex-col rounded-(--m-composer-radius) border border-m-composer-border bg-m-composer-bg shadow-m-composer backdrop-blur-xl transition-[border-color,background-color] duration-(--m-dur-fast) focus-within:border-m-border-strong">
 				{top != null && <div className="max-h-[26vh] overflow-y-auto overscroll-contain p-2.5 pb-0">{top}</div>}
-				<div className="relative flex items-start">
-					<textarea
-						ref={ta}
-						rows={1}
-						enterKeyHint="enter"
-						placeholder={placeholder}
-						aria-label="消息输入框"
-						onFocus={() => onFocusChange?.(true)}
-						onBlur={() => onFocusChange?.(false)}
-						onInput={() => {
-							if (!composing.current) {
+				<div className="flex min-h-12 items-end px-1 py-0.5">
+					<button
+						type="button"
+						aria-label="添加"
+						onMouseDown={(e) => {
+							if (keyboardOpen && document.activeElement === ta.current) e.preventDefault();
+						}}
+						onClick={onPlus}
+						className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+					>
+						<span className="flex h-8 w-8 items-center justify-center rounded-full text-m-text-2 transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2">
+							<Plus size={18} strokeWidth={2} />
+						</span>
+					</button>
+					<div className="relative flex min-w-0 flex-1 items-start">
+						<textarea
+							ref={ta}
+							rows={1}
+							enterKeyHint="enter"
+							placeholder={placeholder}
+							aria-label="消息输入框"
+							onFocus={() => onFocusChange?.(true)}
+							onBlur={() => onFocusChange?.(false)}
+							onInput={() => {
+								if (!composing.current) {
+									onInput?.();
+									schedule();
+								}
+							}}
+							onCompositionStart={() => {
+								composing.current = true;
+							}}
+							onCompositionEnd={() => {
+								composing.current = false;
 								onInput?.();
 								schedule();
-							}
-						}}
-						onCompositionStart={() => {
-							composing.current = true;
-						}}
-						onCompositionEnd={() => {
-							composing.current = false;
-							onInput?.();
-							schedule();
-						}}
-						onKeyDown={(e) => {
-							const native = e.nativeEvent as KeyboardEvent & { inputType?: string };
-							// Native mobile line breaks and IME commits are never message submissions.
-							if (e.key !== "Enter" || e.shiftKey || composing.current || native.isComposing || e.keyCode === 229 || native.inputType === "insertLineBreak") return;
-							const hardware = e.metaKey || e.ctrlKey || (typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches);
-							if (!hardware || e.altKey) return;
-							e.preventDefault();
-							if (!e.repeat) submit();
-						}}
-						style={{ maxHeight: MAX_INPUT, outline: "none", boxShadow: "none" }}
-						className={`m-selectable min-h-[42px] w-full min-w-0 resize-none bg-transparent pt-3 pb-1.5 pl-4 text-m-md leading-6 text-m-text outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 placeholder:text-m-text-3 ${hasText || tall ? "pr-10" : "pr-4"}`}
-					/>
-					{(hasText || tall) && (
-						<button
-							type="button"
-							aria-label="全屏编辑消息"
-							onClick={openExpand}
-							className="m-press absolute top-1.5 right-1.5 flex h-9 w-9 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+							}}
+							onKeyDown={(e) => {
+								const native = e.nativeEvent as KeyboardEvent & { inputType?: string };
+								// Native mobile line breaks and IME commits are never message submissions.
+								if (e.key !== "Enter" || e.shiftKey || composing.current || native.isComposing || e.keyCode === 229 || native.inputType === "insertLineBreak") return;
+								const hardware = e.metaKey || e.ctrlKey || (typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches);
+								if (!hardware || e.altKey) return;
+								e.preventDefault();
+								if (!e.repeat) submit();
+							}}
+							style={{ maxHeight: MAX_INPUT, outline: "none", boxShadow: "none" }}
+							className={`m-selectable min-h-[42px] w-full min-w-0 resize-none bg-transparent pt-3 pb-1.5 pl-1 text-m-md leading-6 text-m-text outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 placeholder:text-m-text-3 ${hasText || tall ? "pr-10" : "pr-1"}`}
+						/>
+						{(hasText || tall) && (
+							<button
+								type="button"
+								aria-label="全屏编辑消息"
+								onClick={openExpand}
+								className="m-press absolute top-1.5 right-1.5 flex h-9 w-9 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+							>
+								<Maximize2 size={14} strokeWidth={1.85} />
+							</button>
+						)}
+					</div>
+					<button
+						type="button"
+						aria-label={recording ? "停止录音" : "语音输入"}
+						aria-pressed={recording}
+						disabled={transcribing}
+						onClick={() => void toggleRecording()}
+						className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+					>
+						<span
+							className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m ${
+								recording
+									? "m-pulse bg-m-danger text-white"
+									: "text-m-text-2 hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2"
+							}`}
 						>
-							<Maximize2 size={14} strokeWidth={1.85} />
+							{transcribing ? <Spinner size={15} /> : recording ? <Square size={12} fill="currentColor" /> : <Mic size={17} />}
+						</span>
+					</button>
+
+					{showPrimaryStop ? (
+						<button
+							key="stop"
+							type="button"
+							disabled={stopping}
+							aria-label={stopping ? "正在停止" : "停止"}
+							title={stopping ? "正在停止" : "停止"}
+							onClick={onStop}
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-65"
+						>
+							<span className="flex h-8 w-8 items-center justify-center rounded-full bg-m-text text-m-bg transition-[transform,scale] duration-(--m-dur-press) ease-m active:scale-95">
+								{stopping ? <Spinner size={14} /> : <Square size={11} fill="currentColor" />}
+							</span>
+						</button>
+					) : (
+						<button
+							key="send"
+							type="button"
+							aria-label="发送"
+							disabled={!canSend}
+							onClick={submit}
+							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed"
+						>
+							<span
+								className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale,opacity] duration-(--m-dur-press) ease-m ${
+									canSend
+										? "cursor-pointer bg-m-text text-m-bg shadow-xs active:scale-95"
+										: "bg-m-surface-2 text-m-text-3"
+								}`}
+							>
+								{busy ? <Spinner size={15} /> : <ArrowUp size={16} strokeWidth={2.25} />}
+							</span>
 						</button>
 					)}
 				</div>
-
-				{/* Bottom Toolbar Row: left (+, [model], [thinking], extraLeft), right (context ring, mic, single primary circle) */}
-				<div className="flex items-center justify-between gap-1.5 px-2.5 pt-0.5 pb-2 text-xs">
-					<div className="flex min-w-0 flex-1 items-center gap-0.5">
-						<button
-							type="button"
-							aria-label="添加"
-							onClick={onPlus}
-							className="-m-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-						>
-							<span className="flex h-8 w-8 items-center justify-center rounded-full text-m-text-2 transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2">
-								<Plus size={18} strokeWidth={2} />
-							</span>
-						</button>
-
-						{hasModel && (
-							<button
-								type="button"
-								aria-label={`当前模型：${modelName}，点击切换`}
-								onClick={(e) => onModel?.(e.currentTarget)}
-								disabled={!onModel}
-								className="-my-1.5 flex min-h-11 min-w-0 flex-initial items-center gap-1 rounded-m-sm px-2 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
-							>
-								<span className="min-w-0 truncate text-[12.5px] font-medium text-m-text">
-									{modelName}
-								</span>
-								{onModel && <ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />}
-							</button>
-						)}
-
-						{hasThinking && (
-							thinkingSupported === false ? (
-								<span
-									title="这个模型不支持思考，没有可调的思考等级"
-									aria-label="不支持思考"
-									className="-my-1.5 inline-flex min-h-11 shrink-0 items-center px-1.5 text-[12px] whitespace-nowrap text-m-text-3 select-none"
-								>
-									不支持思考
-								</span>
-							) : (
+				{(hasModel || hasThinking || contextText || extraLeft != null) && (
+					<div
+						className="m-composer-options"
+						data-collapsed={keyboardOpen ? "true" : "false"}
+						aria-hidden={keyboardOpen || undefined}
+						inert={keyboardOpen}
+					>
+						<div className="flex min-w-0 items-center gap-0.5 px-2 pb-1 text-xs">
+							{hasModel && (
 								<button
 									type="button"
-									aria-label={`思考强度：${thinkName}，点击切换`}
-									onClick={(e) => (onThinking ?? onModel)?.(e.currentTarget)}
-									disabled={!onThinking && !onModel}
-									className="-my-1.5 flex min-h-11 shrink-0 items-center gap-0.5 rounded-m-sm px-1.5 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
+									aria-label={`当前模型：${modelName}，点击切换`}
+									onClick={(e) => onModel?.(e.currentTarget)}
+									disabled={!onModel}
+									className="flex min-h-11 min-w-0 flex-initial items-center gap-1 rounded-m-sm px-2 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
 								>
-									<span className="text-[12px] whitespace-nowrap text-m-text-2">
-										{thinkName}
+									<span className="min-w-0 truncate text-[12.5px] font-medium text-m-text">
+										{modelName}
 									</span>
-									<ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />
+									{onModel && <ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />}
 								</button>
-							)
-						)}
+							)}
 
-						{extraLeft}
-					</div>
+							{hasThinking && (
+								thinkingSupported === false ? (
+									<span
+										title="这个模型不支持思考，没有可调的思考等级"
+										aria-label="不支持思考"
+										className="inline-flex min-h-11 shrink-0 items-center px-1.5 text-[12px] whitespace-nowrap text-m-text-3 select-none"
+									>
+										不支持思考
+									</span>
+								) : (
+									<button
+										type="button"
+										aria-label={`思考强度：${thinkName}，点击切换`}
+										onClick={(e) => (onThinking ?? onModel)?.(e.currentTarget)}
+										disabled={!onThinking && !onModel}
+										className="flex min-h-11 shrink-0 items-center gap-0.5 rounded-m-sm px-1.5 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
+									>
+										<span className="text-[12px] whitespace-nowrap text-m-text-2">
+											{thinkName}
+										</span>
+										<ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />
+									</button>
+								)
+							)}
 
-					<div className="flex shrink-0 items-center gap-1">
-						{contextText && (
-							<button
-								type="button"
-								aria-label={`上下文用量：${contextText}`}
-								title={`上下文用量：${contextText}`}
-								onClick={onContext}
-								disabled={!onContext}
-								className={`-mx-1 -my-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-60 ${contextToneClass}`}
-							>
-								<span className="flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface active:scale-95 active:bg-m-surface-2">
-									<ContextIndicator text={contextText} percent={contextPercent} compact />
-								</span>
-							</button>
-						)}
-
-						<button
-							type="button"
-							aria-label={recording ? "停止录音" : "语音输入"}
-							aria-pressed={recording}
-							disabled={transcribing}
-							onClick={() => void toggleRecording()}
-							className="-mx-1 -my-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-						>
-							<span
-								className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m ${
-									recording
-										? "m-pulse bg-m-danger text-white"
-										: "text-m-text-2 hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2"
-								}`}
-							>
-								{transcribing ? <Spinner size={15} /> : recording ? <Square size={12} fill="currentColor" /> : <Mic size={17} />}
-							</span>
-						</button>
-
-						{showPrimaryStop ? (
-							<button
-								key="stop"
-								type="button"
-								disabled={stopping}
-								aria-label={stopping ? "正在停止" : "停止"}
-								title={stopping ? "正在停止" : "停止"}
-								onClick={onStop}
-								className="-my-1.5 -mr-1.5 -ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-65"
-							>
-								<span className="flex h-8 w-8 items-center justify-center rounded-full bg-m-text text-m-bg transition-[transform,scale] duration-(--m-dur-press) ease-m active:scale-95">
-									{stopping ? <Spinner size={14} /> : <Square size={11} fill="currentColor" />}
-								</span>
-							</button>
-						) : (
-							<button
-								key="send"
-								type="button"
-								aria-label="发送"
-								disabled={!canSend}
-								onClick={submit}
-								className="-my-1.5 -mr-1.5 -ml-1 flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed"
-							>
-								<span
-									className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale,opacity] duration-(--m-dur-press) ease-m ${
-										canSend
-											? "cursor-pointer bg-m-text text-m-bg shadow-xs active:scale-95"
-											: "bg-m-surface-2 text-m-text-3"
-									}`}
+							{extraLeft}
+							{contextText && (
+								<button
+									type="button"
+									aria-label={`上下文用量：${contextText}`}
+									title={`上下文用量：${contextText}`}
+									onClick={onContext}
+									disabled={!onContext}
+									className={`flex ml-auto h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:opacity-60 ${contextToneClass}`}
 								>
-									{busy ? <Spinner size={15} /> : <ArrowUp size={16} strokeWidth={2.25} />}
-								</span>
-							</button>
-						)}
+									<span className="flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface active:scale-95 active:bg-m-surface-2">
+										<ContextIndicator text={contextText} percent={contextPercent} compact />
+									</span>
+								</button>
+							)}
+						</div>
 					</div>
-				</div>
+				)}
 			</div>
 
 			<BottomSheet

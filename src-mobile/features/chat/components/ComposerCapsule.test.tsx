@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installViewportTracking } from "../../../app/viewport";
+import type { NativeKeyboardEvent } from "../../../core/nativeBridge";
 import { ComposerCapsule } from "./ComposerCapsule";
 
 vi.mock("./useVoiceInput", () => ({
@@ -16,7 +19,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 describe("ComposerCapsule", () => {
-	it("renders a stable desktop-style 2-row composer with split model and thinking triggers plus compact context ring", () => {
+	it("renders split model and thinking triggers plus compact context when the keyboard is closed", () => {
 		const onModel = vi.fn();
 		const onThinking = vi.fn();
 		const onContext = vi.fn();
@@ -46,13 +49,100 @@ describe("ComposerCapsule", () => {
 		const send = screen.getByRole("button", { name: "发送" });
 		expect(send.querySelector("span")?.className).toContain("bg-m-surface-2");
 		fireEvent.focus(screen.getByRole("textbox"));
-		// Toolbar stays mounted with zero button jumping or unmounting on focus.
+		// Focus without a soft keyboard does not collapse the options.
 		expect(screen.getByRole("button", { name: /当前模型/ })).toBeTruthy();
 		expect(screen.getByRole("button", { name: /上下文用量/ })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "添加" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "语音输入" })).toBe(mic);
 		expect(screen.getByRole("button", { name: "发送" })).toBe(send);
 	});
+	it("uses native keyboard frames to collapse and restore options without replacing the input or primary actions", async () => {
+		let reportKeyboard!: (event: NativeKeyboardEvent) => void;
+		vi.stubGlobal("__VECWAY_NATIVE__", {
+			onKeyboardChange: (cb: typeof reportKeyboard) => { reportKeyboard = cb; return () => {}; },
+		});
+		const uninstall = installViewportTracking();
+		try {
+			const onPlus = vi.fn();
+			const onSend = vi.fn();
+			const onStop = vi.fn();
+			const options = {
+				placeholder: "消息", onPlus, onSend, onStop, working: true,
+				model: "openai/gpt-5", thinking: "high", contextText: "15%",
+				onModel: vi.fn(), onThinking: vi.fn(), onContext: vi.fn(),
+				extraLeft: <button type="button">额外操作</button>,
+			};
+			render(<ComposerCapsule {...options} />);
+			const model = screen.getByRole("button", { name: /当前模型/ });
+			const row = model.closest(".m-composer-options");
+			const plus = screen.getByRole("button", { name: "添加" });
+			const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+			expect(row?.getAttribute("data-collapsed")).toBe("false");
+			expect(plus.className).toContain("h-11 w-11");
+			act(() => field.focus());
+			fireEvent.compositionStart(field);
+			fireEvent.input(field, { target: { value: "ni" } });
+
+			act(() => reportKeyboard({ height: 317, durationMs: 250 }));
+			expect(row?.getAttribute("data-collapsed")).toBe("true");
+			expect(row?.hasAttribute("inert")).toBe(true);
+			expect(row?.contains(model)).toBe(true);
+			for (const name of [/当前模型/, /思考强度/, /上下文用量/, /额外操作/]) {
+				expect(screen.queryByRole("button", { name })).toBeNull();
+			}
+			expect(screen.getByRole("textbox")).toBe(field);
+			expect(document.activeElement).toBe(field);
+			expect(field.value).toBe("ni");
+			expect(screen.getByRole("button", { name: "添加" })).toBe(plus);
+			expect(fireEvent.mouseDown(plus)).toBe(false);
+			fireEvent.click(plus);
+			expect(onPlus).toHaveBeenCalledOnce();
+			fireEvent.click(screen.getByRole("button", { name: "停止" }));
+			expect(onStop).toHaveBeenCalledOnce();
+
+			await act(async () => {
+				fireEvent.compositionEnd(field, { target: { value: "你" } });
+				await frame();
+			});
+			fireEvent.click(screen.getByRole("button", { name: "发送" }));
+			expect(onSend).toHaveBeenCalledExactlyOnceWith("你");
+			act(() => reportKeyboard({ height: 0, durationMs: 250 }));
+			expect(row?.getAttribute("data-collapsed")).toBe("false");
+			expect(row?.hasAttribute("inert")).toBe(false);
+			expect(screen.getByRole("button", { name: /当前模型/ })).toBe(model);
+			expect(screen.getByRole("button", { name: /思考强度/ })).toBeTruthy();
+			expect(screen.getByRole("button", { name: /上下文用量/ })).toBeTruthy();
+			expect(screen.getByRole("button", { name: "添加" })).toBe(plus);
+			expect(field.value).toBe("你");
+		} finally {
+			act(uninstall);
+		}
+	});
+
+	it("tracks the web visual viewport without requiring a focus transition", async () => {
+		const vv = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
+		vi.stubGlobal("visualViewport", vv);
+		const uninstall = installViewportTracking();
+		try {
+			render(<ComposerCapsule placeholder="消息" onPlus={vi.fn()} onSend={vi.fn()} model="openai/gpt-5" />);
+			expect(screen.getByRole("button", { name: /当前模型/ })).toBeTruthy();
+			vv.height -= 280;
+			await act(async () => { vv.dispatchEvent(new Event("resize")); await frame(); });
+			expect(screen.queryByRole("button", { name: /当前模型/ })).toBeNull();
+			vv.height += 280;
+			await act(async () => { vv.dispatchEvent(new Event("resize")); await frame(); });
+			expect(screen.getByRole("button", { name: /当前模型/ })).toBeTruthy();
+		} finally {
+			act(uninstall);
+		}
+	});
+
+	it("defines immediate options-row collapse and expansion under reduced motion", () => {
+		const baseCss = readFileSync("src-mobile/styles/base.css", "utf8");
+		expect(baseCss).toMatch(/\.m-composer-options\s*\{[^}]*transition:\s*height var\(--m-dur-fast\)/);
+		expect(baseCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.m-composer-options,\s*\.m-composer-options\[data-collapsed="true"\] \{\s*transition: none;/);
+	});
+
 	it("keeps input uncontrolled and emits nothing during IME composition", async () => {
 		const onInput = vi.fn();
 		const onSync = vi.fn();

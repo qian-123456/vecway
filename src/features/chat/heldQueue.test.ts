@@ -127,9 +127,9 @@ describe("held queue", () => {
 		const merged = mergeHeldItems([
 			{ id: "1", text: "[Image #1: /a.png] 一", images: [{ id: "a", marker: "[Image #1]" }] },
 			{ id: "2", text: "无图" },
-			{ id: "3", text: "[Image #1: /b.png] 三", images: [{ id: "b", marker: "[Image #1]" }] },
+			{ id: "3", text: "[Image #1: /b.png] 三 🖼️ #1", images: [{ id: "b", marker: "[Image #1]" }] },
 		]);
-		expect(merged.text).toBe("[Image #1: /a.png] 一\n\n---\n\n无图\n\n---\n\n[Image #2: /b.png] 三");
+		expect(merged.text).toBe("[Image #1: /a.png] 一\n\n---\n\n无图\n\n---\n\n[Image #2: /b.png] 三 🖼️ #2");
 		expect(merged.images.map((i) => [i.id, i.marker])).toEqual([
 			["a", "[Image #1]"],
 			["b", "[Image #2]"],

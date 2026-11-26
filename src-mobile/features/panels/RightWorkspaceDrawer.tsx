@@ -614,6 +614,7 @@ export function RightWorkspaceDrawer({
 						aria-label="工作区面板"
 						className="m-liquid-track m-noscrollbar relative flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full p-1"
 					>
+						{/* The liquid-glass lens intentionally marks only the active workspace tab, not individual tool rows or buttons. */}
 						<span
 							aria-hidden="true"
 							className={`m-liquid-lens pointer-events-none absolute top-1 bottom-1 left-0 rounded-full motion-reduce:transition-none! ${

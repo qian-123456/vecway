@@ -1782,8 +1782,8 @@ export function Composer({
 					heldBatch = takeReadyHeldBatch(inputOwner, true);
 					if (heldBatch) {
 						const merged = mergeHeldItems([
-							{ id: "composer-send", text: message, images: imageAttachments },
 							...heldBatch.items,
+							{ id: "composer-send", text: message, images: imageAttachments },
 						]);
 						outgoingMessage = merged.text;
 						outgoingImages = merged.images;

@@ -257,7 +257,7 @@ export function mergeHeldItems(list: HeldItem[]): {
 		texts.push(
 			offset === 0
 				? t
-				: t.replace(/\[Image #(\d+)/g, (_m, n: string) => `[Image #${Number(n) + offset}`),
+				: t.replace(/(\[(?:Image|图片)\s*#|🖼️\s*#)(\d+)/gu, (_m, prefix: string, n: string) => `${prefix}${Number(n) + offset}`),
 		);
 		for (const img of item.images ?? []) {
 			const m = /^\[Image #(\d+)\]$/.exec(img.marker ?? "");

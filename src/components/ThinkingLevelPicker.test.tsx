@@ -70,6 +70,34 @@ describe("ThinkingLevelPicker", () => {
 		}
 	});
 
+	it.each([false, true])("uses flat ghost statuses with matching toolbar padding (tight: %s)", (tight) => {
+		const onConfigure = vi.fn();
+		const props = { levels: [], value: "", open: false, onOpenChange: vi.fn(), onSelect: vi.fn(), onConfigure, tight };
+		const { container, rerender } = render(<ThinkingLevelPicker {...props} reasoning={false} loading />);
+		const checkFlatStatus = (label: string) => {
+			const el = container.firstElementChild as HTMLElement;
+			expect(el.textContent).toBe(label);
+			expect(el.title).not.toBe("");
+			expect([...el.classList]).toEqual(expect.arrayContaining(["whitespace-nowrap", "py-1", "text-[12px]", tight ? "px-1.5" : "px-2"]));
+			expect(el.className).not.toMatch(/(?:^|\s)(?:rounded-full|border(?:-\S+)?|bg-\S+)(?:\s|$)/u);
+			return el;
+		};
+
+		expect(checkFlatStatus("加载中").getAttribute("aria-busy")).toBe("true");
+		rerender(<ThinkingLevelPicker {...props} reasoning={false} />);
+		expect(checkFlatStatus("不支持思考").tagName).toBe("SPAN");
+		rerender(<ThinkingLevelPicker {...props} reasoning />);
+		const configure = checkFlatStatus("未配置思考等级");
+		expect(configure.tagName).toBe("BUTTON");
+		expect(configure.classList.contains("rounded-md")).toBe(true);
+		fireEvent.click(configure);
+		expect(onConfigure).toHaveBeenCalledOnce();
+
+		rerender(<ThinkingLevelPicker {...props} reasoning variant="pill" />);
+		const pill = container.querySelector("button")!;
+		expect([...pill.classList]).toEqual(expect.arrayContaining(["border-dashed", "bg-[var(--bg-active-fill)]"]));
+	});
+
 	it("shows the capitalized current level with no list until the status button is clicked", () => {
 		const onSelect = vi.fn();
 		openPicker({ levels: LEVELS, value: "high", onSelect });

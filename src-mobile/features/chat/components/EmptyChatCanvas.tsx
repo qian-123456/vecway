@@ -26,6 +26,7 @@ export function EmptyChatCanvas({
 			<div className="text-center">
 				<h1 className="inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[23px] font-semibold leading-snug tracking-[-0.02em] text-m-text">
 					<span>在</span>
+					{/* The directory switcher is intentionally part of the starter sentence, not a standalone capsule/chip. */}
 					<button
 						type="button"
 						disabled={!onPickDirectory}

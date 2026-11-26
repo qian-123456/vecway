@@ -52,7 +52,7 @@ const ROLE_TINT = {
 	other: "bg-[var(--ghost-hover)] text-[var(--text-60)]",
 } as const;
 
-/** Single non-redundant status summary (running / all done / done+failed). */
+// Collapsed summary intentionally shows active running/queued segments while live and total count once finished.
 function SummaryBadge({
 	counts,
 	small,

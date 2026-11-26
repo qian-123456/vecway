@@ -1,11 +1,11 @@
 /** [B] Post-turn held-queue bar: "有 N 条暂存" + 立即发送(合并) / 继续暂存 /
- * 逐条确认 (editable, deletable, reorderable list). */
+ * 逐条确认 (editable, withdrawable, reorderable list). */
 
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Minus, Send, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Minus, Send, Undo2 } from "lucide-react";
 import { useState } from "react";
-import { confirmDialog } from "../../lib/dialogs";
 import { toast } from "../../lib/toast";
 import { hasPromptPayload, useHeldItems, useHeldQueue } from "./heldQueue";
+import { restoreHeldItemToComposer } from "./restoreQueuedMessage";
 import { useT } from "../../stores/language";
 import { drainNext, sendQueuedNow, useQueuedBusy } from "./QueuedBar";
 export function HeldQueueBar({
@@ -18,7 +18,7 @@ export function HeldQueueBar({
 	const { t } = useT();
 	const items = useHeldItems(sessionId);
 	const dismissed = useHeldQueue((s) => s.dismissed[sessionId] === true);
-	const { update, remove, move, clear, setDismissed } = useHeldQueue();
+	const { update, move, setDismissed } = useHeldQueue();
 	const [expanded, setExpanded] = useState(false);
 	const [sendingLocal, setSending] = useState(false);
 	const busy = useQueuedBusy((s) => s.busy);
@@ -58,36 +58,6 @@ export function HeldQueueBar({
 		}
 	};
 
-	const handleClearAll = async () => {
-		const ok = await confirmDialog(
-			t("chat.heldQueue.clearConfirm", { count: items.length }),
-			{ danger: true, okLabel: t("chat.heldQueue.clearQueue") },
-		);
-		if (ok) {
-			clear(sessionId);
-			toast.success(t("chat.heldQueue.clearedSuccess"));
-		}
-	};
-	const handleRemoveOne = async (index: number) => {
-		const item = items[index];
-		if (!item) return;
-		const preview = item.text.trim().slice(0, 30);
-		const label = preview
-			? `「${preview}${item.text.length > 30 ? "…" : ""}」`
-			: t("chat.heldQueue.thisItem");
-		const ok = await confirmDialog(t("chat.heldQueue.removeConfirm", { label }), {
-			danger: true,
-			okLabel: t("common.delete"),
-		});
-		if (ok) {
-			const indexNow = (useHeldQueue.getState().queues[sessionId] ?? []).findIndex((queued) => queued.id === item.id);
-			if (indexNow < 0) return;
-			remove(sessionId, indexNow);
-			toast.info(t("chat.heldQueue.deletedSuccess"));
-		}
-	};
-
-
 	return (
 		<div className="shrink-0 border-t border-[var(--line)] bg-[var(--bg-panel)] px-3 py-1.5 text-[12px] text-[var(--text-60)]">
 			<div className="flex items-center gap-1">
@@ -115,15 +85,6 @@ export function HeldQueueBar({
 						className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-40)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
 					>
 						<Minus size={13} />
-					</button>
-					<button
-						type="button"
-						aria-label={t("chat.heldQueue.clearAria")}
-						title={t("chat.heldQueue.clearTooltip")}
-						onClick={() => void handleClearAll()}
-						className="flex h-6 w-6 items-center justify-center rounded text-[var(--text-40)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
-					>
-						<Trash2 size={13} />
 					</button>
 					<button
 						type="button"
@@ -182,12 +143,13 @@ export function HeldQueueBar({
 							</button>
 							<button
 								type="button"
-								aria-label={t("chat.heldQueue.deleteThis")}
-								title={t("common.delete")}
-								onClick={() => void handleRemoveOne(i)}
-								className="shrink-0 rounded p-1 text-[var(--text-40)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+								aria-label={t("chatView.queue.removeFromQueue")}
+								title={t("chatView.queue.removeToDraftTitle")}
+								disabled={item.id in busy}
+								onClick={() => restoreHeldItemToComposer(sessionId, item.id)}
+								className="shrink-0 rounded p-1 text-[var(--text-40)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
 							>
-								<X size={12} />
+								<Undo2 size={12} />
 							</button>
 						</div>
 					))}

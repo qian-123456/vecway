@@ -1,11 +1,8 @@
 import {
 	AlertTriangle,
-	ArrowLeft,
-	Check,
 	ChevronDown,
 	ChevronRight,
 	Copy,
-	FileDiff,
 	GitBranch,
 	GitCommitHorizontal,
 	MinusCircle,
@@ -27,7 +24,6 @@ import {
 	BottomSheet,
 	Button,
 	Dialog,
-	DiffView,
 	EmptyState,
 	IconButton,
 	ListGroup,
@@ -41,9 +37,9 @@ import {
 } from "../../ui";
 import { abbreviateHomePath } from "../sessions/NewSessionSheet";
 import type { SessionTree, Subgroup } from "../sessions/tree";
-import { ErrorState, LoadGate, Loading } from "./PanelState";
-import { useLayer, useLoad } from "./hooks";
-import { fenced, splitPath, type GitFile } from "./pure";
+import { LoadGate, Loading } from "./PanelState";
+import { useLoad } from "./hooks";
+import { splitPath, type GitFile } from "./pure";
 import { useRightDrawer } from "./rightDrawerStore";
 
 interface GitStatus {
@@ -73,10 +69,6 @@ interface BranchInfo {
 	behind: number;
 	isMerged: boolean;
 }
-
-type DiffTarget =
-	| { kind: "file"; title: string; filePath: string; query: string }
-	| { kind: "commit"; title: string; commit: Commit; query: string };
 
 type GitTab = "changes" | "commits" | "topology";
 
@@ -132,38 +124,6 @@ function commitDayLabel(ts: string): string {
 	return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-interface DiffFileSection {
-	path: string;
-	additions: number;
-	deletions: number;
-	patch: string;
-}
-
-function parseDiffFiles(rawDiff: string): DiffFileSection[] {
-	const text = rawDiff.trim();
-	if (!text) return [];
-	const parts = text.split(/(?=^diff --git )/m).filter((p) => p.trim().length > 0);
-	if (parts.length === 0) return [];
-	const sections: DiffFileSection[] = [];
-	for (const part of parts) {
-		const lines = part.split("\n");
-		const header = lines[0] ?? "";
-		const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(header);
-		if (!m) continue;
-		const path = m[2];
-		let additions = 0;
-		let deletions = 0;
-		for (let i = 1; i < lines.length; i++) {
-			const ln = lines[i];
-			if (ln.startsWith("+++") || ln.startsWith("---")) continue;
-			if (ln.startsWith("+")) additions++;
-			else if (ln.startsWith("-")) deletions++;
-		}
-		sections.push({ path, additions, deletions, patch: part });
-	}
-	return sections;
-}
-
 export async function gitCommitSuggest(base: string): Promise<string> {
 	const res = await api<{ suggestion?: string }>("POST", `${base}/suggest`);
 	return res?.suggestion ?? "";
@@ -211,6 +171,7 @@ type GitOp =
 	| { kind: "committing"; seq: number }
 	| { kind: "fileOp"; seq: number; path: string };
 
+// Keep mobile Git focused on scope, commit history, and agent review — intentionally omit raw patch/diff bodies.
 export function GitPanel({
 	sessionId,
 	embedded = false,
@@ -226,7 +187,6 @@ export function GitPanel({
 	const draft = isDraftId(sessionId);
 	const base = `/sessions/${q(sessionId)}/git`;
 	const session = useSessions((s) => s.byId[sessionId]);
-	const [diff, setDiff] = useState<DiffTarget | null>(null);
 	const [refreshNonce, setRefreshNonce] = useState(0);
 	const [selectedWorktree, setSelectedWorktree] = useState<Subgroup | null>(null);
 	const [creatingWtSession, setCreatingWtSession] = useState(false);
@@ -252,9 +212,6 @@ export function GitPanel({
 	const [branchLoading, setBranchLoading] = useState(false);
 	const [branchError, setBranchError] = useState<string | null>(null);
 	const branchSeq = useRef(0);
-
-	const closeDiff = () => setDiff(null);
-	useLayer(isActive && diff !== null, closeDiff);
 
 	const statusState = useLoad(
 		(signal) =>
@@ -491,16 +448,6 @@ export function GitPanel({
 		);
 	};
 
-	const openFileDiff = (f: GitFile) => {
-		const { name } = splitPath(f.path);
-		setDiff({
-			kind: "file",
-			title: name,
-			filePath: f.path,
-			query: `path=${q(f.path)}&staged=${f.staged && !f.unstaged}`,
-		});
-	};
-
 	const sendFileToMain = (f: GitFile) => {
 		useRightDrawer.getState().sendToMainChat(sessionId, {
 			quote: `文件：\`${f.path}\``,
@@ -513,7 +460,7 @@ export function GitPanel({
 
 	const sendCommitQuickToMain = (c: Commit) => {
 		useRightDrawer.getState().sendToMainChat(sessionId, {
-			quote: `Commit ${c.short} (${c.subject})`,
+			quote: `Commit ${c.sha} (${c.subject})`,
 			comment: `请帮我审查提交 ${c.short}（${c.subject}）的改动是否有风险或遗漏：`,
 			sourceLabel: `Git 提交 · ${c.short}`,
 		});
@@ -725,34 +672,27 @@ export function GitPanel({
 															const badge = statusLetter(f.status);
 															return (
 																<div key={f.path} className="m-list-row flex w-full items-center pl-4">
-																	<div className="m-list-sep flex min-w-0 flex-1 items-center gap-2 pr-1">
-																		<button
-																			type="button"
-																			onClick={() => openFileDiff(f)}
-																			className="flex min-h-12 min-w-0 flex-1 items-center gap-3 py-2.5 text-left active:bg-m-surface-hover"
-																		>
-																			<span className={`w-4 shrink-0 text-center font-m-mono text-m-xs font-semibold ${badge.cls}`} aria-label={GIT_FILE_STATUS_LABEL[f.status] ?? f.status}>
-																				{badge.letter}
-																			</span>
-																			<span className="min-w-0 flex-1">
-																				<span className="block text-m-sm font-medium break-all text-m-text">{name}</span>
-																				{(dir || f.staged) && (
-																					<span className="mt-0.5 block text-m-xs break-all text-m-text-3">
-																						{f.staged ? (f.unstaged ? "部分暂存 · " : "已暂存 · ") : ""}
-																						{dir}
-																					</span>
-																				)}
-																			</span>
-																		</button>
-																		<button
-																			type="button"
-																			aria-label={`操作 ${name}`}
-																			onClick={() => setActionFile(f)}
-																			className="flex h-10 w-10 shrink-0 items-center justify-center rounded-m-pill text-m-text-3 active:bg-m-surface-hover"
-																		>
-																			<MoreHorizontal size={18} strokeWidth={1.75} />
-																		</button>
-																	</div>
+																	<button
+																		type="button"
+																		aria-label={`操作 ${f.path}`}
+																		aria-haspopup="dialog"
+																		onClick={() => setActionFile(f)}
+																		className="m-list-sep flex min-h-12 w-full min-w-0 items-center gap-3 py-2.5 pr-4 text-left active:bg-m-surface-hover"
+																	>
+																		<span className={`w-4 shrink-0 text-center font-m-mono text-m-xs font-semibold ${badge.cls}`} aria-label={GIT_FILE_STATUS_LABEL[f.status] ?? f.status}>
+																			{badge.letter}
+																		</span>
+																		<span className="min-w-0 flex-1">
+																			<span className="block text-m-sm font-medium break-all text-m-text">{name}</span>
+																			{(dir || f.staged) && (
+																				<span className="mt-0.5 block text-m-xs break-all text-m-text-3">
+																					{f.staged ? (f.unstaged ? "部分暂存 · " : "已暂存 · ") : ""}
+																					{dir}
+																				</span>
+																			)}
+																		</span>
+																		<MoreHorizontal size={18} strokeWidth={1.75} className="shrink-0 text-m-text-3" aria-hidden />
+																	</button>
 																</div>
 															);
 														})}
@@ -805,18 +745,14 @@ export function GitPanel({
 																return (
 																	<div key={c.sha} className="m-list-row flex w-full items-center pl-4">
 																		<div className="m-list-sep flex min-w-0 flex-1 items-center gap-1 pr-1.5">
-																			<button
-																				type="button"
-																				onClick={() => setDiff({ kind: "commit", title: c.subject, commit: c, query: `commit=${q(c.sha)}` })}
-																				className="flex min-h-13 min-w-0 flex-1 flex-col justify-center py-2.5 text-left active:bg-m-surface-hover"
-																			>
+																			<div className="flex min-h-13 min-w-0 flex-1 flex-col justify-center py-2.5 text-left">
 																				<div className="flex flex-wrap items-center gap-1.5">
 																					{parsed.badge && (
 																						<span className={`rounded px-1.5 py-0.5 font-m-mono text-[10.5px] font-medium whitespace-nowrap ${parsed.badgeCls}`}>
 																							{parsed.badge}
 																						</span>
 																					)}
-																					<span className="line-clamp-2 text-m-sm font-medium break-words text-m-text">
+																					<span className="min-w-0 text-m-sm font-medium [overflow-wrap:anywhere] text-m-text">
 																						{parsed.text}
 																					</span>
 																				</div>
@@ -826,19 +762,19 @@ export function GitPanel({
 																							HEAD
 																						</span>
 																					)}
-																					{c.author && <span className="truncate">{c.author}</span>}
+																					{c.author && <span className="min-w-0 [overflow-wrap:anywhere]">{c.author}</span>}
 																					<span aria-hidden>·</span>
 																					<span className="font-m-mono">{c.short}</span>
 																					<span aria-hidden>·</span>
 																					<span className="whitespace-nowrap">{relTime(c.ts)}</span>
 																				</div>
-																			</button>
+																			</div>
 																			<button
 																				type="button"
 																				aria-label={`让 AI 审查提交 ${c.short}`}
 																				title="让 AI 审查这次提交"
 																				onClick={() => sendCommitQuickToMain(c)}
-																				className="flex h-10 w-10 shrink-0 items-center justify-center rounded-m-pill text-m-accent active:bg-m-surface-hover"
+																				className="flex h-11 w-11 shrink-0 items-center justify-center rounded-m-pill text-m-accent active:bg-m-surface-hover"
 																			>
 																				<Sparkles size={16} strokeWidth={1.8} />
 																			</button>
@@ -1026,16 +962,6 @@ export function GitPanel({
 				}}
 			</LoadGate>
 
-			{diff && (
-				<DiffOverlay
-					sessionId={sessionId}
-					base={base}
-					target={diff}
-					embedded={embedded}
-					onClose={closeDiff}
-				/>
-			)}
-
 			{/* Worktree Sessions Sheet */}
 			<BottomSheet
 				open={isActive && selectedWorktree !== null}
@@ -1095,15 +1021,6 @@ export function GitPanel({
 							label="让 Agent 审查或修改此文件"
 							hint="带入文件上下文并返回主对话"
 							onClick={() => sendFileToMain(actionFile)}
-						/>
-						<MenuRow
-							icon={<FileDiff size={19} strokeWidth={1.75} />}
-							label="查看改动差异"
-							onClick={() => {
-								const targetFile = actionFile;
-								setActionFile(null);
-								openFileDiff(targetFile);
-							}}
 						/>
 						{(actionFile.unstaged || actionFile.status === "??") && (
 							<MenuRow
@@ -1231,7 +1148,7 @@ export function GitPanel({
 			<PageHeader
 				title="Git"
 				subtitle={statusState.data?.isRepo ? statusState.data.branch ?? "游离 HEAD" : undefined}
-				onBack={() => (diff ? closeDiff() : nav.back())}
+				onBack={() => nav.back()}
 				right={refreshButton}
 			/>
 			{body}
@@ -1241,227 +1158,4 @@ export function GitPanel({
 
 export function GitPage({ route }: PageProps) {
 	return <GitPanel sessionId={route.params.id} />;
-}
-
-function DiffOverlay({
-	sessionId,
-	base,
-	target,
-	embedded,
-	onClose,
-}: {
-	sessionId: string;
-	base: string;
-	target: DiffTarget;
-	embedded: boolean;
-	onClose: () => void;
-}) {
-	const [copiedSha, setCopiedSha] = useState(false);
-	const [expandedFiles, setExpandedFiles] = useState<ReadonlySet<string>>(() => new Set());
-	const state = useLoad(
-		(signal) => api<{ diff: string }>("GET", `${base}/diff?${target.query}`, undefined, { signal }),
-		[base, target.query],
-	);
-
-	const diffFiles = useMemo(
-		() => (target.kind === "commit" && state.data?.diff ? parseDiffFiles(state.data.diff) : []),
-		[target.kind, state.data?.diff],
-	);
-
-	const toggleFile = (path: string) => {
-		setExpandedFiles((prev) => {
-			const next = new Set(prev);
-			if (next.has(path)) next.delete(path);
-			else next.add(path);
-			return next;
-		});
-	};
-
-	const sendAiPrompt = (mode: "review" | "continue" = "review") => {
-		const diffText = state.data?.diff?.trim() ?? "";
-		const clipped = diffText.length > 6000 ? `${diffText.slice(0, 6000)}\n... (已截断)` : diffText;
-		if (target.kind === "file") {
-			useRightDrawer.getState().sendToMainChat(sessionId, {
-				quote: clipped ? fenced(clipped, "diff") : `文件：\`${target.filePath}\``,
-				comment: `请帮我检查并修改 \`${target.filePath}\` 的这些改动：`,
-				sourceLabel: `Git 改动 · ${target.filePath}`,
-			});
-		} else {
-			const comment =
-				mode === "continue"
-					? `基于提交 ${target.commit.short}（${target.commit.subject}），请帮我继续修改或调整：`
-					: `针对提交 ${target.commit.short}（${target.commit.subject}），请帮我审查改动是否有风险或遗漏：`;
-			useRightDrawer.getState().sendToMainChat(sessionId, {
-				quote: clipped
-					? `Commit ${target.commit.short} (${target.commit.subject})\n\n${fenced(clipped, "diff")}`
-					: `Commit ${target.commit.short}: ${target.commit.subject}`,
-				comment,
-				sourceLabel: `Git 提交 · ${target.commit.short}`,
-			});
-		}
-		if (!embedded) nav.push(paths.chat(sessionId));
-	};
-
-	const copyTarget = () => {
-		const text = target.kind === "file" ? target.filePath : target.commit.sha;
-		void copyText(text).then((ok) => {
-			if (!ok) return;
-			if (target.kind === "commit") {
-				setCopiedSha(true);
-				window.setTimeout(() => setCopiedSha(false), 1500);
-			}
-			toast(target.kind === "file" ? "已复制文件路径" : "已复制完整 SHA", { kind: "success" });
-		});
-	};
-
-	return (
-		<div className="absolute inset-0 z-(--z-base) flex flex-col bg-m-bg">
-			<div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-m-border px-3">
-				<button
-					type="button"
-					onClick={onClose}
-					aria-label="返回列表"
-					className="inline-flex min-h-10 items-center gap-1 rounded-m-pill px-2 text-m-sm font-medium whitespace-nowrap text-m-accent active:bg-m-surface"
-				>
-					<ArrowLeft size={18} />
-					<span>{target.kind === "file" ? "改动差异" : "提交详情"}</span>
-				</button>
-				<Button
-					variant="tonal"
-					size="sm"
-					icon={<Sparkles size={14} strokeWidth={1.85} />}
-					disabled={state.loading || state.error !== null}
-					onClick={() => sendAiPrompt("review")}
-				>
-					{target.kind === "file" ? "让 AI 修改" : "针对这次提交问 AI"}
-				</Button>
-			</div>
-			<div
-				className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3"
-				style={{ paddingBottom: "calc(var(--m-safe-bottom) + 24px)" }}
-			>
-				<h1 className="m-selectable px-1 text-m-lg font-medium break-words text-m-text">{target.title}</h1>
-				{target.kind === "file" ? (
-					<div className="m-selectable mt-0.5 mb-3 px-1 font-m-mono text-m-xs break-all text-m-text-3">
-						{target.filePath}
-					</div>
-				) : (
-					<>
-						<div className="mt-1.5 mb-3 flex flex-wrap items-center gap-2 px-1 text-m-xs text-m-text-3">
-							<span className="whitespace-nowrap">{relTime(target.commit.ts)}</span>
-							<span aria-hidden>·</span>
-							<span className="break-all">{target.commit.author}</span>
-							<button
-								type="button"
-								onClick={copyTarget}
-								className="inline-flex items-center gap-1 font-m-mono text-m-text-2 active:opacity-75"
-							>
-								{copiedSha ? <Check size={12} /> : <Copy size={12} />}
-								{target.commit.short}
-							</button>
-						</div>
-
-						{/* AI-first action card placed above raw diffs */}
-						<div className="mb-3 rounded-m-lg border border-m-border/70 bg-m-surface p-3">
-							<div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-m-text">
-								<Sparkles size={14} className="text-m-accent" aria-hidden />
-								<span>让 Agent 处理这次提交</span>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								<Button
-									variant="primary"
-									size="sm"
-									className="flex-1"
-									disabled={state.loading || state.error !== null}
-									onClick={() => sendAiPrompt("review")}
-								>
-									审查风险与遗漏
-								</Button>
-								<Button
-									variant="tonal"
-									size="sm"
-									className="flex-1"
-									disabled={state.loading || state.error !== null}
-									onClick={() => sendAiPrompt("continue")}
-								>
-									基于此继续修改
-								</Button>
-							</div>
-						</div>
-					</>
-				)}
-
-				{state.loading && <Loading />}
-				{state.error !== null && <ErrorState message={state.error} onRetry={() => void state.reload()} />}
-				{state.data &&
-					(target.kind === "file" ? (
-						state.data.diff.trim() ? (
-							<DiffView diff={state.data.diff} className="m-selectable rounded-m-lg" />
-						) : (
-							<EmptyState icon={<FileDiff size={22} strokeWidth={1.75} />} title="没有差异" />
-						)
-					) : diffFiles.length > 0 ? (
-						<div className="space-y-2">
-							<div className="px-1 text-m-xs font-medium text-m-text-3">涉及文件 ({diffFiles.length})</div>
-							<div className="overflow-hidden rounded-m-lg border border-m-border/70 bg-m-surface">
-								{diffFiles.map((f) => {
-									const isOpen = expandedFiles.has(f.path);
-									const { name, dir } = splitPath(f.path);
-									return (
-										<div key={f.path} className="border-b border-m-border/50 last:border-b-0">
-											<button
-												type="button"
-												aria-expanded={isOpen}
-												onClick={() => toggleFile(f.path)}
-												className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left active:bg-m-surface-hover"
-											>
-												{isOpen ? (
-													<ChevronDown size={15} className="shrink-0 text-m-text-3" aria-hidden />
-												) : (
-													<ChevronRight size={15} className="shrink-0 text-m-text-3" aria-hidden />
-												)}
-												<span className="min-w-0 flex-1">
-													<span className="block truncate text-m-sm font-medium text-m-text">{name}</span>
-													{dir && <span className="block truncate font-m-mono text-[11px] text-m-text-3">{dir}</span>}
-												</span>
-												<span className="flex shrink-0 items-center gap-1.5 font-m-mono text-[11px] whitespace-nowrap">
-													{f.additions > 0 && <span className="text-m-success">+{f.additions}</span>}
-													{f.deletions > 0 && <span className="text-m-danger">-{f.deletions}</span>}
-												</span>
-											</button>
-											{isOpen && (
-												<div className="border-t border-m-border/40 bg-m-bg p-2">
-													<DiffView diff={f.patch} className="m-selectable rounded-m-md" />
-												</div>
-											)}
-										</div>
-									);
-								})}
-							</div>
-						</div>
-					) : state.data.diff.trim() ? (
-						<DiffView diff={state.data.diff} className="m-selectable rounded-m-lg" />
-					) : (
-						<EmptyState icon={<FileDiff size={22} strokeWidth={1.75} />} title="没有差异" />
-					))}
-			</div>
-			<div
-				className="flex shrink-0 items-center justify-between gap-2 border-t border-m-border bg-m-bg-elev/90 px-4 pt-2.5 backdrop-blur-md"
-				style={{ paddingBottom: "calc(var(--m-safe-bottom) + 10px)" }}
-			>
-				<Button variant="tonal" size="sm" icon={<Copy size={14} strokeWidth={1.75} />} onClick={copyTarget}>
-					{target.kind === "file" ? "复制路径" : "复制 SHA"}
-				</Button>
-				<Button
-					variant="primary"
-					size="sm"
-					icon={<Sparkles size={14} strokeWidth={1.85} />}
-					disabled={state.loading || state.error !== null}
-					onClick={() => sendAiPrompt("review")}
-				>
-					发给主对话
-				</Button>
-			</div>
-		</div>
-	);
 }

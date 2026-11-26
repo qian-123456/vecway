@@ -7,12 +7,12 @@
  *  - echoes omp holds back (steer/follow-up queue, or sent during
  *    compaction/handoff) — `queuedEchoIds`;
  *  - the app-side held queue (messages typed while a turn streams), which
- *    keeps its send-now / remove actions here.
+ *    keeps its send-now / withdraw actions here.
  */
 import { useMemo } from "react";
 import type { ImageAttachment } from "../../lib/contracts";
-import { useComposer } from "../../stores/composer";
-import { type HeldItem, useHeldItems, useHeldQueue } from "./heldQueue";
+import { useHeldItems } from "./heldQueue";
+import { restoreHeldItemToComposer } from "./restoreQueuedMessage";
 import { drainNext, promoteOmpQueued, removeOmpQueued, sendQueuedNow, useQueuedBusy } from "./QueuedBar";
 import { ompQueueSlot, queuedEchoIds, type UserEcho, useLive } from "../../stores/live";
 import { useT } from "../../stores/language";
@@ -26,50 +26,6 @@ const ACTION_CLASS =
 	"rounded-full border border-[var(--line)] px-2.5 py-0.5 text-[var(--text-60)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent";
 const PRIMARY_ACTION_CLASS =
 	"rounded-full bg-[var(--text)] px-3 py-0.5 text-[11px] font-medium text-[var(--bg-panel)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-50";
-
-function restoreHeldItemToComposer(sessionId: string, index: number, item: HeldItem): void {
-	useHeldQueue.getState().remove(sessionId, index);
-	const composer = useComposer.getState();
-	const existingImages = composer.images[sessionId] ?? [];
-	const validImages = (item.images ?? []).filter(
-		(img): img is ImageAttachment & { path: string } => Boolean(img.path),
-	);
-	const offset = existingImages.length;
-	const referenced = new Set<number>();
-	let restoredText = item.text.replace(
-		/\[(?:Image|图片)\s*#(\d+)(?:,\s*\d+x\d+)?(?::\s*[^\]]+)?\]|\[图片:\s*([^\]]+)\]/gu,
-		(_marker, number: string | undefined, path: string | undefined) => {
-			const idx = validImages.findIndex((image, pos) =>
-				number
-					? (image.marker?.match(/#(\d+)/u)?.[1] ?? String(pos + 1)) === number
-					: image.path === path?.trim(),
-			);
-			if (idx < 0) return "";
-			referenced.add(idx);
-			return `🖼️#${offset + idx + 1}`;
-		},
-	).trim();
-	for (let i = 0; i < validImages.length; i++) {
-		if (!referenced.has(i)) {
-			restoredText = `${restoredText} 🖼️#${offset + i + 1}`.trim();
-		}
-	}
-	if (validImages.length > 0) {
-		composer.setImages(sessionId, [
-			...existingImages,
-			...validImages.map((img) => ({
-				id: img.id,
-				path: img.path,
-				width: img.width ?? undefined,
-				height: img.height ?? undefined,
-			})),
-		]);
-	}
-	const prevDraft = (composer.drafts[sessionId] ?? "").replace(/\s+$/, "");
-	const nextDraft = prevDraft && restoredText ? `${prevDraft}\n\n${restoredText}` : prevDraft || restoredText;
-	composer.setDraft(sessionId, nextDraft);
-	composer.focusComposer(sessionId);
-}
 
 function QueuedBubble({
 	text,
@@ -112,7 +68,6 @@ export function QueuedBubbles({
 	const held = useHeldItems(sessionId);
 	const busy = useQueuedBusy((s) => s.busy);
 	const preparing = useQueuedBusy((s) => s.preparing[sessionId]);
-	const remove = useHeldQueue((s) => s.remove);
 	const queuedEchoes = useMemo(() => {
 		if (!ompQueue) return EMPTY_ECHOES;
 		const ids = queuedEchoIds({ pendingUserEchoes: echoes, ompQueue });
@@ -173,7 +128,7 @@ export function QueuedBubbles({
 					</button>
 				</div>
 			)}
-			{held.map((item, i) => (
+			{held.map((item) => (
 				<QueuedBubble
 					key={item.id}
 					text={item.text}
@@ -193,17 +148,8 @@ export function QueuedBubbles({
 								type="button"
 								className={ACTION_CLASS}
 								disabled={item.id in busy}
-								title={t("chatView.queue.editInComposerTitle")}
-								onClick={() => restoreHeldItemToComposer(sessionId, i, item)}
-							>
-								{t("chatView.queue.editInComposer")}
-							</button>
-							<button
-								type="button"
-								className={ACTION_CLASS}
-								disabled={item.id in busy}
-								title={t("chatView.queue.removeTitle")}
-								onClick={() => remove(sessionId, i)}
+								title={t("chatView.queue.removeToDraftTitle")}
+								onClick={() => restoreHeldItemToComposer(sessionId, item.id)}
 							>
 								{t("chatView.queue.removeFromQueue")}
 							</button>

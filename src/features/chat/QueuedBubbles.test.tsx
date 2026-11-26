@@ -27,8 +27,10 @@ vi.mock("../settings/store", () => ({
 	useSettings: Object.assign(() => false, { getState: () => ({ settings: { queueAutoSend: false } }) }),
 }));
 
+import { useComposer } from "../../stores/composer";
 import { tNow } from "../../stores/language";
-import { emptySessionLive, useLive } from "../../stores/live";
+import { emptySessionLive, makeUserEcho, useLive } from "../../stores/live";
+import { usePrivacy } from "../../stores/privacy";
 import { useSessions } from "../../stores/sessions";
 import { heldQueueItems, useHeldQueue } from "./heldQueue";
 import { useQueuedBusy } from "./QueuedBar";
@@ -49,6 +51,8 @@ beforeEach(() => {
 	h.toastError.mockReset();
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useQueuedBusy.setState({ busy: {} });
+	useComposer.setState({ drafts: {}, images: {}, focusNonce: {} });
+	usePrivacy.setState({ loaded: true });
 	useSessions.setState({ sessions: {} });
 	useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
 	container = document.createElement("div");
@@ -94,5 +98,70 @@ describe("QueuedBubbles image-only send-now", () => {
 		expect(heldQueueItems(SID)).toEqual([]);
 		expect(container.querySelector("[data-queued-message]")).toBeNull();
 		expect(useLive.getState().sessions[SID].pendingUserEchoes).toMatchObject([{ text: marker, images: [image] }]);
+	});
+});
+
+describe("QueuedBubbles withdrawal", () => {
+	it.each(["held", "OMP"] as const)("offers only one route back to the draft for a %s message", async (source) => {
+		const text = "queued [Image #1, 4x6: /queued.png]";
+		const image = { id: "queued", path: "/queued.png", marker: "[Image #1]", width: 4, height: 6 };
+		const composer = useComposer.getState();
+		composer.setDraft(SID, "current 🖼️#1");
+		composer.setImages(SID, [{ id: "current", path: "/current.png" }]);
+		if (source === "held") {
+			useHeldQueue.getState().push(SID, text, [image]);
+		} else {
+			const live = useLive.getState().sessions[SID];
+			useLive.setState({ sessions: { [SID]: {
+				...live,
+				ompQueue: { steering: [], followUp: [text] },
+				pendingUserEchoes: [makeUserEcho(text, [image])],
+			} } });
+			h.rpcSend.mockResolvedValueOnce({ data: { removed: true } });
+		}
+
+		act(() => root.render(createElement(QueuedBubbles, { sessionId: SID })));
+		const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-queued-message] > :last-child button"));
+		expect(buttons.map((button) => button.textContent)).toEqual([
+			...(source === "held" ? [tNow("chatView.queue.sendNow")] : []),
+			tNow("chatView.queue.removeFromQueue"),
+		]);
+		const withdraw = buttons[buttons.length - 1];
+		expect(withdraw.title).toBe(tNow("chatView.queue.removeToDraftTitle"));
+		await act(async () => withdraw.click());
+
+		if (source === "OMP") {
+			expect(h.rpcSend).toHaveBeenCalledExactlyOnceWith(SID, { type: "remove_queued_message", message: text, queue: "followUp" });
+			expect(useLive.getState().sessions[SID].pendingUserEchoes).toEqual([]);
+		} else {
+			expect(h.rpcSend).not.toHaveBeenCalled();
+			expect(heldQueueItems(SID)).toEqual([]);
+		}
+		expect(container.querySelector("[data-queued-message]")).toBeNull();
+		expect(useComposer.getState().drafts[SID]).toBe("current 🖼️#1\n\nqueued 🖼️#2");
+		expect(useComposer.getState().images[SID]).toEqual([
+			{ id: "current", path: "/current.png" },
+			{ id: "queued", path: "/queued.png", width: 4, height: 6 },
+		]);
+		expect(useComposer.getState().focusNonce[SID]).toBe(1);
+	});
+
+	it("does not create a draft if OMP reports that the message was not withdrawn", async () => {
+		const text = "queued message";
+		const live = useLive.getState().sessions[SID];
+		const echo = makeUserEcho(text);
+		useLive.setState({ sessions: { [SID]: {
+			...live,
+			ompQueue: { steering: [text], followUp: [] },
+			pendingUserEchoes: [echo],
+		} } });
+		h.rpcSend.mockResolvedValueOnce({ data: { removed: false } });
+		act(() => root.render(createElement(QueuedBubbles, { sessionId: SID })));
+		const button = container.querySelector("button")!;
+		await act(async () => button.click());
+		expect(useLive.getState().sessions[SID].pendingUserEchoes).toEqual([echo]);
+		expect(useComposer.getState().drafts[SID]).toBeUndefined();
+		expect(useComposer.getState().focusNonce[SID]).toBeUndefined();
+		expect(button.disabled).toBe(false);
 	});
 });

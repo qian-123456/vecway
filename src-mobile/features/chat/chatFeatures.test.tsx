@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
+import { installViewportTracking } from "../../app/viewport";
 import { nav } from "../../core/nav";
 import type { PendingEntry } from "../../core/types";
 
@@ -159,22 +160,30 @@ describe("Toolbar below composer (Change 2)", () => {
 });
 
 describe("Composer attachment actions", () => {
- it("offers photo, file and desktop attachment actions alongside project controls", () => {
+	it("opens the attachment and project actions from + while the keyboard is open", () => {
+		vi.stubGlobal("visualViewport", Object.assign(new EventTarget(), {
+			height: window.innerHeight - 300, width: window.innerWidth, offsetTop: 0, offsetLeft: 0,
+		}));
+		const uninstall = installViewportTracking();
 		const c = new ChatController("s1");
-		render(wrap(c, <Composer sessionId="s1" />));
+		try {
+			render(wrap(c, <Composer sessionId="s1" />));
+			expect(screen.queryByRole("button", { name: /当前模型/ })).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "添加" }));
 
-		const plusBtn = screen.getByRole("button", { name: "添加" });
-		fireEvent.click(plusBtn);
-
-		expect(screen.getByText("文件")).toBeTruthy();
-		expect(screen.getByRole("button", { name: /电脑端文件/ })).toBeTruthy();
-		expect(screen.getByText("切换工作目录")).toBeTruthy();
-		expect(screen.getByText("目标")).toBeTruthy();
-		expect(screen.getByText(/规划模式/)).toBeTruthy();
-		expect(screen.getByText("草图")).toBeTruthy();
-
-  expect(screen.getByRole("button", { name: "拍照" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "相册" })).toBeTruthy();
+			expect(screen.getByRole("dialog")).toBeTruthy();
+			expect(screen.getByText("文件")).toBeTruthy();
+			expect(screen.getByRole("button", { name: /电脑端文件/ })).toBeTruthy();
+			expect(screen.getByText("切换工作目录")).toBeTruthy();
+			expect(screen.getByText("目标")).toBeTruthy();
+			expect(screen.getByText(/规划模式/)).toBeTruthy();
+			expect(screen.getByText("草图")).toBeTruthy();
+			expect(screen.getByRole("button", { name: "拍照" })).toBeTruthy();
+			expect(screen.getByRole("button", { name: "相册" })).toBeTruthy();
+		} finally {
+			act(uninstall);
+			c.dispose();
+		}
 	});
 });
 
@@ -276,22 +285,78 @@ describe("Plan mode (Change 7)", () => {
 	});
 });
 
-describe("Text selection annotation (Change 8)", () => {
-	it("stages quote and comment into composer for 主对话", () => {
+describe("Text selection annotation", () => {
+	function selectText(node: Node) {
+		const range = document.createRange();
+		range.selectNodeContents(node);
+		Object.defineProperty(range, "getBoundingClientRect", {
+			value: () => new DOMRect(window.innerWidth - 35, 60, 28, 20),
+		});
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		fireEvent(document, new Event("selectionchange"));
+		return selection;
+	}
+
+	it("offers only the three contextual actions and stages a comment into the composer", async () => {
 		const c = new ChatController("s1");
-		const container = document.createElement("div");
-		container.textContent = "Selected message text";
-		document.body.appendChild(container);
-
-		render(wrap(c, <SelectionToolbar containerRef={{ current: container }} sessionId="s1" />));
-
-		// Call stageAnnotation directly on controller to verify composer integration
+		const containerRef: { current: HTMLDivElement | null } = { current: null };
+		render(wrap(c, <>
+			<div ref={containerRef}>Selected message text</div>
+			<SelectionToolbar containerRef={containerRef} sessionId="s1" />
+		</>));
 		let staged = "";
-		c.composer = { get: () => staged, set: (t) => { staged = t; } };
-		c.stageAnnotation("Selected message text", "Needs revision");
+		c.composer = { get: () => staged, set: (value) => { staged = value; } };
+
+		const selection = selectText(containerRef.current!);
+		const toolbar = await screen.findByRole("toolbar", { name: "选中文字操作" });
+		const actions = within(toolbar).getAllByRole("button");
+		expect(actions.map((button) => button.textContent)).toEqual(["批注", "批注到辅助对话", "复制"]);
+		expect(actions.every((button) => button.classList.contains("min-h-11") && button.classList.contains("whitespace-nowrap"))).toBe(true);
+		expect(fireEvent.pointerDown(actions[0])).toBe(false);
+		expect(selection.toString()).toBe("Selected message text");
+		fireEvent.click(actions[0]);
+		fireEvent.change(screen.getByRole("textbox", { name: "添加批注" }), { target: { value: "Needs revision" } });
+		fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
 
 		expect(staged).toContain("> Selected message text");
 		expect(staged).toContain("Needs revision");
+		expect(selection.isCollapsed).toBe(true);
+		c.dispose();
+	});
+
+	it.each([{ inSideChat: true, sessionId: "s1" }, { inSideChat: false, sessionId: undefined }])(
+		"omits the side-chat action when side-chat routing is unavailable (%j)",
+		async (props) => {
+			const containerRef: { current: HTMLDivElement | null } = { current: null };
+			render(<>
+				<div ref={containerRef}>Selected message text</div>
+				<SelectionToolbar containerRef={containerRef} {...props} />
+			</>);
+			const selection = selectText(containerRef.current!);
+			const toolbar = await screen.findByRole("toolbar");
+			expect(within(toolbar).getAllByRole("button").map((button) => button.textContent)).toEqual(["批注", "复制"]);
+			selection.removeAllRanges();
+		},
+	);
+
+	it("does not take over editor text selection", () => {
+		vi.useFakeTimers();
+		try {
+			const containerRef: { current: HTMLDivElement | null } = { current: null };
+			render(<>
+				<div ref={containerRef}><div contentEditable suppressContentEditableWarning>Editable</div></div>
+				<SelectionToolbar containerRef={containerRef} sessionId="s1" />
+			</>);
+			const selection = selectText(containerRef.current!.firstChild!);
+			act(() => vi.advanceTimersByTime(100));
+			expect(screen.queryByRole("toolbar")).toBeNull();
+			expect(selection.toString()).toBe("Editable");
+			selection.removeAllRanges();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
