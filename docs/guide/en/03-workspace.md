@@ -46,6 +46,7 @@ Under the **Git** tab, the **Changes** view lists all modified, added, deleted, 
 - **All Diffs**: Open a full-screen diff inspector supporting **Unified** and **Split** views.
 - **Inline Diff Annotations**: Click the comment icon next to any changed line to annotate and instruct the agent on specific code diffs.
 - **AI Commit Generation**: Click **Archive: commit all N files** to automatically generate a Conventional Commit message and commit locally.
+- **Archive errors**: If Git could not read a complete file while staging, Archive stops before committing and keeps your commit message. Copy the reported file path, wait for any editor write or cloud download to finish, then retry Archive. The full Git diagnostic stays visible.
 
 ## Parallel Git Worktrees
 

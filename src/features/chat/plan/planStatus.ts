@@ -51,8 +51,12 @@ export interface ApprovedPlan {
 	prevContent: string | null;
 	version: number;
 	status: ApprovedStatus;
-	/** Stop reason when `failed` ("aborted" | "error"). */
+	/** Stop reason when `failed`. */
 	error: string | null;
+	/** Present on fresh handoffs created by the desktop. */
+	targetSessionId?: string | null;
+	/** Only the live extension confirms this prompt was actually admitted. */
+	started?: boolean;
 }
 
 export const PLAN_OFF: PlanStatus = {
@@ -102,6 +106,8 @@ function parseApproved(v: unknown): ApprovedPlan | null {
 		version: typeof o.version === "number" ? o.version : 1,
 		status,
 		error: strOrNull(o.error),
+		targetSessionId: status === "handoff" ? strOrNull(o.targetSessionId) : null,
+		started: status === "executing" && o.started === true,
 	};
 }
 /** Parse the extension's status text; null when it is not a plan status. */

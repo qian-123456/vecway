@@ -34,6 +34,43 @@ fn commit(dir: &Path, file: &str, content: &str, msg: &str) -> String {
         .to_string()
 }
 
+#[tokio::test]
+async fn archive_does_not_stage_a_subset_when_git_add_fails() {
+    let repo = temp_repo("archive");
+    let head = commit(&repo, "tracked.txt", "old\n", "initial");
+    std::fs::write(repo.join("tracked.txt"), "staged\n").unwrap();
+    git_ok(&repo, &["add", "tracked.txt"]).unwrap();
+    let cached = git_ok(&repo, &["diff", "--cached"]).unwrap();
+    std::fs::write(repo.join("a-ok.txt"), "new\n").unwrap();
+    git_ok(&repo, &["config", "add.ignoreErrors", "true"]).unwrap();
+
+    // An embedded repository with no HEAD makes Git reject that particular path
+    // after processing a normal untracked file.
+    let blocked = repo.join("z-broken");
+    std::fs::create_dir(&blocked).unwrap();
+    git_ok(&blocked, &["init", "-q", "-b", "main"]).unwrap();
+    let err = commands::commit_all_for_cwd(repo.to_string_lossy().into_owned(), "archive".into())
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("git add 失败: "));
+    assert!(err.contains("z-broken") && err.contains("fatal: adding files failed"));
+    assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]).unwrap().trim(), head);
+    assert_eq!(git_ok(&repo, &["diff", "--cached"]).unwrap(), cached);
+    assert_eq!(std::fs::read_to_string(repo.join("a-ok.txt")).unwrap(), "new\n");
+
+    std::fs::remove_dir_all(blocked.join(".git")).unwrap();
+    std::fs::write(blocked.join("recovered.txt"), "recovered\n").unwrap();
+    commands::commit_all_for_cwd(repo.to_string_lossy().into_owned(), "archive".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        git_ok(&repo, &["diff", "--name-only", &head, "HEAD"]).unwrap(),
+        "a-ok.txt\ntracked.txt\nz-broken/recovered.txt\n"
+    );
+    assert!(git_ok(&repo, &["status", "--porcelain"]).unwrap().is_empty());
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
 #[test]
 fn summary_log_diff_reset() {
     let repo = temp_repo("summary");

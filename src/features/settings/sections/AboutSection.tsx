@@ -1,6 +1,7 @@
 /** Settings ▸ 版本与更新 (`about`): app version, omp version, `omp update` and stale-session switching. */
 import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronRight, Copy, Download, Loader2, RefreshCw, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Markdown } from "../../../components/Markdown";
 import { useT } from "../../../stores/language";
 import { confirmDialog, copyText } from "../../../lib/dialogs";
 import { timeAgo } from "../../../lib/format";
@@ -252,9 +253,7 @@ export function AboutSection() {
 							<div className="mb-1 font-semibold text-[var(--text-normal)]">
 								{t("settingsSections.about.appReleaseNotes")} (v{appUpdateInfo.version}):
 							</div>
-							<div className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed">
-								{appUpdateInfo.notes}
-							</div>
+							<Markdown text={appUpdateInfo.notes} remote />
 						</div>
 					) : null}
 					{appError && !appChecking && !appDownloading ? (

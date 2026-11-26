@@ -10,7 +10,7 @@ type PlanHandler = Parameters<PlanApi["on"]>[1];
 type PlanCommand = Parameters<PlanApi["registerCommand"]>[1]["handler"];
 type Entry = { type: string; customType: string; data: unknown };
 
-const asst = (stopReason: string) => ({ role: "assistant", stopReason });
+const asst = (stopReason: string, timestamp?: number) => ({ role: "assistant", stopReason, timestamp });
 const TARGET = { provider: "p", id: "m" };
 
 describe("plan extension lifecycle", () => {
@@ -40,7 +40,7 @@ describe("plan extension lifecycle", () => {
 			getThinkingLevel: () => undefined,
 			setThinkingLevel: vi.fn(),
 			sendMessage: vi.fn<PlanApi["sendMessage"]>(),
-			sendUserMessage: vi.fn(),
+			sendUserMessage: vi.fn<PlanApi["sendUserMessage"]>(),
 			appendEntry: vi.fn(),
 			pi: { Settings: { instance: { get: () => undefined, getModelRole: () => undefined } } },
 		} satisfies PlanApi;
@@ -49,11 +49,21 @@ describe("plan extension lifecycle", () => {
 			model: { provider: "q", id: "n" },
 			models: { resolve: (spec: string) => (spec === "p/m" ? TARGET : undefined) },
 			ui: { setStatus: vi.fn(), notify: vi.fn() },
+			isIdle: vi.fn(() => false),
+			compact: vi.fn(async (_instructions?: string) => {}),
 			sessionManager: { getEntries: () => saved, getArtifactsDir: () => root },
 		} satisfies Parameters<PlanHandler>[1];
 		planMode(pi);
 		await handlers.get("session_start")!({ type: "session_start" } as never, ctx);
 		const action = (args: string) => commands.get("plan-action")!(args, ctx);
+		const fire = (event: string, payload: object) => handlers.get(event)!({ type: event, ...payload } as never, ctx);
+		const executionMessage = (rewrite: (text: string) => string = (text) => text) => ({
+			role: "user", content: [{ type: "text", text: rewrite(pi.sendUserMessage.mock.lastCall![0]) }],
+		});
+		const startExecution = (rewrite?: (text: string) => string) =>
+			fire("message_start", { message: executionMessage(rewrite) });
+		const endExecution = (reason?: string, willContinue?: boolean) =>
+			fire("agent_end", { messages: [asst("stop"), executionMessage(), ...(reason ? [asst(reason)] : [])], willContinue });
 		const status = () => {
 			const calls = ctx.ui.setStatus.mock.calls;
 			return JSON.parse(calls[calls.length - 1][1] as string);
@@ -69,7 +79,9 @@ describe("plan extension lifecycle", () => {
 			action,
 			status,
 			lastState,
-			fire: (event: string, payload: object) => handlers.get(event)!({ type: event, ...payload } as never, ctx),
+			fire,
+			startExecution,
+			endExecution,
 		};
 	}
 
@@ -133,19 +145,28 @@ describe("plan extension lifecycle", () => {
 		const t = await reviewed(root);
 		await t.action(`approve ${how} p/m:high`);
 		expect(t.pi.setModel).toHaveBeenCalledWith(TARGET);
+		expect(t.pi.setModel).toHaveBeenCalledTimes(1);
 		expect(t.pi.setThinkingLevel).toHaveBeenCalledWith("high");
 		expect(t.pi.sendUserMessage).toHaveBeenCalledTimes(1);
+		if (how === "compact") {
+			expect(t.ctx.compact).toHaveBeenCalledWith(expect.stringContaining("distill plan-mode discussion"));
+			expect(t.ctx.compact.mock.invocationCallOrder[0]).toBeLessThan(t.pi.sendUserMessage.mock.invocationCallOrder[0]);
+		} else expect(t.ctx.compact).not.toHaveBeenCalled();
 		expect(t.status()).toMatchObject({ enabled: false, approved: { status: "executing", content: "# A\n\nbody one\n", version: 1 } });
-		await t.fire("agent_end", { messages: [asst("stop")] });
+		expect(t.status().approved.started).toBe(false);
+		await t.startExecution();
+		expect(t.status().approved.started).toBe(true);
+		await t.endExecution("stop");
 		expect(t.status().approved).toMatchObject({ status: "completed", error: null });
 	});
 
-	it("reports aborted and errored execution as failed with the reason", async () => {
-		for (const [reason, error] of [["aborted", "aborted"], ["error", "error"]] as const) {
+	it("never reports non-success or missing terminal evidence as completed", async () => {
+		for (const reason of ["aborted", "error", "length", "toolUse", undefined]) {
 			const t = await reviewed(newRoot());
 			await t.action("approve keep");
-			await t.fire("agent_end", { messages: [asst(reason)] });
-			expect(t.status().approved).toMatchObject({ status: "failed", error });
+			await t.startExecution();
+			await t.endExecution(reason);
+			expect(t.status().approved).toMatchObject({ status: "failed", error: reason ?? "unconfirmed" });
 		}
 	});
 
@@ -158,25 +179,20 @@ describe("plan extension lifecycle", () => {
 			const root = newRoot();
 			const t = await reviewed(root);
 			await t.action("approve keep");
+			await t.startExecution();
 			const executing = t.lastState();
 			const persistedCount = t.pi.appendEntry.mock.calls.length;
 
 			for (const intermediateReason of ["stop", "error"]) {
-				await t.fire("agent_end", { messages: [asst(intermediateReason)], willContinue: true });
+				await t.endExecution(intermediateReason, true);
 				expect(t.status().approved).toMatchObject({ status: "executing", error: null });
 				expect(t.pi.appendEntry).toHaveBeenCalledTimes(persistedCount);
 				expect(t.lastState()).toEqual(executing);
 			}
 
-			const reloaded = await boot(root, [t.lastState()]);
-			expect(reloaded.status().approved).toMatchObject({ status: "executing", error: null });
-
-			const terminal = { messages: [asst(reason)], ...(willContinue === undefined ? {} : { willContinue }) };
-			await t.fire("agent_end", terminal);
+			await t.endExecution(reason, willContinue);
 			expect(t.status().approved).toMatchObject({ status, error });
 			expect(t.lastState().data).toMatchObject({ approved: { status, ...(error === null ? {} : { error }) } });
-			await reloaded.fire("agent_end", terminal);
-			expect(reloaded.status().approved).toMatchObject({ status, error });
 		}
 	});
 
@@ -199,14 +215,45 @@ describe("plan extension lifecycle", () => {
 		expect(t.pi.sendMessage).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps the approved state across a reload and then completes it", async () => {
+	it("preserves approved content after a process restart without adopting a later unrelated run", async () => {
 		const root = newRoot();
 		const t = await reviewed(root);
 		await t.action("approve compact");
+		await t.startExecution();
 		const reloaded = await boot(root, [t.lastState()]);
-		expect(reloaded.status()).toMatchObject({ enabled: false, approved: { status: "executing" } });
+		expect(reloaded.status()).toMatchObject({ enabled: false, approved: { status: "failed", error: "interrupted", content: "# A\n\nbody one\n" } });
 		await reloaded.fire("agent_end", { messages: [asst("stop")] });
-		expect(reloaded.status().approved.status).toBe("completed");
+		expect(reloaded.status().approved).toMatchObject({ status: "failed", error: "interrupted" });
+	});
+
+	it("ignores an unrelated turn before the approved prompt reaches the model", async () => {
+		const t = await reviewed(newRoot());
+		await t.action("approve keep");
+		t.ctx.isIdle.mockReturnValueOnce(true);
+		await t.startExecution(); // OMP can record withdrawn input without starting a turn.
+		expect(t.status().approved.started).toBe(false);
+		await t.fire("message_start", { message: { role: "user", content: "Plan approved.\nUnrelated message" } });
+		await t.fire("agent_end", { messages: [asst("stop")] });
+		expect(t.status().approved).toMatchObject({ started: false, status: "executing" });
+		await t.startExecution((text) => text.replace("body one", "resolved model mention"));
+		await t.fire("agent_end", { messages: [asst("stop", Date.now() + 1)] });
+		expect(t.status().approved.status).toBe("completed");
+	});
+
+	it("settles asynchronous prompt rejection even when OMP emitted no agent_end", async () => {
+		const t = await reviewed(newRoot());
+		t.pi.sendUserMessage.mockRejectedValueOnce(new Error("no credentials"));
+		await t.action("approve keep");
+		expect(t.status().approved).toMatchObject({ started: false, status: "failed", error: "dispatch-failed" });
+		expect(t.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("no credentials"), "error");
+	});
+
+	it("does not attribute an old reply to a run whose prompt is missing from terminal history", async () => {
+		const t = await reviewed(newRoot());
+		await t.action("approve keep");
+		await t.startExecution();
+		await t.fire("agent_end", { messages: [asst("stop", 1)] });
+		expect(t.status().approved).toMatchObject({ status: "failed", error: "unconfirmed" });
 	});
 
 	it("an unavailable explicit model blocks approval: nothing dispatched, plan mode stays on, retry works", async () => {
@@ -241,12 +288,21 @@ describe("plan extension lifecycle", () => {
 	});
 
 	it("fresh-session approve hands off without an execution turn in the source", async () => {
-		const t = await reviewed(newRoot());
-		await t.action("approve execute p/m");
+		const root = newRoot();
+		const t = await reviewed(root);
+		await t.action("approve execute execution-123");
 		expect(t.pi.sendUserMessage).not.toHaveBeenCalled();
-		expect(t.status().approved).toMatchObject({ status: "handoff" });
+		expect(t.status().approved).toMatchObject({ status: "handoff", targetSessionId: "execution-123" });
+		const reloaded = await boot(root, [t.lastState()]);
+		expect(reloaded.status().approved).toMatchObject({ status: "handoff", targetSessionId: "execution-123" });
 		await t.fire("agent_end", { messages: [asst("stop")] });
 		expect(t.status().approved.status).toBe("handoff");
+	});
+
+	it("rejects a malformed handoff target without exiting review", async () => {
+		const t = await reviewed(newRoot());
+		await expect(t.action("approve execute not/a/session")).rejects.toThrow("Invalid plan execution session ID");
+		expect(t.status()).toMatchObject({ enabled: true, phase: "review" });
 	});
 
 	it("run publishes the approved plan before switching model or sending the prompt", async () => {
@@ -259,7 +315,8 @@ describe("plan extension lifecycle", () => {
 		expect(approvedAt).toBeLessThan(t.pi.setModel.mock.invocationCallOrder[0]);
 		expect(approvedAt).toBeLessThan(t.pi.sendUserMessage.mock.invocationCallOrder[0]);
 		expect(t.status()).toMatchObject({ enabled: false, approved: { status: "executing", title: "A" } });
-		await t.fire("agent_end", { messages: [asst("stop")] });
+		await t.startExecution();
+		await t.endExecution("stop");
 		expect(t.status().approved.status).toBe("completed");
 	});
 
@@ -277,6 +334,7 @@ describe("plan extension lifecycle", () => {
 	it("a late agent_end of the old run does not complete a newly started plan", async () => {
 		const t = await reviewed(newRoot());
 		await t.action("approve keep");
+		await t.startExecution();
 		await t.action("enable");
 		await t.fire("agent_end", { messages: [asst("stop")] });
 		expect(t.status()).toMatchObject({ enabled: true });

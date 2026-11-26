@@ -1162,7 +1162,10 @@ pub(crate) async fn commit_all_for_cwd(cwd: String, message: String) -> Result<S
         if msg.is_empty() {
             return Err("提交信息不能为空".to_string());
         }
-        super::cmd::git_ok(&dir, &["add", "-A"]).map_err(|e| format!("git add 失败: {e}"))?;
+        // A repository may set add.ignoreErrors; an archive must not update the
+        // index with only the paths Git could read.
+        super::cmd::git_ok(&dir, &["add", "--no-ignore-errors", "-A"])
+            .map_err(|e| format!("git add 失败: {e}"))?;
         super::cmd::git_ok(&dir, &["commit", "-m", msg])
             .map_err(|e| format!("git commit 失败: {e}"))
     })

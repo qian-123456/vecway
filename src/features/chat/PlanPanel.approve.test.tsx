@@ -10,6 +10,7 @@ import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import type { PlanStatus } from "./plan/planStatus";
 import { PlanPanel } from "./PlanPanel";
+import { parseSavedPlanStatus } from "./plan/usePlanPanelLifecycle";
 
 const h = vi.hoisted(() => ({ createSession: vi.fn(), rpcSend: vi.fn(), error: vi.fn() }));
 vi.mock("../../lib/createSession", async (original) => ({
@@ -50,14 +51,14 @@ beforeEach(() => {
 	source = `panel-approval-source-${++sequence}`;
 	next = `panel-approval-next-${sequence}`;
 	act(() => {
-		useUi.setState({ selectedSessionId: source });
+		useUi.setState({ selectedSessionId: source, centerView: "session" });
 		useSessions.setState({ sessions: { [source]: session(source) } });
 		useLive.setState({ sessions: { [source]: { ...emptySessionLive(), alive: true, plan: review } } });
 	});
 	vi.spyOn(useUi.getState(), "selectSession").mockImplementation((id) => {
 		useUi.setState({ selectedSessionId: id });
 	});
-	h.createSession.mockResolvedValue({ sessionId: next, stub: { ...session(next), status: "working", attention: "running" } });
+	h.createSession.mockResolvedValue({ sessionId: next, stub: session(next) });
 	h.rpcSend.mockImplementation(async (id: string) => {
 		if (id === source) {
 			useLive.setState((state) => ({ sessions: {
@@ -92,7 +93,7 @@ describe("PlanPanel fresh execution approval", () => {
 		expect(useLive.getState().sessions[source].plan?.enabled).toBe(false);
 		expect(h.createSession).toHaveBeenCalledTimes(failure === "create" ? 2 : 1);
 		expect(h.rpcSend.mock.calls.filter(([id]) => id === source)).toEqual([
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
 		]);
 	});
 
@@ -113,7 +114,31 @@ describe("PlanPanel fresh execution approval", () => {
 		await waitFor(() => expect(useUi.getState().selectedSessionId).toBe(next));
 		expect(h.rpcSend.mock.calls).toEqual([
 			[next, { type: "prompt", message: "/plan-action run /tmp/retry-plan.md" }],
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
 		]);
+	});
+
+	it("opens the saved handoff's exact destination without running an approval again", () => {
+		const handoff = parseSavedPlanStatus({
+			enabled: false, approved: { ...review, status: "handoff", targetSessionId: next },
+		})!;
+		const result = parseSavedPlanStatus({
+			enabled: false, approved: { ...review, status: "failed", error: "length" },
+		})!;
+		act(() => {
+			useSessions.setState({ sessions: { [source]: session(source), [next]: session(next) } });
+			useLive.setState({
+				sessions: {
+					[source]: { ...emptySessionLive(), plan: handoff },
+					[next]: { ...emptySessionLive(), plan: result },
+				},
+			});
+		});
+		render(<PlanPanel />);
+		expect(screen.getByRole("status").textContent).toContain("已交给新对话");
+		fireEvent.click(screen.getByRole("button", { name: "打开执行对话" }));
+		expect(useUi.getState().selectedSessionId).toBe(next);
+		expect(screen.getByRole("status").textContent).toContain("执行失败");
+		expect(h.rpcSend).not.toHaveBeenCalled();
 	});
 });

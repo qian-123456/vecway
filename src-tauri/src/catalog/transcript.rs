@@ -262,6 +262,7 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
                 });
             } else {
                 item.kind = TranscriptKind::User;
+                item.user_submitted_at = msg.get("timestamp").and_then(Value::as_i64);
                 let raw = content_text(msg.get("content"));
                 let clean = super::parse::strip_system_reminders(&raw);
                 item.images = super::parse::parse_images(msg.get("content"));
@@ -722,6 +723,16 @@ mod tests {
         let reminder = r#"{"type":"message","id":"u4","parentId":"x","timestamp":"T","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"}]}}"#;
         let item = normalize_entry(&serde_json::from_str(reminder).unwrap()).unwrap();
         assert!(item.hidden);
+    }
+
+    #[test]
+    fn user_submission_time_is_distinct_from_entry_time() {
+        let line = r#"{"type":"message","id":"u","timestamp":"2026-01-01T00:01:00Z","message":{"role":"user","content":"run checks","timestamp":1767225600000}}"#;
+        let item = normalize_entry(&serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(item.ts, "2026-01-01T00:01:00Z");
+        assert_eq!(item.user_submitted_at, Some(1_767_225_600_000));
+        let wire = serde_json::to_value(item).unwrap();
+        assert_eq!(wire["userSubmittedAt"], serde_json::json!(1_767_225_600_000_i64));
     }
 
     #[test]

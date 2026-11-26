@@ -52,6 +52,7 @@ interface MarkdownContextValue {
 	streaming: boolean;
 	/** Static image export: expanded code, no buttons, visualize placeholder. */
 	exportMode: boolean;
+	remote: boolean;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -59,15 +60,12 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
 	visualizeEnabled: true,
 	streaming: false,
 	exportMode: false,
+	remote: false,
 });
 
 /** Loose hast-shape fields react-markdown passes via the `node` prop. */
 interface HastNodeLike {
-	tagName?: string;
 	position?: { start?: { offset?: number }; end?: { offset?: number } };
-	data?: { meta?: unknown };
-	properties?: Record<string, unknown>;
-	children?: HastNodeLike[];
 }
 
 function extractText(node: React.ReactNode): string {
@@ -143,28 +141,19 @@ function PreBlock({
 	const hiddenCount = totalLines - COLLAPSED_CODE_LINES;
 
 	const mdCtx = React.useContext(MarkdownContext);
-	// react-markdown only attaches `node` to overridden components, so the
-	// fence meta lives on the <pre> node's hast children, not on code's props.
-	const codeNode = node?.children?.find(
-		(child) => child.tagName === "code",
-	);
-
-	// `visualize` / `visualize wide` fences render the fragment in a sandboxed
-	// iframe — but only once the fence is closed; a trailing open fence means
-	// the model is still writing it.
-	const vizInfo = parseVisualizeInfo(
-		lang,
-		codeNode?.data?.meta ??
-			codeNode?.properties?.dataMeta ??
-			codeNode?.properties?.["data-meta"],
-	);
-	// An unclosed fence in a finished message is the model's partial output:
-	// show it as a plain code block instead of a forever-spinning placeholder.
-	if (
-		vizInfo &&
-		mdCtx.visualizeEnabled &&
-		(mdCtx.streaming || isFenceClosed(mdCtx.sourceText, node?.position ?? null))
-	) {
+	// Read the opener from Markdown, not HTML classes or hast metadata that can
+	// be lost when raw HTML is reparsed. Only an actual visualize fence can run.
+	const start = node?.position?.start?.offset;
+	let vizInfo = null;
+	if (mdCtx.visualizeEnabled && lang === "visualize" && start !== undefined) {
+		const endOfLine = mdCtx.sourceText.indexOf("\n", start);
+		const opener = mdCtx.sourceText.slice(start, endOfLine === -1 ? undefined : endOfLine).trimEnd();
+		const match = /^(?:`{3,}|~{3,})[ \t]*visualize(?=[ \t]|$)(.*)$/.exec(opener);
+		if (match) vizInfo = parseVisualizeInfo(lang, match[1]);
+	}
+	// A trailing open fence gets a progress placeholder only while streaming.
+	const vizClosed = vizInfo !== null && isFenceClosed(mdCtx.sourceText, node?.position);
+	if (vizInfo && (vizClosed || mdCtx.streaming)) {
 		if (mdCtx.exportMode) {
 			return <VisualizeSnapshot html={codeText} mode={vizInfo.mode} />;
 		}
@@ -172,7 +161,7 @@ function PreBlock({
 			<VisualizeBlock
 				html={codeText}
 				mode={vizInfo.mode}
-				streaming={!isFenceClosed(mdCtx.sourceText, node?.position ?? null)}
+				streaming={!vizClosed}
 				sessionId={mdCtx.sessionId}
 			/>
 		);
@@ -182,6 +171,7 @@ function PreBlock({
 	// streaming) stays a plain code block until its closing fence arrives.
 	if (
 		lang === "mermaid" &&
+		!mdCtx.remote &&
 		!mdCtx.exportMode &&
 		isFenceClosed(mdCtx.sourceText, node?.position ?? null)
 	) {
@@ -415,6 +405,7 @@ const REMARK_PLUGINS: NonNullable<React.ComponentProps<typeof ReactMarkdown>["re
 	remarkCjkFriendly,
 	[remarkMath, { singleDollarTextMath: false }],
 ];
+const REMOTE_REMARK_PLUGINS: typeof REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly];
 /** Strict allowlist for model-written inline HTML (details/summary, kbd, sub/sup, mark…).
  * Runs before katex/highlight so only remark-math / fenced-language classes survive. */
 const SANITIZE_SCHEMA: Schema = {
@@ -448,8 +439,17 @@ export function markdownUrlTransform(url: string, key?: string, node?: { tagName
 	}
 	return defaultUrlTransform(url);
 }
+
+/** Remote notes can link to web pages, not to the user's filesystem or app. */
+const remoteMarkdownUrlTransform: NonNullable<React.ComponentProps<typeof ReactMarkdown>["urlTransform"]> =
+	(url, key) => (/^https?:\/\//i.test(url) || (key === "href" && url.startsWith("#")) ? url : "");
+
 type RehypePlugins = NonNullable<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
 const HIGHLIGHT_OPTIONS = { detect: false, languages: HIGHLIGHT_LANGUAGES };
+const REMOTE_REHYPE_PLUGINS: RehypePlugins = [
+	rehypeSanitize,
+	[rehypeHighlightLite, HIGHLIGHT_OPTIONS],
+];
 const REHYPE_PLUGINS_BASE: RehypePlugins = [
 	rehypeRaw,
 	[rehypeSanitize, SANITIZE_SCHEMA],
@@ -613,6 +613,7 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 	visualizeEnabled,
 	streaming,
 	exportMode,
+	remote,
 }: {
 	text: string;
 	sessionId?: string;
@@ -620,40 +621,46 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 	visualizeEnabled: boolean;
 	streaming: boolean;
 	exportMode: boolean;
+	remote: boolean;
 }) {
 	// react-markdown parses the normalized text, so node offsets (used to check
 	// whether a trailing fence is closed) index into it, not into the raw text.
-	const mathText = useMemo(() => normalizeMath(normalizeCitations(text)), [text]);
+	const normalizedText = useMemo(
+		() => (remote ? text : normalizeMath(normalizeCitations(text))),
+		[remote, text],
+	);
 	const ctx = useMemo(
 		(): MarkdownContextValue => ({
 			sessionId,
 			cwd,
-			sourceText: mathText,
-			visualizeEnabled,
+			sourceText: normalizedText,
+			visualizeEnabled: !remote && visualizeEnabled,
 			streaming,
 			exportMode,
+			remote,
 		}),
-		[sessionId, cwd, mathText, visualizeEnabled, streaming, exportMode],
+		[sessionId, cwd, normalizedText, visualizeEnabled, streaming, exportMode, remote],
 	);
 	return (
 		<MarkdownContext.Provider value={ctx}>
 			<Suspense fallback={<p className="whitespace-pre-wrap">{text}</p>}>
-				<MarkdownBody text={mathText} />
+				<MarkdownBody text={normalizedText} remote={remote} />
 			</Suspense>
 		</MarkdownContext.Provider>
 	);
 });
 
 /** Suspends until KaTeX / extra highlight grammars needed by `text` have loaded. */
-function MarkdownBody({ text }: { text: string }) {
-	const pending = pendingMarkdownAssets(text);
+function MarkdownBody({ text, remote }: { text: string; remote: boolean }) {
+	const pending = remote ? null : pendingMarkdownAssets(text);
 	if (pending) use(pending);
 	return (
 		<ReactMarkdown
-			remarkPlugins={REMARK_PLUGINS}
-			rehypePlugins={rehypePlugins()}
+			skipHtml={remote}
+			remarkPlugins={remote ? REMOTE_REMARK_PLUGINS : REMARK_PLUGINS}
+			rehypePlugins={remote ? REMOTE_REHYPE_PLUGINS : rehypePlugins()}
 			components={MARKDOWN_COMPONENTS}
-			urlTransform={markdownUrlTransform}
+			urlTransform={remote ? remoteMarkdownUrlTransform : markdownUrlTransform}
 		>
 			{text}
 		</ReactMarkdown>
@@ -735,6 +742,7 @@ export const Markdown = React.memo(function Markdown({
 	cwd,
 	streaming = false,
 	exportMode = false,
+	remote = false,
 }: {
 	text: string;
 	/** Session for visualize follow-up sends; optional outside chat views. */
@@ -747,13 +755,15 @@ export const Markdown = React.memo(function Markdown({
 	/** Static rendering for image export: code fully expanded without buttons,
 	 * visualize blocks replaced by a placeholder. */
 	exportMode?: boolean;
+	/** Remote release notes: ignore raw HTML and keep fences as inert code. */
+	remote?: boolean;
 }) {
 	const revealed = useRevealText(rawText, streaming);
 	const { headBlocks, tail } = useMemo(() => {
 		// A visualize block must never move between segments (that would remount
 		// its iframe), so everything before the first one is the head and the
 		// block plus whatever follows stays in one tree, streaming or not.
-		const vizAt = findVisualizeFence(revealed);
+		const vizAt = remote ? -1 : findVisualizeFence(revealed);
 		if (vizAt >= 0) {
 			const rest = revealed.slice(vizAt);
 			return {
@@ -767,7 +777,7 @@ export const Markdown = React.memo(function Markdown({
 			headBlocks: splitHeadBlocks(split.head),
 			tail: healStreamingMarkdown(split.tail),
 		};
-	}, [streaming, revealed]);
+	}, [remote, streaming, revealed]);
 	// Slice B adds Settings.visualizeEnabled; default ON when absent/not loaded.
 	const visualizeEnabled = useSettings(
 		(s) =>
@@ -827,6 +837,7 @@ export const Markdown = React.memo(function Markdown({
 					visualizeEnabled={visualizeEnabled}
 					streaming={false}
 					exportMode={exportMode}
+					remote={remote}
 				/>
 			))}
 			<MarkdownSegment
@@ -837,6 +848,7 @@ export const Markdown = React.memo(function Markdown({
 				visualizeEnabled={visualizeEnabled}
 				streaming={streaming}
 				exportMode={exportMode}
+				remote={remote}
 			/>
 		</div>
 	);

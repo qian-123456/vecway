@@ -10,6 +10,7 @@
 // - `/plan-action enable|disable|approve|save|status|run …` is how the app switches plan mode and answers the review.
 //   Switching is explicit and idempotent (no toggle): bare `/plan` only enables.
 // State survives resume through a custom session entry.
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -52,7 +53,7 @@ type Pi = {
 	getThinkingLevel(): string | undefined;
 	setThinkingLevel(level: string): void;
 	sendMessage(message: { customType: string; content: string; display: boolean }, options?: { triggerTurn?: boolean }): void;
-	sendUserMessage(text: string): void;
+	sendUserMessage(text: string): Promise<void> | void;
 	appendEntry(customType: string, data?: unknown): void;
 	pi?: { Settings?: { instance?: SettingsLike } };
 };
@@ -141,16 +142,43 @@ type Approved = {
 	/** handoff: executes in a fresh session; executing → completed | failed in this one. */
 	status: "handoff" | "executing" | "completed" | "failed";
 	error?: string;
+	targetSessionId?: string;
 };
 
-/** How an agent run ended: "ok", or the latest assistant's non-success stop reason. */
-export function turnEnd(messages: unknown): string {
-	if (!Array.isArray(messages)) return "ok";
+type ExecutionMessage = {
+	role?: string;
+	content?: string | Array<{ type: string; text?: string }>;
+	stopReason?: string;
+	timestamp?: number;
+};
+
+type Execution = { marker: string; startedAt: number | null };
+
+function isExecutionMessage(message: ExecutionMessage | null | undefined, marker: string): boolean {
+	if (message?.role !== "user") return false;
+	const text = typeof message.content === "string" ? message.content : message.content?.[0]?.text;
+	return text?.startsWith(marker) === true;
+}
+
+/** Newer OMP sends session history in agent_end, including older assistant replies.
+ * A terminal reply must follow the exact execution prompt or, after compaction
+ * removed the prompt, be newer than its start. */
+function executionError(messages: unknown, execution: Execution): string | null {
+	if (!Array.isArray(messages)) return "unconfirmed";
+	let assistant: ExecutionMessage | undefined;
+	let foundPrompt = false;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const m = messages[i] as { role?: string; stopReason?: string } | null;
-		if (m && m.role === "assistant") return m.stopReason === "aborted" || m.stopReason === "error" ? m.stopReason : "ok";
+		const message = messages[i] as ExecutionMessage | null;
+		if (isExecutionMessage(message, execution.marker)) {
+			foundPrompt = true;
+			break;
+		}
+		if (!assistant && message?.role === "assistant") assistant = message;
 	}
-	return "ok";
+	if (!foundPrompt && (execution.startedAt === null || typeof assistant?.timestamp !== "number" || assistant.timestamp <= execution.startedAt)) {
+		return "unconfirmed";
+	}
+	return assistant?.stopReason === "stop" ? null : assistant?.stopReason || "unconfirmed";
 }
 
 const PLAN_CONTEXT = (planUrl: string | undefined, hasTask: boolean) => `<critical>
@@ -201,7 +229,6 @@ Approved plan file: \`${planFile}\`; authoritative source of truth. MUST preserv
 
 const APPROVED_PROMPT = (planFile: string, content: string, contextPreserved: boolean, todo: boolean) =>
 	[
-		"Plan approved.",
 		contextPreserved ? "- History usable; the plan below is authoritative if it conflicts with earlier exploration.\n" : "",
 		"<instruction>",
 		`Full plan inlined below; durable copy at \`${planFile}\` (identical content).`,
@@ -383,6 +410,9 @@ export default function planMode(pi: Pi) {
 	let s: Saved = { enabled: false, version: 0, phase: "planning" };
 	let reminders = 0;
 	let isSub = false;
+	// Only an admitted execution prompt can claim the next terminal boundary.
+	// A later turn after process restart is not that run.
+	let execution: Execution | undefined;
 
 	const persist = () => pi.appendEntry(STATE_ENTRY, s);
 
@@ -419,6 +449,8 @@ export default function planMode(pi: Pi) {
 								version: a.version,
 								status: a.status,
 								error: a.error ?? null,
+								targetSessionId: a.targetSessionId ?? null,
+								started: a.status === "executing" && execution?.startedAt != null,
 							}
 						: null,
 				}),
@@ -464,6 +496,7 @@ export default function planMode(pi: Pi) {
 	};
 
 	const enter = async (ctx: Ctx) => {
+		execution = undefined;
 		const active = pi.getActiveTools();
 		const available = new Set(pi.getAllTools().map((t) => t.name));
 		s = {
@@ -498,9 +531,39 @@ export default function planMode(pi: Pi) {
 		return prev;
 	};
 
+	const finishExecution = (ctx: Ctx, error: string | null) => {
+		if (s.approved?.status !== "executing") return;
+		execution = undefined;
+		s.approved = { ...s.approved, status: error === null ? "completed" : "failed", error: error ?? undefined };
+		persist();
+		publish(ctx);
+	};
+
+	const dispatchExecution = (ctx: Ctx, prompt: string) => {
+		// OMP can rewrite model mentions in the inlined plan before delivery.
+		const attempt: Execution = { marker: `Plan approved.\n<!-- vecway-plan:${randomUUID()} -->\n`, startedAt: null };
+		execution = attempt;
+		const reject = (err: unknown) => {
+			if (execution !== attempt) return;
+			const started = attempt.startedAt !== null;
+			finishExecution(ctx, started ? "error" : "dispatch-failed");
+			ctx.ui.notify(
+				`Plan execution ${started ? "failed" : "could not start"}: ${err instanceof Error ? err.message : String(err)}`,
+				"error",
+			);
+		};
+		// A resolved send can also mean queued input; completion belongs to agent_end.
+		try {
+			void Promise.resolve(pi.sendUserMessage(attempt.marker + prompt)).catch(reject);
+		} catch (err) {
+			reject(err);
+		}
+	};
+
 	pi.on("session_start", async (_e: never, ctx: Ctx) => {
 		isSub = ctx.agent?.kind === "sub";
 		if (isSub) return;
+		execution = undefined;
 		const entries = ctx.sessionManager?.getEntries?.() ?? [];
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const e = entries[i];
@@ -515,6 +578,10 @@ export default function planMode(pi: Pi) {
 			const before = s.version;
 			refreshPlan(ctx);
 			if (s.version !== before) persist();
+		}
+		if (s.approved?.status === "executing") {
+			finishExecution(ctx, "interrupted");
+			return;
 		}
 		publish(ctx);
 	});
@@ -567,15 +634,19 @@ export default function planMode(pi: Pi) {
 		return undefined;
 	});
 
+	pi.on("message_start", (event: never, ctx: Ctx) => {
+		if (isSub || !execution || execution.startedAt !== null || s.approved?.status !== "executing" || ctx.isIdle?.() === true) return;
+		const { message } = event as { message?: ExecutionMessage };
+		if (!isExecutionMessage(message, execution.marker)) return;
+		execution.startedAt = Date.now();
+		publish(ctx);
+	});
+
 	pi.on("agent_end", (e: { messages?: unknown; willContinue?: boolean }, ctx: Ctx) => {
 		if (isSub) return;
 		if (!s.enabled) {
-			// Only terminal settles finish execution; retry/background continuations are still working.
-			if (s.approved?.status === "executing" && e?.willContinue !== true) {
-				const end = turnEnd(e?.messages);
-				s.approved = { ...s.approved, status: end === "ok" ? "completed" : "failed", error: end === "ok" ? undefined : end };
-				persist();
-				publish(ctx);
+			if (execution?.startedAt != null && e?.willContinue !== true) {
+				finishExecution(ctx, executionError(e?.messages, execution));
 			}
 			return;
 		}
@@ -613,7 +684,7 @@ export default function planMode(pi: Pi) {
 				return;
 			}
 			if (!s.enabled) await enter(ctx);
-			pi.sendUserMessage(task);
+			void Promise.resolve(pi.sendUserMessage(task)).catch((err) => ctx.ui.notify(String(err), "error"));
 		},
 	});
 
@@ -650,7 +721,7 @@ export default function planMode(pi: Pi) {
 				const content = readText(file);
 				if (!content) {
 					ctx.ui.notify(`Plan file not found: ${file}`, "error");
-					return;
+					throw new Error(`Plan file not found: ${file}`);
 				}
 				// Publish first so the app never shows "plan mode off" while the model switches.
 				s.approved = { planFile: file, title: planTitle(content, file), content, version: 1, status: "executing" };
@@ -659,16 +730,13 @@ export default function planMode(pi: Pi) {
 				const spec = role ? resolveSpec(role) : undefined;
 				if (spec && !(await applySpec(pi, ctx, spec))) {
 					if (role?.includes("/")) {
-						// Explicit selection: fail visibly instead of executing on the previous model.
-						if (s.approved) s.approved = { ...s.approved, status: "failed", error: "model-unavailable" };
-						persist();
-						publish(ctx);
+						finishExecution(ctx, "model-unavailable");
 						ctx.ui.notify(`Model ${role} is unavailable; the plan was not executed.`, "error");
 						return;
 					}
 					ctx.ui.notify(`Model ${role} is unavailable; keeping the current model.`, "warning");
 				}
-				pi.sendUserMessage(APPROVED_PROMPT(file, content, false, pi.getActiveTools().includes("todo")));
+				dispatchExecution(ctx, APPROVED_PROMPT(file, content, false, pi.getActiveTools().includes("todo")));
 				return;
 			}
 			if (!s.enabled) {
@@ -698,7 +766,12 @@ export default function planMode(pi: Pi) {
 				ctx.ui.notify(`Unknown plan action: ${action}`, "error");
 				return;
 			}
-			const [how = "execute", role] = rest;
+			const [how = "execute", selection] = rest;
+			const role = how === "execute" ? undefined : selection;
+			const targetSessionId = how === "execute" ? selection : undefined;
+			if (targetSessionId && !/^[\w-]+$/.test(targetSessionId)) {
+				throw new Error("Invalid plan execution session ID.");
+			}
 			if (!file || !content) {
 				ctx.ui.notify("No plan file to approve yet.", "error");
 				return;
@@ -710,7 +783,7 @@ export default function planMode(pi: Pi) {
 			}
 			const spec = role ? resolveSpec(role) : undefined;
 			// An explicitly chosen provider/model must apply before anything is dispatched; never run on another model.
-			if (role?.includes("/") && how !== "execute" && !(await applySpec(pi, ctx, role))) {
+			if (role?.includes("/") && !(await applySpec(pi, ctx, role))) {
 				ctx.ui.notify(`Model ${role} is unavailable; the plan was not approved. Choose another model and retry.`, "error");
 				return;
 			}
@@ -722,10 +795,11 @@ export default function planMode(pi: Pi) {
 				version: s.version,
 				// A fresh session executes elsewhere; this one only handed the plan off.
 				status: how === "execute" ? "handoff" : "executing",
+				...(targetSessionId ? { targetSessionId } : {}),
 			});
 			// "execute" starts a fresh session in the app (`/plan-action run <file>` there).
 			if (how === "execute") return;
-			if (spec && !(await applySpec(pi, ctx, spec))) ctx.ui.notify(`Model for role ${role} is unavailable; keeping the current model.`, "warning");
+			if (spec && !role?.includes("/") && !(await applySpec(pi, ctx, spec))) ctx.ui.notify(`Model for role ${role} is unavailable; keeping the current model.`, "warning");
 			if (how === "compact") {
 				// A tiny session has nothing to compact; the plan still executes with history kept.
 				try {
@@ -734,7 +808,7 @@ export default function planMode(pi: Pi) {
 					ctx.ui.notify(`Compaction skipped: ${err instanceof Error ? err.message : String(err)}`, "warning");
 				}
 			}
-			pi.sendUserMessage(APPROVED_PROMPT(file, content, true, pi.getActiveTools().includes("todo")));
+			dispatchExecution(ctx, APPROVED_PROMPT(file, content, true, pi.getActiveTools().includes("todo")));
 		},
 	});
 }

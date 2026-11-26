@@ -31,7 +31,7 @@ import {
 	parseAutomationSessionState,
 } from "../features/chat/automation/automationStatus";
 import { createFrameBatcher, scheduleFlush } from "./frameBatch";
-import { invalidateTranscriptCache } from "./transcript";
+import { invalidateTranscriptCache, refreshTranscriptCache } from "./transcript";
 import {
 	type PersistedRow,
 	parseLocalRows,
@@ -167,11 +167,20 @@ export type UserEcho = TranscriptItem & {
 	steer?: boolean;
 	held?: boolean;
 	delivered?: boolean;
+	/** OMP's input timestamp learned from the corresponding delivery frame. */
+	deliveredAt?: number;
+	/** Local lower bound, set before the prompt is dispatched. */
+	dispatchedAt?: number;
 	/** Visible cold-start / send progress before the RPC prompt is accepted. */
 	deliveryPhase?: "waking" | "sending";
 	/** Id of the last transcript item when the echo was sent (thread position). */
 	anchorId?: string | null;
 };
+
+interface InputReceipt {
+	text: string;
+	submittedAt: number;
+}
 
 /** A confirmed mid-session model switch, shown as a divider after `anchorId`. */
 export interface ModelSwitchNotice {
@@ -221,6 +230,8 @@ export interface SessionLive {
 	pendingUserEchoes: UserEcho[];
 	/** Inputs whose start already delivered an echo; their end must not deliver another. */
 	startedInputMessages?: string[];
+	/** History already consumed these inputs; late live frames must not consume another echo. */
+	inputReceipts?: InputReceipt[];
 	/** New side-chat fork's complete inherited entry IDs, until its own first prompt lands. */
 	sideChatInheritedIds?: string[];
 	/** Keep the same boundary when a first-question delivery is retried. */
@@ -520,16 +531,6 @@ export const echoMatches = (echoText: string, itemText: string): boolean => {
 	return false;
 };
 
-/** Items of `next` whose ids were not already in `prev`. An echo can only be
- * confirmed by a user item that arrived after it was sent; an older item whose
- * text merely contains the echo text (e.g. a short "继续") must not consume it,
- * or the message vanishes before its own transcript item exists. */
-function newItemsOnly(prev: TranscriptItem[], next: TranscriptItem[]): TranscriptItem[] {
-	if (!prev.length) return next;
-	const known = new Set(prev.map((i) => i.id));
-	return next.filter((i) => !known.has(i.id));
-}
-
 /** Hidden inherited side-chat history cannot confirm a visible optimistic input. */
 function echoConfirmationItems(sessionId: string, items: TranscriptItem[], inheritedIds?: string[]): TranscriptItem[] {
 	if (inheritedIds !== undefined) {
@@ -544,10 +545,10 @@ function echoConfirmationItems(sessionId: string, items: TranscriptItem[], inher
 /** Index of the echo that `texts` confirm: an exact (flattened) text match
  * wins over a substring match, so a stale prefix echo never steals the slot
  * of the full message it is contained in. */
-function findEchoIndex(
-	echoes: readonly TranscriptItem[],
+function findEchoIndex<T extends { text?: string | null }>(
+	echoes: readonly T[],
 	texts: readonly string[],
-	eligible: (e: TranscriptItem) => boolean = () => true,
+	eligible: (e: T) => boolean = () => true,
 ): number {
 	const flats = texts.map(flat);
 	const exact = echoes.findIndex((e) => eligible(e) && flats.some((t) => t !== "" && t === flat(e.text ?? "")));
@@ -555,22 +556,55 @@ function findEchoIndex(
 	return echoes.findIndex((e) => eligible(e) && texts.some((t) => echoMatches(e.text ?? "", t)));
 }
 
-/** Consume one pending echo per confirmed user transcript item (FIFO). */
-function reconcileEchoes(
-	pending: TranscriptItem[],
-	items: TranscriptItem[],
-): TranscriptItem[] {
-	if (!pending.length) return pending;
-	let rest = pending;
-	for (const it of items) {
-		if (it.kind !== "user") continue;
-		const raw = it.text ?? "";
-		const shown = isSideChatPrompt(raw) ? sideChatPromptToDisplay(raw) : raw;
-		const i = findEchoIndex(rest, [raw, shown]);
-		if (i < 0) continue;
-		rest = [...rest.slice(0, i), ...rest.slice(i + 1)];
+function findPendingInputEcho(
+	echoes: readonly UserEcho[],
+	texts: readonly string[],
+	submittedAt: number | undefined,
+	queue: OmpQueue,
+): number {
+	const eligible = (e: UserEcho) => !e.delivered && e.deliveryPhase !== "waking" &&
+		(submittedAt === undefined || submittedAt >= (e.dispatchedAt ?? Date.parse(e.ts)));
+	const first = findEchoIndex(echoes, texts, eligible);
+	// A steer can pass an older identical follow-up that OMP still lists.
+	if (first >= 0 && echoes[first].held && !echoes[first].steer) {
+		const text = flat(echoes[first].text ?? "");
+		if (texts.some((t) => flat(t) === text) && queue.followUp.some((t) => flat(t) === text)) {
+			const steer = echoes.findIndex((e) => e.steer && eligible(e) && flat(e.text ?? "") === text);
+			if (steer >= 0) return steer;
+		}
 	}
-	return rest;
+	return first;
+}
+
+/**
+ * Match each new history entry at most once. A queued message keeps its original
+ * OMP submission timestamp, even if the outer entry was appended much later.
+ * Old rows first seen on a refresh must not acknowledge a newer identical send.
+ */
+function reconcileEchoes(live: SessionLive, items: TranscriptItem[], alreadyFresh = false): Partial<SessionLive> {
+	if (!live.pendingUserEchoes.length || !items.length) return {};
+	const known = alreadyFresh ? undefined : new Set(live.items.map((item) => item.id));
+	let pending = live.pendingUserEchoes;
+	let receipts = live.inputReceipts;
+	for (const item of items) {
+		if (item.kind !== "user" || known?.has(item.id)) continue;
+		known?.add(item.id);
+		const raw = item.text ?? "";
+		const shown = isSideChatPrompt(raw) ? sideChatPromptToDisplay(raw) : raw;
+		const submittedAt = item.userSubmittedAt;
+		const texts = shown === raw ? [raw] : [raw, shown];
+		const confirmed = submittedAt === undefined ? -1 : findEchoIndex(pending, texts, (e) => e.deliveredAt === submittedAt);
+		const legacy = confirmed >= 0 ? -1 : findEchoIndex(pending, texts, (e) =>
+			!!e.delivered && (e.deliveredAt === undefined || submittedAt === undefined));
+		const i = confirmed >= 0 ? confirmed : legacy >= 0 ? legacy : findPendingInputEcho(pending, texts, submittedAt, live.ompQueue);
+		if (i < 0) continue;
+		if (!pending[i].delivered && submittedAt !== undefined) {
+			receipts = [...(receipts ?? []).slice(-31), { text: raw, submittedAt }];
+		}
+		pending = [...pending.slice(0, i), ...pending.slice(i + 1)];
+		if (pending.length === 0) break;
+	}
+	return { pendingUserEchoes: pending, inputReceipts: receipts };
 }
 
 const queueTexts = (v: unknown): string[] =>
@@ -638,24 +672,31 @@ function deliveredInputText(msg: Frame): string | null {
 	return null;
 }
 
-/** Mark the first undelivered echo matching `text` as delivered. */
-function markEchoDelivered(echoes: UserEcho[], text: string): UserEcho[] {
-	const i = findEchoIndex(echoes, [text], (e) => !(e as UserEcho).delivered);
-	if (i < 0) return echoes;
-	return echoes.map((e, j) => (j === i ? { ...e, delivered: true, deliveryPhase: undefined } : e));
-}
-
 /** One user/skill message has two boundaries but consumes only one queued echo. */
 function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLive {
-	const key = str(frame.messageId) || `text:${text}`;
+	const stamp = asFrame(frame.message).timestamp;
+	const submittedAt = typeof stamp === "number" ? stamp : undefined;
+	const key = str(frame.messageId) || `input:${submittedAt ?? ""}:${text}`;
 	const started = live.startedInputMessages ?? [];
 	const seenStart = started.includes(key);
+	const startedInputMessages = frame.type === "message_start"
+		? seenStart ? started : [...started, key]
+		: seenStart ? started.filter((id) => id !== key) : started;
+	if (seenStart) return { ...live, startedInputMessages };
+
+	const receipts = live.inputReceipts ?? [];
+	const receipt = submittedAt === undefined ? -1 : findEchoIndex(receipts, [text], (r) => r.submittedAt === submittedAt);
+	if (receipt >= 0) {
+		return { ...live, startedInputMessages, inputReceipts: receipts.filter((_, i) => i !== receipt) };
+	}
+
+	const echoes = live.pendingUserEchoes;
+	const i = findPendingInputEcho(echoes, [text], submittedAt, live.ompQueue);
 	return {
 		...live,
-		startedInputMessages: frame.type === "message_start"
-			? seenStart ? started : [...started, key]
-			: started.filter((id) => id !== key),
-		pendingUserEchoes: seenStart ? live.pendingUserEchoes : markEchoDelivered(live.pendingUserEchoes, text),
+		startedInputMessages,
+		pendingUserEchoes: i < 0 ? echoes : echoes.map((e, j) =>
+			j === i ? { ...e, delivered: true, deliveredAt: submittedAt, deliveryPhase: undefined } : e),
 	};
 }
 
@@ -1598,8 +1639,13 @@ export interface LiveState {
 	): string | null;
 	/** Drop a pending echo by id (its send failed or was cancelled). */
 	removeUserEcho(sessionId: string, echoId: string): void;
-	/** Update the visible delivery phase (`"waking"` / `"sending"`) of a pending echo. */
-	setUserEchoPhase(sessionId: string, echoId: string, phase: UserEcho["deliveryPhase"]): void;
+	/** Update the echo's delivery phase; for dispatch, supply the actual RPC routing. */
+	setUserEchoPhase(
+		sessionId: string,
+		echoId: string,
+		phase: UserEcho["deliveryPhase"],
+		behavior?: "steer" | "followUp",
+	): void;
 	/** Scroll the message stream to a transcript item (used by HeatmapPanel). With
 	 * `quote`, only that text is highlighted (whole item if it can't be found). */
 	scrollToItem(sessionId: string, itemId: string, quote?: string): void;
@@ -1686,7 +1732,7 @@ export function dropEchoesForTexts(sessionId: string, texts: readonly string[]):
 		if (!live || !live.pendingUserEchoes.length) return s;
 		let rest = live.pendingUserEchoes;
 		for (const t of texts) {
-			const i = findEchoIndex(rest, [t]);
+			const i = findEchoIndex(rest, [t], (e) => !e.delivered);
 			if (i >= 0) rest = [...rest.slice(0, i), ...rest.slice(i + 1)];
 		}
 		if (rest === live.pendingUserEchoes) return s;
@@ -1774,6 +1820,12 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		// Inputs the aborted turn dropped go back to the composer, never lost.
 		if (dropped.length) restoreTextsToDraft(sessionId, dropped.map((e) => e.text ?? ""));
+		if (f.type === "turn_end" && shownTranscripts.has(sessionId) &&
+			useLive.getState().sessions[sessionId]?.pendingUserEchoes.some((echo) => echo.delivered)) {
+			// Delivery can precede the JSONL append. Reconcile at the next
+			// request boundary instead of waiting for the whole run to end.
+			void refreshTranscriptCache(sessionId, true).catch(() => {});
+		}
 		if (f.type === "message_start" || f.type === "message_end") {
 			const role = str(asFrame(f.message).role);
 			if (role === "user" || role === "assistant") {
@@ -1813,7 +1865,7 @@ export const useLive = create<LiveState>((set) => ({
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			const snapshot = !running && live.streaming ? snapshotFromLive(live, Date.now()) : null;
 			const next = running
-				? { ...live, alive: true, processExited: false, exitIntent: undefined, startedInputMessages: [] }
+				? { ...live, alive: true, processExited: false, exitIntent: undefined, startedInputMessages: [], inputReceipts: undefined }
 				: {
 						...live,
 						alive: false,
@@ -1875,10 +1927,7 @@ export const useLive = create<LiveState>((set) => ({
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
-						pendingUserEchoes: reconcileEchoes(
-							live.pendingUserEchoes,
-							newItemsOnly(live.items, confirmation),
-						),
+						...reconcileEchoes(live, confirmation),
 					},
 				},
 			};
@@ -1889,7 +1938,11 @@ export const useLive = create<LiveState>((set) => ({
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			const known = new Set(live.items.map((i) => i.id));
-			const fresh = items.filter((i) => !known.has(i.id));
+			const fresh = items.filter((i) => {
+				if (known.has(i.id)) return false;
+				known.add(i.id);
+				return true;
+			});
 			const merged = [...live.items, ...fresh];
 			const confirmation = echoConfirmationItems(sessionId, merged, live.sideChatInheritedIds);
 			return {
@@ -1901,10 +1954,7 @@ export const useLive = create<LiveState>((set) => ({
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
-						pendingUserEchoes: reconcileEchoes(
-							live.pendingUserEchoes,
-							newItemsOnly(live.items, confirmation),
-						),
+						...reconcileEchoes(live, confirmation === merged ? fresh : confirmation, confirmation === merged),
 					},
 				},
 			};
@@ -1951,20 +2001,24 @@ export const useLive = create<LiveState>((set) => ({
 				},
 			};
 		}),
-	setUserEchoPhase: (sessionId, echoId, phase) =>
+	setUserEchoPhase: (sessionId, echoId, phase, behavior) =>
 		set((s) => {
 			const live = s.sessions[sessionId];
 			if (!live) return s;
 			const target = live.pendingUserEchoes.find((e) => e.id === echoId);
-			if (!target || target.deliveryPhase === phase) return s;
+			if (!target || target.delivered || (phase !== "sending" && target.deliveryPhase === phase)) return s;
+			const updated: UserEcho = { ...target, deliveryPhase: phase };
+			if (phase === "sending") {
+				updated.dispatchedAt = Date.now();
+				updated.steer = behavior === "steer" || undefined;
+				updated.held = behavior !== undefined || isFlowBusy(live) || undefined;
+			}
 			return {
 				sessions: {
 					...s.sessions,
 					[sessionId]: {
 						...live,
-						pendingUserEchoes: live.pendingUserEchoes.map((e) =>
-							e.id === echoId ? { ...e, deliveryPhase: phase } : e,
-						),
+						pendingUserEchoes: live.pendingUserEchoes.map((e) => e === target ? updated : e),
 					},
 				},
 			};

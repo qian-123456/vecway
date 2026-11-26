@@ -70,12 +70,15 @@ When the agent is already running a turn, you can configure how new messages are
 2. **Queue**: Holds the message in a queue and sends it sequentially once the current turn completes.
 3. **Interrupt**: Stops the active turn immediately and starts a new one with your message.
 
+An in-flight message may appear at the bottom while it is awaiting delivery. Once it appears in the conversation, its temporary copy is removed; intentionally sending the same text twice still produces two messages.
+
 > [!TIP]
 > Hold `⌥` when sending (e.g. `⌥Enter`) to invert the dispatch mode for that single message (e.g. switch Steer to Queue).
 
 ### Composer Add Menu & Modes
 Click `+` in the composer:
 - **Plan Mode (`/plan`)**: Requires the agent to produce a structured roadmap before executing changes. Enabling the mode does not open an empty panel; a newly completed plan opens the **Plan** panel for review and approval. Reopening a session with an existing plan does not force the panel open. The `/plan` command only enables plan mode and never turns it off; to disable it, click the plan tag (X) above the input or the Plan item in the `+` menu. Switching from the app is silent (no message appears in the thread). The plan command chip clears after submission.
+  - Keeping or compacting context runs the plan in the same conversation. Clearing context starts a separate conversation; **Open execution conversation** in the source plan takes you to it.
 - **Goal Mode (`/goal <desc>`)**: Keeps a persistent objective pinned above the composer throughout the session.
 - **Sketchpad**: Vector drawing board for quick UI wireframes or architecture diagrams.
 - **Attachments**: Drag and drop images, logs, or select Finder items.
@@ -83,6 +86,7 @@ Click `+` in the composer:
 ### `@` Mentions & `/` Slash Commands
 - Type `@` followed by filename characters to search and insert file references.
 - Type `/` to open the command palette: `/model`, `/compact`, `/shake`, `/btw`, `/plan`, `/goal`, `/stats`, `/login`, etc.
+- Select `/visualize` to request an inline diagram, chart, or interactive preview. You can put the command on a separate line after the prompt. Explicit requests to write an HTML file or show its source still produce a file or code, not an automatic preview.
 
 ## Inline Annotations
 
@@ -103,6 +107,7 @@ Side chats act as disposable branches of the main conversation:
 ## Tool Execution and Approvals
 
 - **Step Cards**: Tool executions display as dynamic cards (Reading → Read, Writing → Saved). Multi-step sequences fold neatly.
+- **Files changed**: Expand the summary below a reply to review the paths and their diffs. Long lists scroll inside the card without taking over the conversation.
 - **Approvals**: Press `y` to approve for this turn only, or `n` to reject. Click "Always allow in this session" or "Permanently allow" for trusted tools.
 - When reading history, opening, closing, or resizing a sidebar preserves the text near the viewport midpoint. Live-tail following continues to follow new output.
 - Replies and request errors already committed to history do not repeat in the live area. Successful automatic retry or fallback recovery immediately folds its status into an expandable historical entry; new failures remain visible.

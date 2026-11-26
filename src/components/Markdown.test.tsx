@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { openUrl } from "@tauri-apps/plugin-opener";
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
 vi.mock("../features/chat/mermaidRender", () => ({
@@ -174,6 +175,42 @@ describe("Markdown inline HTML", () => {
 	});
 });
 
+describe("Remote release notes", () => {
+	it("renders GFM without enabling raw HTML, local paths or interactive fences", () => {
+		const releaseUrl = "https://example.com/releases/v2";
+		const notes = [
+			"## What's new",
+			"",
+			`- **Improvement**: [Release page](${releaseUrl})`,
+			"- [Local file](file:///tmp/release.md), [Relative file](./release.md), [Unsafe link](javascript:alert)",
+			"- ![Local image](/tmp/screenshot.png)",
+			"",
+			"<details><summary>Raw HTML</summary></details>",
+			"",
+			"```visualize wide",
+			"<div>Preview source</div>",
+			"```",
+			"",
+			"```mermaid",
+			"graph TD; A-->B",
+			"```",
+		].join("\n");
+		const view = render(<Markdown text={notes} remote />);
+
+		expect(view.getByRole("heading", { name: "What's new", level: 2 })).toBeTruthy();
+		expect(view.container.querySelector("li strong")?.textContent).toBe("Improvement");
+		expect(view.getAllByRole("link")).toHaveLength(1);
+		const releaseLink = view.getByRole("link", { name: "Release page" });
+		expect(releaseLink.getAttribute("href")).toBe(releaseUrl);
+		fireEvent.click(releaseLink);
+		expect(openUrl).toHaveBeenCalledWith(releaseUrl);
+		expect(view.container.querySelector("details, summary, iframe, img")).toBeNull();
+		expect(
+			Array.from(view.container.querySelectorAll("pre code"), (code) => code.textContent?.trim()),
+		).toEqual(["<div>Preview source</div>", "graph TD; A-->B"]);
+	});
+});
+
 describe("Markdown links and finished visualize fences", () => {
 	it("keeps file:// hrefs so the file-preview branch can run", () => {
 		const out = html("[a.md](file:///Users/me/a.md)");
@@ -189,6 +226,38 @@ describe("Markdown links and finished visualize fences", () => {
 		const out = html("![p](data:image/png;base64,AAAA)");
 		expect(out).toContain('src="data:image/png;base64,AAAA"');
 	});
+	it("turns a live visualize fence into the same sandboxed preview shown in history", async () => {
+		const fragment = '<svg id="motion"><circle r="3"><animate attributeName="r" to="6" dur="1s" /></circle></svg>';
+		const open = `An SVG animation.\n\n\`\`\`visualize wide\n${fragment}`;
+		const closed = `${open}\n\`\`\``;
+		const view = render(<Markdown text={open} sessionId="viz-stream" streaming />);
+		await waitFor(() => expect(view.container.textContent).toContain(tNow("visualize.generatingLines", { lines: 1 })));
+		expect(view.container.querySelector("pre code, iframe")).toBeNull();
+		view.rerender(<Markdown text={closed} sessionId="viz-stream" streaming />);
+		await waitFor(() => expect(view.container.querySelector("iframe")).not.toBeNull());
+		const frame = view.container.querySelector("iframe")!;
+		expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+		expect(frame.getAttribute("srcdoc")).toContain(fragment);
+		expect(frame.closest('[class*="max-w-[1024px]"]')).not.toBeNull();
+		view.rerender(<Markdown text={closed} sessionId="viz-stream" />);
+		expect(view.container.querySelector("iframe")).toBe(frame);
+		view.unmount();
+		const history = render(<Markdown text={closed} sessionId="viz-history" />);
+		expect(history.container.querySelector("iframe")?.getAttribute("srcdoc")).toContain(fragment);
+		expect(history.container.querySelector("pre code")).toBeNull();
+	});
+
+	it("keeps an HTML code listing and a raw lookalike as literal code, not a preview", async () => {
+		const source = "```html\n<!doctype html>\n<script>example()</script>\n```";
+		await pendingMarkdownAssets(source);
+		const code = render(<Markdown text={source} />);
+		expect(code.container.querySelector("pre code")?.textContent).toContain("<script>example()</script>");
+		expect(code.container.querySelector("iframe, script")).toBeNull();
+		const lookalike = render(<Markdown text={'<pre><code class="language-visualize">&lt;div&gt;source&lt;/div&gt;</code></pre>'} />);
+		expect(lookalike.container.querySelector("pre code")?.textContent).toContain("<div>source</div>");
+		expect(lookalike.container.querySelector("iframe")).toBeNull();
+	});
+
 	it("shows an unclosed visualize fence of a finished message as code", () => {
 		const out = html("```visualize\n<div>half");
 		expect(out).not.toContain("正在生成可视化");

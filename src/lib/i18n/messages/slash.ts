@@ -213,7 +213,7 @@ export default defineMessages({
 		"cmd.security.desc": "检查环境与权限配置",
 
 		"cmd.visualize.title": "Visualize",
-		"cmd.visualize.desc": "创建可视化和交互工具",
+		"cmd.visualize.desc": "在对话中预览图表、动画和交互演示",
 		"cmd.visualize.argHint": "<要可视化的内容>",
 	},
 	"en-US": {
@@ -428,7 +428,7 @@ export default defineMessages({
 		"cmd.security.desc": "Check environment and permission configurations",
 
 		"cmd.visualize.title": "Visualize",
-		"cmd.visualize.desc": "Create interactive tools and visualizations",
+		"cmd.visualize.desc": "Preview charts, animations, and interactive demos in chat",
 		"cmd.visualize.argHint": "<content to visualize>",
 	},
 });

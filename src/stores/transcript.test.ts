@@ -136,6 +136,35 @@ describe("transcript cache read ordering", () => {
 		expect(h.getTranscript).toHaveBeenCalledWith("rewrite", 10, "abandoned");
 		expect(useLive.getState().sessions.rewrite.items.map((entry) => entry.id)).toEqual(["new-branch"]);
 	});
+
+	it("adopts a delivered prompt at a request boundary while the run is still live", async () => {
+		const sid = "live-input-handoff";
+		const release = holdTranscript(sid);
+		try {
+			const store = useLive.getState();
+			store.setItems(sid, [item("prior")], 10, "prior");
+			store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+			store.addUserEcho(sid, "run checks", undefined, true);
+			const timestamp = Date.now();
+			store.reduceFrame({
+				sessionId: sid,
+				frame: { type: "message_end", messageId: "wire", message: { role: "user", content: "run checks", timestamp } },
+			});
+			expect(useLive.getState().sessions[sid].pendingUserEchoes).toHaveLength(1);
+			h.getTranscript.mockResolvedValueOnce(page(sid, [
+				{ ...item("delivered", "run checks"), userSubmittedAt: timestamp },
+				{ ...item("response", "verification started"), kind: "assistant" },
+			], 20));
+			store.reduceFrame({ sessionId: sid, frame: { type: "turn_end" } });
+			await vi.waitFor(() => expect(useLive.getState().sessions[sid].pendingUserEchoes).toEqual([]));
+			expect(h.getTranscript).toHaveBeenCalledWith(sid, 10, "prior");
+			const live = useLive.getState().sessions[sid];
+			expect(live.streaming).toBe(true);
+			expect(live.items.map((e) => e.id)).toEqual(["prior", "delivered", "response"]);
+		} finally {
+			release();
+		}
+	});
 });
 
 describe("side-chat echo confirmation boundary", () => {

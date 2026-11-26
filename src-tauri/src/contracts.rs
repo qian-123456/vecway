@@ -305,6 +305,9 @@ pub struct TranscriptItem {
     pub id: String,
     pub parent_id: Option<String>,
     pub ts: String,
+    /// User input's original submission time, before queueing or persistence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_submitted_at: Option<i64>,
     pub kind: TranscriptKind,
     pub text: Option<String>,
     pub thinking: Option<String>,

@@ -1239,8 +1239,9 @@ export function Composer({
 		}
 	}, [streaming, isAborting, sessionId]);
 
-	// Auto-resizing textarea with max height constraint
-	useEffect(() => {
+	// Fit both layers before paint, including when a persisted or selected chip
+	// mounts a mirror for a draft whose text may not have changed.
+	useLayoutEffect(() => {
 		const ta = taRef.current;
 		if (!ta) return;
 		const fit = () => {
@@ -1275,7 +1276,7 @@ export function Composer({
 		});
 		ro.observe(ta);
 		return () => ro.disconnect();
-	}, [text, compact, chipIndent]);
+	}, [text, compact, chipIndent, hasInlineTokens]);
 
 	// React 19 registers JSX `onWheel` as passive, so attach a native non-passive
 	// listener to block horizontal trackpad swipes from panning the textarea sideways.
@@ -2766,7 +2767,7 @@ export function Composer({
 							)}
 							{inlineRange && chip ? (
 								<>
-									{renderHighlightedText(text.slice(0, inlineRange.start), imageOpen)}
+									{renderHighlightedText(text.slice(0, inlineRange.start), imageOpen, false)}
 									{/* The literal stays plain, breakable text like the textarea.
 									 * Center the badge without replacing it with an atomic box. */}
 									<span className="relative align-baseline" aria-hidden="true">
@@ -2776,7 +2777,7 @@ export function Composer({
 										</span>
 									</span>
 									{renderHighlightedText(text.slice(inlineRange.end), imageOpen)}
-									{text.slice(inlineRange.end).trim() === "" && chipHintText(chip) && (
+									{!text.slice(0, inlineRange.start).trim() && /^[ \t]*$/.test(text.slice(inlineRange.end)) && (
 										<span aria-hidden="true" className="text-[var(--text-30,var(--text-dim))]">
 											{chipHintText(chip)}
 										</span>
@@ -2943,7 +2944,16 @@ export function Composer({
 											? t("sidechat.inputPlaceholder")
 											: (placeholderOverride ?? t("composer.placeholderDefault"))
 						}
-						style={{ outline: "none", boxShadow: "none", overflowX: "hidden", textIndent: legacyChip ? chipIndent : 0, ...COMPOSER_TEXT_METRICS_STYLE }}
+						style={{
+							outline: "none",
+							boxShadow: "none",
+							overflowX: "hidden",
+							textIndent: legacyChip ? chipIndent : 0,
+							// WKWebView paints the native editing glyphs separately from the mirror.
+							// Keep them transparent explicitly without hiding the caret or placeholder.
+							WebkitTextFillColor: hasInlineTokens && text ? "transparent" : undefined,
+							...COMPOSER_TEXT_METRICS_STYLE,
+						}}
 						className={clsx(
 							COMPOSER_TEXT_METRICS_CLASS,
 							"block w-full resize-none overflow-x-hidden overflow-y-hidden overscroll-none bg-transparent px-4 pt-3 pb-1.5 outline-none !outline-none focus:outline-none focus:ring-0 placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))] disabled:cursor-not-allowed",

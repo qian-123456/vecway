@@ -122,6 +122,15 @@ describe("PlanPanel approval dock menu", () => {
 		expect(radios[1].getAttribute("aria-checked")).toBe("true");
 	});
 
+	it("widens the existing execution options layer only while the shared picker is expanded", () => {
+		press(trigger());
+		expect(menu()?.classList.contains("w-[min(340px,calc(100vw-32px))]")).toBe(true);
+		press(screen.getByRole("radio", { name: "自选模型" }));
+		expect(menu()?.classList.contains("w-[min(640px,calc(100vw-32px))]")).toBe(true);
+		press(screen.getByRole("button", { name: "pick p/m" }));
+		expect(menu()?.classList.contains("w-[min(340px,calc(100vw-32px))]")).toBe(true);
+	});
+
 	it("picks a free model plus a thinking level and approves with that direct spec", async () => {
 		press(trigger());
 		press(screen.getByRole("radio", { name: "自选模型" }));

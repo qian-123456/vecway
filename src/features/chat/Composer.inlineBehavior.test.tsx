@@ -15,6 +15,7 @@ import { useComposer } from "../../stores/composer";
 import { useSessions } from "../../stores/sessions";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useToasts } from "../../lib/toast";
+import { tNow } from "../../stores/language";
 import { Composer } from "./Composer";
 
 const S1 = "inline-s1";
@@ -252,6 +253,42 @@ describe("/plan intent", () => {
 			[S1, "/plan-action enable"],
 			[S1, "hello"],
 		]);
+	});
+});
+
+describe("multiline visualize chip", () => {
+	it("mirrors the draft once, preserves its newline and sends the selected OMP skill with the request", async () => {
+		usePendingSession.setState({
+			drafts: {
+				[DRAFT]: {
+					id: DRAFT, cwd: "/tmp/viz", mode: "code", groupId: null,
+					opts: { cwd: "/tmp/viz" }, model: null, thinking: null,
+					sessionId: S1, startError: null,
+				},
+			},
+			selectedId: DRAFT,
+		});
+		liveFor(DRAFT, S1);
+		render(<Composer sessionId={DRAFT} />);
+		await flush();
+		const input = textarea(DRAFT);
+		const request = "Make an SVG-based HTML animation of a goose riding a bicycle";
+		type(input, `${request}\n/visualize`);
+		fireEvent.keyDown(input, { key: "Enter" });
+		await flush();
+		const literal = `${request}\n/skill:visualize`;
+		expect(input.value).toBe(`${literal} `);
+		expect(input.selectionStart).toBe(input.value.length);
+		const chip = document.querySelector('[data-command-chip="skill:visualize"]')!;
+		const inline = chip.parentElement?.parentElement;
+		const mirror = inline?.parentElement;
+		// A prefix ending in a real newline must not acquire a fake line or space.
+		expect(inline?.previousSibling?.textContent).toBe(`${request}\n`);
+		expect(mirror?.textContent).not.toContain(tNow("slash.cmd.visualize.argHint"));
+		expect(mirror?.style.height).toBe(input.style.height);
+
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => expect(prompts()).toEqual([literal]));
 	});
 });
 

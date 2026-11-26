@@ -220,6 +220,8 @@ export interface TranscriptItem {
 	id: string;
 	parentId: string | null;
 	ts: string;
+	/** User input's original submission time, epoch ms (omp `message.timestamp`). */
+	userSubmittedAt?: number;
 	kind: TranscriptKind;
 	text: string | null;
 	thinking: string | null;

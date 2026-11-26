@@ -11,7 +11,7 @@ Render a small visual — chart, diagram, interactive simulation — inline in y
 ## When to use
 
 - The user wants to *see* something: a trend, a comparison, a mechanism, a "what happens when I change X".
-- A request to preview or explore an idea in the conversation counts; a request for a standalone file, website, page, or component does not — build that in the project instead.
+- Selecting `/visualize` (or calling `/skill:visualize`) asks for an inline preview. A request such as “make an SVG-based HTML animation” specifies how to build that preview, not a separate file, unless the user explicitly asks for a file, code listing, website, page, or component. Honor explicit file and source-code requests as written.
 - Keep it honest: only create a visual when it materially improves the answer. A Markdown table stays a Markdown table; a short list stays a list.
 - One visual per answer, sized to the question. Static observations are fine; interaction is optional, never decorative.
 
@@ -28,6 +28,7 @@ Emit exactly one fenced code block whose info string is `visualize` (standard wi
 ````
 
 - The block body is an **HTML fragment**: no `<!doctype>`, `<html>`, `<head>`, or `<body>`.
+- Put the actual fragment directly inside the `visualize` fence. Do not use an `html`, `svg`, or unlabelled fence, put the `visualize` fence inside another block, or repeat the fragment as a separate code listing: those are source, not inline previews. The preview already offers access to its source.
 - Literal markup only — write real newlines and unescaped quotes; never a stringified `<div class=\"x\">`.
 - **Always accompany the block with one or two sentences of normal prose outside the fence** saying what the visual shows or lets the user try. Never mention the fence, the skill, HTML, iframes, or "widgets" in that prose.
 - The block renders only once its closing fence is written; while it is still open the user sees a loading placeholder, so emit it in one go and do not leave it unterminated.

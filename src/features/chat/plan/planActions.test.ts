@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
 	rpcSend: vi.fn(),
 	upsert: vi.fn(),
 	selectSession: vi.fn(),
+	selectedSessionId: "",
 	events: [] as string[],
 	sessions: {} as Record<string, { cwd: string; workspaceId: string; mode: string; groupId: string }>,
 }));
@@ -16,17 +17,19 @@ vi.mock("../../../lib/createSession", () => ({ createSession: h.createSession })
 vi.mock("../../../lib/ipc", () => ({ rpcSend: h.rpcSend }));
 vi.mock("../../../lib/ensureLive", () => ({ ensureLive: h.ensureLive }));
 vi.mock("../../../stores/sessions", () => ({ useSessions: { getState: () => ({ sessions: h.sessions, upsert: h.upsert }) } }));
-vi.mock("../../../stores/ui", () => ({ useUi: { getState: () => ({ selectSession: h.selectSession, setRightTab: vi.fn() }) } }));
+vi.mock("../../../stores/ui", () => ({ useUi: { getState: () => ({
+	selectedSessionId: h.selectedSessionId, centerView: "session", selectSession: h.selectSession, setRightTab: vi.fn(),
+}) } }));
 
 function destination(id: string): CreateSessionResult {
 	return {
 		sessionId: id,
 		stub: {
 			id, tool: "omp", file: `/tmp/${id}.jsonl`, cwd: "/repo", title: "", label: "",
-			createdAt: "", updatedAt: "", parentId: null, forkDepth: 0, status: "working",
+			createdAt: "", updatedAt: "", parentId: null, forkDepth: 0, status: "idle",
 			unread: false, pending: null, live: true, externalPid: null, pinned: false,
 			archived: false, workspaceId: "workspace", repoRoot: null, git: null,
-			result: null, lastAssistant: null, model: null, attention: "running", mode: "code", groupId: "group",
+			result: null, lastAssistant: null, model: null, attention: null, mode: "code", groupId: "group",
 		},
 	};
 }
@@ -41,6 +44,7 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	source = `approval-source-${++sequence}`;
 	next = `approval-destination-${sequence}`;
+	h.selectedSessionId = source;
 	h.events.length = 0;
 	h.sessions = { [source]: { cwd: "/repo", workspaceId: "workspace", mode: "code", groupId: "group" } };
 	h.createSession.mockImplementation(async () => {
@@ -100,9 +104,9 @@ describe("approvePlan fresh execution", () => {
 		expect(h.selectSession).not.toHaveBeenCalled();
 		accept();
 		await expect(approval).resolves.toBe(next);
-		expect(h.events).toEqual(["create", `${next}:${runMessage}`, "upsert", `${source}:/plan-action approve execute`, "select"]);
+		expect(h.events).toEqual(["create", `${next}:${runMessage}`, "upsert", `${source}:/plan-action approve execute ${next}`, "select"]);
 		expect(h.createSession).toHaveBeenCalledWith({
-			cwd: "/repo", workspaceId: "workspace", mode: "code", groupId: "group", prompt: runMessage,
+			cwd: "/repo", workspaceId: "workspace", mode: "code", groupId: "group",
 		});
 		expect(h.upsert).toHaveBeenCalledWith([destination(next).stub]);
 		expect(h.selectSession).toHaveBeenCalledWith(next);
@@ -118,7 +122,7 @@ describe("approvePlan fresh execution", () => {
 		expect(h.createSession).toHaveBeenCalledTimes(2);
 		expect(h.rpcSend.mock.calls).toEqual([
 			[next, { type: "prompt", message: runMessage }],
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
 		]);
 	});
 
@@ -133,7 +137,7 @@ describe("approvePlan fresh execution", () => {
 		expect(h.rpcSend.mock.calls).toEqual([
 			[next, { type: "prompt", message: runMessage }],
 			[next, { type: "prompt", message: runMessage }],
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
 		]);
 	});
 
@@ -145,8 +149,8 @@ describe("approvePlan fresh execution", () => {
 		expect(h.createSession).toHaveBeenCalledTimes(1);
 		expect(h.rpcSend.mock.calls).toEqual([
 			[next, { type: "prompt", message: runMessage }],
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
-			[source, { type: "prompt", message: "/plan-action approve execute" }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
+			[source, { type: "prompt", message: `/plan-action approve execute ${next}` }],
 		]);
 	});
 
@@ -161,6 +165,20 @@ describe("approvePlan fresh execution", () => {
 		await expect(Promise.all([first, second])).resolves.toEqual([next, next]);
 		expect(h.rpcSend).toHaveBeenCalledTimes(2);
 		expect(h.selectSession).toHaveBeenCalledTimes(1);
+	});
+
+	it("records the destination but leaves a different selected session alone", async () => {
+		h.rpcSend.mockImplementationOnce(async () => { h.selectedSessionId = "unrelated"; });
+		await expect(approvePlan(source, plan, "execute", "default")).resolves.toBe(next);
+		expect(h.rpcSend).toHaveBeenLastCalledWith(source, { type: "prompt", message: `/plan-action approve execute ${next}` });
+		expect(h.selectSession).not.toHaveBeenCalled();
+	});
+
+	it("does not overwrite a catalog row published by a fast execution", async () => {
+		h.rpcSend.mockImplementationOnce(async () => { h.sessions[next] = h.sessions[source]; });
+		await expect(approvePlan(source, plan, "execute", "default")).resolves.toBe(next);
+		expect(h.upsert).not.toHaveBeenCalled();
+		expect(h.selectSession).toHaveBeenCalledWith(next);
 	});
 
 	it.each(["compact", "keep"] as const)("preserves %s execution in the source session", async (mode) => {

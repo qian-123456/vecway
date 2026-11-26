@@ -33,7 +33,7 @@ export interface HighlightImageOpen {
 	count: number;
 }
 
-export function renderHighlightedText(content: string, image?: HighlightImageOpen) {
+export function renderHighlightedText(content: string, image?: HighlightImageOpen, endOfDraft = true) {
 	const regex = /(🖼️\s*#\d+|📎\s*#\d+|\[(?:Image|图片|File|文件)\s*#\d+\])/gu;
 	const parts: React.ReactNode[] = [];
 	let lastIdx = 0;
@@ -94,8 +94,9 @@ export function renderHighlightedText(content: string, image?: HighlightImageOpe
 	if (lastIdx < content.length) {
 		parts.push(plain(content.slice(lastIdx), `t${lastIdx}`));
 	}
-	if (content.endsWith("\n")) {
-		parts.push("\n ");
+	if (endOfDraft && content.endsWith("\n")) {
+		// Preserve the textarea's final blank line without adding another newline.
+		parts.push("\u200b");
 	}
 	return parts;
 }

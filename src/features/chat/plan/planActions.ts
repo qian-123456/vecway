@@ -66,19 +66,22 @@ export async function approvePlan(
 				workspaceId: meta.workspaceId,
 				mode: meta.mode,
 				groupId: meta.groupId,
-				// Publish the working stub only after the first prompt is accepted.
-				prompt: `/plan-action ${runArgs}`,
 			});
 			// The destination was just started by createSession; no resume needed.
 			await sendPlanAction(attempt.destination.sessionId, runArgs);
 			attempt.sent = true;
-			useSessions.getState().upsert([attempt.destination.stub]);
+			const sessions = useSessions.getState();
+			// A fast run can publish its real catalog row before the command ack.
+			if (!sessions.sessions[attempt.destination.sessionId]) sessions.upsert([attempt.destination.stub]);
 		}
 		const next = attempt.destination!.sessionId;
-		await runPlanAction(sessionId, "approve execute");
-		useUi.getState().selectSession(next);
-		// The new session publishes the approved plan (status "executing"); keep it visible.
-		useUi.getState().setRightTab("plan");
+		await runPlanAction(sessionId, `approve execute ${next}`);
+		const ui = useUi.getState();
+		// Do not take over a conversation the user switched to during approval.
+		if (ui.selectedSessionId === sessionId && ui.centerView === "session") {
+			ui.selectSession(next);
+			ui.setRightTab("plan");
+		}
 		executions.delete(sessionId);
 		return next;
 	};

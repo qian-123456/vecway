@@ -91,6 +91,18 @@ describe("sendPrompt rollback", () => {
 		expect(echoes()).toHaveLength(1);
 	});
 
+	it("reuses and reroutes the same optimistic echo on a stale idle-to-steer retry", async () => {
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		let echoId: string | undefined;
+		rpcSend.mockImplementationOnce(async () => {
+			echoId = echoes()[0].id;
+			throw new Error("Already processing");
+		});
+		await sendPrompt(SID, "run checks", { steer: true });
+		expect(rpcSend).toHaveBeenLastCalledWith(SID, { type: "prompt", message: "run checks", streamingBehavior: "steer" });
+		expect(echoes()).toEqual([expect.objectContaining({ id: echoId, steer: true, held: true })]);
+	});
+
 	it("throws ResumeCancelledError (no echo) when takeover is declined", async () => {
 		useSessions.setState({ sessions: { [SID]: { status: "external" } as never } });
 		confirmDialog.mockResolvedValue(false);

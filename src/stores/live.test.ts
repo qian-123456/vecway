@@ -685,6 +685,65 @@ describe("live reducer — pending user echoes", () => {
 		expect(live().pendingUserEchoes).toHaveLength(0);
 	});
 
+	it("keeps an identical new send when an older input is first loaded after the echo", () => {
+		useLive.getState().addUserEcho(SID, "run checks");
+		const [echo] = live().pendingUserEchoes;
+		const submittedAt = Date.parse(echo.ts);
+		const old = {
+			...userItem("earlier-user", "run checks"),
+			userSubmittedAt: submittedAt - 1000,
+			ts: new Date(submittedAt + 1000).toISOString(), // added late after a queue drain
+		};
+		useLive.getState().setItems(SID, [old], 10);
+		expect(live().pendingUserEchoes.map((e) => e.id)).toEqual([echo.id]);
+		useLive.getState().appendItems(SID, [{ ...old, id: "new-user", userSubmittedAt: submittedAt }], 20);
+		expect(live().pendingUserEchoes).toEqual([]);
+		expect(live().items.map((e) => e.id)).toEqual(["earlier-user", "new-user"]);
+	});
+
+	it.each(["history first", "live first", "history between live boundaries"])(
+		"confirms two identical sends exactly once when %s",
+		(order) => {
+			frame({ type: "agent_start" });
+			useLive.getState().addUserEcho(SID, "run checks");
+			useLive.getState().addUserEcho(SID, "run checks");
+			const [first, second] = live().pendingUserEchoes;
+			const firstAt = Date.parse(first.ts);
+			const secondAt = Math.max(Date.parse(second.ts), firstAt + 1);
+			const boundary = (type: string, messageId: string, timestamp: number) =>
+				frame({ type, messageId, message: { role: "user", content: "run checks", timestamp } });
+			const history = (id: string, userSubmittedAt: number) =>
+				({ ...userItem(id, "run checks"), userSubmittedAt });
+			const firstCommitted = history("first", firstAt);
+			if (order === "history first") useLive.getState().appendItems(SID, [firstCommitted, firstCommitted], 10);
+			boundary("message_start", "first-wire", firstAt);
+			if (order === "history between live boundaries") useLive.getState().appendItems(SID, [firstCommitted], 10);
+			boundary("message_end", "first-wire", firstAt);
+			if (order === "live first") useLive.getState().appendItems(SID, [firstCommitted], 10);
+			expect(live().pendingUserEchoes.map((e) => [e.id, !!e.delivered])).toEqual([[second.id, false]]);
+
+			boundary("message_start", "second-wire", secondAt);
+			boundary("message_end", "second-wire", secondAt);
+			expect(live().pendingUserEchoes[0]).toMatchObject({ id: second.id, deliveredAt: secondAt });
+			useLive.getState().setItems(SID, [firstCommitted, history("second", secondAt)], 20);
+			expect(live().pendingUserEchoes).toEqual([]);
+			expect(live().items.map((e) => e.id)).toEqual(["first", "second"]);
+		},
+	);
+
+	it("acknowledges an identical steer before the older follow-up that remains queued", () => {
+		frame({ type: "agent_start" });
+		useLive.getState().addUserEcho(SID, "run checks");
+		useLive.getState().addUserEcho(SID, "run checks", undefined, true);
+		const [followUp, steer] = live().pendingUserEchoes;
+		const submittedAt = Date.parse(steer.ts);
+		frame({ type: "queue_update", steering: [], followUp: ["run checks"] });
+		frame({ type: "message_start", messageId: "steer-wire", message: { role: "user", content: "run checks", timestamp: submittedAt } });
+		expect(live().pendingUserEchoes.map((e) => [e.id, !!e.delivered])).toEqual([[followUp.id, false], [steer.id, true]]);
+		useLive.getState().appendItems(SID, [{ ...userItem("steer", "run checks"), userSubmittedAt: submittedAt }], 20);
+		expect(live().pendingUserEchoes.map((e) => e.id)).toEqual([followUp.id]);
+	});
+
 	it("message_update for a user role never lands in streamingMessage", () => {
 		frame({
 			type: "message_update",

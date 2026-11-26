@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToolResultInfo, TurnCheckpoint } from "../../lib/contracts";
 import type { StepShape } from "./ExecutionDisclosure";
@@ -74,6 +74,36 @@ describe("TurnDiffCard & collectTurnDiffSummary", () => {
 		expect(screen.getByText("src/MessageList.tsx")).toBeTruthy();
 		// Single-file card auto-expands its inline DiffView on first open
 		expect(card?.textContent).toContain("const z = 4;");
+	});
+
+	it("keeps the last file and its diff accessible in a keyboard-focusable large change list", () => {
+		const files = Array.from({ length: 76 }, (_, i) => ({
+			path: `src/features/nested/${i}/update.ts`,
+			content: `export const update = ${i};`,
+		}));
+		const steps = files.map(({ path, content }, i) => {
+			const id = `c${i}`;
+			return makeToolStep(id, "write", { path, content }, {
+				toolCallId: id,
+				toolName: "write",
+				text: "created",
+				isError: false,
+				details: null,
+			});
+		});
+
+		render(<TurnDiffCard sessionId="s1" steps={steps} />);
+		fireEvent.click(screen.getByRole("button", { name: /76 个文件已更改/ }));
+
+		const list = screen.getByRole("region", { name: "76 个文件已更改" });
+		expect(list.tabIndex).toBe(0);
+		expect(list.classList.contains("overflow-y-auto")).toBe(true);
+		const lastFile = files[75];
+		const row = within(list).getByRole("button", { name: new RegExp(lastFile.path) });
+		expect(within(row).getByTitle(lastFile.path).textContent).toBe(lastFile.path);
+
+		fireEvent.click(row);
+		expect(list.textContent).toContain(lastFile.content);
 	});
 
 	it("supports non-exclusive multi-file expansion, expand/collapse all, and checkpoint status/undone merge", () => {

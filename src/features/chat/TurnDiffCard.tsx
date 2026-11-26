@@ -299,7 +299,12 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 
 			{/* Non-exclusive per-file diff rows */}
 			{open && (
-				<div className="divide-y divide-[var(--line)] border-t border-[var(--line)]">
+				<div
+					role="region"
+					aria-label={headerCountLabel}
+					tabIndex={0}
+					className="max-h-[min(40vh,320px)] overflow-y-auto divide-y divide-[var(--line)] border-t border-[var(--line)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+				>
 					{mergedFiles.map((f) => {
 						const fileOpen = expandedPaths.has(f.path);
 						const canOpenInEditor = openableFile(f.openPath) && f.status !== "D";
@@ -329,7 +334,10 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 										>
 											{f.status}
 										</span>
-										<span className="min-w-0 flex-1 break-all font-mono text-[12px] leading-5 text-[var(--text)]">
+										<span
+											title={f.path}
+											className="min-w-0 flex-1 [overflow-wrap:anywhere] font-mono text-[12px] leading-5 text-[var(--text)]"
+										>
 											{f.path}
 										</span>
 										{f.hasCounts && (

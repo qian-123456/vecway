@@ -12,11 +12,23 @@ export function utf8ToBase64(text: string): string {
 }
 
 /**
- * Persist a standalone HTML document via the backend cache-file command (keeps
- * the `.html` extension) and open it with the OS default handler.
+ * Open a browser preview, not a raw document: keep generated HTML in the same
+ * opaque-origin, scripts-only sandbox as the inline preview.
  */
 export async function openHtmlInBrowser(doc: string): Promise<string> {
-	const path = await saveClipboardFile(utf8ToBase64(doc), `visualize-${Date.now()}.html`);
+	const srcdoc = doc
+		.replaceAll("&", "&amp;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;");
+	const shell = [
+		"<!doctype html>",
+		'<meta charset="utf-8">',
+		"<title>Visualize</title>",
+		"<style>html,body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>",
+		`<iframe title="Visualize" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe>`,
+	].join("\n");
+	const path = await saveClipboardFile(utf8ToBase64(shell), `visualize-${Date.now()}.html`);
 	await openPath(path);
 	return path;
 }

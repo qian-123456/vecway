@@ -29,10 +29,10 @@ const review: PlanStatus = {
 	planModel: null, tiers: [], defaultRole: "default", contextPercent: 10, keepDisabled: false,
 };
 
-const show = (plan: PlanStatus) =>
+const show = (plan: PlanStatus, streaming = false) =>
 	act(() => {
 		useUi.setState({ selectedSessionId: SID });
-		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true, plan } } });
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true, streaming, plan } } });
 	});
 
 beforeEach(() => {
@@ -48,11 +48,11 @@ afterEach(() => {
 });
 
 describe("approved plan status", () => {
-	const approvedFrame = (status: string, error: string | null = null) =>
+	const approvedFrame = (status: string, error: string | null = null, started = false) =>
 		JSON.stringify({
 			v: 1,
 			enabled: false,
-			approved: { planFile: "/tmp/a-plan.md", planUrl: "local://a-plan.md", title: "Plan A", content: "# Plan A\n\nbody", prevContent: null, version: 2, status, error },
+			approved: { planFile: "/tmp/a-plan.md", planUrl: "local://a-plan.md", title: "Plan A", content: "# Plan A\n\nbody", prevContent: null, version: 2, status, error, started },
 		});
 
 	it("keeps the approved plan on an off status and rejects unknown statuses", () => {
@@ -62,16 +62,35 @@ describe("approved plan status", () => {
 	});
 
 	it.each([
-		["executing", "已批准计划 · 正在执行"],
+		["executing", "已批准计划 · 此对话中未确认有正在执行的计划"],
 		["completed", "已批准计划 · 执行完成"],
 		["failed", "已批准计划 · 执行失败"],
-		["handoff", "已批准计划 · 已在新会话中执行"],
+		["handoff", "已批准计划 · 已交给新对话"],
 	])("shows the real %s state without the approval dock or the not-enabled hint", (status, label) => {
 		show(parsePlanStatus(approvedFrame(status, status === "failed" ? "error" : null))!);
 		render(<PlanPanel />);
 		expect(screen.getByText(label)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "批准并执行" })).toBeNull();
 		expect(screen.queryByText("当前未开启规划模式")).toBeNull();
+	});
+
+	it("only shows this conversation as executing while both the identified prompt and live turn are active", () => {
+		const pending = parsePlanStatus(approvedFrame("executing"))!;
+		show(pending, true);
+		render(<PlanPanel />);
+		expect(screen.getByRole("status").textContent).toContain("未确认");
+		const started = parsePlanStatus(approvedFrame("executing", null, true))!;
+		show(started, true);
+		expect(screen.getByRole("status").textContent).toContain("正在此对话中执行");
+		show(started);
+		expect(screen.getByRole("status").textContent).toContain("未确认");
+		expect(screen.getByRole("status").querySelector('[aria-hidden="true"]')).toBeNull();
+	});
+
+	it("does not guess a destination for legacy handoffs", () => {
+		show(parsePlanStatus(approvedFrame("handoff"))!);
+		render(<PlanPanel />);
+		expect(screen.queryByRole("button", { name: "打开执行对话" })).toBeNull();
 	});
 
 	it("reports an aborted run as stopped", () => {

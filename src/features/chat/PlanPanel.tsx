@@ -19,6 +19,7 @@ import { toast } from "../../lib/toast";
 import { useComposer } from "../../stores/composer";
 import { useT } from "../../stores/language";
 import { useLive } from "../../stores/live";
+import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { approvePlan, runPlanAction } from "./plan/planActions";
 import {
@@ -33,13 +34,48 @@ import {
 
 import { SelectionToolbar } from "./SelectionToolbar";
 
-/** Banner text for the approved plan's real execution state. */
-function approvedLabel(a: ApprovedPlan): string {
-	if (a.status === "handoff") return "已批准计划 · 已在新会话中执行";
-	if (a.status === "completed") return "已批准计划 · 执行完成";
-	if (a.status === "failed" && a.error === "model-unavailable") return "已批准计划 · 所选模型不可用，未执行";
-	if (a.status === "failed") return a.error === "aborted" ? "已批准计划 · 执行已中止" : "已批准计划 · 执行失败";
-	return "已批准计划 · 正在执行";
+function ApprovedBanner({ plan, sessionId, running }: { plan: ApprovedPlan; sessionId: string; running: boolean }) {
+	const { t } = useT();
+	const target = plan.status === "handoff" && plan.targetSessionId !== sessionId ? plan.targetSessionId : null;
+	const canOpenTarget = useSessions((s) => Boolean(target && s.sessions[target]));
+	const label = plan.status === "handoff" ? "approvedHandoff"
+		: plan.status === "completed" ? "approvedCompleted"
+		: plan.status === "executing" ? (running ? "approvedRunning" : "approvedUnconfirmed")
+		: plan.error === "aborted" ? "approvedAborted"
+		: plan.error === "interrupted" ? "approvedInterrupted"
+		: plan.error === "unconfirmed" ? "approvedOutcomeUnknown"
+		: plan.error === "dispatch-failed" ? "approvedNotStarted"
+		: plan.error === "model-unavailable" ? "approvedModelUnavailable"
+		: "approvedFailed";
+
+	return (
+		<div className={clsx(
+			"mx-3.5 mt-2.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] px-3 py-2 text-[12.5px]",
+			plan.status === "failed" ? "bg-red-500/10 text-red-600 dark:text-red-400"
+				: plan.status === "completed" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+				: "bg-[var(--ghost-hover)] text-[var(--text-80)]",
+		)}>
+			<div role="status" className="flex min-w-0 items-center gap-2 [overflow-wrap:anywhere]">
+				{running && <span className="size-3 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" aria-hidden />}
+				{plan.status === "completed" && <Check size={13} className="shrink-0" aria-hidden />}
+				{t(`chatView.plan.${label}`)}
+			</div>
+			{target && canOpenTarget && (
+				<button
+					type="button"
+					className="rounded px-1 font-medium text-[var(--accent)] underline underline-offset-2"
+					onClick={() => {
+						const ui = useUi.getState();
+						if (ui.selectedSessionId !== sessionId || !useSessions.getState().sessions[target]) return;
+						ui.selectSession(target);
+						ui.setRightTab("plan");
+					}}
+				>
+					{t("chatView.plan.openExecution")}
+				</button>
+			)}
+		</div>
+	);
 }
 
 /** Widest the right panel goes (same clamp as the splitter). */
@@ -106,7 +142,7 @@ export function PlanPanel() {
 	if (!plan?.enabled && plan?.approved) {
 		const a = plan.approved;
 		const view: PlanStatus = { ...plan, phase: "review", planFile: a.planFile, planUrl: a.planUrl, title: a.title, content: a.content, prevContent: a.prevContent, version: a.version };
-		return <PlanReview key={sessionId} sessionId={sessionId} plan={view} streaming={streaming} approved={a} />;
+		return <PlanReview key={sessionId} sessionId={sessionId} plan={view} streaming={alive && streaming} approved={a} />;
 	}
 	if (!plan) {
 		return statusError?.sessionId === sessionId ? (
@@ -252,21 +288,11 @@ function PlanReview({
 	return (
 		<div className="@container relative flex h-full flex-col">
 			{approved && (
-				<div
-					className={clsx(
-						"mx-3.5 mt-2.5 flex shrink-0 items-center gap-2 rounded-[10px] px-3 py-2 text-[12.5px] break-words",
-						approved.status === "failed"
-							? "bg-red-500/10 text-red-600 dark:text-red-400"
-							: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-					)}
-				>
-					{approved.status === "executing" ? (
-						<span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent" aria-hidden />
-					) : (
-						<Check size={13} className="shrink-0" aria-hidden />
-					)}
-					{approvedLabel(approved)}
-				</div>
+				<ApprovedBanner
+					plan={approved}
+					sessionId={sessionId}
+					running={approved.status === "executing" && approved.started === true && streaming}
+				/>
 			)}
 			<div className="shrink-0 border-b border-[var(--border-divider)] px-3 py-1.5">
 				<div className="flex flex-col gap-1.5">
@@ -662,7 +688,10 @@ function ApprovalDock({
 				onDismiss={() => setMenuOpen(false)}
 				ignoreRefs={[optRef]}
 				role="menu"
-				className="w-[min(340px,calc(100vw-32px))] rounded-[14px] border border-[var(--border-divider)] p-1.5 shadow-2xl"
+				className={clsx(
+					"rounded-[14px] border border-[var(--border-divider)] p-1.5 shadow-2xl",
+					customOpen ? "w-[min(640px,calc(100vw-32px))]" : "w-[min(340px,calc(100vw-32px))]",
+				)}
 			>
 				<MenuCaption>{t("chatView.plan.execMode")}</MenuCaption>
 				{EXEC_MODES.map((m) => {
@@ -682,7 +711,7 @@ function ApprovalDock({
 				})}
 				<hr className="mx-0.5 my-1.5 border-[var(--border-divider)]" />
 				<MenuCaption>{t("chatView.plan.execModel")}</MenuCaption>
-				<div role="radiogroup" className="mx-1.5 flex rounded-lg bg-black/10 p-0.5 dark:bg-black/25">
+				<div role="radiogroup" className="mx-1.5 flex flex-wrap rounded-lg bg-black/10 p-0.5 dark:bg-black/25">
 					{plan.tiers.map((x) => (
 						<button
 							key={x.role}
@@ -695,7 +724,7 @@ function ApprovalDock({
 								setCustomOpen(false);
 							}}
 							className={clsx(
-								"min-w-0 flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[12px] transition-colors",
+								"min-w-0 flex-[1_1_4rem] rounded-md px-1.5 py-1 text-[12px] [overflow-wrap:anywhere] transition-colors",
 								!custom && x.role === role ? "bg-[var(--bg-panel)] font-semibold text-[var(--text)] shadow-sm" : "text-[var(--text-60)] hover:text-[var(--text)]",
 							)}
 						>
@@ -706,14 +735,14 @@ function ApprovalDock({
 						type="button"
 						role="radio"
 						aria-checked={!!custom}
-						title="从模型列表中任选一个模型与思考等级"
+						title={t("chatView.plan.customModelHint")}
 						onClick={() => setCustomOpen((v) => !v)}
 						className={clsx(
-							"min-w-0 flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[12px] transition-colors",
+							"min-w-0 flex-[1_1_4rem] rounded-md px-1.5 py-1 text-[12px] [overflow-wrap:anywhere] transition-colors",
 							custom || customOpen ? "bg-[var(--bg-panel)] font-semibold text-[var(--text)] shadow-sm" : "text-[var(--text-60)] hover:text-[var(--text)]",
 						)}
 					>
-						自选模型
+						{t("chatView.plan.customModel")}
 					</button>
 				</div>
 				{customOpen && (
@@ -732,7 +761,7 @@ function ApprovalDock({
 					</div>
 				)}
 				{custom && customLevels.length > 1 && (
-					<div className="mx-1.5 mt-1.5 flex flex-wrap gap-1" role="radiogroup" aria-label="思考等级">
+					<div className="mx-1.5 mt-1.5 flex flex-wrap gap-1" role="radiogroup" aria-label={t("chatView.plan.thinkingLevel")}>
 						{customLevels.map((lv) => (
 							<button
 								key={lv}
@@ -754,7 +783,7 @@ function ApprovalDock({
 				)}
 				{custom ? (
 					<div className="px-2 pt-1.5 pb-1 text-[12px] break-all text-[var(--text-60)]">
-						<b className="font-medium text-[var(--text)]">自选</b> · {customSpec}
+						<b className="font-medium text-[var(--text)]">{t("chatView.plan.customModel")}</b> · {customSpec}
 					</div>
 				) : (
 					tier && (

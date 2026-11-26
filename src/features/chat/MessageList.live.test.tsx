@@ -108,6 +108,39 @@ describe("MessageList live turn", () => {
 		expect(screen.queryByText(/已处理/)).toBeNull();
 	});
 
+	it("keeps one confirmed input above the newer live answer during history handoff", () => {
+		const sid = "input-handoff";
+		const store = useLive.getState();
+		store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+		const echoId = store.addUserEcho(sid, "run checks");
+		const timestamp = Date.now();
+		const { container } = mount(sid);
+		expect(screen.getAllByText("run checks")).toHaveLength(1);
+
+		act(() => {
+			store.reduceFrame({
+				sessionId: sid,
+				frame: { type: "message_start", messageId: "input", message: { role: "user", content: "run checks", timestamp } },
+			});
+			store.appendItems(sid, [item({ id: "committed-input", kind: "user", text: "run checks", userSubmittedAt: timestamp })], 10);
+			store.reduceFrame({
+				sessionId: sid,
+				frame: { type: "message_end", messageId: "input", message: { role: "user", content: "run checks", timestamp } },
+			});
+			store.reduceFrame({
+				sessionId: sid,
+				frame: {
+					type: "message_update",
+					message: { role: "assistant", content: [{ type: "text", text: "Newer live answer" }] },
+				},
+			});
+		});
+		expect(screen.getAllByText("run checks")).toHaveLength(1);
+		expect(container.querySelector(`#msg-${echoId}`)).toBeNull();
+		expect(screen.getByText("run checks").compareDocumentPosition(screen.getByText("Newer live answer")) &
+			Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
 	it("does not replay committed prose or request errors below newer tool activity", () => {
 		const SID = "committed-live-requests";
 		const reduce = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: SID, frame });

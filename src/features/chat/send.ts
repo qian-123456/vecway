@@ -116,13 +116,12 @@ export async function sendPrompt(
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "waking");
 			await ensureLive(sessionId);
 		}
-		if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending");
 		const streaming = useLive.getState().sessions[sessionId]?.streaming === true;
+		const behavior = opts?.steer ? "steer" : "followUp";
 		const command: Record<string, unknown> = { type: "prompt", message: trimmed };
 		if (imageContent.length > 0) command.images = imageContent;
-		if (streaming) {
-			command.streamingBehavior = opts?.steer ? "steer" : "followUp";
-		}
+		if (streaming) command.streamingBehavior = behavior;
+		if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", streaming ? behavior : undefined);
 		try {
 			await rpcSend(sessionId, command);
 		} catch (err) {
@@ -130,9 +129,10 @@ export async function sendPrompt(
 			// or a stale `streaming` flag): reconcile state and resend as steer/followUp.
 			if (streaming || !/already processing/i.test(errMsg(err))) throw err;
 			void rpcSend(sessionId, { type: "get_state" }).catch(() => {});
+			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", behavior);
 			await rpcSend(sessionId, {
 				...command,
-				streamingBehavior: opts?.steer ? "steer" : "followUp",
+				streamingBehavior: behavior,
 			});
 			if (!opts?.steer) {
 				toast.info?.(tNow("chatView.queue.queuedBecauseBusy"));
