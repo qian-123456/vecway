@@ -45,7 +45,8 @@ export async function undoFallback(sessionId: string, fb: FallbackInfo): Promise
 			if (!base) throw err;
 			payload = base;
 			await rpcSend(sessionId, payload);
-			thinking ??= level;
+			// By the time the event arrives, cached thinking can belong to the backup.
+			thinking = level;
 		}
 		if (thinking) {
 			await rpcSend(sessionId, { type: "set_thinking_level", level: thinking });

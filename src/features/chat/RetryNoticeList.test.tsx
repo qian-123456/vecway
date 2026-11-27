@@ -88,9 +88,9 @@ it("undo switches back to the original model and thinking level", async () => {
 	expect(useLive.getState().sessions[SID].retryHistory?.[0].fallback?.undone).toBe(true);
 });
 
-it("restores the Codex model and suffix effort from a fallback event without a prior state snapshot", async () => {
+it.each([undefined, "low"])("restores the original Codex effort with a cached backup effort of %s", async (thinkingLevel) => {
+	r({ type: "config_update", model: "openai-codex/gpt-6.1-sol", thinkingLevel });
 	r({ type: "retry_fallback_applied", from: "openai-codex/gpt-6.2-sol:high", to: "openai-codex/gpt-6.1-sol" });
-	r({ type: "config_update", model: "openai-codex/gpt-6.1-sol" });
 	rpcSend.mockRejectedValueOnce("Model not found: openai-codex/gpt-6.2-sol:high");
 	render(<RetryNoticeList sessionId={SID} />);
 	fireEvent.click(screen.getByRole("button", { name: "切回原模型" }));
