@@ -328,6 +328,7 @@ export default defineMessages({
 		"undo.shareImage": "分享为图片",
 
 		"fallback.cannotSwitchBack": "无法切回原模型: {model}",
+		"fallback.originalUnavailable": "当前会话找不到原模型 {model}。已保留备用模型，也可以在模型菜单中选择其他模型。",
 		"fallback.switchedBack": "已切回原模型",
 		"fallback.switchBackFailed": "切回原模型失败: {error}",
 
@@ -672,6 +673,7 @@ export default defineMessages({
 		"undo.shareImage": "Share as image",
 
 		"fallback.cannotSwitchBack": "Cannot switch back to original model: {model}",
+		"fallback.originalUnavailable": "The original model {model} is unavailable in this session. The fallback model is still selected; you can choose another in the model menu.",
 		"fallback.switchedBack": "Switched back to original model",
 		"fallback.switchBackFailed": "Failed to switch back to original model: {error}",
 

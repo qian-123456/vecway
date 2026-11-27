@@ -2512,6 +2512,7 @@ export function MessageList({
 	const liveVisible = isStreamingActive || holding;
 	if (liveVisible) liveSeenAtRef.current = Date.now();
 	const totalSize = virtualizer.getTotalSize();
+	const virtualRows = virtualizer.getVirtualItems();
 	const isDetachedHandoffRender =
 		prevLiveStateRef.current.sessionId === sessionId &&
 		prevLiveStateRef.current.liveVisible &&
@@ -2845,14 +2846,16 @@ export function MessageList({
 					ref={containerRef}
 					className="relative mx-auto w-full pb-8 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
 				>
-					{/* Virtualized committed transcript */}
+					{/* The selected range is contiguous. Position its first row using
+					    the virtualizer, then let actual heights place the rest even
+					    while a row measurement is pending. */}
 					{rows.length > 0 && (
 						<div
 							ref={listBoxRef}
-							style={{ height: renderedListHeight }}
+							style={{ height: renderedListHeight, paddingTop: virtualRows[0]?.start }}
 							className="relative w-full"
 						>
-							{virtualizer.getVirtualItems().map((row) => {
+							{virtualRows.map((row) => {
 								const block = rows[row.index];
 								if (!block) return null;
 								const isHighlighted = block.allItemIds.includes(
@@ -2870,9 +2873,8 @@ export function MessageList({
 										data-index={row.index}
 										data-turn-id={block.type === "turn" ? block.turnId : block.id}
 										ref={virtualizer.measureElement}
-										style={{ transform: `translateY(${row.start}px)` }}
 										className={clsx(
-											"absolute left-0 top-0 w-full transition-colors duration-300",
+											"relative flow-root w-full transition-colors duration-300",
 											block.type === "turn" && block.isContinuation ? "pb-1" : "py-1",
 											traceGutter ? TRACE_GUTTER_PAD : "px-3",
 											isHighlighted &&

@@ -1370,6 +1370,7 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   ✅ 验收 / ✅ 验收并归档 when pending Review, 恢复 for interrupted/suspended, 接管 for external, 聊天/终端 toggle). Message stream from
   `get_transcript` + live frames (use `message_update.message` snapshots for the in-flight assistant message; on terminal `agent_end` re-fetch
   transcript incrementally). Virtualized.
+  The desktop transcript mounts a contiguous window of history rows. The virtualizer positions the window and reserves its scroll extent; mounted rows flow at their actual heights so delayed measurements cannot open gaps between them.
   Full and compact chat views share a reference-counted hold. Reloadable, off-screen, non-streaming histories share a maximum of three recent pages and 16 MiB of estimated normalized payload. Eviction resets the incremental cursor and invalidates pending reads, never deletes a file, and does not discard unsaved input or the displayed history of another reader. This is a cache budget, not a limit on WebKit's physical footprint.
   The authoritative conversation leaf refreshes on connection and streaming transitions, including turn completion, not just tree navigation.
   Offline sessions discard the cached leaf and render unfiltered history; older in-flight tree reads cannot overwrite a later refresh or transition.
@@ -1380,6 +1381,7 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   Tree ancestry must stay complete across metadata such as system-prompt digests and thinking-level changes; otherwise leaf filtering can hide
   a side chat's first prompt and every visible message. Session headers/title slots are not tree entries; opaque metadata payloads never reach clients.
   Explicit message navigation retains indexed-row scrolling and follow state. A mounted optimistic/queued message absent from the row index may use its DOM anchor; missing anchors remain pending for later renders, never fall back to the newest message.
+  Restoring a model after automatic fallback tries the exact model ID first. If the upstream lookup rejects a thinking-suffixed selector as missing, the desktop retries with the model ID alone and restores the thinking level separately. A genuinely missing original model leaves the fallback selected; resetting usage does not change model availability.
 - Turn grouping (`turnGrouping.ts`): normalizes linear transcript items into `DisplayBlock[]` (`TurnBlock` vs `ProtocolBlock`).
   Each `TurnBlock` starts at a `user` item — or, for agent activity with no preceding visible user message, has `userItem = null`
   (render no user bubble) — aggregates intermediate `TurnStep`s (collapsible `thinking` blocks, `tool` calls paired with

@@ -13,8 +13,10 @@ vi.mock("../../lib/ensureLive", () => ({
 vi.mock("../../lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import type { TranscriptItem } from "../../lib/contracts";
+import { toast } from "../../lib/toast";
 import { useLive } from "../../stores/live";
 import type { RetryEpisode } from "../../stores/retryNotice";
+import { undoFallback } from "./fallbackUndo";
 import { RetryEpisodeRow, RetryNoticeList } from "./RetryNoticeList";
 import { withRetryEpisodes } from "./retryEpisodes";
 
@@ -26,6 +28,7 @@ beforeEach(() => {
 	rpcSend.mockReset();
 	rpcSend.mockResolvedValue({});
 	useLive.setState({ sessions: {} });
+	vi.mocked(toast.error).mockClear();
 });
 afterEach(cleanup);
 
@@ -83,6 +86,53 @@ it("undo switches back to the original model and thinking level", async () => {
 	expect(rpcSend).toHaveBeenCalledWith(SID, { type: "set_model", provider: "g", modelId: "gem" });
 	expect(rpcSend).toHaveBeenCalledWith(SID, { type: "set_thinking_level", level: "high" });
 	expect(useLive.getState().sessions[SID].retryHistory?.[0].fallback?.undone).toBe(true);
+});
+
+it("restores the Codex model and suffix effort from a fallback event without a prior state snapshot", async () => {
+	r({ type: "retry_fallback_applied", from: "openai-codex/gpt-6.2-sol:high", to: "openai-codex/gpt-6.1-sol" });
+	r({ type: "config_update", model: "openai-codex/gpt-6.1-sol" });
+	rpcSend.mockRejectedValueOnce("Model not found: openai-codex/gpt-6.2-sol:high");
+	render(<RetryNoticeList sessionId={SID} />);
+	fireEvent.click(screen.getByRole("button", { name: "切回原模型" }));
+	await waitFor(() => expect(screen.queryByRole("button", { name: "切回原模型" })).toBeNull());
+	expect(rpcSend.mock.calls).toEqual([
+		[SID, { type: "set_model", provider: "openai-codex", modelId: "gpt-6.2-sol:high" }],
+		[SID, { type: "set_model", provider: "openai-codex", modelId: "gpt-6.2-sol" }],
+		[SID, { type: "set_thinking_level", level: "high" }],
+		[SID, { type: "get_state" }],
+	]);
+	expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("preserves a literal model ID ending in a recognized effort", async () => {
+	await undoFallback(SID, { id: "fb1", from: "custom/org/model:high", to: "m/mimo", thinking: "low" });
+	expect(rpcSend.mock.calls).toEqual([
+		[SID, { type: "set_model", provider: "custom", modelId: "org/model:high" }],
+		[SID, { type: "set_thinking_level", level: "low" }],
+		[SID, { type: "get_state" }],
+	]);
+});
+
+it("keeps the fallback selected and offers recovery when the original model really is absent", async () => {
+	r({ type: "retry_fallback_applied", from: "openai-codex/gpt-6.2-sol:high", to: "m/mimo" });
+	r({ type: "config_update", model: "m/mimo" });
+	rpcSend
+		.mockRejectedValueOnce("Model not found: openai-codex/gpt-6.2-sol:high")
+		.mockRejectedValueOnce("Model not found: openai-codex/gpt-6.2-sol");
+	render(<RetryNoticeList sessionId={SID} />);
+	fireEvent.click(screen.getByRole("button", { name: "切回原模型" }));
+	await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+		"当前会话找不到原模型 openai-codex/gpt-6.2-sol。已保留备用模型，也可以在模型菜单中选择其他模型。",
+	));
+	expect(rpcSend).toHaveBeenCalledTimes(2);
+	expect(useLive.getState().sessions[SID].retryFallback?.undone).toBeUndefined();
+});
+
+it("does not reinterpret the model selector after a transport failure", async () => {
+	rpcSend.mockRejectedValueOnce("command timed out");
+	await undoFallback(SID, { id: "fb1", from: "custom/model:high", to: "m/mimo" });
+	expect(rpcSend).toHaveBeenCalledOnce();
+	expect(toast.error).toHaveBeenCalledWith("切回原模型失败: command timed out");
 });
 
 it("undo is available on the live row too", () => {
