@@ -155,7 +155,7 @@ describe("SelectionToolbar comment box", () => {
 		expect(screen.queryByRole("textbox", { name: "添加批注" })).toBeNull();
 	});
 
-	it("auto-grows with the text up to the height cap, then scrolls", () => {
+	it("auto-grows with text up to the height cap and returns to one row when cleared", () => {
 		render(<Host />);
 		const ta = openCommentBox();
 		Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 40 });
@@ -167,6 +167,13 @@ describe("SelectionToolbar comment box", () => {
 		fireEvent.change(ta, { target: { value: "长".repeat(200) } });
 		expect(ta.style.height).toBe("160px");
 		expect(ta.style.overflowY).toBe("auto");
+
+		// An empty textarea can still report extra lines from a wrapped placeholder.
+		Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 46 });
+		fireEvent.change(ta, { target: { value: "" } });
+		expect(ta.rows).toBe(1);
+		expect(ta.style.height).toBe("auto");
+		expect(ta.style.overflowY).toBe("hidden");
 	});
 
 	it("stages a non-empty comment into the main composer on click-away, exactly once", () => {

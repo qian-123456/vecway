@@ -262,8 +262,10 @@ export function SelectionToolbar({
 		const ta = inputRef.current;
 		if (!commenting || !ta) return;
 		ta.style.height = "auto";
-		ta.style.height = `${Math.min(ta.scrollHeight, COMMENT_MAX_HEIGHT)}px`;
-		ta.style.overflowY = ta.scrollHeight > COMMENT_MAX_HEIGHT ? "auto" : "hidden";
+		// Never let the placeholder determine the height of an empty editor.
+		const height = draft ? ta.scrollHeight : 0;
+		if (draft) ta.style.height = `${Math.min(height, COMMENT_MAX_HEIGHT)}px`;
+		ta.style.overflowY = height > COMMENT_MAX_HEIGHT ? "auto" : "hidden";
 	}, [commenting, draft]);
     const pendingRange = commenting ? sel?.range : undefined;
     const nativeRangeRef = useRef<Range | null>(null);
@@ -466,9 +468,10 @@ export function SelectionToolbar({
 							}
 						}}
 						onPaste={imageInput.onPaste}
-						placeholder={t("chatView.selection.annotatePlaceholder")}
+						placeholder={t("chatView.selection.annotateAria")}
 						aria-label={t("chatView.selection.annotateAria")}
-						className={`min-w-0 resize-none rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none placeholder:text-[var(--text-30)] ${inSideChat ? "w-60" : "w-72"}`}
+						title={t("chatView.selection.annotateKeyHint")}
+						className="w-60 min-w-0 resize-none rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none placeholder:whitespace-nowrap placeholder:text-[var(--text-30)]"
 					/>
 					<div className="flex shrink-0 items-center gap-1 pb-1">
 						<AnnotationImageButton onClick={imageInput.pick} busy={imageInput.busy} />

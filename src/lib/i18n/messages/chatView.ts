@@ -175,7 +175,7 @@ export default defineMessages({
 			switchBackOriginal: "切回原模型",
 		},
 		selection: {
-			annotatePlaceholder: "添加批注（Enter 发送，Shift+Enter 换行）…",
+			annotateKeyHint: "Enter 确认 · Shift+Enter 换行",
 			annotateAria: "添加批注",
 			confirmAnnotationAria: "确认批注",
 			confirmAnnotationTitle: "确认批注 (Enter)",
@@ -467,7 +467,7 @@ export default defineMessages({
 			switchBackOriginal: "Switch back to original model",
 		},
 		selection: {
-			annotatePlaceholder: "Add annotation (Enter to send, Shift+Enter for new line)…",
+			annotateKeyHint: "Enter to confirm · Shift+Enter for a new line",
 			annotateAria: "Add annotation",
 			confirmAnnotationAria: "Confirm annotation",
 			confirmAnnotationTitle: "Confirm annotation (Enter)",
