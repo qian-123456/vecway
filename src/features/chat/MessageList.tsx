@@ -195,11 +195,14 @@ export const UserRow = React.memo(function UserRow({
 	sessionId,
 	item,
 	pending = false,
+	uncommitted = false,
 }: {
 	sessionId: string;
 	item: TranscriptItem;
-	/** Session creation is pending; replay/edit actions have no real target yet. */
+	/** Session creation is pending; message actions have no real target yet. */
 	pending?: boolean;
+	/** A transport acknowledgement does not make the message editable history. */
+	uncommitted?: boolean;
 }) {
 	const { t } = useT();
 	const handbackSummaryPrompt = isHandbackPrompt(item);
@@ -487,7 +490,7 @@ export const UserRow = React.memo(function UserRow({
 						(editing || isForkDraftId(sessionId)) && "hidden",
 					)}
 				>
-					<button
+					{!uncommitted && <button
 						type="button"
 						disabled={Boolean(pendingEdit)}
 						onClick={() => {
@@ -505,9 +508,9 @@ export const UserRow = React.memo(function UserRow({
 						aria-label={t("chat.message.editAndResend")}
 					>
 						{pendingEdit === item.id ? <Loader2 size={12} className="animate-spin" /> : <Pencil size={12} />}
-					</button>
+					</button>}
 					{pendingEdit === item.id && <span role="status" className="whitespace-nowrap text-xs text-[var(--text-60)]">{t("common.loading")}</span>}
-					<button
+					{!uncommitted && <button
 						type="button"
 						onClick={async () => {
 							if (!replayText.trim()) return;
@@ -530,7 +533,7 @@ export const UserRow = React.memo(function UserRow({
 						aria-label={t("chat.message.resendThisMessage")}
 					>
 						<RotateCcw size={12} />
-					</button>
+					</button>}
 					<button
 						type="button"
 						onClick={async () => {
@@ -2923,7 +2926,7 @@ export function MessageList({
 										traceGutter ? TRACE_GUTTER_PAD : "px-3",
 									)}
 								>
-									<UserRow sessionId={sessionId} item={echo} />
+									<UserRow sessionId={sessionId} item={echo} uncommitted />
 								</div>
 							))}
 						</div>

@@ -1407,9 +1407,9 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   final answer starts (`liveAnswerCandidate` trailing text that survives `useAnswerStarted`'s 500 ms debounce; a later tool/thinking
   step un-folds it) `splitLiveTurn` folds activity into the title (height animation, hairline = boundary), interim prose moves to the
   thread column and the answer renders with `ANSWER_WRAP_CLASS`/`ANSWER_TEXT_CLASS`, the same boxes `TurnBlockRow` uses. The
-  transcript is fetched only after the stream ends, so `MessageList` keeps the live row mounted (`holding`, last snapshot, ≤ 2.5 s)
-  until a new block arrives and swaps both in one render. Commit never re-anchors the viewport (follow-bottom only; the old
-  "user message to top" final-answer landing was removed). `.shimmer-text` sweep is 1.4 s (ChatGPT app: 2 s).
+  transcript refreshes at the start of the next request after a delivered steer and at turn boundaries when an echo still needs confirmation.
+  At stream end, `MessageList` keeps the last live snapshot mounted (`holding`) until persisted history covers it and swaps both in one render.
+  Commit never re-anchors the viewport (follow-bottom only). `.shimmer-text` sweep is 1.4 s (ChatGPT app: 2 s).
 - Subagents (`features/chat/subagents/`): `TaskToolBlock {sessionId, toolCallId, args, status, details, resultText?, startedAt?, endedAt?}`
   merges task args < `details.progress/results` < `subagent_list` summaries < live `subagents` (by `parentToolCallId`), renders an
   omp-TUI-style tree (continuous CSS rails with a final elbow, status icon, id, agent badge, current tool, model·thinking·tools·tokens·duration·cost).
@@ -1470,6 +1470,8 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   order. In-flight individual sends are excluded; failure restores only the reserved items once, at their
   original positions. With auto-send off, keep held items available for explicit send or withdrawal.
   External sessions: composer disabled with "只读观察 — 接管后可操作".
+  A prompt RPC acknowledgement only identifies the submission. An aborted or failed result for that request returns an undelivered
+  prompt and its attachments to the current composer draft; a committed or delivered input is never restored as unsent.
 - Pending dialogs: render approval card (Approve/Deny, show title body), select (options + optionDetails), confirm, input/editor
   (textarea) inline at the stream bottom; respond via `rpc_ui_respond`. Also load `rpc_pending_ui` on open.
 - `stores/live.ts`: per session `{ streaming, state (last get_state), pendingUi[], subagents: Record<id, SubagentInfo>, streamingMessage,

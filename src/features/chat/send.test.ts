@@ -91,6 +91,45 @@ describe("sendPrompt rollback", () => {
 		expect(echoes()).toHaveLength(1);
 	});
 
+	it.each(["before", "after"])("restores an undelivered prompt when compaction aborts %s IPC acknowledgement", async (order) => {
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		useComposer.setState({ drafts: { [SID]: "new draft" }, images: {} });
+		const image = { id: "original", path: "/photo.png", marker: "[Image #1]" };
+		const reduce = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: SID, frame });
+		const abort = () => {
+			reduce({ type: "auto_compaction_start" });
+			reduce({ type: "auto_compaction_end", aborted: true });
+			reduce({ type: "prompt_result", id: "other-prompt", status: "aborted" });
+			reduce({ type: "prompt_result", id: "submitted-prompt", status: "aborted" });
+		};
+		rpcSend.mockImplementationOnce(async () => {
+			if (order === "before") abort();
+			return { id: "submitted-prompt", success: true };
+		});
+
+		await sendPrompt(SID, "unsent message [Image #1]", { images: [image] });
+		if (order === "after") abort();
+
+		expect(echoes()).toEqual([]);
+		expect(useComposer.getState().drafts[SID]).toBe("new draft\n\nunsent message 🖼️#1");
+		expect(useComposer.getState().images[SID]).toMatchObject([{ path: image.path }]);
+		expect(rpcSend).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps an input that reached the agent when its response run subsequently aborts", async () => {
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		useComposer.setState({ drafts: { [SID]: "another draft" }, images: {} });
+		rpcSend.mockResolvedValueOnce({ id: "submitted-prompt", success: true });
+		await sendPrompt(SID, "sent message");
+		const store = useLive.getState();
+		store.reduceFrame({ sessionId: SID, frame: {
+			type: "message_start", messageId: "input", message: { role: "user", content: "sent message", timestamp: Date.now() },
+		} });
+		store.reduceFrame({ sessionId: SID, frame: { type: "prompt_result", id: "submitted-prompt", status: "aborted" } });
+		expect(echoes()).toMatchObject([{ text: "sent message", delivered: true }]);
+		expect(useComposer.getState().drafts[SID]).toBe("another draft");
+	});
+
 	it("reuses and reroutes the same optimistic echo on a stale idle-to-steer retry", async () => {
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
 		let echoId: string | undefined;

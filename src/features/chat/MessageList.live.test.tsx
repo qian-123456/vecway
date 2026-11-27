@@ -4,16 +4,18 @@
  * 「正在处理」 header, and a session switch never paints the previous
  * session's held live frame.
  */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
-import { emptySessionLive, useLive } from "../../stores/live";
+import { emptySessionLive, holdTranscript, useLive } from "../../stores/live";
 
 import { useSessions } from "../../stores/sessions";
+import { getTranscript } from "../../lib/ipc";
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/ipc")>()),
 	rpcSend: vi.fn(async () => ({})),
+	getTranscript: vi.fn(),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 }));
 
@@ -139,6 +141,51 @@ describe("MessageList live turn", () => {
 		expect(container.querySelector(`#msg-${echoId}`)).toBeNull();
 		expect(screen.getByText("run checks").compareDocumentPosition(screen.getByText("Newer live answer")) &
 			Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
+	it("replaces a delayed steer with its history row before the next request finishes", async () => {
+		const sid = "delayed-steer";
+		const release = holdTranscript(sid);
+		try {
+			const store = useLive.getState();
+			const prior = item({ id: "prior", kind: "user", text: "start verification" });
+			store.setItems(sid, [prior], 10, prior.id);
+			store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+			const echoId = store.addUserEcho(sid, "finish verification", undefined, true);
+			const timestamp = Date.now();
+			const steer = item({
+				id: "persisted-steer", parentId: prior.id, kind: "user", text: "finish verification",
+				ts: new Date(timestamp + 44_609).toISOString(), userSubmittedAt: timestamp,
+			});
+			const { container } = mount(sid);
+			vi.mocked(getTranscript).mockResolvedValueOnce({
+				sessionId: sid, items: [steer], nextOffset: 20, tailId: steer.id, reset: false,
+			});
+			act(() => {
+				store.reduceFrame({ sessionId: sid, frame: {
+					type: "message_end", messageId: "steer-wire",
+					message: { role: "user", content: "finish verification", timestamp },
+				} });
+			});
+			expect(screen.getAllByText("finish verification")).toHaveLength(1);
+			act(() => {
+				store.reduceFrame({ sessionId: sid, frame: {
+					type: "message_start", message: { role: "assistant", content: [] },
+				} });
+				store.reduceFrame({ sessionId: sid, frame: {
+					type: "message_update", message: {
+						role: "assistant", content: [{ type: "text", text: "verification is in progress" }],
+					},
+				} });
+			});
+			await waitFor(() => expect(container.querySelector(`#msg-${steer.id}`)).not.toBeNull());
+			expect(container.querySelector(`#msg-${echoId}`)).toBeNull();
+			expect(screen.getAllByText("finish verification")).toHaveLength(1);
+			expect(screen.getByText("finish verification").compareDocumentPosition(screen.getByText("verification is in progress")) &
+				Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		} finally {
+			release();
+		}
 	});
 
 	it("does not replay committed prose or request errors below newer tool activity", () => {

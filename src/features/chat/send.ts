@@ -122,15 +122,16 @@ export async function sendPrompt(
 		if (imageContent.length > 0) command.images = imageContent;
 		if (streaming) command.streamingBehavior = behavior;
 		if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", streaming ? behavior : undefined);
+		let response: unknown;
 		try {
-			await rpcSend(sessionId, command);
+			response = await rpcSend(sessionId, command);
 		} catch (err) {
 			// Live state said idle but omp is mid-turn (e.g. waiting on subagents,
 			// or a stale `streaming` flag): reconcile state and resend as steer/followUp.
 			if (streaming || !/already processing/i.test(errMsg(err))) throw err;
 			void rpcSend(sessionId, { type: "get_state" }).catch(() => {});
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", behavior);
-			await rpcSend(sessionId, {
+			response = await rpcSend(sessionId, {
 				...command,
 				streamingBehavior: behavior,
 			});
@@ -138,7 +139,10 @@ export async function sendPrompt(
 				toast.info?.(tNow("chatView.queue.queuedBecauseBusy"));
 			}
 		}
-		if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, undefined);
+		if (echoId) {
+			const id = (response as { id?: unknown } | null | undefined)?.id;
+			useLive.getState().acknowledgeUserEcho?.(sessionId, echoId, typeof id === "string" ? id : undefined);
+		}
 		emitPromptSend("sent", sessionId, trimmed);
 		if (heldAutoSendStopToken(sessionId) === stopToken) resumeHeldAutoSend(sessionId);
 	} catch (err) {

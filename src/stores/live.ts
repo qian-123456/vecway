@@ -24,6 +24,7 @@ import {
 import { useComposer } from "./composer";
 import { useSessions } from "./sessions";
 import { pauseHeldAutoSend, useHeldQueue } from "../features/chat/heldQueue";
+import { restoreQueuedMessageToComposer } from "../features/chat/restoreQueuedMessage";
 import { PLAN_STATUS_KEY, type PlanStatus, parsePlanStatus } from "../features/chat/plan/planStatus";
 import {
 	AUTOMATION_STATUS_KEY,
@@ -174,6 +175,8 @@ export type UserEcho = TranscriptItem & {
 	deliveredAt?: number;
 	/** Local lower bound, set before the prompt is dispatched. */
 	dispatchedAt?: number;
+	/** RPC acknowledgement id; prompt_result may still reject the submission. */
+	promptRequestId?: string;
 	/** Visible cold-start / send progress before the RPC prompt is accepted. */
 	deliveryPhase?: "waking" | "sending";
 	/** Id of the last transcript item when the echo was sent (thread position). */
@@ -235,6 +238,8 @@ export interface SessionLive {
 	startedInputMessages?: string[];
 	/** History already consumed these inputs; late live frames must not consume another echo. */
 	inputReceipts?: InputReceipt[];
+	/** Failed prompt results that arrived before their invoke acknowledgement. */
+	earlyPromptFailures?: string[];
 	/** New side-chat fork's complete inherited entry IDs, until its own first prompt lands. */
 	sideChatInheritedIds?: string[];
 	/** Keep the same boundary when a first-question delivery is retried. */
@@ -1652,6 +1657,7 @@ export interface LiveState {
 		phase: UserEcho["deliveryPhase"],
 		behavior?: "steer" | "followUp",
 	): void;
+	acknowledgeUserEcho(sessionId: string, echoId: string, requestId?: string): void;
 	/** Scroll the message stream to a transcript item (used by HeatmapPanel). With
 	 * `quote`, only that text is highlighted (whole item if it can't be found). */
 	scrollToItem(sessionId: string, itemId: string, quote?: string): void;
@@ -1822,22 +1828,41 @@ export const useLive = create<LiveState>((set) => ({
 				const kept = new Set(next.pendingUserEchoes.map((e) => e.id));
 				dropped = prev.pendingUserEchoes.filter((e) => !kept.has(e.id));
 			}
+			if (f.type === "prompt_result" && (f.status === "aborted" || f.status === "error")) {
+				const id = str(f.id);
+				const echo = id ? next.pendingUserEchoes.find((e) => e.promptRequestId === id) : undefined;
+				if (echo && !echo.delivered) {
+					dropped.push(echo);
+					return { sessions: { ...s.sessions, [sessionId]: {
+						...next,
+						pendingUserEchoes: next.pendingUserEchoes.filter((e) => e !== echo),
+					} } };
+				}
+				if (id && !echo && next.pendingUserEchoes.some((e) => e.deliveryPhase === "sending")) {
+					return { sessions: { ...s.sessions, [sessionId]: {
+						...next,
+						earlyPromptFailures: [...(next.earlyPromptFailures ?? []).slice(-31), id],
+					} } };
+				}
+			}
 			return { sessions: { ...s.sessions, [sessionId]: next } };
 		});
-		// Inputs the aborted turn dropped go back to the composer, never lost.
-		if (dropped.length) restoreTextsToDraft(sessionId, dropped.map((e) => e.text ?? ""));
-		if (f.type === "turn_end" && shownTranscripts.has(sessionId) &&
-			useLive.getState().sessions[sessionId]?.pendingUserEchoes.some((echo) => echo.delivered)) {
-			// Delivery can precede the JSONL append. Reconcile at the next
-			// request boundary instead of waiting for the whole run to end.
+		// A transport acknowledgement isn't delivery. An aborted preflight
+		// (e.g. cancelled compaction) may never produce a user message.
+		for (const echo of dropped) restoreQueuedMessageToComposer(sessionId, echo);
+		const messageBoundary = f.type === "message_start" || f.type === "message_end";
+		const role = messageBoundary ? str(asFrame(f.message).role) : "";
+		const nextRequest = f.type === "message_start" && role === "assistant";
+		if ((nextRequest || f.type === "turn_end") && shownTranscripts.has(sessionId) &&
+			useLive.getState().sessions[sessionId]?.pendingUserEchoes.some((echo) =>
+				echo.delivered && (!nextRequest || echo.steer))) {
+			// A delivered steer belongs in history before the next request's tools.
+			// A turn boundary also catches up if OMP had not flushed the earlier read.
 			void refreshTranscriptCache(sessionId, true).catch(() => {});
 		}
-		if (f.type === "message_start" || f.type === "message_end") {
-			const role = str(asFrame(f.message).role);
-			if (role === "user" || role === "assistant") {
-				const meta = useSessions.getState().sessions[sessionId];
-				if (meta) useSessions.getState().upsert([{ ...meta, updatedAt: new Date().toISOString() }]);
-			}
+		if (role === "user" || role === "assistant") {
+			const meta = useSessions.getState().sessions[sessionId];
+			if (meta) useSessions.getState().upsert([{ ...meta, updatedAt: new Date().toISOString() }]);
 		}
 		// `session_info_update` carries a new title from /rename —
 		// patch the session list optimistically; the file watcher follows.
@@ -2029,6 +2054,31 @@ export const useLive = create<LiveState>((set) => ({
 				},
 			};
 		}),
+	acknowledgeUserEcho: (sessionId, echoId, requestId) => {
+		let rejected: UserEcho | undefined;
+		set((s) => {
+			const live = s.sessions[sessionId];
+			if (!live) return s;
+			const target = live.pendingUserEchoes.find((e) => e.id === echoId);
+			if (!target && !live.earlyPromptFailures) return s;
+			if (target && !target.delivered && requestId && live.earlyPromptFailures?.includes(requestId)) {
+				rejected = target;
+			}
+			const pendingUserEchoes = rejected
+				? live.pendingUserEchoes.filter((e) => e !== rejected)
+				: target
+					? live.pendingUserEchoes.map((e) => e === target ? { ...e, deliveryPhase: undefined, promptRequestId: requestId } : e)
+					: live.pendingUserEchoes;
+			return { sessions: { ...s.sessions, [sessionId]: {
+				...live,
+				pendingUserEchoes,
+				earlyPromptFailures: pendingUserEchoes.some((e) => e.deliveryPhase === "sending")
+					? live.earlyPromptFailures?.filter((id) => id !== requestId)
+					: undefined,
+			} } };
+		});
+		if (rejected) restoreQueuedMessageToComposer(sessionId, rejected);
+	},
 	scrollToItem: (sessionId, itemId, quote) => {
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
