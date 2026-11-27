@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import { installViewportTracking } from "../../app/viewport";
 import { nav } from "../../core/nav";
+import { applyLiveFrame } from "../../core/normalize";
 import type { PendingEntry } from "../../core/types";
 
 const apiMock = vi.fn();
@@ -20,8 +21,10 @@ import { ChatController } from "./chatStore";
 import { Composer } from "./components/Composer";
 import { PendingCards } from "./components/PendingCards";
 import { SelectionToolbar } from "./components/SelectionToolbar";
+import { ToolCard } from "./components/ToolCard";
 import { PendingBubble, TurnView } from "./components/TurnView";
-import type { Turn } from "./lib/turns";
+import { buildBlocks, type Turn } from "./lib/turns";
+import { EMPTY_TRANSCRIPT, mergePage } from "./lib/transcript";
 import { draftBook, queueFirstSend } from "./lib/drafts";
 import { loadUnsent } from "./lib/unsent";
 import { useRightDrawer } from "../panels/rightDrawerStore";
@@ -642,6 +645,73 @@ describe("Image and composer parity", () => {
 		fireEvent.click(screen.getByRole("button", { name: "重试" }));
 		expect(screen.queryByText("图片加载失败")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+	});
+
+	it("shows only six inline tool previews, opens the correct gallery slot, and keeps errors accessible", () => {
+		const output = { mimeType: "image/png", path: "/blobs/tool output" };
+		const inline = { mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jir0AAAAASUVORK5CYII=" };
+		render(
+			<>
+				<ToolCard
+					id="output-gallery-test"
+					sessionId="test-session"
+					tool={{ id: "images", name: "bash", args: { command: "render" }, status: "error", result: "Tool warning", images: [inline, output, { mimeType: "image/png" }, output, output, output, output] }}
+					state="bad"
+				/>
+				<ImageViewerHost />
+			</>,
+		);
+		expect(screen.getByText("7 张图片")).toBeTruthy();
+		expect(screen.queryByRole("img")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: /7 张图片/ }));
+		expect(screen.getByText("Tool warning")).toBeTruthy();
+		expect(screen.getAllByRole("button", { name: /预览图片 #/ })).toHaveLength(6);
+		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toBe(`data:image/png;base64,${inline.data}`);
+		const second = screen.getByRole("img", { name: "#2" });
+		expect(second.getAttribute("src")).toContain("/sessions/test-session/image?path=%2Fblobs%2Ftool%20output");
+		fireEvent.error(second);
+		fireEvent.click(screen.getByRole("button", { name: "预览图片 #2" }));
+		const dialog = within(screen.getByRole("dialog"));
+		expect(dialog.getByText("2 / 7")).toBeTruthy();
+		fireEvent.error(dialog.getByRole("img", { name: "#2" }));
+		expect(dialog.getByRole("button", { name: "重试" })).toBeTruthy();
+		fireEvent.click(dialog.getByRole("button", { name: "下一张" }));
+		expect(dialog.getByText("3 / 7")).toBeTruthy();
+		expect(dialog.getByText("图片源不可用")).toBeTruthy();
+		fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+		fireEvent.click(screen.getByRole("button", { name: "查看其余 1 张图片" }));
+		expect(screen.getByText("7 / 7")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+	});
+
+	it("shows live tool images through completion, then uses persisted images from the next transcript page", () => {
+		const sessionId = "image-stream";
+		const callId = "raster-tool";
+		const c = new ChatController(sessionId);
+		const history = mergePage(EMPTY_TRANSCRIPT, { items: [{ id: "raster-call", kind: "assistant", toolCalls: [{ id: callId, name: "bash" }] }] }).state;
+		const [turn] = buildBlocks(history.items, history.stats);
+		if (turn.type !== "turn") throw new Error("Expected a turn containing the persisted tool call");
+		const start = applyLiveFrame(null, { type: "tool_execution_start", toolCallId: callId, toolName: "bash" });
+		const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jir0AAAAASUVORK5CYII=";
+		const partial = applyLiveFrame(start.live, { type: "tool_execution_update", toolCallId: callId, partialResult: { content: [{ type: "image", mimeType: "image/png", data }] } });
+		c.store.setState({ live: partial.live, working: true });
+		const { rerender } = render(wrap(c, <TurnView turn={turn} isLast sessionId={sessionId} />));
+		fireEvent.click(screen.getByRole("button", { name: /正在处理/ }));
+		fireEvent.click(screen.getByRole("button", { name: /1 张图片/ }));
+		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toBe(`data:image/png;base64,${data}`);
+		const end = applyLiveFrame(partial.live, { type: "tool_execution_end", toolCallId: callId, result: { content: [{ type: "text", text: "done" }] } });
+		act(() => c.store.setState({ live: end.live }));
+		expect(screen.getByRole("img", { name: "#1" })).toBeTruthy();
+
+		const persisted = mergePage(history, { items: [{ id: "raster-result", kind: "tool_result", toolResult: { toolCallId: callId, images: [{ mimeType: "image/png", path: "/blobs/persisted" }] } }] }).state;
+		const [finishedTurn] = buildBlocks(persisted.items, persisted.stats);
+		if (finishedTurn.type !== "turn") throw new Error("Expected the original tool turn after its result arrived");
+		act(() => c.store.setState({ live: null, working: false }));
+		rerender(wrap(c, <TurnView turn={finishedTurn} isLast sessionId={sessionId} />));
+		const fold = screen.getByRole("button", { name: /已处理/ });
+		if (fold.getAttribute("aria-expanded") === "false") fireEvent.click(fold);
+		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toContain("/sessions/image-stream/image?path=");
+		c.dispose();
 	});
 
 	it("sends native images payload without [Image #N] markers and keeps optimistic text clean", async () => {

@@ -6,7 +6,8 @@ import { Z_LAYER } from "./FloatingLayer";
 import { claimEscape } from "../lib/escapeClaim";
 import { useT } from "../stores/language";
 export interface PreviewImageItem {
-	path: string;
+	path?: string;
+	src?: string;
 	name?: string;
 	marker?: string;
 }
@@ -15,6 +16,10 @@ interface ImagePreviewModalProps {
 	images: PreviewImageItem[];
 	initialIndex?: number;
 	onClose: () => void;
+}
+
+function previewSrc(image: PreviewImageItem) {
+	return image.src ?? (image.path ? convertFileSrc(image.path) : undefined);
 }
 
 export function ImagePreviewModal({
@@ -29,16 +34,19 @@ export function ImagePreviewModal({
 	const touchStartX = useRef<number | null>(null);
 	const touchDeltaX = useRef<number>(0);
 	const wheelCooldown = useRef<number>(0);
-	const [failedPath, setFailedPath] = useState<string | null>(null);
+	const [failedIndex, setFailedIndex] = useState<number | null>(null);
 
 	const count = images.length;
 	const current = images[index];
+	const src = current && previewSrc(current);
 
 	const prev = () => {
+		setFailedIndex(null);
 		setIndex((i) => (i > 0 ? i - 1 : count - 1));
 	};
 
 	const next = () => {
+		setFailedIndex(null);
 		setIndex((i) => (i < count - 1 ? i + 1 : 0));
 	};
 
@@ -110,6 +118,7 @@ export function ImagePreviewModal({
 		<div
 			data-layer="lightbox"
 			role="dialog"
+			aria-label={current.name ?? t("components.imageIndex", { index: index + 1 })}
 			aria-modal="true"
 			className="apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-4 select-none"
 			style={{ zIndex: Z_LAYER.lightbox }}
@@ -138,6 +147,7 @@ export function ImagePreviewModal({
 					onClick={onClose}
 					className="apple-hover-lift pointer-events-auto flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/75 text-white/80 shadow-sm backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black hover:text-white"
 					title={t("components.closeEsc")}
+					aria-label={t("components.closeEsc")}
 				>
 					<X size={18} strokeWidth={2} />
 				</button>
@@ -153,6 +163,7 @@ export function ImagePreviewModal({
 					}}
 					className="apple-hover-lift group absolute left-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/60 text-white/80 shadow-lg backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/90 hover:text-white"
 					title={t("components.prevImage")}
+					aria-label={t("components.prevImage")}
 				>
 					<ChevronLeft
 						size={24}
@@ -167,19 +178,21 @@ export function ImagePreviewModal({
 				className="apple-modal-panel relative flex min-h-[240px] min-w-[320px] max-h-[85vh] max-w-[85vw] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-2 shadow-apple-modal"
 				onClick={(e) => e.stopPropagation()}
 			>
-				{failedPath === current.path ? (
+				{!src || failedIndex === index ? (
 					<div className="flex min-h-[224px] min-w-[304px] max-w-full flex-col items-center justify-center gap-1 px-6 py-8 text-center text-[13px] text-[var(--text-60)]">
 						<span>{t("components.imageLoadFailed")}</span>
-						<span className="select-text break-all text-[12px] text-[var(--text-40)]">
-							{current.path}
-						</span>
+						{current.path && (
+							<span className="select-text break-all text-[12px] text-[var(--text-40)]">
+								{current.path}
+							</span>
+						)}
 					</div>
 				) : (
 					<img
-						key={current.path}
-						src={convertFileSrc(current.path)}
-						alt={t("components.imageIndex", { index: index + 1 })}
-						onError={() => setFailedPath(current.path)}
+						key={index}
+						src={src}
+						alt={current.name ?? t("components.imageIndex", { index: index + 1 })}
+						onError={() => setFailedIndex(index)}
 						className="apple-lightbox-img max-h-[78vh] max-w-full rounded-xl object-contain"
 					/>
 				)}
@@ -195,6 +208,7 @@ export function ImagePreviewModal({
 					}}
 					className="apple-hover-lift group absolute right-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/60 text-white/80 shadow-lg backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/90 hover:text-white"
 					title={t("components.nextImage")}
+					aria-label={t("components.nextImage")}
 				>
 					<ChevronRight
 						size={24}
@@ -207,28 +221,34 @@ export function ImagePreviewModal({
 			{/* Bottom Thumbnail Strip (if > 1 image) */}
 			{count > 1 && (
 				<div
-					className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-2xl bg-black/75 p-2 backdrop-blur-md border border-white/10 shadow-lg"
+					className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex max-w-[calc(100%_-_2rem)] items-center gap-2 overflow-x-auto rounded-2xl bg-black/75 p-2 backdrop-blur-md border border-white/10 shadow-lg"
 					onClick={(e) => e.stopPropagation()}
 				>
-					{images.map((img, i) => (
-						<button
-							key={img.path || i}
-							type="button"
-							onClick={() => setIndex(i)}
-							className={`relative h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border transition-[border-color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.96] ${
-								i === index
-									? "border-amber-400 scale-105 shadow-md ring-2 ring-amber-400/30"
-									: "border-white/10 opacity-60 hover:opacity-100"
-							}`}
-							title={t("components.jumpToImage", { index: i + 1 })}
-						>
-							<img
-								src={convertFileSrc(img.path)}
-								alt={t("components.imageNumber", { index: i + 1 })}
-								className="h-full w-full object-cover"
-							/>
-						</button>
-					))}
+					{images.map((img, i) => {
+						const thumbSrc = previewSrc(img);
+						return (
+							<button
+								key={i}
+								type="button"
+								onClick={() => {
+									setFailedIndex(null);
+									setIndex(i);
+								}}
+								className={`relative h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border transition-[border-color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.96] ${
+									i === index
+										? "border-amber-400 scale-105 shadow-md ring-2 ring-amber-400/30"
+										: "border-white/10 opacity-60 hover:opacity-100"
+								}`}
+								aria-label={t("components.jumpToImage", { index: i + 1 })}
+							>
+								{thumbSrc ? (
+									<img src={thumbSrc} alt="" className="h-full w-full object-cover" />
+								) : (
+									<span className="text-xs text-white/60">{i + 1}</span>
+								)}
+							</button>
+						);
+					})}
 				</div>
 			)}
 		</div>,

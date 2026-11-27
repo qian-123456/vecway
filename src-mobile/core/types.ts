@@ -1,5 +1,7 @@
 /** Shared wire/view types of the phone app. Mirrors src-tauri `contracts.rs` (camelCase over the wire). */
 
+import type { ToolOutputImage } from "../../src/lib/contracts";
+
 export type SessionStatus =
 	| "working"
 	| "awaiting_approval"
@@ -82,6 +84,7 @@ export interface RawToolResult {
 	text?: string;
 	isError?: boolean;
 	details?: RawToolResultDetails | null;
+	images?: ToolOutputImage[];
 }
 
 /** `TranscriptItem` as served by `GET /sessions/{id}/transcript`. `kind` is snake_case. */
@@ -133,6 +136,7 @@ export interface ToolItem {
 	result: string;
 	diff?: string;
 	details?: ToolDetails;
+	images?: ToolOutputImage[];
 }
 /** Image reference carried by a message (no bytes: the mobile API does not serve them). */
 export interface ImageRef {
@@ -222,7 +226,7 @@ export type ConnectionPhase = "idle" | "connecting" | "open" | "closed" | "unaut
 
 /** Live RPC frame forwarded by the `rpc` SSE event. */
 export interface RpcToolResult {
-	content?: { type?: string; text?: string }[];
+	content?: { type?: string; text?: string; mimeType?: string; data?: string }[];
 	details?: RawToolResultDetails | null;
 }
 

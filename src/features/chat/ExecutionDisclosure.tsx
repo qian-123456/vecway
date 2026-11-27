@@ -17,6 +17,7 @@ import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/
 import { prefersReducedMotion } from "../../lib/motion";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { AttachmentThumb } from "./ImageChips";
+import { ToolOutputGallery } from "./ToolOutputGallery";
 import { collectUserImages } from "../../stores/live";
 import { openImageOrExplain } from "./imageAvailability";
 import { renderUserTextWithChips, stripImageMarkers } from "./userTextChips";
@@ -584,6 +585,7 @@ export function TurnSteps({
 						status={status}
 						output={res?.text || live?.text || ""}
 						details={res?.details ?? live?.details}
+						images={res?.images ?? live?.images}
 						expanded={forceFor(step) ?? undefined}
 						callId={call.id}
 						startedAt={live?.startedAt}
@@ -640,6 +642,9 @@ export function TurnSteps({
 						className="py-1 text-[length:var(--chat-font-size)] text-[var(--text)]"
 					>
 						<Markdown text={step.text} sessionId={sessionId} streaming={step.streaming} />
+						{!!step.item?.toolResult?.images?.length && (
+							<ToolOutputGallery images={step.item.toolResult.images} />
+						)}
 					</div>
 				);
 			case "notice":

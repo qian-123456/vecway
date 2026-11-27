@@ -26,6 +26,17 @@ describe("liveSnapshot", () => {
 		expect(snapshotToItem(saved!, false).ts).toBe(ts);
 	});
 
+	it("retains tool output and image slots without serializing inline image bytes", () => {
+		const result = "tool output";
+		const images = [{ mimeType: "image/png", data: "A".repeat(130_000) }, { mimeType: "image/png", path: "/blobs/picture" }];
+		const snapshot = { ...body("partial"), tools: [{ id: "capture", name: "bash", args: null, status: "done" as const, result, images }] };
+		const savedTool = { result, images: [{ mimeType: "image/png" }, images[1]] };
+		saveLiveMain("s1", snapshot);
+		expect(loadLiveEntry("s1")?.main?.tools[0]).toMatchObject(savedTool);
+		stashLiveStale("s1", snapshot);
+		expect(loadLiveEntry("s1")?.stale?.tools[0]).toMatchObject(savedTool);
+	});
+
 	it("stashLiveStale moves the content out of the streaming slot; clearLiveStale drops the entry", () => {
 		saveLiveMain("s1", body("半句"));
 		stashLiveStale("s1", body("半句"));

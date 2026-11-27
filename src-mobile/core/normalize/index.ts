@@ -4,6 +4,7 @@
  * (streaming) row reducer fed by `rpc` SSE frames. `kind` names come from
  * contracts.rs TranscriptKind (snake_case).
  */
+import { toolOutputImages } from "../../../src/lib/toolOutputImages";
 import type { ImageRef, Item, ItemRole, RawImage, RpcFrame, ToolItem, TranscriptItem } from "../types";
 
 export function emptyItem(id: string, role: ItemRole, kind: string, parentId: string | null = null): Item {
@@ -79,6 +80,7 @@ export function normalizeTranscript(raw: readonly (TranscriptItem | null | undef
 			if (owner) {
 				owner.status = r.isError ? "error" : "done";
 				owner.result = r.text || "";
+				if (r.images?.length) owner.images = r.images;
 				if (diff) owner.diff = diff;
 				if (details) owner.details = { ...owner.details, ...details };
 				continue;
@@ -92,13 +94,14 @@ export function normalizeTranscript(raw: readonly (TranscriptItem | null | undef
 				result: r.text || "",
 				...(diff ? { diff } : {}),
 				...(details ? { details } : {}),
+				...(r.images?.length ? { images: r.images } : {}),
 			};
 			if (host) host.tools.push(orphan);
 			else {
 				const item = emptyItem(it.id, "system", kind, it.parentId ?? null);
 				item.text = r.text || "";
 				item.ts = it.ts || null;
-				item.tools = [{ ...orphan, status: "done" }];
+				item.tools = [orphan];
 				out.push(item);
 			}
 		} else if (kind === "bash") {
@@ -256,7 +259,7 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 			const tools = known
 				? base.tools.map((t) => {
 						if (t.id !== tool.id) return t;
-						const { diff: _diff, ...rest } = t;
+						const { diff: _diff, images: _images, ...rest } = t;
 						return { ...rest, status: "running" as const, result: "" };
 					})
 				: [...base.tools, tool];
@@ -267,18 +270,24 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 			const result = resultText(frame.partialResult);
 			const details = resultDetails(frame.partialResult?.details);
 			const diff = details?.diff;
+			const images = toolOutputImages(frame.partialResult?.content);
 			let changed = false;
 			const tools = live.tools.map((t) => {
 				if (t.id !== frame.toolCallId) return t;
 				const nextDiff = diff ?? t.diff;
 				const nextDetails = details ? { ...t.details, ...details } : t.details;
-				if (t.result === result && t.diff === nextDiff && t.details === nextDetails) return t;
+				const sameImages = !images || (
+					images.length === t.images?.length &&
+					images.every(({ mimeType, data }, i) => mimeType === t.images?.[i]?.mimeType && data === t.images?.[i]?.data)
+				);
+				if (t.result === result && t.diff === nextDiff && t.details === nextDetails && sameImages) return t;
 				changed = true;
 				return {
 					...t,
 					result,
 					...(nextDiff ? { diff: nextDiff } : {}),
 					...(nextDetails ? { details: nextDetails } : {}),
+					...(!sameImages ? { images } : {}),
 				};
 			});
 			if (!changed) return keep(null);
@@ -289,6 +298,7 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 			const result = resultText(frame.result);
 			const details = resultDetails(frame.result?.details);
 			const diff = details?.diff;
+			const images = toolOutputImages(frame.result?.content);
 			const status = frame.isError === true ? ("error" as const) : ("done" as const);
 			const tools = live.tools.map((t) => {
 				if (t.id !== frame.toolCallId) return t;
@@ -300,6 +310,7 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 					result,
 					...(nextDiff ? { diff: nextDiff } : {}),
 					...(nextDetails ? { details: nextDetails } : {}),
+					...(images ? { images } : {}),
 				};
 			});
 			return { live: { ...live, tools }, streaming: null, refetch: true, handled: true };

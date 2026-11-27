@@ -13,15 +13,20 @@ import {
 	type LucideIcon,
 } from "lucide-react";
 import { memo, useState } from "react";
+import type { ToolOutputImage } from "../../../../src/lib/contracts";
+import { inlineToolImageSrc } from "../../../../src/lib/toolOutputImages";
+import { apiUrl } from "../../../core/api";
 import { copyText } from "../../../core/lib/format";
 import type { ToolItem } from "../../../core/types";
-import { Button, CodeBlock, DiffView, looksLikeDiff, Spinner, toast } from "../../../ui";
+import { Button, CodeBlock, DiffView, looksLikeDiff, openImage, Spinner, toast } from "../../../ui";
 import { prettyArgs, toolLine, type ToolKind } from "../lib/turns";
+import { ImageThumb } from "./ImageThumb";
 
 /** Open state survives remounts of the row. */
 const openKeys = new Set<string>();
 /** Very long results render in steps; 「显示全部」 always reveals the rest. */
 const RESULT_CAP = 8000;
+const TOOL_THUMB_LIMIT = 6;
 
 export type ToolState = "run" | "ok" | "bad" | "none";
 
@@ -140,23 +145,60 @@ function Result({ text, tool }: { text: string; tool: ToolItem }) {
 	);
 }
 
+const ToolImages = memo(function ToolImages({ images, sessionId }: { images: ToolOutputImage[]; sessionId: string }) {
+	const srcFor = (image: ToolOutputImage) => image.path
+		? apiUrl(`/sessions/${encodeURIComponent(sessionId)}/image?path=${encodeURIComponent(image.path)}`)
+		: inlineToolImageSrc(image) ?? "";
+	const openAt = (index: number) => {
+		const gallery = images.map((image, i) => ({ src: srcFor(image), alt: `#${i + 1}` }));
+		openImage(gallery[index], gallery, index);
+	};
+	return (
+		<div className="flex flex-wrap items-center gap-1.5" data-no-longpress>
+			{images.slice(0, TOOL_THUMB_LIMIT).map((image, i) => (
+				<ImageThumb
+					key={i}
+					src={srcFor(image)}
+					label={`#${i + 1}`}
+					badge={images.length > 1 ? i + 1 : undefined}
+					onOpen={() => openAt(i)}
+					openOnError
+				/>
+			))}
+			{images.length > TOOL_THUMB_LIMIT && (
+				<Button size="sm" variant="ghost" onClick={() => openAt(TOOL_THUMB_LIMIT)}>
+					查看其余 {images.length - TOOL_THUMB_LIMIT} 张图片
+				</Button>
+			)}
+		</div>
+	);
+});
+
 /**
  * One tool call inside an expanded 「已运行 N 个步骤」 group: icon, verb + target in a readable line and a quiet
  * status. Tap reveals arguments and result in an 18-radius surface block.
  */
-export const ToolCard = memo(function ToolCard({ id, tool, state }: { id: string; tool: ToolItem; state: ToolState }) {
-	const [open, setOpen] = useState(openKeys.has(id));
+export const ToolCard = memo(function ToolCard({
+	id,
+	sessionId,
+	tool,
+	state,
+}: { id: string; sessionId: string; tool: ToolItem; state: ToolState }) {
+	const openKey = `${sessionId}:${id}`;
+	const [open, setOpen] = useState(openKeys.has(openKey));
 	const toggle = () => {
 		setOpen((o) => {
-			if (o) openKeys.delete(id);
-			else openKeys.add(id);
+			if (o) openKeys.delete(openKey);
+			else openKeys.add(openKey);
 			return !o;
 		});
 	};
 	const line = toolLine(tool.name, tool.args);
 	const Icon = KIND_ICON[line.kind];
 	const args = prettyArgs(tool.args);
-	const hasResult = tool.status !== "running" || tool.result !== "" || !!tool.diff;
+	const imageCount = tool.images?.length ?? 0;
+	const hasTextResult = !!tool.result || !!tool.diff || (!imageCount && tool.status !== "running");
+	const hasResult = hasTextResult || imageCount > 0;
 	const isError = state === "bad";
 	const isRunning = state === "run";
 	const isCodeTarget = line.kind === "shell" || line.kind === "read" || line.kind === "edit";
@@ -186,6 +228,7 @@ export const ToolCard = memo(function ToolCard({ id, tool, state }: { id: string
 						</span>
 					)}
 				</span>
+				{imageCount > 0 && <span className="shrink-0 whitespace-nowrap text-[11px] text-m-text-quiet">{imageCount} 张图片</span>}
 				<span className="flex shrink-0 items-center">
 					<StateMark state={state} />
 				</span>
@@ -209,7 +252,9 @@ export const ToolCard = memo(function ToolCard({ id, tool, state }: { id: string
 						<div>
 							<div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-m-text-quiet">
 								<span>{tool.status === "error" ? "错误" : "结果"}</span>
-								<Button size="sm" variant="ghost" onClick={() => void copyText(tool.result || tool.diff || "").then((ok) => toast(ok ? "已复制" : "复制失败", { kind: ok ? "success" : "error" }))}>复制完整输出</Button>
+								{hasTextResult && (
+									<Button size="sm" variant="ghost" onClick={() => void copyText(tool.result || tool.diff || "").then((ok) => toast(ok ? "已复制" : "复制失败", { kind: ok ? "success" : "error" }))}>复制完整输出</Button>
+								)}
 							</div>
 							{tool.diff ? (
 								<div className="space-y-2">
@@ -220,8 +265,13 @@ export const ToolCard = memo(function ToolCard({ id, tool, state }: { id: string
 								</div>
 							) : tool.result && looksLikeDiff(tool.result) ? (
 								<DiffView diff={tool.result} />
-							) : (
+							) : hasTextResult ? (
 								<Result text={tool.result || "（无输出）"} tool={tool} />
+							) : null}
+							{tool.images && imageCount > 0 && (
+								<div className={hasTextResult ? "mt-2" : undefined}>
+									<ToolImages images={tool.images} sessionId={sessionId} />
+								</div>
 							)}
 						</div>
 					)}

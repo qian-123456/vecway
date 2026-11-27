@@ -379,25 +379,29 @@ export function ImageViewerHost() {
 				className="pointer-events-none absolute inset-0 bg-m-scrim transition-opacity duration-200 ease-m"
 			/>
 			<div className="relative z-1 flex h-full w-full items-center justify-center">
-			{failed ? (
+			{failed || !shown.src ? (
 				<div className="flex flex-col items-center gap-3 rounded-m-lg border border-m-border bg-m-bg-elev px-6 py-5 text-center shadow-m-pop">
 					<ImageOff size={28} className="text-m-text-3" aria-hidden />
 					<span className="text-m-sm font-medium text-m-text">图片加载失败</span>
-					<button
-						type="button"
-						onClick={() => {
-							setFailed(false);
-							setRetryKey((k) => k + 1);
-						}}
-						className="inline-flex min-h-9 items-center gap-1.5 rounded-m-pill bg-m-surface px-4 text-m-xs font-medium whitespace-nowrap text-m-text ring-1 ring-m-border active:scale-95"
-					>
-						<RotateCcw size={13} aria-hidden />
-						<span>重试</span>
-					</button>
+					{shown.src ? (
+						<button
+							type="button"
+							onClick={() => {
+								setFailed(false);
+								setRetryKey((k) => k + 1);
+							}}
+							className="inline-flex min-h-9 items-center gap-1.5 rounded-m-pill bg-m-surface px-4 text-m-xs font-medium whitespace-nowrap text-m-text ring-1 ring-m-border active:scale-95"
+						>
+							<RotateCcw size={13} aria-hidden />
+							<span>重试</span>
+						</button>
+					) : (
+						<span className="text-m-xs text-m-text-3">图片源不可用</span>
+					)}
 				</div>
 			) : (
 				<img
-					key={`${shown.src}-${retryKey}`}
+					key={`${activeIndex}-${retryKey}`}
 					ref={imgRef}
 					src={shown.src}
 					alt={shown.alt ?? ""}
@@ -457,7 +461,7 @@ export function ImageViewerHost() {
 							>
 								{active?.gallery.map((item, i) => (
 									<button
-										key={`${i}-${item.src}`}
+										key={i}
 										type="button"
 										aria-label={`切换到第 ${i + 1} 张`}
 										aria-current={i === activeIndex ? "true" : undefined}
@@ -468,7 +472,11 @@ export function ImageViewerHost() {
 												: "border-m-border opacity-60 hover:opacity-90"
 										}`}
 									>
-										<img src={item.src} alt="" className="h-full w-full object-cover" />
+										{item.src ? (
+											<img src={item.src} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+										) : (
+											<ImageOff size={16} className="m-auto text-m-text-3" aria-hidden />
+										)}
 									</button>
 								))}
 							</div>

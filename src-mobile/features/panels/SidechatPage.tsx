@@ -1700,7 +1700,7 @@ const ThreadRow = memo(function ThreadRow({
 				>
 					{item.thinking && <Thinking id={`side-${sessionId}-${item.id}`} text={item.thinking} live={false} />}
 					{item.tools.map((t) => (
-						<ToolCard key={t.id} id={`side-${sessionId}-${t.id}`} tool={t} state={toolState(t, working)} />
+						<ToolCard key={t.id} id={`side-${sessionId}-${t.id}`} sessionId={sessionId} tool={t} state={toolState(t, working)} />
 					))}
 				</Disclosure>
 			) : (

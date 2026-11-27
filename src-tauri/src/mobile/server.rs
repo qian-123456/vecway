@@ -1458,6 +1458,7 @@ mod sse_limit_tests {
                 "draft": { "id": "sched-nested-1", "name": "Test" },
                 "noise": "drop-me"
             })),
+            images: Vec::new(),
         };
         trim_mobile_tool_result(&mut info);
         assert_eq!(

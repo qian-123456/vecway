@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
@@ -33,6 +33,43 @@ describe("TurnSteps status", () => {
 		expect(screen.getByText("运行失败")).toBeTruthy();
 		expect(screen.queryByText("已运行")).toBeNull();
 	});
+});
+
+it("opens the selected command image and leaves the text output in place", () => {
+	const result: ToolResultInfo = {
+		toolCallId: "image-command",
+		toolName: "bash",
+		text: "Rendered both frames",
+		isError: false,
+		details: null,
+		images: [
+			{ mimeType: "image/png", path: "/omp/blobs/first.png" },
+			{ mimeType: "image/png", data: "aW1hZ2U=" },
+			{ mimeType: "image/png" },
+		],
+	};
+	render(
+		<TurnSteps
+			sessionId="command-image-session"
+			steps={[toolStep(result.toolCallId, "bash", { command: "render frames" })]}
+			toolResultsByCallId={new Map([[result.toolCallId, result]])}
+		/>,
+	);
+	expect(screen.queryByRole("button", { name: "预览输出图片 2" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: /3 张图片/ }));
+	expect(screen.getByText("Rendered both frames")).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "预览输出图片 2" }));
+	const dialog = screen.getByRole("dialog");
+	expect(within(dialog).getByRole("img", { name: "预览输出图片 2" }).getAttribute("src"))
+		.toBe("data:image/png;base64,aW1hZ2U=");
+	fireEvent.keyDown(window, { key: "ArrowRight" });
+	expect(within(dialog).getByText("无法加载这张图片")).toBeTruthy();
+	fireEvent.keyDown(window, { key: "ArrowRight" });
+	expect(within(dialog).getByRole("img", { name: "预览输出图片 1" }).getAttribute("src"))
+		.toBe("/omp/blobs/first.png");
+	fireEvent.keyDown(window, { key: "Escape" });
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(screen.getByText("Rendered both frames")).toBeTruthy();
 });
 
 describe("TurnSteps forceExpanded", () => {

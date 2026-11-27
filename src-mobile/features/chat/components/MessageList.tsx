@@ -74,7 +74,7 @@ function segmentTurn(seg: Item): Turn {
 }
 
 /** Restored half answer (中断前): clearly marked as not streaming, with a one-tap removal. */
-const InterruptedView = memo(function InterruptedView() {
+const InterruptedView = memo(function InterruptedView({ sessionId }: { sessionId: string }) {
 	const { controller } = useChatUi();
 	const item = useChat((s) => s.interrupted);
 	if (!item) return null;
@@ -87,7 +87,7 @@ const InterruptedView = memo(function InterruptedView() {
 			{item.thinking && <Thinking id="interrupted-thinking" text={item.thinking} live={false} />}
 			{item.tools.map((t) => (
 				<div key={t.id} className="py-0.5">
-					<ToolCard id={`interrupted-tc-${t.id}`} tool={t} state={toolState(t, false)} />
+					<ToolCard id={`interrupted-tc-${t.id}`} sessionId={sessionId} tool={t} state={toolState(t, false)} />
 				</div>
 			))}
 			{item.text && (
@@ -346,7 +346,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 							sessionId={sessionId}
 						/>
 					))}
-					<InterruptedView />
+					<InterruptedView sessionId={sessionId} />
 					{optimistic.map((o) => (
 						<PendingBubble key={o.id} text={o.text} imageUrls={o.imageUrls} />
 					))}

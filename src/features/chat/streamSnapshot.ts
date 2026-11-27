@@ -111,6 +111,8 @@ export function toolIdsOf(msg: AgentMessage | null | undefined): string[] {
 
 /** Shrink a tool entry so one huge tool result cannot blow the budget. */
 function slimTool(tool: LiveTool): LiveTool {
+	// Image bytes belong to OMP's persisted result, not localStorage.
+	const { images: _images, ...snapshot } = tool;
 	const text = tool.text.length > MAX_TOOL_TEXT ? tool.text.slice(0, MAX_TOOL_TEXT) : tool.text;
 	let details = tool.details;
 	if (details !== null && details !== undefined) {
@@ -120,7 +122,7 @@ function slimTool(tool: LiveTool): LiveTool {
 			details = null;
 		}
 	}
-	return { ...tool, text, ...(details === null ? { details: null } : { details }) };
+	return { ...snapshot, text, details };
 }
 
 /**

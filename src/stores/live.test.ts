@@ -563,6 +563,29 @@ describe("live reducer — subagents + commands + tools", () => {
 			live().tools.t1.startedAt!,
 		);
 	});
+
+	it("keeps a streamed command image when the final frame carries only text", () => {
+		const image = { mimeType: "image/png", data: "cG5n" };
+		frame({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash" });
+		frame({
+			type: "tool_execution_update",
+			toolCallId: "t1",
+			partialResult: {
+				content: [
+					{ type: "text", text: "https://example.test/image.png" },
+					{ type: "image", ...image },
+					{ type: "image", mimeType: "image/svg+xml", data: "PHN2Zz4=" },
+				],
+			},
+		});
+		frame({
+			type: "tool_execution_end",
+			toolCallId: "t1",
+			result: { content: [{ type: "text", text: "Complete" }] },
+		});
+		expect(live().tools.t1.images).toEqual([image]);
+		expect(live().tools.t1.text).toBe("Complete");
+	});
 	it("get_state response fills state", () => {
 		frame({
 			type: "response",

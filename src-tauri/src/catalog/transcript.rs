@@ -6,10 +6,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::parse::content_text;
+use super::parse::{content_text, resolve_blob_path};
 use crate::contracts::{
-    AssistantContentPart, SessionSnapshot, ToolCall, ToolResultInfo, TranscriptItem,
-    TranscriptKind, TranscriptPage, Usage,
+    AssistantContentPart, SessionSnapshot, ToolCall, ToolOutputImage, ToolResultInfo,
+    TranscriptItem, TranscriptKind, TranscriptPage, Usage,
 };
 
 /// Read complete lines from `from_offset` and normalize them.
@@ -252,14 +252,7 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
     match role {
         "user" => {
             if msg.get("toolCallId").is_some() || msg.get("toolName").is_some() {
-                item.kind = TranscriptKind::ToolResult;
-                item.tool_result = Some(ToolResultInfo {
-                    tool_call_id: s(msg, "toolCallId"),
-                    tool_name: s(msg, "toolName"),
-                    text: content_text(msg.get("content")),
-                    is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                    details: slim_details(&s(msg, "toolName"), msg.get("details")),
-                });
+                normalize_tool_result(msg, item);
             } else {
                 item.kind = TranscriptKind::User;
                 item.user_submitted_at = msg.get("timestamp").and_then(Value::as_i64);
@@ -369,16 +362,7 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
             item.ttft = num_u64(msg.get("ttft"));
             item.completed_at = num_i64(msg.get("completedAt"));
         }
-        "toolResult" => {
-            item.kind = TranscriptKind::ToolResult;
-            item.tool_result = Some(ToolResultInfo {
-                tool_call_id: s(msg, "toolCallId"),
-                tool_name: s(msg, "toolName"),
-                text: content_text(msg.get("content")),
-                is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                details: slim_details(&s(msg, "toolName"), msg.get("details")),
-            });
-        }
+        "toolResult" => normalize_tool_result(msg, item),
         "bashExecution" | "pythonExecution" => {
             item.kind = TranscriptKind::Bash;
             let cmd = msg
@@ -416,6 +400,92 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
             item.text = opt(content_text(msg.get("content")));
         }
     }
+}
+
+fn normalize_tool_result(msg: &Value, item: &mut TranscriptItem) {
+    let tool_name = s(msg, "toolName");
+    let content = msg.get("content");
+    let details = slim_details(&tool_name, msg.get("details"));
+    item.kind = TranscriptKind::ToolResult;
+    item.tool_result = Some(ToolResultInfo {
+        tool_call_id: s(msg, "toolCallId"),
+        tool_name,
+        text: content_text(content),
+        is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
+        details,
+        images: tool_output_images(content),
+    });
+}
+
+const MAX_TOOL_OUTPUT_IMAGES: usize = 32;
+const MAX_INLINE_TOOL_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+fn tool_output_images(content: Option<&Value>) -> Vec<ToolOutputImage> {
+    let mut remaining_inline_bytes = MAX_INLINE_TOOL_OUTPUT_BYTES;
+    content
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| {
+            if block.get("type").and_then(Value::as_str) != Some("image") {
+                return None;
+            }
+            let mime_type = match block.get("mimeType").and_then(Value::as_str)? {
+                "image/png" => "image/png",
+                "image/jpeg" | "image/jpg" => "image/jpeg",
+                "image/gif" => "image/gif",
+                "image/webp" => "image/webp",
+                _ => return None,
+            };
+            let data = block.get("data").and_then(Value::as_str)?;
+            if let Some(hash) = data.strip_prefix("blob:sha256:") {
+                if hash.len() != 64
+                    || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    return None;
+                }
+                return Some(ToolOutputImage {
+                    mime_type: mime_type.into(),
+                    path: resolve_blob_path(hash),
+                    data: None,
+                });
+            }
+            if !valid_tool_image_base64(data) {
+                return None;
+            }
+            let data = remaining_inline_bytes
+                .checked_sub(data.len())
+                .map(|remaining| {
+                    remaining_inline_bytes = remaining;
+                    data.to_owned()
+                });
+            Some(ToolOutputImage {
+                mime_type: mime_type.into(),
+                path: None,
+                data,
+            })
+        })
+        .take(MAX_TOOL_OUTPUT_IMAGES)
+        .collect()
+}
+
+fn valid_tool_image_base64(data: &str) -> bool {
+    if data.is_empty() || data.len() % 4 != 0 {
+        return false;
+    }
+    let payload = data.trim_end_matches('=');
+    let padding = data.len() - payload.len();
+    // Padded encodings must also have zero bits in the last unused positions.
+    let valid_padding = match padding {
+        0 => true,
+        1 => payload.ends_with(|c| "AEIMQUYcgkosw048".contains(c)),
+        2 => payload.ends_with(|c| "AQgw".contains(c)),
+        _ => false,
+    };
+    valid_padding
+        && payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
 }
 
 pub fn parse_usage(u: &Value) -> Usage {
@@ -974,13 +1044,71 @@ mod tests {
 
     #[test]
     fn user_role_tool_result_normalizes_as_tool_result() {
-        let line = r#"{"type":"message","id":"x","timestamp":"T","message":{"role":"user","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"output"}],"isError":false}}"#;
+        let line = r#"{"type":"message","id":"x","timestamp":"T","message":{"role":"user","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"output"},{"type":"image","mimeType":"image/jpg","data":"/9j/"}],"isError":true}}"#;
         let items = normalize_lines(line.as_bytes());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, TranscriptKind::ToolResult);
         let r = items[0].tool_result.as_ref().unwrap();
         assert_eq!(r.tool_call_id, "c1");
         assert_eq!(r.text, "output");
+        assert!(r.is_error);
+        assert!(items[0].images.is_empty());
+        assert_eq!(
+            serde_json::to_value(&r.images).unwrap(),
+            serde_json::json!([{"mimeType":"image/jpeg","data":"/9j/"}]),
+        );
+    }
+
+    #[test]
+    fn tool_result_images_keep_missing_slots_but_drop_untrusted_inputs() {
+        let line = r#"{"type":"message","id":"x","message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":[
+            {"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="},
+            {"type":"image","mimeType":"image/gif","data":"blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+            {"type":"image","mimeType":"image/svg+xml","data":"AAAA"},
+            {"type":"image","mimeType":"image/png","path":"/tmp/untrusted.png"},
+            {"type":"image","mimeType":"image/png","data":"https://example.invalid/image.png"},
+            {"type":"image","mimeType":"image/png","data":"blob:sha256:../image.png"},
+            {"type":"image","mimeType":"image/png","data":"blob:sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+            {"type":"image","mimeType":"image/png","data":"A==="},
+            {"type":"image","mimeType":"image/png","data":"AB=="},
+            {"type":"image","mimeType":"image/png","data":"AA-_"}
+        ]}}"#;
+        let item = normalize_entry(&serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(item.kind, TranscriptKind::ToolResult);
+        assert!(!item.hidden);
+        assert!(item.images.is_empty());
+        let result = item.tool_result.unwrap();
+        assert!(result.text.is_empty());
+        assert_eq!(
+            serde_json::to_value(result.images).unwrap(),
+            serde_json::json!([
+                {"mimeType":"image/png","data":"iVBORw0KGgo="},
+                {"mimeType":"image/gif"}
+            ]),
+        );
+        let without_images = serde_json::to_value(ToolResultInfo::default()).unwrap();
+        assert!(without_images.get("images").is_none());
+        let decoded: ToolResultInfo = serde_json::from_value(without_images).unwrap();
+        assert!(decoded.images.is_empty());
+    }
+
+    #[test]
+    fn tool_result_images_bound_inline_bytes_and_slots() {
+        let image = |data: String| serde_json::json!({"type":"image","mimeType":"image/webp","data":data});
+        let mut blocks = vec![
+            image("A".repeat(MAX_INLINE_TOOL_OUTPUT_BYTES - 4)),
+            image("A".repeat(8)),
+        ];
+        blocks.resize(MAX_TOOL_OUTPUT_IMAGES + 1, image("AA==".into()));
+        let images = tool_output_images(Some(&Value::Array(blocks)));
+        assert_eq!(images.len(), MAX_TOOL_OUTPUT_IMAGES);
+        assert_eq!(
+            images[0].data.as_ref().unwrap().len(),
+            MAX_INLINE_TOOL_OUTPUT_BYTES - 4,
+        );
+        assert!(images[1].data.is_none());
+        assert_eq!(images[2].data.as_deref(), Some("AA=="));
+        assert!(images[3..].iter().all(|image| image.data.is_none()));
     }
 
     #[test]

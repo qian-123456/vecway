@@ -9,6 +9,7 @@ import {
 	FolderOpen,
 	Globe,
 	Hourglass,
+	Image as ImageIcon,
 	ListTodo,
 	type LucideIcon,
 	MessageCircleQuestion,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
+import type { ToolOutputImage } from "../../lib/contracts";
 import { useHomeDir } from "../../lib/hooks";
 import { openFileLink } from "../../stores/filePreview";
 import { useSessions } from "../../stores/sessions";
@@ -31,6 +33,7 @@ import { PrivacyText } from "../privacy/SecretChip";
 import { askResultSummary } from "./ask/askDriver";
 import { ActivityHeader } from "./ActivityHeader";
 import { isToolCardOpen, setToolCardOpen } from "./toolCardState";
+import { ToolOutputGallery } from "./ToolOutputGallery";
 import { useT, tNow } from "../../stores/language";
 
 export type ToolStatus = "running" | "done" | "error" | "called";
@@ -384,6 +387,7 @@ function ToolCardBodyImpl({
 	status,
 	output,
 	details,
+	images,
 	expanded,
 	callId,
 	startedAt: _startedAt,
@@ -396,6 +400,7 @@ function ToolCardBodyImpl({
 	status: ToolStatus;
 	output?: string;
 	details?: unknown;
+	images?: ToolOutputImage[];
 	expanded?: boolean;
 	/** Stable call id; keys the remembered open state. */
 	callId?: string;
@@ -454,6 +459,7 @@ function ToolCardBodyImpl({
 			file ||
 			diff ||
 			output ||
+			images?.length ||
 			(name === "write" && typeof asObj(args).content === "string") ||
 			hasArgsBody,
 	);
@@ -472,17 +478,20 @@ function ToolCardBodyImpl({
 				open={open}
 				onToggle={() => setOpen(!open)}
 				accessory={
-					stat &&
-					status === "done" && (
-						<span className="shrink-0 font-mono text-[11px] tabular-nums">
-							<span className="text-[var(--status-success)]">
-								+{stat.adds}
-							</span>{" "}
-							<span className="text-[var(--status-error)]">
-								−{stat.dels}
+					<>
+						{!!images?.length && (
+							<span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[var(--text-50)]">
+								<ImageIcon size={12} aria-hidden />
+								{t("tools.images.count", { count: images.length })}
 							</span>
-						</span>
-					)
+						)}
+						{stat && status === "done" && (
+							<span className="shrink-0 font-mono text-[11px] tabular-nums">
+								<span className="text-[var(--status-success)]">+{stat.adds}</span>{" "}
+								<span className="text-[var(--status-error)]">−{stat.dels}</span>
+							</span>
+						)}
+					</>
 				}
 			/>
 
@@ -493,7 +502,7 @@ function ToolCardBodyImpl({
 							header={`$ ${command}`}
 							headerCopyText={command}
 							headerCopyLabel={t("tools.copy.command")}
-							body={output?.trim() ? output : status === "running" ? "" : t("tools.copy.noOutput")}
+							body={output?.trim() ? output : status === "running" || images?.length ? "" : t("tools.copy.noOutput")}
 							copyText={output}
 							copyLabel={t("tools.copy.output")}
 						/>
@@ -533,6 +542,8 @@ function ToolCardBodyImpl({
 					{!command && output && (
 						<QuietMonoBlock body={output} copyLabel={t("tools.copy.output")} />
 					)}
+
+					{!!images?.length && <ToolOutputGallery images={images} />}
 
 					{name === "write" &&
 						typeof asObj(args).content === "string" &&

@@ -45,6 +45,17 @@ describe("SubagentDetailPage", () => {
 		expect(screen.getByRole("button", { name: "复制完整输出" })).toBeTruthy();
 	});
 
+	it("serves subagent blob images through the registered parent session", () => {
+		state.messages[0].tools = [{
+			id: "sub-render", name: "bash", args: null, status: "done", result: "",
+			images: [{ mimeType: "image/png", path: "/blobs/subagent.png" }],
+		}];
+		render(<SubagentDetailPage route={route} />);
+		fireEvent.click(screen.getByRole("button", { name: "已处理" }));
+		fireEvent.click(screen.getByRole("button", { name: /1 张图片/ }));
+		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toContain("/sessions/session/image?path=");
+	});
+
 	it("uses a full-height action to expand long task requirements", () => {
 		state.view.info!.prompt = "任务要求".repeat(150);
 		render(<SubagentDetailPage route={route} />);

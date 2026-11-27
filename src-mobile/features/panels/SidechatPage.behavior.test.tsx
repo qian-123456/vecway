@@ -97,6 +97,17 @@ describe("sidechat message delivery", () => {
 		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toContain("/sessions/thread/image?path=");
 	});
 
+	it("serves tool result images from the active thread, not its parent session", async () => {
+		page.items = [
+			boundary,
+			{ id: "tool-call", kind: "assistant", toolCalls: [{ id: "read-image", name: "read" }] },
+			{ id: "tool-result", kind: "tool_result", toolResult: { toolCallId: "read-image", images: [{ mimeType: "image/png", path: "/blobs/read-img.png" }] } },
+		];
+		await openThread();
+		fireEvent.click(screen.getByRole("button", { name: /1 张图片/ }));
+		expect(screen.getByRole("img", { name: "#1" }).getAttribute("src")).toContain("/sessions/thread/image?path=");
+	});
+
 	it("keeps inherited history hidden until a side question exists", async () => {
 		page.items = [{ id: "parent", kind: "user", text: "父会话内容" }];
 		await openThread();

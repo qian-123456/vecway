@@ -187,6 +187,16 @@ Module boundary rules:
 All structs: `#[serde(rename_all = "camelCase")]`. Enums: `#[serde(rename_all = "snake_case")]`.
 Timestamps are ISO-8601 strings (UTC) unless noted.
 
+Historical tool results (including OMP's legacy `user`-shaped results with tool identifiers)
+emit optional `ToolResultInfo.images`, in structured content-block order and separate from
+text. Each slot has `mimeType` and either `path` (only for a resolved `blob:sha256:<64 lowercase hex>`
+reference in the existing OMP blob store) or `data` (standard Base64 from inline content).
+PNG, JPEG, GIF, and WebP are supported; `image/jpg` normalizes to `image/jpeg`. Missing
+blobs and valid inline images over the budget retain their slot without `path` or `data`.
+History keeps at most 32 slots and 8 MiB of inline encoded bytes per tool result. Empty
+image lists and absent slot fields are omitted. Raw paths, external URLs, unsupported MIME
+types, malformed references, and invalid inline payloads do not supply previews.
+
 ### Local diagnostic protocol
 
 `FrontendDiagnosticInput` requires `event`, `occurredAt` (UTC RFC3339) and `source`.
@@ -313,7 +323,8 @@ pub struct SessionGroup { pub id: String, pub mode: SpaceMode, pub name: String,
 // Unified observation layer: normalized transcript entries
 pub enum TranscriptKind { User, Assistant, ToolResult, Bash, Custom, Compaction, BranchSummary, ModelChange, System, Unknown }
 pub struct ToolCall { pub id: String, pub name: String, pub args: serde_json::Value, pub intent: Option<String> }
-pub struct ToolResultInfo { pub tool_call_id: String, pub tool_name: String, pub text: String, pub is_error: bool, pub details: Option<serde_json::Value> }
+pub struct ToolOutputImage { pub mime_type: String, pub path: Option<String>, pub data: Option<String> }
+pub struct ToolResultInfo { pub tool_call_id: String, pub tool_name: String, pub text: String, pub is_error: bool, pub details: Option<serde_json::Value>, pub images: Vec<ToolOutputImage> }
 pub struct Usage { pub input: Option<u64>, pub output: Option<u64>, pub cache_read: Option<u64>, pub cache_write: Option<u64>, pub total_tokens: Option<u64>, pub cost: Option<f64> }
 // Missing fields serialize as null; a reported zero remains known. Prefer a reported total;
 // derive it only when every required component is known. Per-field aggregates propagate
@@ -1386,6 +1397,11 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
 - Execution disclosure (`ExecutionDisclosure.tsx`): `TurnSteps` renders activity rows for finished turns and live streaming
   (ThinkingRow, ToolCard rows, ExplorationGroupRow, NoticeStep); finished turns collapse under a "已处理 2分3秒" ghost divider.
   `task`/`agent` tool calls render `subagents/TaskToolBlock` and are never folded into groups.
+  Desktop and mobile tool rows show the image count when collapsed and thumbnails when
+  expanded; available thumbnails open the existing image gallery. Missing images are
+  shown as unavailable. For live turns, the clients take inline images from the unchanged
+  raw OMP tool result content. Neither live nor historical previews infer files from
+  tool text or make external image requests.
 - Live → committed handoff (`MessageList.tsx` `StreamingRow`, `ExecutionDisclosure.tsx` `LiveDisclosure`): the in-flight turn
   renders the committed turn's shape. While working: shimmering "正在处理 5秒…" title (open) over the flat live steps. When the
   final answer starts (`liveAnswerCandidate` trailing text that survives `useAnswerStarted`'s 500 ms debounce; a later tool/thinking

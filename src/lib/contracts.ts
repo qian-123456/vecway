@@ -183,12 +183,20 @@ export interface ToolCall {
 	intent: string | null;
 }
 
+/** An image returned by an execution step. Missing bytes and path mean unavailable. */
+export interface ToolOutputImage {
+	mimeType: string;
+	path?: string;
+	data?: string;
+}
+
 export interface ToolResultInfo {
 	toolCallId: string;
 	toolName: string;
 	text: string;
 	isError: boolean;
 	details: unknown | null;
+	images?: ToolOutputImage[];
 }
 
 export interface Usage {

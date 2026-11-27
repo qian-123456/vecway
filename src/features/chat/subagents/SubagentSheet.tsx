@@ -34,6 +34,7 @@ import { tNow, useT } from "../../../stores/language";
 import { Markdown } from "../../../components/Markdown";
 import { formatTokens } from "../sessionStats";
 import { RequestStatsLine } from "../RequestStatsLine";
+import { ToolOutputGallery } from "../ToolOutputGallery";
 import { requestStatFromItem } from "../requestStats";
 import { formatDurationCompact, formatShortModel } from "../turnGrouping";
 import { type AgentRow, isTerminalStatus, normStatus, runningElapsedMs, segmentsDurationMs } from "./merge";
@@ -89,18 +90,21 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 /** Compact transcript tool call row with expandable output. */
 function ToolRow({ item, output }: { item: TranscriptItem; output?: TranscriptItem }) {
+	const { t } = useT();
 	const [open, setOpen] = useState(false);
 	const call = item.toolCalls?.[0];
 	if (!call) return null;
 	const intent = call.intent;
 	const argSummary = argPreview(call.args);
 	const outText = output?.toolResult?.text ?? "";
+	const images = output?.toolResult?.images;
 	const isErr = output?.toolResult?.isError;
 	return (
 		<div>
 			<button
 				type="button"
 				onClick={() => setOpen(!open)}
+				aria-expanded={open}
 				className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-[var(--ghost-hover)]"
 			>
 				<ChevronRight
@@ -121,12 +125,18 @@ function ToolRow({ item, output }: { item: TranscriptItem; output?: TranscriptIt
 				<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--text-30)]">
 					{intent ?? argSummary}
 				</span>
+				{!!images?.length && (
+					<span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-50)]">
+						{t("tools.images.count", { count: images.length })}
+					</span>
+				)}
 			</button>
 			{open && outText && (
 				<pre className="mx-1 mb-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-[var(--text-40)]">
 					{outText}
 				</pre>
 			)}
+			{open && !!images?.length && <ToolOutputGallery images={images} />}
 		</div>
 	);
 }
@@ -863,14 +873,14 @@ export function SubagentSheet({
 										return null;
 									}
 									return (
-										<div
-											key={it.id}
-											className="flex items-center gap-1.5 px-1 font-mono text-[11px] text-[var(--text-30)]"
-										>
-											<span>{it.toolResult?.toolName}</span>
-											<span className="min-w-0 flex-1 truncate">
-												{it.toolResult?.text?.slice(0, 80)}
-											</span>
+										<div key={it.id}>
+											<div className="flex items-center gap-1.5 px-1 font-mono text-[11px] text-[var(--text-30)]">
+												<span>{it.toolResult?.toolName}</span>
+												<span className="min-w-0 flex-1 truncate">
+													{it.toolResult?.text?.slice(0, 80)}
+												</span>
+											</div>
+											{!!it.toolResult?.images?.length && <ToolOutputGallery images={it.toolResult.images} />}
 										</div>
 									);
 								}

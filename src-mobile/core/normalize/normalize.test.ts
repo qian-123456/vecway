@@ -125,6 +125,22 @@ describe("applyLiveFrame", () => {
 		expect(e.live?.tools[0]).toMatchObject({ status: "done", result: "part one\ntwo\nfinal" });
 		expect(e.refetch).toBe(true);
 	});
+	it("keeps partial image slots through a text-only end and clears them when the call restarts", () => {
+		const start = { type: "tool_execution_start", toolCallId: "c1", toolName: "bash" };
+		const png = { mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jir0AAAAASUVORK5CYII=" };
+		const imageBlock = { type: "image", ...png };
+		const update = { type: "tool_execution_update", toolCallId: "c1", partialResult: { content: [imageBlock] } };
+		const partial = applyLiveFrame(applyLiveFrame(null, start).live, update);
+		expect(partial.live?.tools[0]).toMatchObject({ status: "running", images: [png] });
+		expect(applyLiveFrame(partial.live, update).live).toBe(partial.live);
+		const end = applyLiveFrame(partial.live, { type: "tool_execution_end", toolCallId: "c1", result: { content: [{ type: "text", text: "finished" }] } });
+		expect(end.live?.tools[0]).toMatchObject({ status: "done", result: "finished", images: [png] });
+		const restarted = applyLiveFrame(end.live, start);
+		expect(restarted.live?.tools).toHaveLength(1);
+		expect(restarted.live?.tools[0].images).toBeUndefined();
+		const endWithImage = applyLiveFrame(restarted.live, { type: "tool_execution_end", toolCallId: "c1", result: { content: [imageBlock] } });
+		expect(endWithImage.live?.tools[0]).toMatchObject({ status: "done", result: "", images: [png] });
+	});
 	it("tool_execution_update ignores unknown tools, repeated output and missing live rows", () => {
 		const s = applyLiveFrame(null, frame({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash" }));
 		const same = applyLiveFrame(s.live, frame({ type: "tool_execution_update", toolCallId: "c1", partialResult: { content: [] } }));

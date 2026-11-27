@@ -1,4 +1,4 @@
-import { ChevronRight, ClipboardList, Copy, Download, Ellipsis, ImageOff } from "lucide-react";
+import { ChevronRight, ClipboardList, Copy, Download, Ellipsis } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { apiUrl, errorMessage } from "../../../core/api";
 import { copyText } from "../../../core/lib/format";
@@ -12,6 +12,7 @@ import { useChat, useChatUi, type ChatUi } from "../ChatContext";
 import { stripImageMarkers } from "../lib/prompt";
 import { formatDurationCompact, type RequestStat } from "../lib/requestStats";
 import { type Step, type Turn } from "../lib/turns";
+import { ImageThumb } from "./ImageThumb";
 import { StatLine, TurnSummaryRows } from "./StatLine";
 import { Thinking } from "./Thinking";
 import { toolState, ToolCard } from "./ToolCard";
@@ -103,45 +104,6 @@ export function imageSrc(sessionId: string, img: ImageRef): string {
 	return img.path ? apiUrl(`/sessions/${sessionId}/image?path=${encodeURIComponent(img.path)}`) : "";
 }
 
-function ImageThumb({
-	src,
-	label,
-	badge,
-	onOpen,
-}: {
-	src: string;
-	label: string;
-	badge?: number;
-	onOpen: () => void;
-}) {
-	const [bad, setBad] = useState(!src);
-	useEffect(() => {
-		setBad(!src);
-	}, [src]);
-	if (bad)
-		return (
-			<span className="inline-flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-m-md border border-m-border bg-m-surface px-2 text-center text-m-xs text-m-text-2">
-				<ImageOff size={16} className="shrink-0 text-m-text-3" aria-hidden />
-				<span className="whitespace-nowrap">图片 {label}</span>
-			</span>
-		);
-	return (
-		<button
-			type="button"
-			onClick={onOpen}
-			aria-label={`预览图片 ${label}`}
-			className="relative block h-20 w-20 shrink-0 overflow-hidden rounded-m-md border border-m-border bg-m-surface active:opacity-80"
-		>
-			<img src={src} alt={label} loading="lazy" onError={() => setBad(true)} className="block h-full w-full object-cover" />
-			{badge !== undefined && (
-				<span className="pointer-events-none absolute top-1 left-1 flex h-4 min-w-4 items-center justify-center rounded-m-sm bg-m-bg-elev/90 px-1 font-m-mono text-[10px] font-semibold leading-none text-m-text ring-1 ring-m-border">
-					{badge}
-				</span>
-			)}
-		</button>
-	);
-}
-
 export function Images({
 	sessionId,
 	images,
@@ -224,12 +186,14 @@ export const PendingBubble = memo(function PendingBubble({ text, imageUrls }: { 
 function StepView({
 	step,
 	running,
+	sessionId,
 	onStat,
 	parallel,
 	thinkingId,
 }: {
 	step: Step;
 	running: boolean;
+	sessionId: string;
 	onStat: ChatUi["openStat"];
 	parallel?: ParallelMark;
 	thinkingId?: string;
@@ -251,7 +215,7 @@ function StepView({
 				: "";
 			return (
 				<div className={hairline}>
-					<ToolCard id={step.key} tool={step.tool} state={toolState(step.tool, running)} />
+					<ToolCard id={step.key} sessionId={sessionId} tool={step.tool} state={toolState(step.tool, running)} />
 				</div>
 			);
 		}
@@ -306,6 +270,7 @@ export function mergeLive(turn: Turn, live: Item | null): LiveParts {
  */
 function ProcessFold({
 	turn,
+	sessionId,
 	steps,
 	liveThinking,
 	liveThinkingActive,
@@ -313,6 +278,7 @@ function ProcessFold({
 	parallelMarks,
 }: {
 	turn: Turn;
+	sessionId: string;
 	steps: Step[];
 	liveThinking: string;
 	liveThinkingActive: boolean;
@@ -366,6 +332,7 @@ function ProcessFold({
 						key={s.key}
 						step={s}
 						running={running}
+						sessionId={sessionId}
 						onStat={openStat}
 						thinkingId={s.kind === "thinking" ? thinkingIds.get(s.key) : undefined}
 					/>
@@ -405,6 +372,7 @@ function ProcessFold({
 							key={s.key}
 							step={s}
 							running={running}
+							sessionId={sessionId}
 							onStat={openStat}
 							parallel={parallelMarks.get(s.key)}
 							thinkingId={s.kind === "thinking" ? thinkingIds.get(s.key) : undefined}
@@ -415,7 +383,7 @@ function ProcessFold({
 			)}
 			{!open && running && (previewStep || live) && (
 				<div className="pt-1 pb-1">
-					{previewStep ? <StepView step={previewStep} running={running} onStat={openStat} /> : live}
+					{previewStep ? <StepView step={previewStep} running={running} sessionId={sessionId} onStat={openStat} /> : live}
 				</div>
 			)}
 		</div>
@@ -616,6 +584,7 @@ export const TurnView = memo(function TurnView({
 					{hasProcess && (
 						<ProcessFold
 							turn={turn}
+							sessionId={sessionId}
 							steps={steps}
 							liveThinking={parts.liveThinking}
 							liveThinkingActive={running && !parts.liveText}

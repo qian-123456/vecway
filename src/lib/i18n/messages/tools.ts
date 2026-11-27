@@ -57,6 +57,10 @@ export default defineMessages({
 			open: "打开文件",
 			openFailed: "打开文件失败: {error}",
 		},
+		images: {
+			count: "{count} 张图片",
+			preview: "预览输出图片 {index}",
+		},
 	},
 	"en-US": {
 		verbs: {
@@ -113,6 +117,10 @@ export default defineMessages({
 		file: {
 			open: "Open file",
 			openFailed: "Failed to open file: {error}",
+		},
+		images: {
+			count: "{count} images",
+			preview: "Preview output image {index}",
 		},
 	},
 });

@@ -122,6 +122,7 @@ export function mergePage(prev: TranscriptState, page?: TranscriptPage | null): 
 						result: res.text || "",
 						...(nextDiff ? { diff: nextDiff } : {}),
 						...(nextDetails ? { details: nextDetails } : {}),
+						...(res.images?.length ? { images: res.images } : {}),
 					};
 				});
 				if (items === base.items) items = items.slice();
@@ -213,6 +214,7 @@ export function prependOlderPage(prev: TranscriptState, page?: TranscriptPage | 
 								result: orphan.result,
 								...(orphan.diff ? { diff: orphan.diff } : {}),
 								...(orphan.details ? { details: { ...t.details, ...orphan.details } } : {}),
+								...(orphan.images ? { images: orphan.images } : {}),
 							}
 						: t,
 				),

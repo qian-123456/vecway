@@ -102,7 +102,7 @@ describe("snapshotFromLive", () => {
 		expect(snap?.tools.c1.toolName).toBe("bash");
 	});
 
-	it("truncates huge tool output and drops huge details", () => {
+	it("truncates huge tool output and excludes bulky details and tool images", () => {
 		const live = {
 			...liveBase(),
 			streamingMessage: null,
@@ -115,6 +115,7 @@ describe("snapshotFromLive", () => {
 					status: "done",
 					text: "x".repeat(9000),
 					details: { blob: "y".repeat(20000) },
+					images: [{ mimeType: "image/png", data: "cG5n" }],
 					startedAt: NOW,
 				},
 			},
@@ -122,6 +123,7 @@ describe("snapshotFromLive", () => {
 		const snap = snapshotFromLive(live, NOW);
 		expect(snap?.tools.c1.text.length).toBeLessThan(9000);
 		expect(snap?.tools.c1.details).toBeNull();
+		expect(snap?.tools.c1.images).toBeUndefined();
 	});
 
 	it("carries the in-flight message's tool call ids for dedup", () => {

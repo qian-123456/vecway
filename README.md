@@ -59,6 +59,7 @@ Complex engineering rarely fits a single linear chat or one fixed model. Vecway 
 
 #### 2. 💬 Full Execution Trace & Interactive Composer
 - **Visual Trace**: Unfold reasoning/thinking steps, structured tool-call parameters, outputs, and live git diffs.
+- **Command Output Images**: Expand an execution step to see screenshots, charts, or other images returned by the tool. Click a thumbnail to open the gallery.
 - **Cross-surface Annotation**: Highlight any line of code or text in the chat, click annotate, and send it directly back to the input box with precise quotes.
 - **Side Chat**: A lightweight, distraction-free auxiliary dialogue pane for quick questions without polluting your main session context.
 - **Conversation Tree**: Sibling branching, step-back navigation, and edit-resend. Editing wakes suspended sessions and restores the original text without waiting for background history refreshes.
@@ -186,6 +187,7 @@ New worktrees need the current tracked launchers and package commands; uncommitt
 
 #### 2. 💬 可视化执行追踪与交互
 - **全链路追踪卡片**：智能体思考过程（Thinking）、工具调用输入参数与执行结果结构化折叠，代码 Diff 实时审查。
+- **执行结果图片**：展开执行记录，即可查看工具返回的截图、图表等图片。点击缩略图可打开大图，多张图片可切换浏览。
 - **跨界面划选批注**：选中聊天记录或代码中任意语句，点击批注即可带着上下文一键反向引用发回输入框。
 - **辅助对话（Side Chat）**：轻量级独立侧聊面板，随时对智能体提出周边问题，完全不污染主会话上下文。
 - **分支对话树**：随时切换同级分支版本，支持历史轮次回溯与编辑重发；编辑会唤醒已挂起的会话，原文回填不再等待后台历史刷新。

@@ -61,10 +61,12 @@ function Message({
 	item,
 	running,
 	agentId,
+	sessionId,
 }: {
 	item: Item;
 	running: boolean;
 	agentId: string;
+	sessionId: string;
 }) {
 	if (item.role === "system") {
 		return item.text ? <p className="px-1 text-m-xs break-words text-m-text-3">{item.text}</p> : null;
@@ -96,7 +98,7 @@ function Message({
 						/>
 					)}
 					{item.tools.map((t) => (
-						<ToolCard key={t.id} id={`sub-${agentId}-${t.id}`} tool={t} state={toolState(t, running)} />
+						<ToolCard key={t.id} id={`sub-${agentId}-${t.id}`} sessionId={sessionId} tool={t} state={toolState(t, running)} />
 					))}
 				</ToolDisclosure>
 			) : (
@@ -135,6 +137,7 @@ function PromptCard({ text }: { text: string }) {
 }
 
 export function SubagentDetailPage({ route }: PageProps) {
+	// The subagent id identifies a nested transcript; media requests use the registered parent session.
 	const { id: sessionId, agentId } = route.params;
 	const { info, items, loading, error, refresh } = useSubagentTranscript(sessionId, agentId);
 	const summary = info?.summary;
@@ -294,6 +297,7 @@ export function SubagentDetailPage({ route }: PageProps) {
 												key={m.id}
 												item={m}
 												agentId={agentId}
+												sessionId={sessionId}
 												running={bucket === "running" && index === messages.length - 1}
 											/>
 										))}

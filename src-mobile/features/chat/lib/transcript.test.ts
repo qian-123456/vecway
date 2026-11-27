@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TranscriptItem, TranscriptPage } from "../../../core/types";
-import { EMPTY_TRANSCRIPT, mergePage, reconcileOptimistic, transcriptQuery } from "./transcript";
+import { EMPTY_TRANSCRIPT, mergePage, prependOlderPage, reconcileOptimistic, transcriptQuery } from "./transcript";
 
 const user = (id: string, text: string): TranscriptItem => ({ id, kind: "user", text, ts: "2026-10-26T10:00:00Z" });
 // duration/ttft are on the wire but not in the shared TranscriptItem type.
@@ -13,6 +13,7 @@ const asst = (id: string, text: string, calls: string[] = []): TranscriptItem =>
 	ttft: 800,
 	toolCalls: calls.map((c) => ({ id: c, name: "bash", args: { command: "ls" } })),
 } as TranscriptItem);
+const images = [{ mimeType: "image/png", path: "/blobs/stored.png" }, { mimeType: "image/webp" }];
 const result = (callId: string, text: string, isError = false): TranscriptItem => ({
 	id: `r-${callId}`,
 	kind: "tool_result",
@@ -57,21 +58,35 @@ describe("mergePage", () => {
 		expect(b.changed).toBe(true);
 	});
 
-	it("attaches a tool result that arrives in a later page to the earlier call", () => {
+	it("attaches text, error and image slots from a later page to the earlier call", () => {
 		const a = mergePage(EMPTY_TRANSCRIPT, page([user("u1", "go"), asst("a1", "", ["c1"])]));
 		expect(a.state.items[1].tools[0].status).toBe("running"); // unresolved
-		const b = mergePage(a.state, page([result("c1", "out", true)], { nextOffset: 150 }));
+		const entry = result("c1", "out", true);
+		entry.toolResult!.images = images;
+		const b = mergePage(a.state, page([entry], { nextOffset: 150 }));
 		const tool = b.state.items[1].tools[0];
 		expect(tool.status).toBe("error");
 		expect(tool.result).toBe("out");
+		expect(tool.images).toEqual(images);
 		expect(b.state.items).toHaveLength(2);
 		expect(b.state.items[1]).not.toBe(a.state.items[1]);
 		expect(b.state.items[0]).toBe(a.state.items[0]);
 	});
 
 	it("resolves a call whose result is in the same page", () => {
-		const a = mergePage(EMPTY_TRANSCRIPT, page([asst("a1", "", ["c1"]), result("c1", "ok")]));
-		expect(a.state.items[0].tools[0]).toMatchObject({ status: "done", result: "ok" });
+		const entry = result("c1", "ok");
+		entry.toolResult!.images = images;
+		const a = mergePage(EMPTY_TRANSCRIPT, page([asst("a1", "", ["c1"]), entry]));
+		expect(a.state.items[0].tools[0]).toMatchObject({ status: "done", result: "ok", images });
+	});
+
+	it("moves orphan image slots to their original call when loading older history", () => {
+		const entry = result("c1", "", true);
+		entry.toolResult!.images = images;
+		const tail = mergePage(EMPTY_TRANSCRIPT, page([entry, asst("a2", "reply")])).state;
+		const merged = prependOlderPage(tail, page([asst("a1", "", ["c1"])])).state.items;
+		expect(merged.map((item) => item.id)).toEqual(["a1", "a2"]);
+		expect(merged[0].tools[0]).toMatchObject({ id: "c1", status: "error", images });
 	});
 
 	it("records request stats for assistant rows", () => {

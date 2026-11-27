@@ -8,6 +8,7 @@
 
 import { normalizeThinkContent } from "../lib/thinkTags";
 import { recordDiagnostic } from "../lib/diagnostics";
+import { toolOutputImages } from "../lib/toolOutputImages";
 import { isSideChatPrompt, sideChatPromptToDisplay, trimSideChatItems } from "../features/chat/sideChatView";
 import { resolveCurrentModel } from "../lib/models";
 import {
@@ -53,6 +54,7 @@ import { create } from "zustand";
 import type {
 	ImageAttachment,
 	PendingUiRequest,
+	ToolOutputImage,
 	TranscriptItem,
 } from "../lib/contracts";
 import type {
@@ -117,6 +119,7 @@ export interface LiveTool {
 	/** Concatenated text of the (partial) result. */
 	text: string;
 	details: unknown | null;
+	images?: ToolOutputImage[];
 	/** Start time epoch ms */
 	startedAt?: number;
 	/** End time epoch ms */
@@ -1075,6 +1078,7 @@ function reduce(
 						text: resultText(partial),
 						// TaskToolDetails arrive here (progress/results), keep them.
 						details: partial.details ?? tool.details,
+						images: toolOutputImages(partial.content) ?? tool.images,
 					},
 				},
 			};
@@ -1083,6 +1087,7 @@ function reduce(
 			const id = str(frame.toolCallId);
 			const tool = live.tools[id];
 			if (!tool) return live;
+			const result = asFrame(frame.result);
 			const endTs =
 				typeof frame.timestamp === "number" ? frame.timestamp : Date.now();
 			return {
@@ -1092,8 +1097,9 @@ function reduce(
 					[id]: {
 						...tool,
 						status: frame.isError === true ? "error" : "done",
-						text: resultText(frame.result) || tool.text,
-						details: asFrame(frame.result).details ?? null,
+						text: resultText(result) || tool.text,
+						details: result.details ?? null,
+						images: toolOutputImages(result.content) ?? tool.images,
 						endedAt: endTs,
 					},
 				},

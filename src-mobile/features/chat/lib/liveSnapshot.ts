@@ -114,6 +114,19 @@ export function flushLiveMain(id: string): void {
 	saveLiveMain(id, job.body, job.storage);
 }
 
+/** Inline execution images can be megabytes. The transcript, not the text snapshot, owns their bytes. */
+function snapshotTools(tools: readonly ToolItem[], maxResult = Infinity): ToolItem[] {
+	return tools.map((tool) => {
+		if (!tool.images?.some((image) => image.data) && tool.result.length <= maxResult) return tool;
+		const { images, result, ...rest } = tool;
+		return {
+			...rest,
+			result: result.length > maxResult ? result.slice(0, maxResult) : result,
+			...(images?.length ? { images: images.map(({ data: _data, ...ref }) => ref) } : {}),
+		};
+	});
+}
+
 /** Mirror the streaming row (content-capped); failures are swallowed by design. */
 export function saveLiveMain(id: string, body: LiveSnapshotBody, storage: Storage | null = store()): void {
 	cancelLiveMain(id);
@@ -122,10 +135,7 @@ export function saveLiveMain(id: string, body: LiveSnapshotBody, storage: Storag
 	const capped: LiveSnapshotBody = {
 		text: body.text.length > MAX_TEXT ? body.text.slice(-MAX_TEXT) : body.text,
 		thinking: body.thinking.length > MAX_THINKING ? body.thinking.slice(-MAX_THINKING) : body.thinking,
-		tools: body.tools.slice(-MAX_TOOLS).map((t) => ({
-			...t,
-			result: t.result.length > MAX_TOOL_RESULT ? t.result.slice(0, MAX_TOOL_RESULT) : t.result,
-		})),
+		tools: snapshotTools(body.tools.slice(-MAX_TOOLS), MAX_TOOL_RESULT),
 		at: body.at,
 		...(typeof body.ts === "string" ? { ts: body.ts } : {}),
 	};
@@ -172,7 +182,7 @@ export function stashLiveStale(id: string, body: LiveSnapshotBody, storage: Stor
 	cancelLiveMain(id);
 	if (!storage) return;
 	const book = read(storage);
-	book[id] = { stale: body };
+	book[id] = { stale: { ...body, tools: snapshotTools(body.tools) } };
 	write(storage, book, body.at);
 }
 
