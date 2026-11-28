@@ -69,6 +69,12 @@ beforeEach(() => {
 });
 
 describe("sendPrompt rollback", () => {
+	it("retains trimmed per-idea spans locally without putting them on the OMP command", async () => {
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		await sendPrompt(SID, "  note\nidea\nfree text  ", { ideaRanges: [{ id: "idea", start: 7, end: 11 }] });
+		expect(echoes()[0].ideaRanges).toEqual([{ id: "idea", start: 5, end: 9 }]);
+		expect(rpcSend).toHaveBeenCalledWith(SID, { type: "prompt", message: "note\nidea\nfree text" }, ["idea"]);
+	});
 	it("removes its echo when rpcSend fails, so a retry doesn't duplicate", async () => {
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
 		rpcSend.mockRejectedValueOnce(new Error("boom"));
@@ -213,6 +219,26 @@ describe("held image payload validation", () => {
 });
 
 describe("abortTurn", () => {
+	it.each([false, true])("restores identical cross-lane text and ranges once when terminal frame arrives before response: %s", async (earlyFrame) => {
+		vi.stubGlobal("window", globalThis);
+		useComposer.setState({ drafts: {}, draftIdeas: {}, images: {} });
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true, streaming: true } } });
+		const text = "note\nidea\nfree note";
+		useLive.getState().addUserEcho(SID, text, undefined, false, ["follow"], [{ id: "follow", start: 5, end: 9 }]);
+		useLive.getState().addUserEcho(SID, text, undefined, true, ["steer"], [{ id: "steer", start: 5, end: 9 }]);
+		rpcSend.mockImplementationOnce(async () => {
+			if (earlyFrame) useLive.getState().reduceFrame({ sessionId: SID, frame: {
+				type: "agent_end", isTerminal: true, messages: [{ role: "assistant", stopReason: "aborted" }],
+			} });
+			return { data: { steering: [text], followUp: [text] } };
+		});
+		await abortTurn(SID);
+		const store = useComposer.getState();
+		expect(store.drafts[SID]).toBe(`${text}\n\n${text}`);
+		expect(new Set(store.draftIdeas[SID].map((idea) => idea.id))).toEqual(new Set(["steer", "follow"]));
+		expect(store.draftIdeas[SID].map((idea) => store.drafts[SID].slice(idea.start, idea.end))).toEqual(["idea", "idea"]);
+		expect(echoes()).toEqual([]);
+	});
 	it("shows the persistent stop-timeout hint after 10s without an answer, and retires it when a later stop answers", async () => {
 		vi.useFakeTimers();
 		try {

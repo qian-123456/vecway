@@ -129,7 +129,7 @@ async function applyLatestSettings(draft: LocalDraft, sessionId: string): Promis
 export function transferDraft(id: string, sessionId: string): void {
 	const c = useComposer.getState();
 	const text = c.drafts[id];
-	if (text !== undefined) c.setDraft(sessionId, text);
+	if (text !== undefined) c.setDraft(sessionId, text, c.draftIdeas[id]);
 	for (const a of c.annotations[id] ?? []) {
 		const { id: _id, ...value } = a;
 		c.addAnnotation(sessionId, value);

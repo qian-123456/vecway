@@ -41,6 +41,21 @@ export interface ComposerFile {
 	name?: string;
 }
 
+/** Identity is attached to the inserted text, not inferred from a sent message. */
+export interface DraftIdea {
+	id: string;
+	start: number;
+	end: number;
+}
+
+/** Exact replaced range in the previous draft, in UTF-16 textarea coordinates. */
+export interface DraftEdit {
+	start: number;
+	end: number;
+	/** Attachment numbers may be compacted after the native edit. */
+	normalization?: { rawText: string; mapOffset(offset: number): number };
+}
+
 export interface ComposerState {
 	/** By sessionId. */
 	annotations: Record<string, Annotation[]>;
@@ -85,7 +100,10 @@ export interface ComposerState {
 	clearFiles(sessionId: string): void;
 	/** Drafts per session so switching sessions does not lose typed input. */
 	drafts: Record<string, string>;
-	setDraft(sessionId: string, text: string): void;
+	draftIdeas: Record<string, DraftIdea[]>;
+	/** Added ranges use new coordinates; consumedPrefix is an exact send boundary.
+	 * Edits use the previous suffix's coordinates; null means unknown (discard existing IDs). */
+	setDraft(sessionId: string, text: string, addedIdeas?: readonly DraftIdea[], consumedPrefix?: number, edit?: DraftEdit | null): void;
 	clearDraft(sessionId: string): void;
 	/** Soft dismissible hint shown above the composer when a template is prefilled (never sent). */
 	prefillHints: Record<string, string | null>;
@@ -173,6 +191,83 @@ function loadMap(key: string): Record<string, string> {
 	} catch {
 		return {};
 	}
+}
+
+function loadComposerDrafts(): Pick<ComposerState, "drafts" | "draftIdeas"> {
+	const drafts: Record<string, string> = {};
+	const draftIdeas: Record<string, DraftIdea[]> = {};
+	try {
+		const values: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY_DRAFTS) ?? "{}");
+		if (values && typeof values === "object" && !Array.isArray(values)) {
+			for (const [id, value] of Object.entries(values)) {
+				if (typeof value === "string" && value) drafts[id] = value;
+				else if (value && typeof value.text === "string" && value.text) {
+					drafts[id] = value.text;
+					if (Array.isArray(value.ideas)) {
+						draftIdeas[id] = value.ideas.filter((idea: DraftIdea | null) =>
+							idea && typeof idea.id === "string" && Number.isInteger(idea.start)
+							&& Number.isInteger(idea.end) && idea.start >= 0
+							&& idea.start < idea.end && idea.end <= value.text.length);
+					}
+				}
+			}
+		}
+	} catch { /* storage unavailable */ }
+	return { drafts, draftIdeas };
+}
+
+function saveComposerDrafts(drafts: Record<string, string>, draftIdeas: Record<string, DraftIdea[]>): void {
+	try {
+		const values: Record<string, string | { text: string; ideas: DraftIdea[] }> = {};
+		for (const [id, text] of Object.entries(drafts)) {
+			if (!text) continue;
+			const ideas = draftIdeas[id];
+			values[id] = ideas?.length ? { text, ideas } : text;
+		}
+		globalThis.localStorage?.setItem(STORAGE_KEY_DRAFTS, JSON.stringify(values));
+	} catch { /* storage unavailable */ }
+}
+
+/** Translate an edit in UTF-16 textarea coordinates. Removed ranges do not
+ * attach to new text replacing them, even if it resembles an earlier idea. */
+function remapDraftIdeas(ideas: DraftIdea[], before: string, after: string, edit?: DraftEdit): DraftIdea[] {
+	if (!edit && before === after) return ideas;
+	if (!after.trim()) return [];
+	const raw = edit?.normalization?.rawText ?? after;
+	let start = edit?.start ?? 0;
+	let cut = edit?.end ?? before.length;
+	let insert = raw.length + cut - before.length;
+	if (!edit) {
+		const limit = Math.min(before.length, raw.length);
+		while (start < limit && before[start] === raw[start]) start++;
+		while (cut > start && insert > start && before[cut - 1] === raw[insert - 1]) {
+			cut--;
+			insert--;
+		}
+	}
+	const delta = insert - cut;
+	const mapOffset = edit?.normalization?.mapOffset;
+	return ideas.flatMap((idea) => {
+		let { start: from, end } = idea;
+		if (end <= start) { /* entirely before the edit */ }
+		else if (from >= cut) {
+			from += delta;
+			end += delta;
+		} else if (from >= start && end <= cut) return [];
+		else if (from <= start && end >= cut) end += delta;
+		else if (from < start) end = start;
+		else {
+			from = insert;
+			end += delta;
+		}
+		if (mapOffset) {
+			from = mapOffset(from);
+			end = mapOffset(end);
+		}
+		if (end <= from) return [];
+		if (from === idea.start && end === idea.end && (idea.end <= start || idea.start >= cut)) return [idea];
+		return after.slice(from, end).trim() ? [{ ...idea, start: from, end }] : [];
+	});
 }
 
 function saveMap(key: string, map: Record<string, string>): void {
@@ -410,19 +505,31 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		set((s) => ({
 			files: { ...s.files, [sessionId]: [] },
 		})),
-	drafts: loadMap(STORAGE_KEY_DRAFTS),
-	setDraft: (sessionId, text) =>
+	...loadComposerDrafts(),
+	setDraft: (sessionId, text, addedIdeas, consumedPrefix = 0, edit) =>
 		set((s) => {
+			const previous = s.drafts[sessionId] ?? "";
 			const drafts = { ...s.drafts, [sessionId]: text };
-			saveMap(STORAGE_KEY_DRAFTS, drafts);
-			return { drafts };
+			let draftIdeas = s.draftIdeas;
+			let existing = s.draftIdeas[sessionId];
+			if (existing?.length || addedIdeas?.length) {
+				if (existing?.length && consumedPrefix > 0) {
+					existing = existing.filter((idea) => idea.start >= consumedPrefix).map((idea) => ({
+						...idea, start: idea.start - consumedPrefix, end: idea.end - consumedPrefix,
+					}));
+				}
+				const adjusted = existing?.length && edit !== null
+					? remapDraftIdeas(existing, previous.slice(consumedPrefix), text, edit)
+					: [];
+				const next = addedIdeas?.length ? [...adjusted, ...addedIdeas] : adjusted;
+				draftIdeas = { ...draftIdeas };
+				if (next.length) draftIdeas[sessionId] = next;
+				else delete draftIdeas[sessionId];
+			}
+			saveComposerDrafts(drafts, draftIdeas);
+			return { drafts, draftIdeas };
 		}),
-	clearDraft: (sessionId) =>
-		set((s) => {
-			const drafts = { ...s.drafts, [sessionId]: "" };
-			saveMap(STORAGE_KEY_DRAFTS, drafts);
-			return { drafts };
-		}),
+	clearDraft: (sessionId) => get().setDraft(sessionId, ""),
 	sideChatDrafts: loadMap(STORAGE_KEY_SIDECHAT_DRAFTS),
 	setSideChatDraft: (parentId, text) =>
 		set((s) => {
@@ -473,8 +580,9 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				return Object.fromEntries(Object.entries(m).filter(([k]) => !gone.has(k)));
 			};
 			const drafts = strip(s.drafts);
+			const draftIdeas = strip(s.draftIdeas);
 			const sideChatDrafts = strip(s.sideChatDrafts);
-			if (drafts !== s.drafts) saveMap(STORAGE_KEY_DRAFTS, drafts);
+			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) saveComposerDrafts(drafts, draftIdeas);
 			if (sideChatDrafts !== s.sideChatDrafts) {
 				saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
 			}
@@ -483,6 +591,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				images: strip(s.images),
 				files: strip(s.files),
 				drafts,
+				draftIdeas,
 				sideChatDrafts,
 				focusNonce: strip(s.focusNonce),
 			};

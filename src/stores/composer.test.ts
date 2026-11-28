@@ -66,6 +66,7 @@ describe("useComposer store", () => {
 		useComposer.setState({
 			annotations: {},
 			drafts: {},
+			draftIdeas: {},
 			history: [],
 			focusNonce: {},
 		});
@@ -81,6 +82,40 @@ describe("useComposer store", () => {
 		c.clearDraft("s1");
 		expect(useComposer.getState().drafts["s1"]).toBe("");
 		expect(useComposer.getState().drafts["s2"]).toBe("draft for session 2");
+	});
+
+	it("uses the actual replaced range rather than a shared text prefix", () => {
+		const c = useComposer.getState();
+		const original = "Fix billing timeout";
+		c.setDraft("s1", original, [{ id: "billing", start: 0, end: original.length }]);
+		c.setDraft("s1", "Fix login colors", undefined, 0, { start: 0, end: original.length });
+		expect(useComposer.getState().draftIdeas.s1).toBeUndefined();
+	});
+
+	it("preserves an edited idea including replacements touching its boundaries", () => {
+		const c = useComposer.getState();
+		c.setDraft("s1", "Fix billing timeout", [{ id: "billing", start: 0, end: 19 }]);
+		c.setDraft("s1", "Repair billing timeout", undefined, 0, { start: 0, end: 3 });
+		expect(useComposer.getState().draftIdeas.s1).toEqual([{ id: "billing", start: 0, end: 22 }]);
+		c.setDraft("s1", "Repair billing errors", undefined, 0, { start: 15, end: 22 });
+		expect(useComposer.getState().draftIdeas.s1).toEqual([{ id: "billing", start: 0, end: 21 }]);
+	});
+
+	it("keeps repeated neighboring text attached to its original range", () => {
+		const c = useComposer.getState();
+		c.setDraft("s1", "aaaa", [{ id: "first", start: 0, end: 2 }, { id: "second", start: 2, end: 4 }]);
+		c.setDraft("s1", "aa", undefined, 0, { start: 0, end: 2 });
+		expect(useComposer.getState().draftIdeas.s1).toEqual([{ id: "second", start: 0, end: 2 }]);
+	});
+
+	it("drops an overwritten range even if the replacement is identical, and unknown edits do not guess", () => {
+		const c = useComposer.getState();
+		c.setDraft("s1", "same", [{ id: "old", start: 0, end: 4 }]);
+		c.setDraft("s1", "same", undefined, 0, { start: 0, end: 4 });
+		expect(useComposer.getState().draftIdeas.s1).toBeUndefined();
+		c.setDraft("s1", "same", [{ id: "new", start: 0, end: 4 }]);
+		c.setDraft("s1", "similar", undefined, 0, null);
+		expect(useComposer.getState().draftIdeas.s1).toBeUndefined();
 	});
 
 	it("records prompt history and ignores consecutive duplicates", () => {

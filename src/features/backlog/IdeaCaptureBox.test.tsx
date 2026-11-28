@@ -14,8 +14,10 @@ import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { useBacklog } from "./backlogStore";
 import { IdeaCaptureBox } from "./IdeaCaptureBox";
+import { resetLastCompositionEndForTest } from "../../lib/hooks";
 
 beforeEach(() => {
+	resetLastCompositionEndForTest();
 	vi.stubGlobal(
 		"ResizeObserver",
 		class {
@@ -32,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	resetLastCompositionEndForTest();
 	vi.unstubAllGlobals();
 });
 
@@ -85,6 +88,63 @@ describe("IdeaCaptureBox", () => {
 		}
 		expect(backlogAdd).not.toHaveBeenCalled();
 		expect(useBacklog.getState().draft).toEqual({ text: "🖼️ #1 不是", kind: "idea", images: ["/tmp/a.png"] });
+	});
+
+	it.each([
+		["panel", "confirm"], ["panel", "cancel"], ["quick", "confirm"], ["quick", "cancel"],
+	] as const)("%s handles ordered IME %s events without submitting or losing image references", (variant, outcome) => {
+		const original = "😀中文 🖼️ #1 选词 🖼️ #2";
+		const images = ["/tmp/first.png", "/tmp/second.png"];
+		const onSubmitted = vi.fn();
+		useBacklog.setState({ draft: { text: original, images, kind: "idea" } });
+		const view = render(<IdeaCaptureBox variant={variant} onSubmitted={onSubmitted} />);
+		const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+		const start = original.indexOf("选词");
+		const end = start + 2;
+		textarea.setSelectionRange(start, end, "backward");
+		fireEvent.compositionStart(textarea);
+		fireEvent.input(textarea, { inputType: "insertCompositionText", isComposing: true, target: { value: original.slice(0, start) + "ni" + original.slice(end) } });
+		textarea.setSelectionRange(start, end, "backward");
+		view.rerender(<IdeaCaptureBox variant={variant} onSubmitted={onSubmitted} />);
+		expect(textarea.value).toBe(original.slice(0, start) + "ni" + original.slice(end));
+		expect([textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection]).toEqual([start, end, "backward"]);
+		expect(useBacklog.getState().draft).toEqual({ text: original, images, kind: "idea" });
+		fireEvent.keyDown(textarea, { key: outcome === "confirm" ? "Enter" : "Escape", keyCode: 229, isComposing: true });
+		const finalText = outcome === "confirm" ? original.slice(0, start) + "你" + original.slice(end) : original;
+		Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, finalText);
+		const caret = outcome === "confirm" ? start + 1 : end;
+		textarea.setSelectionRange(outcome === "confirm" ? caret : start, caret, outcome === "confirm" ? "none" : "backward");
+		fireEvent.compositionEnd(textarea, { data: outcome === "confirm" ? "你" : "" });
+		fireEvent.input(textarea, { inputType: "insertCompositionText", isComposing: false });
+		fireEvent.blur(textarea);
+		expect(useBacklog.getState().draft).toEqual({ text: finalText, images, kind: "idea" });
+		expect(textarea.value).toBe(finalText);
+		expect([textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection]).toEqual(outcome === "confirm" ? [caret, caret, "none"] : [start, end, "backward"]);
+		expect(backlogAdd).not.toHaveBeenCalled();
+		expect(onSubmitted).not.toHaveBeenCalled();
+		expect(screen.getByTitle("/tmp/first.png")).toBeTruthy();
+		expect(screen.getByTitle("/tmp/second.png")).toBeTruthy();
+		expect(screen.getByRole("textbox")).toBe(textarea);
+	});
+
+	it.each(["panel", "quick"] as const)("%s preserves native text edits and stable image slots through Undo", (variant) => {
+		const original = "🖼️ #1 中文 English 🖼️  #2 尾部";
+		const images = ["/tmp/a.png", "/tmp/b.png"];
+		useBacklog.setState({ draft: { text: original, kind: "idea", images } });
+		render(<IdeaCaptureBox variant={variant} />);
+		const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+
+		expect(fireEvent.paste(textarea, { clipboardData: { items: [] } })).toBe(true);
+		const replaced = "替换的内容 🖼️  #2 尾部";
+		fireEvent.input(textarea, { inputType: "insertFromPaste", target: { value: replaced } });
+		expect(textarea.value).toBe(replaced);
+		expect(useBacklog.getState().draft).toEqual({ text: replaced, kind: "idea", images });
+		expect(screen.queryByTitle("/tmp/a.png")).toBeNull();
+
+		fireEvent.input(textarea, { inputType: "historyUndo", target: { value: original } });
+		expect(textarea.value).toBe(original);
+		expect(useBacklog.getState().draft).toEqual({ text: original, kind: "idea", images });
+		expect(screen.getByTitle("/tmp/a.png")).toBeTruthy();
 	});
 
 	it("quick variant attaches the session ref only while the toggle is on", async () => {

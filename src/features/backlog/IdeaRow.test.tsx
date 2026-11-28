@@ -38,6 +38,7 @@ function props(over: Partial<IdeaRowProps> = {}): IdeaRowProps {
 		editingKind: "idea",
 		editingProject: "",
 		canFill: false,
+		fillTitle: "填入当前会话输入框",
 		opening: false,
 		onToggle: vi.fn(),
 		onEditKindChange: vi.fn(),

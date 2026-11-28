@@ -21,7 +21,6 @@ import { useToasts } from "../../lib/toast";
 import { draftMeta, usePendingSession } from "../sessions/pendingSession";
 import { useSidebarStore } from "../sessions/sidebarStore";
 import { useBacklog } from "./backlogStore";
-import { resetPendingFills } from "./fillComposer";
 import { IdeasCapsule } from "./IdeasCapsule";
 import { IdeasPanel } from "./IdeasPanel";
 
@@ -42,8 +41,7 @@ beforeEach(() => {
 	vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 	localStorage.clear();
 	window.getSelection()?.removeAllRanges();
-	resetPendingFills();
-	useComposer.setState({ drafts: {}, images: {}, files: {}, annotations: {}, focusNonce: {} });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, files: {}, annotations: {}, focusNonce: {} });
 	usePendingSession.setState({ drafts: {}, selectedId: null });
 	useSessions.setState({ sessions: {}, workspaces: [] });
 	useUi.setState({ selectedSessionId: null, selectedIds: new Set(), centerView: "session" });
@@ -55,7 +53,6 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
-	resetPendingFills();
 	for (const forbidden of [ipc.rpcStart, ipc.rpcSend, ipc.dispatchPrompt, ipc.backlogBuildPrompt, ipc.backlogUpdate]) {
 		expect(forbidden).not.toHaveBeenCalled();
 	}

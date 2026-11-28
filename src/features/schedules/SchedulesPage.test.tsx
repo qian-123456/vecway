@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Schedule, ScheduleRun } from "../../lib/contracts";
+import type { BacklogItem, Schedule, ScheduleDraft, ScheduleRun } from "../../lib/contracts";
 
 const ipcMocks = vi.hoisted(() => ({
+	backlogList: vi.fn<() => Promise<BacklogItem[]>>().mockResolvedValue([]),
+	backlogUpdate: vi.fn(),
 	listSchedules: vi.fn<() => Promise<Schedule[]>>(),
 	listScheduleRuns: vi.fn<() => Promise<ScheduleRun[]>>(),
 	listReleasableScheduleRuns: vi.fn<() => Promise<ScheduleRun[]>>().mockResolvedValue([]),
@@ -76,7 +78,10 @@ vi.mock("../chat/PromptComposer", () => ({
 	),
 }));
 
+vi.mock("../backlog/IdeaCaptureBox", () => ({ IdeaCaptureBox: () => null }));
+
 vi.mock("../../lib/events", () => ({
+	onBacklogChanged: vi.fn().mockResolvedValue(() => {}),
 	onSchedulesChanged: vi.fn().mockResolvedValue(() => {}),
 	onTodosChanged: vi.fn().mockResolvedValue(() => {}),
 }));
@@ -115,10 +120,13 @@ vi.mock("../../stores/modelCatalog", () => ({
 }));
 
 import { useComposer } from "../../stores/composer";
+import { tNow } from "../../stores/language";
 import { useSessions } from "../../stores/sessions";
 import { useToasts } from "../../lib/toast";
 import { useLive } from "../../stores/live";
 import { useUi } from "../../stores/ui";
+import { IdeasCapsule } from "../backlog/IdeasCapsule";
+import { useBacklog } from "../backlog/backlogStore";
 import { usePendingSession } from "../sessions/pendingSession";
 import { AUTOMATION_COMPOSER_SYSTEM_PROMPT } from "./automationAttention";
 import { SchedulesPage } from "./SchedulesPage";
@@ -190,6 +198,119 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+});
+
+describe("desktop ideas collector in the manual automation editor", () => {
+	it.each(["create", "edit"] as const)("fills the %s prompt and persists the images on save and reopen", async (mode) => {
+		vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+		try {
+			const basePrompt = "保留指令 [Image #1, 10x20: /old.png] [文件 #1: /notes.txt]";
+			const initial = {
+				...sampleSchedule,
+				prompt: basePrompt,
+				runMode: "local",
+				agentTrigger: "on_signal",
+				lastRunAt: null,
+				lastRunStatus: null,
+				lastRunPhase: null,
+			} satisfies Schedule;
+			const first: BacklogItem = {
+				id: "inline-idea",
+				text: "比较 [图片: /old.png] 和 [图片: /new.png]",
+				kind: "idea",
+				status: "inbox",
+				refs: [],
+				projectDir: initial.cwd,
+				targetSessionId: null,
+				createdAt: initial.createdAt,
+				updatedAt: initial.updatedAt,
+				deletedAt: null,
+			};
+			const second: BacklogItem = {
+				...first,
+				id: "legacy-idea",
+				kind: "bug",
+				text: "查阅附件",
+				refs: [{ kind: "image", path: "/legacy.png", lines: null, text: null, sessionId: null }],
+			};
+			const ideas = [first, second];
+			useSessions.setState({
+				workspaces: [
+					{ id: "ws-1", name: "Project", path: initial.cwd, kind: "project", sort: 0, mode: "code" },
+				],
+			});
+			useBacklog.setState({ items: ideas, editBuffer: null });
+			ipcMocks.backlogList.mockResolvedValue(ideas);
+			ipcMocks.listSchedules.mockResolvedValue(mode === "edit" ? [initial] : []);
+			ipcMocks.listScheduleRuns.mockResolvedValue([]);
+			ipcMocks.saveSchedule.mockImplementation(async (draft: ScheduleDraft) => ({
+				...initial,
+				...draft,
+				id: initial.id,
+			}));
+			const store = useSchedulesStore.getState();
+			if (mode === "edit") {
+				useSchedulesStore.setState({ schedules: [initial] });
+				store.openWorkspace(initial, "config");
+			} else {
+				store.openCreate();
+			}
+
+			const chatId = "background-chat";
+			useUi.setState({ selectedSessionId: chatId });
+			useComposer.getState().setDraft(chatId, "未发送的聊天草稿");
+			const { unmount } = render(<><IdeasCapsule /><SchedulesPage /></>);
+			const bulb = screen.getByRole("button", { name: tNow("backlog.capsuleAriaLabel") });
+			if (mode === "edit") {
+				fireEvent.click(screen.getByText(tNow("schedules.configTriggerNeverTitle")));
+				fireEvent.click(bulb);
+				const disabledFills = await screen.findAllByRole("button", { name: "填入当前" });
+				expect(disabledFills.every((el) => (el as HTMLButtonElement).disabled)).toBe(true);
+				fireEvent.click(bulb);
+				fireEvent.click(screen.getByText(tNow("schedules.configTriggerSignalTitle")));
+			}
+			const prompt = (await screen.findByRole("textbox", { name: "prompt" })) as HTMLTextAreaElement;
+			if (mode === "create") fireEvent.change(prompt, { target: { value: basePrompt } });
+			expect(prompt.value).toBe(basePrompt);
+			fireEvent.click(bulb);
+			const rowFills = (await screen.findAllByRole("button", { name: "填入当前" })) as HTMLButtonElement[];
+			expect(rowFills).toHaveLength(2);
+			expect(rowFills[0].title).toBe("填入当前自动化指令");
+			if (mode === "create") {
+				for (const checkbox of screen.getAllByTitle(tNow("backlog.select"))) fireEvent.click(checkbox);
+				fireEvent.click(screen.getByRole("button", { name: "填入当前" }));
+			} else {
+				fireEvent.click(rowFills[0]);
+				fireEvent.click(rowFills[1]);
+			}
+
+			const filled = prompt.value;
+			expect(filled.startsWith(`${basePrompt}\n`)).toBe(true);
+			expect(filled).toContain("比较 [Image #1: /old.png] 和 [Image #2: /new.png]");
+			expect(filled).toContain("查阅附件 [Image #3: /legacy.png]");
+			expect(useComposer.getState().drafts[chatId]).toBe("未发送的聊天草稿");
+			expect(useComposer.getState().images[chatId]).toBeUndefined();
+			expect(useBacklog.getState().items).toEqual(ideas);
+			expect(ipcMocks.backlogUpdate).not.toHaveBeenCalled();
+			expect(ipcMocks.runScheduleNow).not.toHaveBeenCalled();
+			expect(ipcMocks.saveSchedule).not.toHaveBeenCalled();
+
+			fireEvent.click(bulb);
+			fireEvent.click(screen.getByRole("button", { name: mode === "create" ? "创建自动化" : "保存更改" }));
+			await waitFor(() => expect(ipcMocks.saveSchedule).toHaveBeenCalledWith(expect.objectContaining({ prompt: filled })));
+			await screen.findByRole("tab", { name: "规则配置" });
+			const saved = useSchedulesStore.getState().schedules[0];
+			unmount();
+
+			useSchedulesStore.setState({ schedules: [] });
+			ipcMocks.listSchedules.mockResolvedValue([saved]);
+			render(<SchedulesPage />);
+			fireEvent.click(await screen.findByRole("tab", { name: "规则配置" }));
+			expect(((await screen.findByRole("textbox", { name: "prompt" })) as HTMLTextAreaElement).value).toBe(filled);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });
 
 describe("SchedulesPage 2-column Home & Unified 2-Tab Workspace", () => {

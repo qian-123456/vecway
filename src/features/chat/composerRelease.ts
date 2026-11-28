@@ -1,11 +1,12 @@
 /** Draft bookkeeping for a send that was released while the user kept typing. */
 
-import type { ComposerFile, ComposerImage } from "../../stores/composer";
+import type { ComposerFile, ComposerImage, DraftIdea } from "../../stores/composer";
 
 export interface NativeAttachmentSnapshot {
 	text: string;
 	images: ComposerImage[];
 	files: ComposerFile[];
+	ideas?: readonly DraftIdea[];
 }
 
 interface NativeAttachmentEdit {
@@ -28,14 +29,15 @@ export class NativeAttachmentHistory {
 	private matches(a: NativeAttachmentSnapshot, b: NativeAttachmentSnapshot): boolean {
 		return a.text === b.text &&
 			a.images.length === b.images.length && a.images.every((image, i) => image === b.images[i]) &&
-			a.files.length === b.files.length && a.files.every((file, i) => file === b.files[i]);
+			a.files.length === b.files.length && a.files.every((file, i) => file === b.files[i]) &&
+			(a.ideas?.length ?? 0) === (b.ideas?.length ?? 0) && (!a.ideas || a.ideas.every((idea, i) => idea === b.ideas?.[i]));
 	}
 
 	record(before: NativeAttachmentSnapshot, after: NativeAttachmentSnapshot, rawAfter: string): void {
 		const previous = this.edits[this.cursor - 1];
 		const rawBefore = previous && this.matches(previous.after, before) ? previous.rawAfter : before.text;
 		this.edits.splice(this.cursor);
-		if (!before.images.length && !before.files.length && !this.edits.length) return;
+		if (!before.images.length && !before.files.length && !before.ideas?.length && !this.edits.length) return;
 		this.edits.push({ before, after, rawBefore, rawAfter });
 		this.cursor = this.edits.length;
 	}
@@ -98,6 +100,7 @@ export function remainingDraft(
 
 const IMG_TOKEN_RE = /(🖼️\s*#|\[(?:Image|图片)\s*#)(\d+)\b/gu;
 const FILE_TOKEN_RE = /(📎\s*#|\[(?:File|文件)\s*#)(\d+)\b/gu;
+const COMPACT_TOKEN_RE = new RegExp(`${IMG_TOKEN_RE.source}|${FILE_TOKEN_RE.source}`, "gu");
 
 function tokenNumbers(text: string, re: RegExp): Set<number> {
 	const out = new Set<number>();
@@ -116,18 +119,14 @@ function keptIndexes(present: Set<number>, count: number): number[] | null {
 	return kept.length === count ? null : kept;
 }
 
-/** Renumber tokens so `#k` points at the k-th kept attachment (old index → rank + 1). */
-function compactTokens(text: string, re: RegExp, kept: number[]): string {
-	const rank = new Map(kept.map((oldIdx, r) => [oldIdx + 1, r + 1]));
-	return mapTokenNumbers(text, re, (n) => rank.get(n) ?? n);
-}
-
 export interface AttachmentSync {
 	text: string;
 	/** 0-based image indexes to keep; null = keep every image. */
 	images: number[] | null;
 	/** 0-based file indexes to keep; null = keep every file. */
 	files: number[] | null;
+	/** Project raw textarea offsets past any attachment number whose width changed. */
+	mapOffset?: (offset: number) => number;
 }
 
 /**
@@ -142,10 +141,35 @@ export function syncAttachmentTokens(
 ): AttachmentSync {
 	const images = keptIndexes(tokenNumbers(text, IMG_TOKEN_RE), imageCount);
 	const files = keptIndexes(tokenNumbers(text, FILE_TOKEN_RE), fileCount);
-	let next = text;
-	if (images) next = compactTokens(next, IMG_TOKEN_RE, images);
-	if (files) next = compactTokens(next, FILE_TOKEN_RE, files);
-	return { text: next, images, files };
+	if (!images && !files) return { text, images, files };
+	const imageRanks = images ? new Map(images.map((oldIdx, rank) => [oldIdx + 1, rank + 1])) : undefined;
+	const fileRanks = files ? new Map(files.map((oldIdx, rank) => [oldIdx + 1, rank + 1])) : undefined;
+	let resizes: Array<{ start: number; end: number; length: number }> | undefined;
+	const next = text.replace(COMPACT_TOKEN_RE, (match, imgPrefix: string | undefined, imgNum: string | undefined,
+		filePrefix: string | undefined, fileNum: string | undefined, offset: number) => {
+		const num = (imgNum ?? fileNum)!;
+		const rank = (imgPrefix ? imageRanks : fileRanks)?.get(Number(num));
+		if (rank === undefined) return match;
+		const prefix = (imgPrefix ?? filePrefix)!;
+		const replacement = String(rank);
+		if (replacement.length !== num.length) {
+			(resizes ??= []).push({ start: offset + prefix.length, end: offset + match.length, length: replacement.length });
+		}
+		return prefix + replacement;
+	});
+	if (!resizes) return { text: next, images, files };
+	const changes = resizes;
+	return {
+		text: next, images, files,
+		mapOffset(offset) {
+			let mapped = offset;
+			for (const { start, end, length } of changes) {
+				if (offset <= start) break;
+				mapped += offset >= end ? start + length - end : Math.min(offset - start, length) - (offset - start);
+			}
+			return mapped;
+		},
+	};
 }
 
 /**

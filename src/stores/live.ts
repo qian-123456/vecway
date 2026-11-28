@@ -21,7 +21,8 @@ import {
 	retryNoticeFromFrame,
 	saveRetryHistory,
 } from "./retryNotice";
-import { useComposer } from "./composer";
+import type { DraftIdea } from "./composer";
+import { copyPromptIdeas } from "../features/chat/promptIdeaRanges";
 import { useSessions } from "./sessions";
 import { pauseHeldAutoSend, useHeldQueue } from "../features/chat/heldQueue";
 import { restoreQueuedMessageToComposer } from "../features/chat/restoreQueuedMessage";
@@ -177,6 +178,11 @@ export type UserEcho = TranscriptItem & {
 	dispatchedAt?: number;
 	/** RPC acknowledgement id; prompt_result may still reject the submission. */
 	promptRequestId?: string;
+	/** Draft metadata stays on the echo while OMP can withdraw the input. */
+	ideaIds?: readonly string[];
+	ideaRanges?: readonly DraftIdea[];
+	/** The queue lane at dispatch; unlike `steer`, remains explicit for follow-ups. */
+	queueLane?: "steering" | "followUp";
 	/** Visible cold-start / send progress before the RPC prompt is accepted. */
 	deliveryPhase?: "waking" | "sending";
 	/** Id of the last transcript item when the echo was sent (thread position). */
@@ -221,6 +227,8 @@ export interface OmpQueue {
 	steering: string[];
 	followUp: string[];
 }
+
+export type OmpQueueLane = keyof OmpQueue;
 
 export interface SessionLive {
 	/** A turn is in flight. */
@@ -639,20 +647,9 @@ export const isFlowBusy = (live: Pick<SessionLive, "flowNotices" | "state">): bo
 export function queuedEchoIds(
 	live: Pick<SessionLive, "pendingUserEchoes" | "ompQueue">,
 ): Set<string> {
-	const remaining = [...live.ompQueue.steering, ...live.ompQueue.followUp];
-	const ids = new Set<string>();
+	const ids = new Set(queuedEchoSlots(live).keys());
 	for (const echo of live.pendingUserEchoes) {
-		if (echo.delivered) continue;
-		const i = findEchoIndex(
-			remaining.map((t) => ({ text: t }) as TranscriptItem),
-			[echo.text ?? ""],
-		);
-		if (i >= 0) {
-			remaining.splice(i, 1);
-			ids.add(echo.id);
-		} else if (echo.held && !echo.delivered) {
-			ids.add(echo.id);
-		}
+		if (echo.held && !echo.delivered) ids.add(echo.id);
 	}
 	return ids;
 }
@@ -721,16 +718,8 @@ function agentEndAborted(frame: Frame): boolean {
 
 /** Held, undelivered echoes omp no longer lists in its queue. */
 function unlistedHeldEchoes(echoes: UserEcho[], queue: OmpQueue): UserEcho[] {
-	const remaining = [...queue.steering, ...queue.followUp].map((t) => ({ text: t }) as TranscriptItem);
-	return echoes.filter((echo) => {
-		if (echo.delivered) return false;
-		const i = findEchoIndex(remaining, [echo.text ?? ""]);
-		if (i >= 0) {
-			remaining.splice(i, 1);
-			return false;
-		}
-		return !!echo.held && !echo.delivered;
-	});
+	const slots = queuedEchoSlots({ pendingUserEchoes: echoes, ompQueue: queue });
+	return echoes.filter((echo) => echo.held && !echo.delivered && !slots.has(echo.id));
 }
 
 function dropUnlistedHeldEchoes(echoes: UserEcho[], queue: OmpQueue): UserEcho[] {
@@ -1647,6 +1636,8 @@ export interface LiveState {
 		images?: ImageAttachment[],
 		/** Sent with streamingBehavior "steer" (lands inside the running turn). */
 		steer?: boolean,
+		ideaIds?: readonly string[],
+		ideaRanges?: readonly DraftIdea[],
 	): string | null;
 	/** Drop a pending echo by id (its send failed or was cancelled). */
 	removeUserEcho(sessionId: string, echoId: string): void;
@@ -1720,36 +1711,48 @@ function stampTurnStart(prev: SessionLive, next: SessionLive, frame: Frame): Ses
 
 /** Put unsent user texts back into the composer draft (after any text already
  * typed there), so a withdrawn queued message is never lost. */
-export function restoreTextsToDraft(sessionId: string, texts: readonly string[]): void {
-	const restored = texts.map((t) => t.trim()).filter(Boolean);
-	if (!restored.length) return;
-	const { drafts, setDraft, focusComposer } = useComposer.getState();
-	const current = drafts[sessionId] ?? "";
-	setDraft(sessionId, [...(current.trim() ? [current] : []), ...restored].join("\n\n"));
-	focusComposer(sessionId);
+export function restoreTextsToDraft(sessionId: string, texts: readonly string[], echoes?: readonly (UserEcho | null)[]): void {
+	for (let i = 0; i < texts.length; i++) {
+		restoreQueuedMessageToComposer(sessionId, { ...echoes?.[i], text: texts[i] });
+	}
 }
 
-/** Which omp queue still lists `text` (exact match first), or null. */
-export function ompQueueSlot(queue: OmpQueue, text: string): "steering" | "followUp" | null {
-	const asItems = (l: string[]) => l.map((t) => ({ text: t }) as TranscriptItem);
-	if (findEchoIndex(asItems(queue.steering), [text]) >= 0) return "steering";
-	if (findEchoIndex(asItems(queue.followUp), [text]) >= 0) return "followUp";
-	return null;
-}
-
-/** Drop the pending echoes whose text omp handed back (withdrawn queue). */
-export function dropEchoesForTexts(sessionId: string, texts: readonly string[]): void {
-	useLive.setState((s) => {
-		const live = s.sessions[sessionId];
-		if (!live || !live.pendingUserEchoes.length) return s;
-		let rest = live.pendingUserEchoes;
-		for (const t of texts) {
-			const i = findEchoIndex(rest, [t], (e) => !e.delivered);
-			if (i >= 0) rest = [...rest.slice(0, i), ...rest.slice(i + 1)];
+/** Match queue entries one-to-one in their actual lane, including legacy echoes
+ * that predate explicit dispatch bookkeeping. Identical cross-lane text is not identity. */
+export function queuedEchoSlots(
+	live: Pick<SessionLive, "pendingUserEchoes" | "ompQueue">,
+): Map<string, OmpQueueLane> {
+	const remaining = {
+		steering: live.ompQueue.steering.map((text) => ({ text })),
+		followUp: live.ompQueue.followUp.map((text) => ({ text })),
+	};
+	const slots = new Map<string, OmpQueueLane>();
+	const assign = (echo: UserEcho, lane: OmpQueueLane) => {
+		const index = remaining[lane].findIndex((entry) => entry.text === (echo.text ?? ""));
+		if (index < 0) return false;
+		remaining[lane].splice(index, 1);
+		slots.set(echo.id, lane);
+		return true;
+	};
+	for (const echo of live.pendingUserEchoes) {
+		if (!echo.delivered && (echo.queueLane || echo.held || echo.steer)) {
+			assign(echo, echo.queueLane ?? (echo.steer ? "steering" : "followUp"));
 		}
-		if (rest === live.pendingUserEchoes) return s;
-		return { sessions: { ...s.sessions, [sessionId]: { ...live, pendingUserEchoes: rest } } };
-	});
+	}
+	// OMP can move a queued entry between lanes. Reserve dispatch-lane matches
+	// first, then assign only leftover slots; delivered duplicates never compete.
+	for (const echo of live.pendingUserEchoes) {
+		if (!echo.delivered && !slots.has(echo.id)) {
+			if (!assign(echo, "steering")) assign(echo, "followUp");
+		}
+	}
+	return slots;
+}
+
+export function ompQueueSlot(
+	queue: OmpQueue, echo: UserEcho, echoes: readonly UserEcho[] = [echo],
+): OmpQueueLane | null {
+	return queuedEchoSlots({ ompQueue: queue, pendingUserEchoes: [...echoes] }).get(echo.id) ?? null;
 }
 
 /** Track a user-initiated process exit before the IPC can emit its exit event. */
@@ -1992,10 +1995,15 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		trackHiddenTranscript(sessionId);
 	},
-	addUserEcho: (sessionId, text, images, steer) => {
+	addUserEcho: (sessionId, text, images, steer, ideaIds, ideaRanges) => {
 		const trimmed = text.trim();
 		if (!trimmed) return null;
 		const echo: UserEcho = makeUserEcho(trimmed, images);
+		if (ideaIds?.length) echo.ideaIds = ideaIds;
+		if (ideaRanges?.length) {
+			const start = text.length - text.trimStart().length;
+			echo.ideaRanges = copyPromptIdeas(ideaRanges, start, start + trimmed.length);
+		}
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			echo.anchorId = lastItemId(live);
@@ -2005,6 +2013,7 @@ export const useLive = create<LiveState>((set) => ({
 			// Sent while a turn streams or a compaction/handoff runs: queued
 			// until omp actually delivers it.
 			if (live.streaming || isFlowBusy(live)) echo.held = true;
+			if (echo.held) echo.queueLane = steer ? "steering" : "followUp";
 			return {
 				sessions: {
 					...s.sessions,
@@ -2043,6 +2052,7 @@ export const useLive = create<LiveState>((set) => ({
 				updated.dispatchedAt = Date.now();
 				updated.steer = behavior === "steer" || undefined;
 				updated.held = behavior !== undefined || isFlowBusy(live) || undefined;
+				updated.queueLane = behavior ? behavior === "steer" ? "steering" : "followUp" : undefined;
 			}
 			return {
 				sessions: {
@@ -2600,13 +2610,11 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 	for (const id of gone) for (const item of useLive.getState().sessions[id]?.items ?? []) itemIds.push(item.id);
 	// Dynamic: these modules pull in UI code that imports this store (cycle).
 	void Promise.all([
-		import("../features/backlog/fillComposer"),
 		import("../features/sidechat/viewStore"),
 		import("../features/chat/ask/AskPanel"),
 		import("../features/chat/toolCardState"),
 		import("../features/chat/editDrafts"),
-	]).then(([fill, side, ask, tool, list]) => {
-		fill.prunePendingFills(ids);
+	]).then(([side, ask, tool, list]) => {
 		side.useSideChatView.getState().pruneSessions(ids);
 		ask.pruneAskState(ids);
 		tool.pruneToolCards(ids);

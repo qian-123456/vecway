@@ -46,31 +46,51 @@ const MAX_PENDING_FRAMES: usize = 256;
 const MAX_PENDING_FRAME_BYTES: usize = 4 * 1024 * 1024;
 static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Request-id → response channel map. Responses echo the command `id`.
+/// Request-id → routed reply. Responses echo the command `id`.
 #[derive(Default)]
 pub struct PendingMap {
-    map: parking_lot::Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    map: parking_lot::Mutex<HashMap<String, PendingReply>>,
+}
+
+struct PendingReply {
+    sender: oneshot::Sender<Value>,
+    /// An acknowledged withdrawal invalidates the removed prompt's completion ticket.
+    withdrawal: Option<String>,
 }
 
 impl PendingMap {
     pub fn insert(&self, id: String) -> oneshot::Receiver<Value> {
+        self.insert_with_withdrawal(id, None)
+    }
+
+    fn insert_with_withdrawal(
+        &self,
+        id: String,
+        withdrawal: Option<String>,
+    ) -> oneshot::Receiver<Value> {
         let (tx, rx) = oneshot::channel();
-        self.map.lock().insert(id, tx);
+        self.map.lock().insert(
+            id,
+            PendingReply {
+                sender: tx,
+                withdrawal,
+            },
+        );
         rx
     }
 
     /// Resolve a pending request. Returns false when the id is unknown
     /// (e.g. a same-id late `prompt` error after an early ack, or unsolicited).
     pub fn resolve(&self, id: &str, value: Value) -> bool {
-        self.resolve_with(id, || value)
+        self.resolve_with(id, |_| value)
     }
 
     /// Resolve a pending request, computing/cloning `value` only if `id` is
     /// actually awaiting a response (and outside the map lock).
-    pub fn resolve_with(&self, id: &str, make_value: impl FnOnce() -> Value) -> bool {
-        let tx = self.map.lock().remove(id);
-        if let Some(tx) = tx {
-            let _ = tx.send(make_value());
+    fn resolve_with(&self, id: &str, make_value: impl FnOnce(Option<String>) -> Value) -> bool {
+        let reply = self.map.lock().remove(id);
+        if let Some(reply) = reply {
+            let _ = reply.sender.send(make_value(reply.withdrawal));
             return true;
         }
         false
@@ -83,8 +103,8 @@ impl PendingMap {
     /// Fail every outstanding request (process exit / stdin closed).
     pub fn fail_all(&self, msg: &str) {
         let pending = std::mem::take(&mut *self.map.lock());
-        for (id, tx) in pending {
-            let _ = tx.send(json!({
+        for (id, reply) in pending {
+            let _ = reply.sender.send(json!({
                 "id": id,
                 "type": "response",
                 "success": false,
@@ -310,6 +330,8 @@ pub struct SessionHandle {
     /// Signalled to close stdin → graceful omp exit.
     pub shutdown: watch::Sender<bool>,
     pub pending: PendingMap,
+    /// Idea submissions waiting for their own OMP prompt result, separate from command acks.
+    pub(crate) prompt_results: PendingMap,
     pub pending_ui: parking_lot::Mutex<Vec<PendingUiRequest>>,
     /// Last `ompws-plan` status published by the bundled plan extension
     /// (parsed `statusText` JSON); `None` until the extension reports.
@@ -364,6 +386,7 @@ impl SessionHandle {
             stdin_tx,
             shutdown,
             pending: PendingMap::default(),
+            prompt_results: PendingMap::default(),
             pending_ui: parking_lot::Mutex::new(Vec::new()),
             plan_status: parking_lot::Mutex::new(None),
             automation_status: parking_lot::Mutex::new(None),
@@ -564,6 +587,12 @@ pub(crate) fn automation_status_from_frame(frame: &Value) -> Option<Value> {
 /// Testable without a running process.
 pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
     let ty = frame.get("type").and_then(Value::as_str).unwrap_or("");
+    // A real completion may have been flushed before the child exited.
+    if ty == "prompt_result" {
+        if let Some(id) = frame.get("id").and_then(Value::as_str) {
+            handle.prompt_results.resolve_with(id, |_| frame.clone());
+        }
+    }
     // Drain final command responses after OS exit, never reopen live activity.
     if ty != "response" && !handle.alive.load(Ordering::SeqCst) {
         return;
@@ -576,7 +605,16 @@ pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
     match ty {
         "response" => {
             if let Some(id) = frame.get("id").and_then(Value::as_str) {
-                handle.pending.resolve_with(id, || frame.clone());
+                handle.pending.resolve_with(id, |withdrawal| {
+                    if let Some(request) = withdrawal {
+                        if frame.get("success").and_then(Value::as_bool) == Some(true)
+                            && frame.pointer("/data/removed").and_then(Value::as_bool) == Some(true)
+                        {
+                            handle.prompt_results.remove(&request);
+                        }
+                    }
+                    frame.clone()
+                });
             }
         }
         "extension_ui_request" => {
@@ -1080,7 +1118,9 @@ impl CommandObservation {
 /// awaiting the response allows concurrent host commands (such as an abort or
 /// model switch) to be dispatched while a long command (e.g. `compact`) runs.
 pub async fn send_command(handle: &Arc<SessionHandle>, command: Value) -> Result<Value, String> {
-    send_command_inner(handle, command, None, None).await
+    send_command_inner(handle, command, None, None, false)
+        .await
+        .map(|(response, _)| response)
 }
 
 /// Send one command with an explicit caller timeout (used by idle maintenance
@@ -1090,7 +1130,9 @@ pub(crate) async fn send_command_with_timeout(
     command: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    send_command_inner(handle, command, None, Some(timeout)).await
+    send_command_inner(handle, command, None, Some(timeout), false)
+        .await
+        .map(|(response, _)| response)
 }
 
 pub(crate) async fn send_automation_resume(
@@ -1098,7 +1140,17 @@ pub(crate) async fn send_automation_resume(
     command: Value,
     attempt: &str,
 ) -> Result<Value, String> {
-    send_command_inner(handle, command, Some(attempt), None).await
+    send_command_inner(handle, command, Some(attempt), None, false)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// Register before the write: even the fastest result cannot race the host acknowledgement.
+pub(crate) async fn send_idea_prompt(
+    handle: &Arc<SessionHandle>,
+    command: Value,
+) -> Result<(Value, Option<oneshot::Receiver<Value>>), String> {
+    send_command_inner(handle, command, None, None, true).await
 }
 
 async fn send_command_inner(
@@ -1106,8 +1158,10 @@ async fn send_command_inner(
     mut command: Value,
     automation_resume: Option<&str>,
     timeout_override: Option<Duration>,
-) -> Result<Value, String> {
+    track_prompt_result: bool,
+) -> Result<(Value, Option<oneshot::Receiver<Value>>), String> {
     let mut observation = CommandObservation::new(&command);
+    let mut prompt_result = None;
     let result = async {
         if !command.is_object() {
             return Err("command must be a JSON object".into());
@@ -1134,7 +1188,20 @@ async fn send_command_inner(
             }
             let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
             command["id"] = json!(id);
-            let rx = handle.pending.insert(id.clone());
+            let withdrawal = if command["type"] == "remove_queued_message" {
+                command
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("withdrawnIdeaPrompt"))
+                    .and_then(|value| value.as_str().map(str::to_owned))
+            } else {
+                None
+            };
+            let rx = handle
+                .pending
+                .insert_with_withdrawal(id.clone(), withdrawal);
+            if track_prompt_result {
+                prompt_result = Some((id.clone(), handle.prompt_results.insert(id.clone())));
+            }
             let cancelled = Arc::new(AtomicBool::new(false));
             let cancel_guard = CancelOnDrop::new(cancelled.clone());
             observation.dispatched(handle, &id);
@@ -1200,7 +1267,20 @@ async fn send_command_inner(
     }
     .await;
     observation.finished(handle, &result);
-    result
+    let receipt = prompt_result.and_then(|(id, rx)| {
+        if result.as_ref().is_ok_and(|response| {
+            response
+                .pointer("/data/agentInvoked")
+                .and_then(Value::as_bool)
+                != Some(false)
+        }) {
+            Some(rx)
+        } else {
+            handle.prompt_results.remove(&id);
+            None
+        }
+    });
+    result.map(|response| (response, receipt))
 }
 
 /// Dispatch while the caller owns `dispatch_lock`.
@@ -1454,6 +1534,7 @@ pub async fn spawn_with_sink(
             stdin_tx: test_stdin_tx,
             shutdown: shutdown_tx,
             pending: PendingMap::default(),
+            prompt_results: PendingMap::default(),
             pending_ui: parking_lot::Mutex::new(Vec::new()),
             plan_status: parking_lot::Mutex::new(None),
             automation_status: parking_lot::Mutex::new(None),
@@ -2014,6 +2095,7 @@ async fn monitor(
     // Drain every buffered frame before publishing the exit boundary, including
     // final prompt results and persistence notices flushed immediately before exit.
     handle.fail_pending_after_drain("omp process exited").await;
+    handle.prompt_results.map.lock().clear();
     handle.streaming.store(false, Ordering::SeqCst);
     handle.pending_ui.lock().clear();
     publish_exit(&sink, &handle, code);
@@ -2310,6 +2392,57 @@ mod tests {
 
     fn test_handle() -> Arc<SessionHandle> {
         Arc::new(SessionHandle::for_test())
+    }
+
+    #[tokio::test]
+    async fn idea_prompt_receipt_is_registered_before_write_and_matches_only_its_request() {
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel();
+        let handle = Arc::new(SessionHandle {
+            stdin_tx,
+            ..SessionHandle::for_test()
+        });
+        let sender = handle.clone();
+        let send = tokio::spawn(async move {
+            send_idea_prompt(&sender, json!({"type":"prompt", "message":"idea"})).await
+        });
+        let command: Value = serde_json::from_str(&stdin_rx.recv().await.unwrap()).unwrap();
+        let id = command["id"].as_str().unwrap();
+        apply_frame(
+            &handle,
+            &json!({"type":"prompt_result","id":"other","status":"completed","agentInvoked":true}),
+        );
+        let result =
+            json!({"type":"prompt_result","id":id,"status":"completed","agentInvoked":true});
+        apply_frame(&handle, &result);
+        apply_frame(&handle, &json!({"type":"response","id":id,"success":true}));
+        let (ack, receipt) = send.await.unwrap().unwrap();
+        assert_eq!(ack["id"], id);
+        assert_eq!(receipt.unwrap().try_recv().unwrap(), result);
+    }
+
+    #[test]
+    fn only_acknowledged_queue_withdrawal_invalidates_its_receipt() {
+        let handle = test_handle();
+        let mut receipt = handle.prompt_results.insert("original".into());
+        let _withdrawal = handle
+            .pending
+            .insert_with_withdrawal("remove".into(), Some("original".into()));
+        apply_frame(
+            &handle,
+            &json!({"type":"response","id":"other","success":true,"data":{"removed":true}}),
+        );
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        apply_frame(
+            &handle,
+            &json!({"type":"response","id":"remove","success":true,"data":{"removed":true}}),
+        );
+        assert!(matches!(
+            receipt.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     }
 
     #[test]

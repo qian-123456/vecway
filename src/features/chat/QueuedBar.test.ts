@@ -35,10 +35,11 @@ beforeEach(() => {
 describe("held queue drain", () => {
 	it("drains when the session becomes alive while idle", async () => {
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: false } } });
-		useHeldQueue.getState().push(SID, "queued one");
+		useHeldQueue.getState().push(SID, "queued one", undefined, [{ id: "idea-one", start: 0, end: 10 }]);
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
 		await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
 		expect(sendPrompt.mock.calls[0][1]).toBe("queued one");
+		expect(sendPrompt.mock.calls[0][2]).toMatchObject({ ideaRanges: [{ id: "idea-one", start: 0, end: 10 }] });
 	});
 
 	it("does not automatically send queued work when a working process disconnects or reconnects", async () => {

@@ -1,3 +1,5 @@
+import type { PromptTextEdit } from "../promptIdeaRanges";
+
 /** [P] Pure composer privacy logic: draft ranges, highlight classification and send-time masking. */
 
 import type { PrivacyMarkScope, SecretEntry } from "../../../lib/contracts";
@@ -149,10 +151,13 @@ export function computeHighlights({ text, draft, entries, sessionEntryIds }: Hig
 }
 
 /** Replace every replaced-kind highlight with its entry's current placeholder. */
-export function maskText(text: string, highlights: Highlight[]): string {
+export function maskText(text: string, highlights: Highlight[], onEdit?: PromptTextEdit): string {
 	let out = text;
 	const replaced = highlights.filter((h) => isReplaced(h.kind)).sort((a, b) => b.start - a.start);
-	for (const h of replaced) out = out.slice(0, h.start) + h.entry.placeholder + out.slice(h.end);
+	for (const h of replaced) {
+		onEdit?.(h.start, h.end, h.entry.placeholder.length);
+		out = out.slice(0, h.start) + h.entry.placeholder + out.slice(h.end);
+	}
 	return out;
 }
 

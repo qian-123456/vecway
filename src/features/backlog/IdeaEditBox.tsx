@@ -8,12 +8,12 @@ import { useBacklog } from "./backlogStore";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
 import { useImageAttach } from "./IdeaImages";
 import { EditProjectSelect } from "./CaptureProjectSelect";
-import { ensureTokens, insertImages, reconcileDoc, storedToDoc, type TokenDoc } from "./ideaTokens";
+import { insertImages, storedToDoc, type TokenDoc } from "./ideaTokens";
 import { KIND_META, KINDS } from "./ideaStyles";
 
 /** Edit buffer → editable doc (buffers saved before inline tokens carry raw `[图片: path]` tags). */
 export function bufferDoc(buf: { text: string; images?: string[] }): TokenDoc {
-	return buf.images ? ensureTokens({ text: buf.text, images: buf.images }) : storedToDoc(buf.text);
+	return buf.images ? { text: buf.text, images: buf.images } : storedToDoc(buf.text);
 }
 
 function hasOpenOverlay(root: HTMLElement | null): boolean {
@@ -71,10 +71,7 @@ export function IdeaEditBox({
 					doc={bufferDoc(buf)}
 					autoFocus
 					rows={3}
-					onChange={(d) => {
-						const r = reconcileDoc(d);
-						setEditBuffer({ id, text: r.text, images: r.images });
-					}}
+					onChange={(d) => setEditBuffer({ id, text: d.text, images: d.images })}
 					onPaste={attach.onPaste}
 					onKeyDown={(e) => {
 						if (e.key === "Escape") {

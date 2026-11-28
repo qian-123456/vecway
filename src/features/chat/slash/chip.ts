@@ -152,8 +152,18 @@ export function serializeChip(
 	chip: CommandChip | null | undefined,
 	argsText: string,
 	locate: "exact" | "fuzzy" = "exact",
+	onCopy?: (start: number, end: number, destination: number) => void,
 ): string {
-	if (!chip || !chip.name) return argsText;
+	const copy = (start: number, text: string, destination: number) => {
+		if (onCopy && text) {
+			const left = start + (text.length - text.trimStart().length);
+			onCopy(left, start + text.trimEnd().length, destination);
+		}
+	};
+	if (!chip || !chip.name) {
+		onCopy?.(0, argsText.length, 0);
+		return argsText;
+	}
 	if (chip.offset !== undefined) {
 		const range =
 			inlineChipRange(chip, argsText) ??
@@ -161,15 +171,22 @@ export function serializeChip(
 		if (range) {
 			const before = argsText.slice(0, range.start).trim();
 			const after = argsText.slice(range.end).trim();
-			if (!before) return after ? `/${chip.name} ${after}` : `/${chip.name}`;
+			if (!before) {
+				copy(range.end, argsText.slice(range.end), chip.name.length + 2);
+				return after ? `/${chip.name} ${after}` : `/${chip.name}`;
+			}
 			if (before.startsWith("/")) {
+				copy(0, argsText.slice(0, range.start), chip.name.length + 2);
+				copy(range.end, argsText.slice(range.end), chip.name.length + 3 + before.length);
 				return [`/${chip.name}`, before, after].filter(Boolean).join(" ");
 			}
+			copy(0, argsText, 0);
 			return argsText.trim();
 		}
 	}
 	const args = argsText.trim();
 	const head = chip.sub ? `/${chip.name} ${chip.sub}` : `/${chip.name}`;
+	copy(0, argsText, head.length + 1);
 	return args ? `${head} ${args}` : head;
 }
 

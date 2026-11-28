@@ -13,7 +13,7 @@ import { CaptureProjectSelect } from "./CaptureProjectSelect";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
 import { ImageThumbs, useImageAttach } from "./IdeaImages";
 import { resolveCaptureProject } from "./ideasLogic";
-import { docToStored, ensureTokens, insertImages, reconcileDoc, removeImage } from "./ideaTokens";
+import { docToStored, imageTokenRegex, insertImages, removeImage } from "./ideaTokens";
 import { KIND_META } from "./ideaStyles";
 
 const KIND_CONFIG: { kind: BacklogKind; labelKey: string; Icon: typeof Bug }[] = [
@@ -45,7 +45,12 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 	const { text, kind, images } = useBacklog((s) => s.draft);
 	const setDraft = useBacklog((s) => s.setDraft);
 	const setLastKind = useBacklog((s) => s.setLastKind);
-	const doc = useMemo(() => ensureTokens({ text, images }), [text, images]);
+	const doc = { text, images };
+	const activeImages = useMemo(() => {
+		if (images.length === 0) return [];
+		const used = new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));
+		return images.flatMap((path, i) => used.has(i + 1) ? [{ path, index: i + 1 }] : []);
+	}, [text, images]);
 
 	const [focused, setFocused] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
@@ -55,11 +60,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 
 	const attach = useImageAttach((paths) => {
 		const d = useBacklog.getState().draft;
-		const r = insertImages(
-			ensureTokens({ text: d.text, images: d.images }),
-			editorRef.current?.caret() ?? d.text.length,
-			paths,
-		);
+		const r = insertImages(d, editorRef.current?.caret() ?? d.text.length, paths);
 		editorRef.current?.placeCaret(r.caret);
 		setDraft({ text: r.doc.text, images: r.doc.images });
 	});
@@ -135,10 +136,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 						ref={editorRef}
 						doc={doc}
 						autoFocus={autoFocus}
-						onChange={(d) => {
-							const r = reconcileDoc(d);
-							setDraft({ text: r.text, images: r.images });
-						}}
+						onChange={(d) => setDraft({ text: d.text })}
 						onPaste={attach.onPaste}
 						onKeyDown={(e) => {
 							if (e.key !== "Enter" || e.shiftKey) return;
@@ -153,10 +151,10 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 						bgClass="bg-transparent"
 						boxClass="border-transparent"
 					/>
-					{images.length > 0 && (
+					{activeImages.length > 0 && (
 						<div className="pt-2">
 							<ImageThumbs
-								paths={doc.images}
+								images={activeImages}
 								onRemove={(p) => {
 									const r = removeImage(doc, doc.images.indexOf(p) + 1);
 									setDraft({ text: r.text, images: r.images });
@@ -230,10 +228,10 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 				expanded ? "rounded-[18px] px-2 pb-2 pt-1.5" : "rounded-full px-1.5 py-1"
 			} ${attach.dragging ? "outline-dashed outline-1 outline-[var(--accent)]" : ""}`}
 		>
-			{expanded && images.length > 0 && (
+			{expanded && activeImages.length > 0 && (
 				<div className="px-2 pb-1 pt-1">
 					<ImageThumbs
-						paths={doc.images}
+						images={activeImages}
 						onRemove={(p) => {
 							const r = removeImage(doc, doc.images.indexOf(p) + 1);
 							setDraft({ text: r.text, images: r.images });
@@ -248,10 +246,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 						ref={editorRef}
 						doc={doc}
 						autoFocus={autoFocus}
-						onChange={(d) => {
-							const r = reconcileDoc(d);
-							setDraft({ text: r.text, images: r.images });
-						}}
+						onChange={(d) => setDraft({ text: d.text })}
 						onPaste={attach.onPaste}
 						onKeyDown={(e) => {
 							if (e.key !== "Enter" || e.shiftKey) return;

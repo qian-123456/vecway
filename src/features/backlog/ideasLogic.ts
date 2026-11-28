@@ -21,14 +21,17 @@ export const TRASH_RETENTION_DAYS = 7;
 /**
  * Determine the phase (tab) of a backlog item.
  * deletedAt set → trash (never shown in other tabs); inbox → pending; done|closed → finished;
- * dispatched → running when the linked session exists, is not archived,
- * and status ∈ {working, awaiting_approval, awaiting_answer}; every other dispatched case → review.
+ * Explicit composer delivery follows its request: active → running, successful → review.
+ * For legacy/other dispatches, active linked sessions are running; others are in review.
+ * An unrelated turn in the same session never reopens a completed composer delivery.
  */
 export function ideaPhase(item: BacklogItem, session: SessionMeta | undefined): IdeaPhase {
 	if (item.deletedAt) return "trash";
 	if (item.status === "inbox") return "pending";
 	if (item.status === "done" || item.status === "closed") return "finished";
 	if (item.status === "dispatched") {
+		if (item.runCompletedAt) return "review";
+		if (item.runInProgress) return "running";
 		if (
 			session &&
 			!session.archived &&
@@ -241,14 +244,22 @@ export function appendToDraft(existing: string, text: string): string {
 const KIND_TAG: Record<BacklogItem["kind"], string> = { bug: "缺陷", idea: "想法" };
 
 /** Plain-language header + numbered list of items, each prefixed with its type tag. */
-export function buildBatchFillText(items: ReadonlyArray<{ kind: BacklogItem["kind"]; body: string }>): string {
+export function buildBatchFillText(
+	items: ReadonlyArray<{ kind: BacklogItem["kind"]; body: string }>,
+	record?: (index: number, start: number, end: number) => void,
+): string {
+	const header = `以下是 ${items.length} 个待处理问题（缺陷/想法），请逐条处理：\n\n`;
+	let offset = header.length;
 	const lines = items.map((it, i) => {
 		const prefix = `${i + 1}. 【${KIND_TAG[it.kind]}】`;
 		const [first, ...rest] = it.body.trim().split("\n");
 		// Continuation lines are indented under the number so the list stays readable.
-		return [prefix + first, ...rest.map((l) => (l.length > 0 ? `   ${l}` : l))].join("\n");
+		const line = [prefix + first, ...rest.map((l) => (l.length > 0 ? `   ${l}` : l))].join("\n");
+		record?.(i, offset + prefix.length, offset + line.length);
+		offset += line.length + 1;
+		return line;
 	});
-	return `以下是 ${items.length} 个待处理问题（缺陷/想法），请逐条处理：\n\n${lines.join("\n")}`;
+	return header + lines.join("\n");
 }
 
 /** Minute precision: today "HH:mm", this year "MM-DD HH:mm", older "YYYY-MM-DD HH:mm". */

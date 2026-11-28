@@ -651,6 +651,25 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             Ok(())
         })?;
     }
+    if version < 32 {
+        step_with(conn, 32, |tx| {
+            for column in ["run_completed_at", "run_request_id"] {
+                let exists: bool = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('backlog') WHERE name = ?1",
+                    [column],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    tx.execute_batch(&format!("ALTER TABLE backlog ADD COLUMN {column} TEXT;"))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_backlog_run_request ON backlog(run_request_id)
+                 WHERE run_request_id IS NOT NULL;",
+            )?;
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -994,7 +1013,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(session_meta)")
             .unwrap()
@@ -1017,7 +1036,7 @@ mod tests {
         let v3: u32 = fresh
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v3, 31);
+        assert_eq!(v3, 32);
     }
 
     #[test]
@@ -1027,7 +1046,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         let count: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('schedules', 'schedule_runs')",
@@ -1054,7 +1073,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(schedules)")
             .unwrap()
@@ -1129,7 +1148,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         // Pre-existing row inherits the documented defaults.
         let (notify, new_chat): (String, i64) = conn
             .query_row(
@@ -1230,7 +1249,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         // Pre-existing row: NULL cap, zero runs.
         let (max_runs, runs_done): (Option<i64>, i64) = conn
             .query_row(
@@ -1291,7 +1310,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         let schedule_mode: String = conn
             .query_row("SELECT mode FROM schedules WHERE id='scheduled'", [], |r| {
                 r.get(0)
@@ -1442,7 +1461,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 31);
+        assert_eq!(v, 32);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(model_replace_log)")
             .unwrap()
@@ -1816,7 +1835,7 @@ mod backlog_v19_tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
 
         for idx in [
             "idx_session_meta_seq",
@@ -1877,7 +1896,7 @@ mod backlog_v19_tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         for col in ["worktree_repo_root", "worktree_path", "worktree_branch"] {
             let exists: bool = conn
                 .query_row(
@@ -1888,6 +1907,28 @@ mod backlog_v19_tests {
                 .unwrap();
             assert!(exists, "missing column {col}");
         }
+    }
+
+    #[test]
+    fn migrate_v32_does_not_infer_historical_prompt_completions() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE backlog DROP COLUMN run_completed_at;
+             INSERT INTO backlog(id, text, kind, status, target_session_id, created_at, updated_at)
+             VALUES('old', 'same text', 'idea', 'dispatched', 'session', 'time', 'time');",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 31).unwrap();
+        migrate(&conn).unwrap();
+        let row: (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, run_completed_at FROM backlog WHERE id = 'old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("dispatched".to_string(), None));
     }
 
     #[test]

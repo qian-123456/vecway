@@ -9,6 +9,7 @@ import { toast } from "../../lib/toast";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { useT } from "../../stores/language";
+import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useBacklog } from "./backlogStore";
 import { bufferDoc } from "./IdeaEditBox";
@@ -48,7 +49,7 @@ const EMPTY_TEXT_KEYS: Record<IdeaPhase, string> = {
 
 export function IdeasPanel({
 	items,
-	currentProject,
+	currentProject: sessionProject,
 	onOpenInNewSession,
 	opening,
 }: {
@@ -62,6 +63,12 @@ export function IdeasPanel({
 	const selectSession = useUi((s) => s.selectSession);
 	const pendingDraftId = usePendingSession((s) => s.selectedId);
 	const composerId = selectedSessionId ?? pendingDraftId;
+	const promptTarget = useSchedulePromptFill((s) => s.target);
+	const currentProject = promptTarget ? promptTarget.cwd || null : sessionProject;
+	const canFill = promptTarget ? !!promptTarget.fill : !!composerId;
+	const fillTitle = promptTarget
+		? t(promptTarget.fill ? "backlog.fillSchedulePromptTooltip" : "backlog.noSchedulePromptTooltip")
+		: t(composerId ? "backlog.fillCurrentTooltip" : "backlog.noSessionSelectedTooltip");
 	const sessions = useSessions((s) => s.sessions);
 	const editBuffer = useBacklog((s) => s.editBuffer);
 	const setEditBuffer = useBacklog((s) => s.setEditBuffer);
@@ -181,10 +188,16 @@ export function IdeasPanel({
 		}
 	};
 
-	// Put items into the current session's composer; they turn dispatched only once that text is sent.
+	// Automation fills stay in the form. Only chat fills are tracked against a later send.
 	const fill = (targets: BacklogItem[]) => {
-		if (!composerId || targets.length === 0) return;
-		fillIdeasIntoComposer(composerId, targets);
+		if (targets.length === 0) return;
+		if (promptTarget) {
+			if (!promptTarget.fill) return;
+			promptTarget.fill(targets);
+		} else {
+			if (!composerId) return;
+			fillIdeasIntoComposer(composerId, targets);
+		}
 		setSelected((prev) => prev.filter((id) => !targets.some((t) => t.id === id)));
 		toast.success(targets.length === 1 ? t("backlog.filledSingle") : t("backlog.filledMultiple", { count: targets.length }));
 	};
@@ -229,7 +242,8 @@ export function IdeasPanel({
 			editing={editBuffer?.id === item.id}
 			editingKind={editingKind}
 			editingProject={editingProject ?? item.projectDir ?? ""}
-			canFill={!!composerId}
+			canFill={canFill}
+			fillTitle={fillTitle}
 			opening={opening}
 			onToggle={(shift) => toggleChecked(item.id, shift)}
 			onEditKindChange={setEditingKind}
@@ -331,7 +345,8 @@ export function IdeasPanel({
 					phase={activePhase}
 					count={selected.length}
 					allSelected={allSelected}
-					canFill={!!composerId}
+					canFill={canFill}
+					fillTitle={fillTitle}
 					opening={opening}
 					onToggleAll={toggleAll}
 					onClear={clearSelection}

@@ -6,7 +6,7 @@ use crate::contracts::{BacklogItem, BacklogKind, BacklogPatch, BacklogRef, Backl
 use crate::todos::store::{enum_str, now, parse_enum};
 
 const COLS: &str =
-    "id, text, kind, refs, status, target_session_id, created_at, updated_at, project_dir, deleted_at";
+    "id, text, kind, refs, status, target_session_id, created_at, updated_at, project_dir, deleted_at, run_completed_at, run_request_id IS NOT NULL";
 
 fn row_to_item(r: &Row) -> rusqlite::Result<BacklogItem> {
     let kind: String = r.get(2)?;
@@ -19,6 +19,8 @@ fn row_to_item(r: &Row) -> rusqlite::Result<BacklogItem> {
         refs: serde_json::from_str(&refs).unwrap_or_default(),
         status: parse_enum(&status).unwrap_or(BacklogStatus::Inbox),
         target_session_id: r.get(5)?,
+        run_completed_at: r.get(10)?,
+        run_in_progress: r.get(11)?,
         project_dir: r.get(8)?,
         created_at: r.get(6)?,
         updated_at: r.get(7)?,
@@ -94,6 +96,11 @@ pub fn update(conn: &Connection, id: &str, patch: &BacklogPatch) -> Result<Backl
     if let Some(t) = &patch.target_session_id {
         item.target_session_id = (!t.is_empty()).then(|| t.clone());
     }
+    let delivery_changed = patch.status.is_some() || patch.target_session_id.is_some();
+    if delivery_changed {
+        item.run_completed_at = None;
+        item.run_in_progress = false;
+    }
     if let Some(r) = &patch.refs {
         item.refs = r.clone();
     }
@@ -103,7 +110,7 @@ pub fn update(conn: &Connection, id: &str, patch: &BacklogPatch) -> Result<Backl
     }
     item.updated_at = now();
     conn.execute(
-        "UPDATE backlog SET text = ?2, kind = ?3, status = ?4, target_session_id = ?5, updated_at = ?6, refs = ?7, project_dir = ?8, restored_at = CASE WHEN ?9 THEN NULL ELSE restored_at END WHERE id = ?1",
+        "UPDATE backlog SET text = ?2, kind = ?3, status = ?4, target_session_id = ?5, updated_at = ?6, refs = ?7, project_dir = ?8, restored_at = CASE WHEN ?9 THEN NULL ELSE restored_at END, run_completed_at = ?10, run_request_id = CASE WHEN ?11 THEN NULL ELSE run_request_id END WHERE id = ?1",
         params![
             id,
             item.text,
@@ -113,11 +120,63 @@ pub fn update(conn: &Connection, id: &str, patch: &BacklogPatch) -> Result<Backl
             item.updated_at,
             serde_json::to_string(&item.refs).unwrap_or_else(|_| "[]".into()),
             item.project_dir,
-            patch.status.is_some()
+            patch.status.is_some(),
+            item.run_completed_at,
+            delivery_changed,
         ],
     )
     .map_err(|e| e.to_string())?;
     Ok(item)
+}
+
+/// Claim only live inbox rows, with one owner per admitted request.
+pub(crate) fn begin_prompt(
+    conn: &Connection,
+    ids: &[String],
+    session_id: &str,
+    request: &str,
+) -> rusqlite::Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let mut changed = false;
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE backlog SET status = 'dispatched', target_session_id = ?2,
+                 updated_at = ?3, run_request_id = ?4, run_completed_at = NULL
+             WHERE id = ?1 AND status = 'inbox' AND deleted_at IS NULL",
+        )?;
+        let ts = now();
+        for id in ids {
+            changed |= stmt.execute(params![id, session_id, ts, request])? != 0;
+        }
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// A result may only change rows still owned by this request.
+pub(crate) fn finish_prompt(
+    conn: &Connection,
+    request: &str,
+    success: bool,
+) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE backlog SET
+           status = CASE WHEN ?2 THEN 'dispatched' ELSE 'inbox' END,
+           target_session_id = CASE WHEN ?2 THEN target_session_id ELSE NULL END,
+           run_completed_at = CASE WHEN ?2 THEN ?3 ELSE NULL END,
+           run_request_id = NULL, updated_at = ?3
+         WHERE run_request_id = ?1",
+        params![request, success, now()],
+    )? != 0)
+}
+
+/// Process-local RPC receipts cannot outlive app restart. Do not infer an outcome.
+pub(crate) fn release_interrupted_prompts(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE backlog SET status = 'inbox', target_session_id = NULL, run_request_id = NULL
+         WHERE run_request_id IS NOT NULL",
+        [],
+    )? != 0)
 }
 
 /// Soft delete: move the rows to the trash (`deleted_at = now`). Unknown ids are ignored.
@@ -125,7 +184,11 @@ pub fn delete(conn: &Connection, ids: &[String]) -> Result<(), String> {
     let ts = now();
     for id in ids {
         conn.execute(
-            "UPDATE backlog SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            "UPDATE backlog SET deleted_at = ?2,
+                status = CASE WHEN run_request_id IS NOT NULL THEN 'inbox' ELSE status END,
+                target_session_id = CASE WHEN run_request_id IS NOT NULL THEN NULL ELSE target_session_id END,
+                run_request_id = NULL
+             WHERE id = ?1 AND deleted_at IS NULL",
             params![id, ts],
         )
         .map_err(|e| e.to_string())?;
@@ -193,6 +256,79 @@ pub fn archive_finished(
 mod tests {
     use super::*;
     use crate::todos::store::test_conn;
+
+    #[test]
+    fn receipt_updates_only_its_live_inbox_rows_once() {
+        let c = test_conn();
+        let add_idea = |text| add(&c, text, BacklogKind::Idea, &[], None).unwrap();
+        let sent = add_idea("same text");
+        let untouched = add_idea("same text");
+        let trashed = add_idea("trashed");
+        let closed = add_idea("closed");
+        delete(&c, std::slice::from_ref(&trashed.id)).unwrap();
+        update(
+            &c,
+            &closed.id,
+            &BacklogPatch {
+                status: Some(BacklogStatus::Closed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ids = [sent.id.clone(), trashed.id.clone(), closed.id.clone()];
+        assert!(begin_prompt(&c, &ids, "current", "first").unwrap());
+        let running = get(&c, &sent.id).unwrap().unwrap();
+        assert!(running.run_in_progress);
+        assert_eq!(running.target_session_id.as_deref(), Some("current"));
+        assert!(running.run_completed_at.is_none());
+        assert!(!finish_prompt(&c, "unrelated", true).unwrap());
+        assert!(finish_prompt(&c, "first", false).unwrap());
+        assert_eq!(
+            get(&c, &sent.id).unwrap().unwrap().status,
+            BacklogStatus::Inbox
+        );
+        assert!(begin_prompt(&c, &ids, "current", "second").unwrap());
+        assert!(!finish_prompt(&c, "first", true).unwrap());
+        assert!(finish_prompt(&c, "second", true).unwrap());
+        assert!(!finish_prompt(&c, "second", true).unwrap());
+        let read = |id: &str| get(&c, id).unwrap().unwrap();
+        let delivered = read(&sent.id);
+        assert_eq!(delivered.status, BacklogStatus::Dispatched);
+        assert_eq!(delivered.target_session_id.as_deref(), Some("current"));
+        assert!(delivered.run_completed_at.is_some());
+        assert!(!delivered.run_in_progress);
+        assert_eq!(read(&untouched.id).status, BacklogStatus::Inbox);
+        assert_eq!(read(&closed.id).status, BacklogStatus::Closed);
+        assert!(read(&trashed.id).target_session_id.is_none());
+    }
+
+    #[test]
+    fn trash_clears_active_ownership_even_if_restored_before_the_receipt() {
+        let c = test_conn();
+        let item = add(&c, "move to trash", BacklogKind::Idea, &[], None).unwrap();
+        let ids = std::slice::from_ref(&item.id);
+        assert!(begin_prompt(&c, ids, "current", "req").unwrap());
+        delete(&c, ids).unwrap();
+        restore(&c, ids).unwrap();
+        assert!(!finish_prompt(&c, "req", true).unwrap());
+        let restored = get(&c, &item.id).unwrap().unwrap();
+        assert_eq!(restored.status, BacklogStatus::Inbox);
+        assert!(!restored.run_in_progress);
+        assert!(restored.target_session_id.is_none());
+    }
+
+    #[test]
+    fn restart_releases_unsettled_requests_without_completing_them() {
+        let c = test_conn();
+        let item = add(&c, "pending after crash", BacklogKind::Idea, &[], None).unwrap();
+        assert!(begin_prompt(&c, std::slice::from_ref(&item.id), "current", "req").unwrap());
+        assert!(release_interrupted_prompts(&c).unwrap());
+        let item = get(&c, &item.id).unwrap().unwrap();
+        assert_eq!(item.status, BacklogStatus::Inbox);
+        assert!(!item.run_in_progress);
+        assert!(item.run_completed_at.is_none());
+        assert!(item.target_session_id.is_none());
+    }
 
     #[test]
     fn crud_and_project_dir() {

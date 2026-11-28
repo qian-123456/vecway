@@ -94,13 +94,13 @@ describe("useBacklog store", () => {
 	it("persists draft and last kind, restoring them on a fresh module load", async () => {
 		mem.clear();
 		useBacklog.getState().setLastKind("bug");
-		useBacklog.getState().setDraft({ text: "半句话", images: ["/tmp/a.png"] });
+		useBacklog.getState().setDraft({ text: "半句话 🖼️  #2", images: ["/tmp/removed.png", "/tmp/a.png"] });
 		useBacklog.getState().setDraft({ kind: "idea" });
 
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog.getState();
 		expect(fresh.lastKind).toBe("bug");
-		expect(fresh.draft).toEqual({ text: "半句话", kind: "idea", images: ["/tmp/a.png"] });
+		expect(fresh.draft).toEqual({ text: "半句话 🖼️  #2", kind: "idea", images: ["/tmp/removed.png", "/tmp/a.png"] });
 
 		fresh.clearDraft();
 		expect(fresh.lastKind).toBe("bug");
@@ -131,11 +131,12 @@ describe("useBacklog store", () => {
 
 	it("restores the edit buffer after a simulated reload, clearing it on save/cancel", async () => {
 		mem.clear();
-		useBacklog.getState().setEditBuffer({ id: "a", text: "改到一半" });
+		const buffer = { id: "a", text: "改到一半 🖼️ #2", images: ["/tmp/removed.png", "/tmp/a.png"] };
+		useBacklog.getState().setEditBuffer(buffer);
 
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog;
-		expect(fresh.getState().editBuffer).toEqual({ id: "a", text: "改到一半" });
+		expect(fresh.getState().editBuffer).toEqual(buffer);
 
 		fresh.getState().clearEditBuffer();
 		vi.resetModules();
@@ -153,12 +154,12 @@ describe("useBacklog store", () => {
 		expect((await import("./backlogStore")).useBacklog.getState().editBuffer).toBeNull();
 	});
 
-	it("remaps legacy ~/.omp-workspace/images paths in draft and editBuffer", async () => {
+	it("remaps legacy ~/.omp-workspace/images paths and inserts missing markers once on hydration", async () => {
 		mem.clear();
 		mem.set(
 			"ompws:backlog-draft",
 			JSON.stringify({
-				text: "🖼️ #1",
+				text: "旧草稿",
 				kind: "idea",
 				images: ["/Users/me/.omp-workspace/images/a.png"],
 			}),
@@ -167,12 +168,14 @@ describe("useBacklog store", () => {
 			"ompws:backlog-edit-buffer",
 			JSON.stringify({
 				id: "i1",
-				text: "🖼️ #1",
+				text: "旧编辑",
 				images: ["/Users/me/.omp-workspace/images/b.png"],
 			}),
 		);
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog.getState();
+		expect(fresh.draft.text).toBe("旧草稿 🖼️ #1");
+		expect(fresh.editBuffer?.text).toBe("旧编辑 🖼️ #1");
 		expect(fresh.draft.images).toEqual(["/Users/me/.vecway/images/a.png"]);
 		expect(fresh.editBuffer?.images).toEqual(["/Users/me/.vecway/images/b.png"]);
 	});

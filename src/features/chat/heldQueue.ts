@@ -4,12 +4,18 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { ImageAttachment } from "../../lib/contracts";
+import type { DraftIdea } from "../../stores/composer";
+import { copyPromptIdeas, editPromptIdeas, replacePromptText } from "./promptIdeaRanges";
 
 export interface HeldItem {
 	id: string;
 	text: string;
 	/** Real image attachments for this turn (markers stay in `text`). */
 	images?: ImageAttachment[];
+	/** Coordinates in this item's serialized text. */
+	ideaRanges?: readonly DraftIdea[];
+	/** IDs in queues saved before range tracking; cannot be restored as draft ranges. */
+	ideaIds?: string[];
 }
 
 /** Delivery needs text or an existing attachment marker to correlate its transcript echo. */
@@ -69,6 +75,10 @@ const storage = {
 								...(Array.isArray(item.images) && item.images.length > 0
 									? { images: item.images }
 									: {}),
+								...(Array.isArray(item.ideaIds) ? { ideaIds: item.ideaIds.filter((id) => typeof id === "string") } : {}),
+								...(Array.isArray(item.ideaRanges) ? { ideaRanges: item.ideaRanges.filter((idea) =>
+									idea && typeof idea.id === "string" && Number.isInteger(idea.start) && Number.isInteger(idea.end)
+									&& idea.start >= 0 && idea.start < idea.end && idea.end <= item.text.length) } : {}),
 							},
 				);
 		} catch {
@@ -91,7 +101,7 @@ export interface HeldQueueState {
 	queues: Record<string, HeldItem[]>;
 	/** Sessions whose post-turn prompt bar is dismissed ("继续暂存"). */
 	dismissed: Record<string, boolean>;
-	push(sid: string, text: string, images?: ImageAttachment[]): void;
+	push(sid: string, text: string, images?: ImageAttachment[], ideaRanges?: readonly DraftIdea[]): void;
 	update(sid: string, index: number, text: string): void;
 	remove(sid: string, index: number): void;
 	move(sid: string, index: number, dir: -1 | 1): void;
@@ -123,17 +133,27 @@ export const useHeldQueue = create<HeldQueueState>((set, get) => {
 	return {
 		queues: {},
 		dismissed: {},
-		push: (sid, text, images) => {
+		push: (sid, text, images, ideaRanges) => {
 			const t = text.trim();
 			if (!hasPromptPayload(t)) return;
 			const item: HeldItem = { id: generateHeldId(), text: t };
 			if (images && images.length > 0) item.images = images;
+			if (ideaRanges?.length) {
+				const start = text.length - text.trimStart().length;
+				item.ideaRanges = copyPromptIdeas(ideaRanges, start, start + t.length);
+			}
 			write(sid, [...items(sid), item]);
 		},
 		update: (sid, index, text) => {
 			const arr = items(sid).slice();
 			if (index >= 0 && index < arr.length) {
-				arr[index] = { ...arr[index], text };
+				const previous = arr[index];
+				arr[index] = { ...previous, text };
+				// This legacy text-only editor supplies no reliable edit coordinates.
+				if (text !== previous.text) {
+					delete arr[index].ideaIds;
+					delete arr[index].ideaRanges;
+				}
 				write(sid, arr);
 			}
 		},
@@ -247,18 +267,33 @@ export function useHeldItems(sid: string): HeldItem[] {
 export function mergeHeldItems(list: HeldItem[]): {
 	text: string;
 	images: ImageAttachment[];
+	ideaIds?: string[];
+	ideaRanges?: DraftIdea[];
 } {
 	const texts: string[] = [];
 	const images: ImageAttachment[] = [];
+	let ideaIds: Set<string> | undefined;
+	const ideaRanges: DraftIdea[] = [];
+	const separator = "\n\n---\n\n";
+	let length = 0;
 	for (const item of list) {
 		const t = item.text.trim();
 		if (!hasPromptPayload(t)) continue;
+		if (item.ideaIds?.length) {
+			ideaIds ??= new Set();
+			for (const id of item.ideaIds) ideaIds.add(id);
+		}
 		const offset = images.length;
-		texts.push(
-			offset === 0
-				? t
-				: t.replace(/(\[(?:Image|图片)\s*#|🖼️\s*#)(\d+)/gu, (_m, prefix: string, n: string) => `${prefix}${Number(n) + offset}`),
+		const start = item.text.length - item.text.trimStart().length;
+		let ranges = item.ideaRanges?.length ? copyPromptIdeas(item.ideaRanges, start, start + t.length) : [];
+		const text = offset === 0 ? t : replacePromptText(
+			t, /(\[(?:Image|图片)\s*#|🖼️\s*#)(\d+)/gu, ([, prefix, n]) => `${prefix}${Number(n) + offset}`,
+			ranges.length ? (left, right, size) => { ranges = editPromptIdeas(ranges, left, right, size); } : undefined,
 		);
+		if (texts.length) length += separator.length;
+		ideaRanges.push(...copyPromptIdeas(ranges, 0, text.length, length));
+		texts.push(text);
+		length += text.length;
 		for (const img of item.images ?? []) {
 			const m = /^\[Image #(\d+)\]$/.exec(img.marker ?? "");
 			images.push(
@@ -268,5 +303,9 @@ export function mergeHeldItems(list: HeldItem[]): {
 			);
 		}
 	}
-	return { text: texts.join("\n\n---\n\n"), images };
+	return {
+		text: texts.join(separator), images,
+		...(ideaIds ? { ideaIds: [...ideaIds] } : {}),
+		...(ideaRanges.length ? { ideaRanges } : {}),
+	};
 }

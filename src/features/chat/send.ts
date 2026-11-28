@@ -5,7 +5,7 @@ import { confirmDialog } from "../../lib/dialogs";
 import { ensureLive, ResumeCancelledError } from "../../lib/ensureLive";
 import { imageContentsFromPaths, privacyClassify, privacyMark, rpcSend, takeoverExternal } from "../../lib/ipc";
 import { useSessions } from "../../stores/sessions";
-import { dropEchoesForTexts, restoreTextsToDraft, setExitIntent, useLive } from "../../stores/live";
+import { queuedEchoSlots, restoreTextsToDraft, setExitIntent, useLive } from "../../stores/live";
 import { useUi } from "../../stores/ui";
 import { createSession } from "../../lib/createSession";
 import { errMsg } from "../../lib/dialogs";
@@ -19,6 +19,9 @@ import { toast } from "../../lib/toast";
 import { tNow } from "../../stores/language";
 import { hasPromptPayload, heldAutoSendStopToken, pauseHeldAutoSend, resumeHeldAutoSend } from "./heldQueue";
 import { useStopHint } from "./stopHint";
+import type { DraftIdea } from "../../stores/composer";
+import { copyPromptIdeas } from "./promptIdeaRanges";
+import { serializeOmpQueueMutation } from "./ompQueueMutation";
 
 export interface AbortState {
 	aborting: Record<string, boolean>;
@@ -53,20 +56,24 @@ export const useAbortState = create<AbortState>((set) => ({
 export async function sendPrompt(
 	sessionId: string,
 	text: string,
-	opts?: { steer?: boolean; images?: ImageAttachment[]; onEchoed?: (sessionId?: string) => void },
+	opts?: { steer?: boolean; images?: ImageAttachment[]; ideaIds?: readonly string[]; ideaRanges?: readonly DraftIdea[]; onEchoed?: (sessionId?: string) => void },
 ): Promise<void> {
 	const trimmed = text.trim();
 	if (!hasPromptPayload(trimmed)) throw new Error(tNow("chatView.pendingUi.inputCannotBeEmpty"));
+	const start = text.length - text.trimStart().length;
+	const ideaRanges = opts?.ideaRanges?.length ? copyPromptIdeas(opts.ideaRanges, start, start + trimmed.length) : undefined;
+	const ideaIds = [...new Set([...(opts?.ideaIds ?? []), ...(ideaRanges?.map((idea) => idea.id) ?? [])])];
+	const trimmedOpts = ideaRanges ? { ...opts, ideaRanges } : opts;
 	const stopToken = heldAutoSendStopToken(sessionId);
 	// Local draft: no process exists yet. Spawn/join the prewarm, apply the
 	// chosen model and thinking level, then send once on the real session
 	// (its own echo releases the composer, keyed by the real id).
 	if (isLocalDraftId(sessionId)) {
-		return sendFromDraft(sessionId, (realId) => sendPrompt(realId, trimmed, opts));
+		return sendFromDraft(sessionId, (realId) => sendPrompt(realId, trimmed, trimmedOpts));
 	}
 	// Fork draft: the first send creates the fork, then sends this text there.
 	if (isForkDraftId(sessionId)) {
-		const { onEchoed, ...rest } = opts ?? {};
+		const { onEchoed, ...rest } = trimmedOpts ?? {};
 		return sendFromForkDraft(
 			sessionId,
 			trimmed,
@@ -103,7 +110,12 @@ export async function sendPrompt(
 	const steerEcho =
 		opts?.steer === true &&
 		useLive.getState().sessions[sessionId]?.streaming === true;
-	const echoId = useLive.getState().addUserEcho(sessionId, trimmed, opts?.images, steerEcho);
+	const live = useLive.getState();
+	const echoId = ideaRanges?.length
+		? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds, ideaRanges)
+		: ideaIds.length
+			? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds)
+			: live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho);
 	// The message is now visible in the thread: let the caller release its input
 	// instead of holding the text until slow resume/RPC calls below finish.
 	emitPromptSend("echoed", sessionId, trimmed);
@@ -122,16 +134,19 @@ export async function sendPrompt(
 		if (imageContent.length > 0) command.images = imageContent;
 		if (streaming) command.streamingBehavior = behavior;
 		if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", streaming ? behavior : undefined);
+		const dispatch = (payload: Record<string, unknown>) => ideaIds.length
+			? rpcSend(sessionId, payload, ideaIds)
+			: rpcSend(sessionId, payload);
 		let response: unknown;
 		try {
-			response = await rpcSend(sessionId, command);
+			response = await dispatch(command);
 		} catch (err) {
 			// Live state said idle but omp is mid-turn (e.g. waiting on subagents,
 			// or a stale `streaming` flag): reconcile state and resend as steer/followUp.
 			if (streaming || !/already processing/i.test(errMsg(err))) throw err;
 			void rpcSend(sessionId, { type: "get_state" }).catch(() => {});
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", behavior);
-			response = await rpcSend(sessionId, {
+			response = await dispatch({
 				...command,
 				streamingBehavior: behavior,
 			});
@@ -151,7 +166,7 @@ export async function sendPrompt(
 		if (echoId) useLive.getState().removeUserEcho(sessionId, echoId);
 		const replacement = await replaceStaleDraft(sessionId, err);
 		if (replacement) {
-			const { onEchoed: _echoed, ...rest } = opts ?? {};
+			const { onEchoed: _echoed, ...rest } = trimmedOpts ?? {};
 			return sendPrompt(replacement, trimmed, rest);
 		}
 		throw err;
@@ -213,16 +228,20 @@ export async function linkSentSecrets(
 
 /** Texts of omp's `abort_and_restore_queue` result `{steering, followUp}`
  * (entries `{text}`), steering first; accepts the bare response frame too. */
-export function restoredQueueTexts(resp: unknown): string[] {
+function restoredQueueLanes(resp: unknown): { steering: string[]; followUp: string[] } {
 	const frame = (resp ?? {}) as { data?: unknown };
 	const data = (frame.data ?? frame) as { steering?: unknown; followUp?: unknown };
 	const pick = (v: unknown): string[] =>
 		Array.isArray(v)
-			? v
-					.map((x) => (typeof x === "string" ? x : (x as { text?: unknown } | null)?.text))
-					.filter((t): t is string => typeof t === "string" && t.trim() !== "")
+			? v.map((x) => (typeof x === "string" ? x : (x as { text?: unknown } | null)?.text))
+				.filter((text): text is string => typeof text === "string" && text.trim() !== "")
 			: [];
-	return [...pick(data.steering), ...pick(data.followUp)];
+	return { steering: pick(data.steering), followUp: pick(data.followUp) };
+}
+
+export function restoredQueueTexts(resp: unknown): string[] {
+	const queue = restoredQueueLanes(resp);
+	return [...queue.steering, ...queue.followUp];
 }
 
 /** Abort the running turn with stopping transition state. */
@@ -242,8 +261,12 @@ export async function abortTurn(sessionId: string): Promise<void> {
 async function abortAndRestoreQueue(sessionId: string): Promise<void> {
 	clearAbortTimer(sessionId);
 	useAbortState.getState().setAborting(sessionId, true);
+	let releaseQueue!: () => void;
+	// The supported ES2021 webview/TS target predates Promise.withResolvers.
+	const queueTimeout = new Promise<void>((resolve) => { releaseQueue = resolve; });
 
 	const timer = window.setTimeout(() => {
+		releaseQueue();
 		abortTimers.delete(sessionId);
 		if (useAbortState.getState().aborting[sessionId]) {
 			useAbortState.getState().setAborting(sessionId, false);
@@ -257,12 +280,27 @@ async function abortAndRestoreQueue(sessionId: string): Promise<void> {
 	try {
 		// Stop like Esc in omp's TUI: queued steer/follow-up inputs are
 		// withdrawn and handed back instead of running after the abort.
-		const resp = (await rpcSend(sessionId, { type: "abort_and_restore_queue" })) as unknown;
-		const texts = restoredQueueTexts(resp);
-		if (texts.length) {
-			dropEchoesForTexts(sessionId, texts);
-			restoreTextsToDraft(sessionId, texts);
-		}
+		await serializeOmpQueueMutation(sessionId, async () => {
+			const live = useLive.getState().sessions[sessionId];
+			const before = live?.pendingUserEchoes ?? [];
+			const slots = live ? queuedEchoSlots(live) : undefined;
+			const resp = await rpcSend(sessionId, { type: "abort_and_restore_queue" });
+			const queue = restoredQueueLanes(resp);
+			for (const lane of ["steering", "followUp"] as const) {
+				const candidates = before.filter((echo) => !echo.delivered &&
+					(slots?.get(echo.id) ?? echo.queueLane ?? (echo.steer ? "steering" : "followUp")) === lane);
+				for (let i = 0; i < queue[lane].length; i++) {
+					const text = queue[lane][i];
+					const index = candidates.findIndex((echo) => echo.text === text);
+					const previous = index >= 0 ? candidates.splice(index, 1)[0] : undefined;
+					// A terminal frame may have already restored the exact entry; never
+					// substitute a later identical echo when it disappears during the RPC.
+					const target = previous && useLive.getState().sessions[sessionId]?.pendingUserEchoes.find((echo) => echo.id === previous.id && !echo.delivered);
+					if (target) useLive.getState().removeUserEcho(sessionId, target.id);
+					if (target || !previous) restoreTextsToDraft(sessionId, [text], [target ?? null]);
+				}
+			}
+		}, queueTimeout);
 		// Backend acknowledged: no Composer may be mounted to clear the flag, so do it here.
 		clearAbortTimer(sessionId);
 		useAbortState.getState().setAborting(sessionId, false);

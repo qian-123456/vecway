@@ -223,8 +223,8 @@ export const rpcStart = (opts: StartOpts) =>
 export const rpcEnsureLive = (sessionId: string, cwd?: string, model?: string) =>
 	invoke<LiveSessionInfo>("rpc_ensure_live", { sessionId, cwd: cwd ?? null, model: model ?? null });
 
-export const rpcSend = (sessionId: string, command: unknown) =>
-	invoke<unknown>("rpc_send", { sessionId, command });
+export const rpcSend = (sessionId: string, command: unknown, ideaIds?: readonly string[]) =>
+	invoke<unknown>("rpc_send", { sessionId, command, ...(ideaIds?.length ? { ideaIds } : {}) });
 
 export const rpcTouch = (sessionId: string) =>
 	invoke<void>("rpc_touch", { sessionId });

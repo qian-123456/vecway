@@ -50,6 +50,8 @@ fn run_startup_maintenance(state: &AppState) -> bool {
 /// setup path onto a background blocking task. Dispatched items are completed
 /// only manually by the user (no auto-complete on session acceptance).
 pub fn init(state: AppState) {
+    let released = store::release_interrupted_prompts(&state.db.lock());
+    notify_if_changed(&state, released, "releasing interrupted prompts");
     shortcut::spawn(state.clone());
     tauri::async_runtime::spawn(async move {
         let st = state.clone();
@@ -61,8 +63,74 @@ pub fn init(state: AppState) {
     });
 }
 
+/// Admission and settlement are separate. Only the receipt for this request can
+/// complete its associated ideas; removing its sender (withdrawal or process
+/// exit) releases the same rows back to pending.
+pub(crate) async fn track_prompt(
+    state: AppState,
+    ids: Vec<String>,
+    session_id: String,
+    receipt: tokio::sync::oneshot::Receiver<serde_json::Value>,
+) {
+    let request = uuid::Uuid::new_v4().to_string();
+    let claimed = store::begin_prompt(&state.db.lock(), &ids, &session_id, &request);
+    if !notify_if_changed(&state, claimed, "recording prompt admission") {
+        return;
+    }
+    let completed = receipt
+        .await
+        .is_ok_and(|frame| successful_prompt_result(&frame));
+    let changed = store::finish_prompt(&state.db.lock(), &request, completed);
+    notify_if_changed(&state, changed, "recording prompt settlement");
+}
+
+fn notify_if_changed(state: &AppState, changed: rusqlite::Result<bool>, operation: &str) -> bool {
+    match changed {
+        Ok(true) => {
+            notify_changed(state);
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!("backlog: {operation} failed: {error}");
+            false
+        }
+    }
+}
+
+fn successful_prompt_result(frame: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    frame.get("type").and_then(Value::as_str) == Some("prompt_result")
+        && frame.get("agentInvoked").and_then(Value::as_bool) == Some(true)
+        && frame.get("status").and_then(Value::as_str) == Some("completed")
+}
+
 /// Emit `backlog:changed` (frontend) + `AppEvent::BacklogChanged` (bus).
 pub fn notify_changed(state: &AppState) {
     let _ = state.app.emit("backlog:changed", ());
     state.emit(AppEvent::BacklogChanged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_successful_agent_invocation_is_a_completion() {
+        for (kind, status, invoked, expected) in [
+            ("response", "completed", true, false),
+            ("prompt_result", "completed", false, false),
+            ("prompt_result", "error", true, false),
+            ("prompt_result", "aborted", true, false),
+            ("prompt_result", "completed", true, true),
+        ] {
+            assert_eq!(
+                successful_prompt_result(&json!({
+                    "type": kind, "status": status, "agentInvoked": invoked,
+                })),
+                expected
+            );
+        }
+    }
 }

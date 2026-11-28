@@ -34,6 +34,7 @@ export interface IdeaRowProps {
 	/** Project dir while editing ("" = none). */
 	editingProject: string;
 	canFill: boolean;
+	fillTitle: string;
 	opening: boolean;
 	onToggle: (shiftKey: boolean) => void;
 	onEditKindChange: (kind: BacklogKind) => void;
@@ -170,7 +171,7 @@ export function IdeaRow(p: IdeaRowProps) {
 											disabled={!p.canFill}
 											onClick={p.onFill}
 											className={`${PILL_OUTLINE} whitespace-nowrap`}
-											title={p.canFill ? t("backlog.fillCurrentTooltip") : t("backlog.noSessionSelectedTooltip")}
+											title={p.fillTitle}
 											aria-label={t("backlog.fillCurrent")}
 										>
 											<CornerDownLeft className="h-3 w-3" />

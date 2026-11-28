@@ -32,10 +32,11 @@ import { tNow } from "../../stores/language";
 import { emptySessionLive, makeUserEcho, useLive } from "../../stores/live";
 import { usePrivacy } from "../../stores/privacy";
 import { useSessions } from "../../stores/sessions";
-import { heldQueueItems, useHeldQueue } from "./heldQueue";
-import { useQueuedBusy } from "./QueuedBar";
+import { heldQueueItems, mergeHeldItems, useHeldQueue } from "./heldQueue";
+import { removeOmpQueued, useQueuedBusy } from "./QueuedBar";
 import { QueuedBubbles } from "./QueuedBubbles";
 import { deferred } from "./slash/compaction";
+import { restoreHeldItemToComposer } from "./restoreQueuedMessage";
 
 const SID = "queued-bubble-image-only";
 let root: Root;
@@ -51,7 +52,7 @@ beforeEach(() => {
 	h.toastError.mockReset();
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useQueuedBusy.setState({ busy: {} });
-	useComposer.setState({ drafts: {}, images: {}, focusNonce: {} });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, focusNonce: {} });
 	usePrivacy.setState({ loaded: true });
 	useSessions.setState({ sessions: {} });
 	useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
@@ -163,5 +164,92 @@ describe("QueuedBubbles withdrawal", () => {
 		expect(useComposer.getState().drafts[SID]).toBeUndefined();
 		expect(useComposer.getState().focusNonce[SID]).toBeUndefined();
 		expect(button.disabled).toBe(false);
+	});
+
+	it("restores only each idea's own range after persistence, merging and image renumbering", () => {
+		const queue = useHeldQueue.getState();
+		const text = "note 🖼️#1\nidea one\nplain note\nidea two";
+		queue.push(SID, text, [{ id: "image", path: "/image.png", marker: "[Image #1]" }], [
+			{ id: "one", start: text.indexOf("idea one"), end: text.indexOf("idea one") + 8 },
+			{ id: "two", start: text.indexOf("idea two"), end: text.length },
+		]);
+		useHeldQueue.setState({ queues: {} });
+		const merged = mergeHeldItems([
+			{ id: "nine", text: "earlier note", images: Array.from({ length: 9 }, (_, i) => ({ id: `old-${i}`, path: `/old-${i}.png` })) },
+			...heldQueueItems(SID),
+		]);
+		useHeldQueue.setState({ queues: { [SID]: [{ id: "merged", ...merged }] } });
+		useComposer.getState().setDraft(SID, "existing idea   ", [{ id: "existing", start: 0, end: 13 }]);
+		restoreHeldItemToComposer(SID, "merged");
+		const store = useComposer.getState();
+		const restored = store.drafts[SID];
+		expect(restored).toContain("note 🖼️#10\nidea one\nplain note\nidea two");
+		expect(store.draftIdeas[SID].map((idea) => [idea.id, restored.slice(idea.start, idea.end)])).toEqual([
+			["existing", "existing idea"], ["one", "idea one"], ["two", "idea two"],
+		]);
+		const one = store.draftIdeas[SID].find((idea) => idea.id === "one")!;
+		store.setDraft(SID, restored.slice(0, one.start) + restored.slice(one.end), undefined, 0, { start: one.start, end: one.end });
+		const after = useComposer.getState();
+		expect(after.draftIdeas[SID].map((idea) => [idea.id, after.drafts[SID].slice(idea.start, idea.end)])).toEqual([
+			["existing", "existing idea"], ["two", "idea two"],
+		]);
+	});
+
+	it("withdraws identical text from its actual lane and preserves the other idea", async () => {
+		const text = "same";
+		const followUp = { ...makeUserEcho(text), held: true, queueLane: "followUp" as const, ideaRanges: [{ id: "follow", start: 0, end: 4 }], promptRequestId: "follow-request" };
+		const steer = { ...makeUserEcho(text), held: true, steer: true, queueLane: "steering" as const, ideaRanges: [{ id: "steer", start: 0, end: 4 }], promptRequestId: "steer-request" };
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), streaming: true,
+			ompQueue: { steering: [text], followUp: [text] }, pendingUserEchoes: [followUp, steer],
+		} } });
+		act(() => root.render(createElement(QueuedBubbles, { sessionId: SID })));
+		const buttons = Array.from(container.querySelectorAll("button"));
+		expect(buttons.filter((button) => button.textContent === tNow("chatView.queue.promote"))).toHaveLength(1);
+		await act(async () => removeOmpQueued(SID, steer, "steering"));
+		expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "remove_queued_message", message: text, queue: "steering", withdrawnIdeaPrompt: "steer-request" });
+		expect(useLive.getState().sessions[SID].pendingUserEchoes).toEqual([followUp]);
+		expect(useComposer.getState().draftIdeas[SID]).toEqual(steer.ideaRanges);
+	});
+
+	it("serializes racing FIFO withdrawals and resolves the second target after the first response", async () => {
+		const text = "same";
+		const first = { ...makeUserEcho(text), held: true, queueLane: "followUp" as const, ideaRanges: [{ id: "first", start: 0, end: 4 }], promptRequestId: "first-request" };
+		const second = { ...makeUserEcho(text), held: true, queueLane: "followUp" as const, ideaRanges: [{ id: "second", start: 0, end: 4 }], promptRequestId: "second-request" };
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(),
+			ompQueue: { steering: [], followUp: [text, text] }, pendingUserEchoes: [first, second],
+		} } });
+		const response = deferred<{ data: { removed: boolean } }>();
+		h.rpcSend.mockReturnValueOnce(response.promise);
+		const removingFirst = removeOmpQueued(SID, second, "followUp");
+		const removingSecond = removeOmpQueued(SID, first, "followUp");
+		expect(h.rpcSend).toHaveBeenCalledTimes(1);
+		expect(h.rpcSend.mock.calls[0][1].withdrawnIdeaPrompt).toBe("first-request");
+		response.resolve({ data: { removed: true } });
+		await Promise.all([removingFirst, removingSecond]);
+		// The second clicked ID was already removed by the first FIFO operation;
+		// it must not withdraw the surviving entry as a stale action.
+		expect(h.rpcSend).toHaveBeenCalledTimes(1);
+		expect(useLive.getState().sessions[SID].pendingUserEchoes).toEqual([second]);
+		expect(useComposer.getState().draftIdeas[SID]).toEqual(first.ideaRanges);
+	});
+
+	it("removes racing same-lane entries with their own request IDs in FIFO order", async () => {
+		const first = { ...makeUserEcho("same"), held: true, queueLane: "followUp" as const, ideaRanges: [{ id: "first", start: 0, end: 4 }], promptRequestId: "first-request" };
+		const second = { ...makeUserEcho("same"), held: true, queueLane: "followUp" as const, ideaRanges: [{ id: "second", start: 0, end: 4 }], promptRequestId: "second-request" };
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(),
+			ompQueue: { steering: [], followUp: ["same", "same"] }, pendingUserEchoes: [first, second],
+		} } });
+		const response = deferred<{ data: { removed: boolean } }>();
+		h.rpcSend.mockReturnValueOnce(response.promise);
+		const one = removeOmpQueued(SID, first, "followUp");
+		const two = removeOmpQueued(SID, second, "followUp");
+		expect(h.rpcSend).toHaveBeenCalledTimes(1);
+		response.resolve({ data: { removed: true } });
+		await Promise.all([one, two]);
+		expect(h.rpcSend.mock.calls.map(([, command]) => command.withdrawnIdeaPrompt)).toEqual(["first-request", "second-request"]);
+		expect(useLive.getState().sessions[SID].pendingUserEchoes).toEqual([]);
+		expect(useComposer.getState().draftIdeas[SID]).toEqual([
+			{ id: "first", start: 0, end: 4 }, { id: "second", start: 6, end: 10 },
+		]);
 	});
 });

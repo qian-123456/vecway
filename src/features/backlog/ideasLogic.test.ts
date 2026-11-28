@@ -105,6 +105,15 @@ describe("ideaPhase", () => {
 		expect(ideaPhase(item("1", "dispatched", null, "2026-01-01T00:00:00Z"), session)).toBe("review");
 	});
 
+	it("keeps an admitted composer delivery running until its own result arrives", () => {
+		const active = { ...item("1", "dispatched", null, "2026-01-01T00:00:00Z"), runInProgress: true };
+		expect(ideaPhase(active, sessionMeta({ status: "idle" }))).toBe("running");
+	});
+
+	it("keeps a completed composer delivery in review while its session works on another input", () => {
+		const delivered = { ...item("1", "dispatched", null, "2026-01-01T00:00:00Z"), runCompletedAt: "2026-01-02T00:00:00Z" };
+		expect(ideaPhase(delivered, sessionMeta({ status: "working" }))).toBe("review");
+	});
 	it("maps dispatched with active working states to running and all other statuses to review", () => {
 		const runningStatuses: SessionStatus[] = ["working", "awaiting_approval", "awaiting_answer"];
 		for (const status of runningStatuses) {

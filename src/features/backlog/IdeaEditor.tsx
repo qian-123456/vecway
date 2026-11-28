@@ -1,9 +1,9 @@
 import { ChevronDown, Paperclip } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { exceedsLines, useLineClampOverflow } from "../../lib/useLineClamp";
 import { adjacentAttachmentToken, getImageTokenPalette } from "../chat/imageTokens";
-import { reconcileDoc, splitTokens, storedToDoc, type TokenDoc } from "./ideaTokens";
+import { imageTokenRegex, splitTokens, storedToDoc, type TokenDoc } from "./ideaTokens";
 import { claimEscape } from "../../lib/escapeClaim";
 import { isComposing } from "../../lib/hooks";
 import { useT, tNow } from "../../stores/language";
@@ -17,10 +17,18 @@ export interface IdeaEditorHandle {
 const previewImages = (images: string[]) =>
 	images.map((path, i) => ({ path, marker: tNow("backlog.imageMarker", { index: i + 1 }) }));
 
+interface ImageMark {
+	index: number;
+	left: number;
+	top: number;
+	width: number;
+	height: number;
+}
+
 /**
- * Auto-growing multi-line textarea. Image tokens (`🖼️ #N`) are painted as coloured chips
- * by an overlay that mirrors the text; clicking a chip previews the image. Text itself
- * stays plain so caret, selection, IME and undo keep native behaviour.
+ * Auto-growing native textarea. A single plain-text mirror measures image ranges;
+ * only their background and underline are painted. The native control always draws
+ * the text, selection, caret and IME preedit at its own wrap positions.
  */
 export const IdeaEditor = forwardRef<
 	IdeaEditorHandle,
@@ -38,7 +46,7 @@ export const IdeaEditor = forwardRef<
 		onFocus?: () => void;
 		/** Applied to both layers so glyph metrics and wrapping stay identical. */
 		boxClass?: string;
-		/** Font size / line height for both layers (default 12px / 20px). */
+		/** Font size / line height for the control and its layout mirror (default 12px / 20px). */
 		textClass?: string;
 		/** Textarea background (default `bg-[var(--bg)]`). */
 		bgClass?: string;
@@ -49,12 +57,37 @@ export const IdeaEditor = forwardRef<
 ) {
 	const { t } = useT();
 	const taRef = useRef<HTMLTextAreaElement>(null);
+	const mirrorRef = useRef<HTMLDivElement>(null);
+	const marksRef = useRef<HTMLDivElement>(null);
 	const pendingCaret = useRef<number | null>(null);
+	const initialText = useRef(doc.text);
+	const publishedText = useRef(doc.text);
+	const composing = useRef(false);
+	const [preedit, setPreedit] = useState<string | null>(null);
 	const [scrollTop, setScrollTop] = useState(0);
 	const [preview, setPreview] = useState<number | null>(null);
-	const [composing, setComposing] = useState(false);
+	const [marks, setMarks] = useState<ImageMark[]>([]);
+	const text = preedit ?? doc.text;
+
 	const syncText = (textarea: HTMLTextAreaElement) => {
-		if (textarea.value !== doc.text) onChange({ text: textarea.value, images: doc.images });
+		if (textarea.value === publishedText.current) return;
+		publishedText.current = textarea.value;
+		onChange({ text: textarea.value, images: doc.images });
+	};
+	const endComposition = (textarea: HTMLTextAreaElement) => {
+		composing.current = false;
+		syncText(textarea);
+		setPreedit(null);
+	};
+
+	const markAt = (e: MouseEvent<HTMLTextAreaElement>): HTMLElement | undefined => {
+		if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd) return;
+		for (const child of marksRef.current?.children ?? []) {
+			const rect = child.getBoundingClientRect();
+			if (e.clientX >= rect.left && e.clientX < rect.right && e.clientY >= rect.top && e.clientY < rect.bottom) {
+				return child as HTMLElement;
+			}
+		}
 	};
 
 	useImperativeHandle(
@@ -70,42 +103,89 @@ export const IdeaEditor = forwardRef<
 
 	useLayoutEffect(() => {
 		const ta = taRef.current;
-		if (!ta) return;
-		ta.style.height = "auto";
-		const full = ta.scrollHeight;
-		ta.style.height = `${Math.min(Math.max(full, minHeight), maxHeight)}px`;
-		ta.style.overflowY = full > maxHeight ? "auto" : "hidden";
+		if (!ta || composing.current) return;
+		// Only external edits write into the control. Echoing a native edit back into
+		// .value can reset the undo stack and the caret's affinity at a soft wrap.
+		if (ta.value !== doc.text) ta.value = doc.text;
+		publishedText.current = doc.text;
 		if (pendingCaret.current !== null) {
 			const pos = Math.min(pendingCaret.current, ta.value.length);
 			pendingCaret.current = null;
 			ta.focus();
 			ta.setSelectionRange(pos, pos);
 		}
-	}, [doc.text, minHeight, maxHeight]);
+	}, [doc.text]);
 
-	const segments = useMemo(() => splitTokens(doc.text), [doc.text]);
-	// Both layers share every property that can change glyph advances or wrapping. Without
-	// this the transparent textarea (which owns the caret) and the visible overlay drift apart
-	// (kerning/ligatures split differently across chip spans; a classic scrollbar narrows only
-	// the textarea's wrap width), leaving the caret far right of the painted text until the
-	// next reflow. The textarea scrollbar is hidden so its content box equals the overlay's.
-	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} [font-kerning:none] [font-variant-ligatures:none] [tab-size:4] [word-break:normal] ${boxClass}`;
+	useLayoutEffect(() => {
+		const mirror = mirrorRef.current;
+		const node = mirror?.firstChild;
+		if (!mirror || !node || doc.images.length === 0) {
+			setMarks((previous) => previous.length > 0 ? [] : previous);
+			return;
+		}
+		const matches = [...text.matchAll(imageTokenRegex())].filter((match) => doc.images[Number(match[1]) - 1]);
+		if (matches.length === 0) {
+			setMarks((previous) => previous.length > 0 ? [] : previous);
+			return;
+		}
+		const range = document.createRange();
+		if (typeof range.getClientRects !== "function") return;
+		const measure = () => {
+			const { left, top, width } = mirror.getBoundingClientRect();
+			// Range rectangles are in viewport pixels, while styles below use local CSS pixels.
+			const scale = width / parseFloat(getComputedStyle(mirror).width) || 1;
+			const next: ImageMark[] = [];
+			for (const match of matches) {
+				const index = Number(match[1]);
+				range.setStart(node, match.index);
+				range.setEnd(node, match.index + match[0].length);
+				for (const rect of range.getClientRects()) {
+					if (rect.width > 0 && rect.height > 0) {
+						next.push({
+							index,
+							left: (rect.left - left) / scale,
+							top: (rect.top - top) / scale,
+							width: rect.width / scale,
+							height: rect.height / scale,
+						});
+					}
+				}
+			}
+			setMarks(next);
+			setScrollTop(taRef.current?.scrollTop ?? 0);
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(mirror);
+		return () => observer.disconnect();
+	}, [text, doc.images, textClass, boxClass]);
+
+	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} [tab-size:4] ${boxClass}`;
+	const slots = preview === null ? null : new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));
+	const gallery = slots ? previewImages(doc.images).filter((_, i) => slots.has(i + 1)) : [];
+	const activePreview = preview === null ? -1 : gallery.findIndex((image) => image.path === doc.images[preview]);
 
 	return (
 		<div className="relative">
+			<div ref={mirrorRef} aria-hidden data-idea-editor-layout className={`${base} invisible overflow-hidden`} style={{ minHeight, maxHeight }}>
+				{text.endsWith("\n") ? `${text}\u200b` : text}
+			</div>
 			<textarea
 				ref={taRef}
-				value={doc.text}
+				defaultValue={initialText.current}
 				autoFocus={autoFocus}
 				spellCheck={false}
 				rows={rows}
 				placeholder={placeholder}
-				onChange={(e) => syncText(e.currentTarget)}
+				onChange={(e) => {
+					if (composing.current) setPreedit(e.currentTarget.value);
+					else syncText(e.currentTarget);
+				}}
 				onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
 				onKeyDown={(e) => {
 					// IME owns candidate confirmation, cancellation and deletion; do not let
 					// token shortcuts or the caller's Enter/Escape handlers consume them.
-					if (isComposing(e) || e.nativeEvent.keyCode === 229) return;
+					if (composing.current || isComposing(e)) return;
 					if (e.key === "Escape" && preview !== null) {
 						e.stopPropagation();
 						claimEscape(e);
@@ -113,67 +193,63 @@ export const IdeaEditor = forwardRef<
 						taRef.current?.focus();
 						return;
 					}
-					if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey && !e.metaKey && !e.altKey && e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
-						const token = adjacentAttachmentToken(doc.text, e.currentTarget.selectionStart, e.key);
+					const ta = e.currentTarget;
+					if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey && ta.selectionStart === ta.selectionEnd) {
+						const token = adjacentAttachmentToken(ta.value, ta.selectionStart, e.key);
 						if (token && !token.isFile) {
-							e.preventDefault();
-							const text = doc.text.slice(0, token.start) + doc.text.slice(token.end);
-							pendingCaret.current = token.start;
-							onChange(reconcileDoc({ text, images: doc.images }));
-							return;
+							// Let the native deletion replace this selection and create the undo entry.
+							ta.setSelectionRange(token.start, token.end);
 						}
 					}
 					onKeyDown?.(e);
 				}}
 				onPaste={onPaste}
-				onCompositionStart={() => setComposing(true)}
-				onCompositionEnd={(e) => {
-					syncText(e.currentTarget);
-					setComposing(false);
-				}}
+				onCompositionStart={() => { composing.current = true; }}
+				onCompositionEnd={(e) => endComposition(e.currentTarget)}
 				onBlur={(e) => {
-					syncText(e.currentTarget);
-					setComposing(false);
+					endComposition(e.currentTarget);
 					onBlur?.(e);
 				}}
+				onMouseMove={(e) => {
+					const mark = e.buttons === 0 ? markAt(e) : undefined;
+					e.currentTarget.title = mark?.title ?? "";
+					e.currentTarget.style.cursor = mark ? "pointer" : "";
+				}}
+				onMouseLeave={(e) => {
+					e.currentTarget.title = "";
+					e.currentTarget.style.cursor = "";
+				}}
+				onClick={(e) => {
+					if (e.detail !== 1 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || composing.current) return;
+					const index = markAt(e)?.dataset.imageIndex;
+					if (index !== undefined) setPreview(Number(index) - 1);
+				}}
 				onFocus={onFocus}
-				className={`${base} block resize-none ${bgClass} caret-[var(--text)] placeholder:text-[var(--text-dim)] [scrollbar-width:none] focus:outline-none [&::-webkit-scrollbar]:hidden`}
-				style={{ minHeight, color: composing ? "var(--text)" : "transparent" }}
+				className={`${base} absolute inset-0 block resize-none overflow-auto ${bgClass} text-[var(--text)] caret-[var(--text)] placeholder:text-[var(--text-dim)] [scrollbar-width:none] focus:outline-none [&::-webkit-scrollbar]:hidden`}
+				style={{ minHeight, height: minHeight === maxHeight ? minHeight : "100%" }}
 			/>
-			{/* Preedit belongs to the native control and may precede React's mirrored text. */}
-			<div
-				aria-hidden
-				className={`${base} pointer-events-none absolute inset-0 overflow-hidden border-transparent text-[var(--text)]`}
-				style={{ visibility: composing ? "hidden" : undefined }}
-			>
-				<div style={{ transform: `translateY(${-scrollTop}px)` }}>
-					{segments.map((s, i) => {
-						if (s.kind === "text") return <span key={`t${i}-${s.value.length}`}>{s.value}</span>;
-						const path = doc.images[s.index - 1];
-						if (!path) return <span key={`m${i}`}>{s.raw}</span>;
-						const hex = getImageTokenPalette(s.index).hex;
+			<div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+				<div ref={marksRef} style={{ transform: `translateY(${-scrollTop}px)` }}>
+					{marks.map(({ index, ...rect }, i) => {
+						const path = doc.images[index - 1];
+						if (!path) return null;
+						const hex = getImageTokenPalette(index).hex;
 						return (
 							<span
-								key={`i${i}-${s.index}`}
-								className="pointer-events-auto cursor-pointer rounded-sm underline decoration-2 underline-offset-[3px]"
-								style={{ color: hex, textDecorationColor: hex, backgroundColor: `${hex}22` }}
+								key={i}
+								data-image-index={index}
+								className="absolute rounded-sm border-b-2"
+								style={{ ...rect, borderColor: hex, backgroundColor: `${hex}22` }}
 								title={t("backlog.clickToPreview", { path })}
-								onMouseDown={(e) => {
-									e.preventDefault();
-									setPreview(s.index - 1);
-								}}
-							>
-								{s.raw}
-							</span>
+							/>
 						);
 					})}
-					{doc.text.endsWith("\n") ? "\u200b" : null}
 				</div>
 			</div>
-			{preview !== null && (
+			{activePreview >= 0 && (
 				<ImagePreviewModal
-					images={previewImages(doc.images)}
-					initialIndex={preview}
+					images={gallery}
+					initialIndex={activePreview}
 					onClose={() => {
 						setPreview(null);
 						taRef.current?.focus();

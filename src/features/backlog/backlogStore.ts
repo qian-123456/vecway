@@ -4,6 +4,7 @@ import type { BacklogItem, BacklogKind } from "../../lib/contracts";
 import { onBacklogChanged } from "../../lib/events";
 import { backlogList } from "../../lib/ipc";
 import { remapLegacyImagePath } from "../../lib/paths";
+import { ensureTokens } from "./ideaTokens";
 
 export interface BacklogDraft {
 	text: string;
@@ -24,6 +25,10 @@ const LAST_KIND_KEY = "ompws:backlog-last-kind";
 const CAPTURE_PROJECT_KEY = "ompws:backlog-capture-project";
 const KINDS: readonly BacklogKind[] = ["bug", "idea"];
 
+// New drafts retain image slots when a marker is deleted so native Undo can
+// restore it without renumbering the survivors. Only historical drafts need
+// missing markers synthesized at read time.
+
 const isKind = (v: unknown): v is BacklogKind => KINDS.includes(v as BacklogKind);
 
 function readLastKind(): BacklogKind {
@@ -41,14 +46,14 @@ function readDraft(key: string, fallbackKind: BacklogKind): BacklogDraft {
 	try {
 		const raw = localStorage.getItem(key);
 		if (!raw) return empty;
-		const v = JSON.parse(raw) as Partial<BacklogDraft>;
-		return {
+		const v = JSON.parse(raw) as Partial<BacklogDraft> & { stableImageSlots?: boolean };
+		const doc = {
 			text: typeof v.text === "string" ? v.text : "",
-			kind: isKind(v.kind) ? v.kind : fallbackKind,
 			images: Array.isArray(v.images)
 				? v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath)
 				: [],
 		};
+		return { ...(v.stableImageSlots ? doc : ensureTokens(doc)), kind: isKind(v.kind) ? v.kind : fallbackKind };
 	} catch {
 		return empty;
 	}
@@ -58,15 +63,11 @@ function readEditBuffer(): BacklogEditBuffer | null {
 	try {
 		const raw = localStorage.getItem(EDIT_KEY);
 		if (!raw) return null;
-		const v = JSON.parse(raw) as Partial<BacklogEditBuffer>;
+		const v = JSON.parse(raw) as Partial<BacklogEditBuffer> & { stableImageSlots?: boolean };
 		if (typeof v.id !== "string" || typeof v.text !== "string") return null;
-		return Array.isArray(v.images)
-			? {
-					id: v.id,
-					text: v.text,
-					images: v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath),
-				}
-			: { id: v.id, text: v.text };
+		if (!Array.isArray(v.images)) return { id: v.id, text: v.text };
+		const doc = { text: v.text, images: v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath) };
+		return { id: v.id, ...(v.stableImageSlots ? doc : ensureTokens(doc)) };
 	} catch {
 		return null;
 	}
@@ -141,7 +142,7 @@ export const useBacklog = create<BacklogState>((set, get) => ({
 	setDraft: (patch) => {
 		const draft = { ...get().draft, ...patch };
 		set({ draft });
-		write(DRAFT_KEY, JSON.stringify(draft));
+		write(DRAFT_KEY, JSON.stringify({ ...draft, stableImageSlots: true }));
 	},
 	clearDraft: () => {
 		set({ draft: { text: "", kind: get().lastKind, images: [] } });
@@ -150,7 +151,7 @@ export const useBacklog = create<BacklogState>((set, get) => ({
 	editBuffer: readEditBuffer(),
 	setEditBuffer: (buf) => {
 		set({ editBuffer: buf });
-		write(EDIT_KEY, JSON.stringify(buf));
+		write(EDIT_KEY, JSON.stringify({ ...buf, stableImageSlots: true }));
 	},
 	clearEditBuffer: () => {
 		set({ editBuffer: null });

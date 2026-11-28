@@ -16,13 +16,14 @@ import { emptySessionLive, useLive } from "../../stores/live";
 import { useComposer } from "../../stores/composer";
 import { useSessions } from "../../stores/sessions";
 import { useHeldQueue } from "./heldQueue";
+import { restoreQueuedMessageToComposer } from "./restoreQueuedMessage";
 import { rpcEnsureLive } from "../../lib/ipc";
 import { rejectResume, RESUME_MISSING_MODEL_MODAL } from "../../lib/ensureLive";
 import { useUi } from "../../stores/ui";
 import { Composer } from "./Composer";
 import * as slashExecutors from "./slash/executors";
 import type { BacklogItem } from "../../lib/contracts";
-import { fillIdeasIntoComposer, resetPendingFills } from "../backlog/fillComposer";
+import { fillIdeasIntoComposer } from "../backlog/fillComposer";
 import { docToStored, reconcileDoc, storedToDoc } from "../backlog/ideaTokens";
 import { usePendingSession } from "../sessions/pendingSession";
 import { transferDraft } from "../sessions/draftSession";
@@ -30,7 +31,7 @@ import { transferDraft } from "../sessions/draftSession";
 const SESSION = "s1";
 
 const h = vi.hoisted(() => ({
-	rpcSend: vi.fn(async (_sessionId: string, _command: unknown) => ({}) as Record<string, unknown>),
+	rpcSend: vi.fn(async (_sessionId: string, _command: unknown, _ideaIds?: readonly string[]) => ({}) as Record<string, unknown>),
 	imageContentsFromPaths: vi.fn(async (paths: string[]) =>
 		paths.map(() => ({ type: "image" as const, data: "AAAA", mimeType: "image/png" })),
 	),
@@ -106,7 +107,7 @@ beforeEach(() => {
 	);
 	h.listWorkspaceFiles.mockReset();
 	h.listWorkspaceFiles.mockResolvedValue([]);
-	useComposer.setState({ drafts: {}, annotations: {}, images: {}, files: {}, history: [] });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, annotations: {}, images: {}, files: {}, history: [] });
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useLive.setState({
 		sessions: { [SESSION]: { ...emptySessionLive(), alive: true, state: {}, commands: [] } },
@@ -119,7 +120,6 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
-	resetPendingFills();
 	vi.restoreAllMocks();
 	document.body.innerHTML = "";
 });
@@ -209,6 +209,117 @@ const deferred = <T,>() => {
 	return { promise, resolve, reject };
 };
 
+function nativeTextEdit(start: number, end: number, insert: string, inputType = "insertText", isComposing = false) {
+	const textarea = ta();
+	const next = textarea.value.slice(0, start) + insert + textarea.value.slice(end);
+	const caret = start + insert.length;
+	textarea.setSelectionRange(start, end);
+	fireEvent(textarea, new InputEvent("beforeinput", { bubbles: true, inputType, data: insert, isComposing }));
+	fireEvent.input(textarea, { target: { value: next, selectionStart: caret, selectionEnd: caret }, inputType, data: insert, isComposing });
+}
+
+describe("native textarea idea edit provenance", () => {
+	const original = "Fix billing timeout";
+	const seedIdea = () => act(() => {
+		useComposer.getState().setDraft(SESSION, original, [{ id: "billing", start: 0, end: original.length }]);
+	});
+
+	it.each(["insertText", "insertFromPaste", "insertReplacementText"])("drops a completely replaced idea on %s despite its shared prefix", (inputType) => {
+		seedIdea();
+		nativeTextEdit(0, original.length, "Fix login colors", inputType);
+		expect(draft()).toBe("Fix login colors");
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+	});
+
+	it("removes a fully selected idea when its replacement text is identical", () => {
+		seedIdea();
+		nativeTextEdit(0, original.length, original);
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+	});
+
+	it.each(["deleteByCut", "deleteContentBackward"])("drops an entirely selected idea on %s", (inputType) => {
+		seedIdea();
+		nativeTextEdit(0, original.length, "", inputType);
+		expect(draft()).toBe("");
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+	});
+
+	it("uses paste selection when the engine does not emit beforeinput", async () => {
+		seedIdea();
+		ta().setSelectionRange(0, original.length);
+		fireEvent.paste(ta(), { clipboardData: { items: [], types: ["text/plain"], getData: () => "Fix login colors" } });
+		fireEvent.input(ta(), { target: { value: "Fix login colors", selectionStart: 16, selectionEnd: 16 }, inputType: "insertFromPaste" });
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+		fireEvent.keyDown(ta(), { key: "Enter" });
+		await waitFor(() => expect(prompts()).toHaveLength(1));
+		const call = h.rpcSend.mock.calls.find(([, command]) => command !== null && typeof command === "object" && "type" in command && command.type === "prompt");
+		expect(call?.[2] ?? []).toEqual([]);
+	});
+
+	it("preserves partial selection replacements, including an idea boundary", () => {
+		seedIdea();
+		nativeTextEdit(0, 3, "Repair");
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([{ id: "billing", start: 0, end: 22 }]);
+		nativeTextEdit(7, 14, "invoice");
+		expect(draft()).toBe("Repair invoice timeout");
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([{ id: "billing", start: 0, end: 22 }]);
+	});
+
+	it("keeps composition edits inside an idea but drops a fully overwritten idea", () => {
+		seedIdea();
+		ta().setSelectionRange(4, 11);
+		fireEvent.compositionStart(ta());
+		nativeTextEdit(4, 11, "账", "insertCompositionText", true);
+		// Some engines omit beforeinput for later preedit replacements.
+		fireEvent.input(ta(), { target: { value: "Fix 账单 timeout", selectionStart: 6, selectionEnd: 6 }, inputType: "insertCompositionText", data: "账单", isComposing: true });
+		fireEvent.compositionEnd(ta(), { data: "账单" });
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([{ id: "billing", start: 0, end: 14 }]);
+		ta().setSelectionRange(0, draft().length);
+		fireEvent.compositionStart(ta());
+		nativeTextEdit(0, draft().length, "Fix 登录 colors", "insertCompositionText", true);
+		fireEvent.compositionEnd(ta());
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+	});
+
+	it("uses the browser deletion range in repeated text instead of matching a suffix", () => {
+		act(() => useComposer.getState().setDraft(SESSION, "aaaa", [
+			{ id: "first", start: 0, end: 2 }, { id: "second", start: 2, end: 4 },
+		]));
+		ta().setSelectionRange(2, 2);
+		fireEvent(ta(), new InputEvent("beforeinput", { bubbles: true, inputType: "deleteWordBackward" }));
+		fireEvent.input(ta(), { target: { value: "aa", selectionStart: 0, selectionEnd: 0 }, inputType: "deleteWordBackward" });
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([{ id: "second", start: 0, end: 2 }]);
+	});
+
+	it("restores only the original idea association through native undo/redo", () => {
+		seedIdea();
+		nativeTextEdit(0, original.length, "Fix login colors");
+		fireEvent.input(ta(), { target: { value: original }, inputType: "historyUndo" });
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([{ id: "billing", start: 0, end: original.length }]);
+		fireEvent.input(ta(), { target: { value: "Fix login colors" }, inputType: "historyRedo" });
+		expect(useComposer.getState().draftIdeas[SESSION]).toBeUndefined();
+	});
+
+	it("keeps remaining idea ranges when attachment compaction changes token widths", () => {
+		const text = "🖼️#1\n🖼️#10 Fix billing timeout\nFix login colors";
+		const second = text.indexOf("Fix login");
+		act(() => {
+			useComposer.getState().setImages(SESSION, Array.from({ length: 10 }, (_, i) => img(String(i), `/${i}.png`)));
+			useComposer.getState().setDraft(SESSION, text, [
+				{ id: "billing", start: 6, end: second - 1 },
+				{ id: "login", start: second, end: text.length },
+			]);
+		});
+		nativeTextEdit(0, 6, "", "deleteByCut");
+		const remaining = draft();
+		expect(remaining).toBe("🖼️#1 Fix billing timeout\nFix login colors");
+		expect(useComposer.getState().draftIdeas[SESSION]).toEqual([
+			{ id: "billing", start: 0, end: remaining.indexOf("\n") },
+			{ id: "login", start: remaining.indexOf("Fix login"), end: remaining.length },
+		]);
+	});
+});
+
 describe("stored backlog image delivery", () => {
 	it.each(["existing session", "local draft handoff"] as const)("preserves two distinct file payloads through edit, fill and submit: %s", async (target) => {
 		const dir = await mkdtemp(join(tmpdir(), "omp-backlog-images-"));
@@ -249,16 +360,16 @@ describe("stored backlog image delivery", () => {
 			expect(draft()).toContain("🖼️#1说明 1");
 			expect(draft()).toContain("🖼️#2说明 2");
 			expect(useComposer.getState().images[SESSION].map((image) => image.path)).toEqual(fixtures.map((fixture) => fixture.path));
-			fireEvent.change(ta(), { target: { value: `${draft()}\n请分别分析` } });
+			nativeTextEdit(draft().length, draft().length, "\n请分别分析");
 			expect(useComposer.getState().images[SESSION]).toHaveLength(2);
-			// Status persistence has separate fillComposer tests; this case owns image delivery.
-			resetPendingFills();
+			expect(prompts()).toHaveLength(0);
 			fireEvent.keyDown(ta(), { key: "Enter" });
 			await waitFor(() => expect(prompts()).toHaveLength(1));
 			expect(h.imageContentsFromPaths).toHaveBeenCalledWith(fixtures.map((fixture) => fixture.path));
-			const command = h.rpcSend.mock.calls.find(([, value]) =>
+			const [, command, ideaIds] = h.rpcSend.mock.calls.find(([, value]) =>
 				value !== null && typeof value === "object" && "type" in value && value.type === "prompt",
-			)?.[1];
+			) ?? [];
+			expect(ideaIds).toEqual(ideas.map((idea) => idea.id));
 			expect(command).toMatchObject({
 				type: "prompt",
 				images: fixtures.map(({ data, mimeType }) => ({ type: "image", data, mimeType })),
@@ -712,12 +823,12 @@ describe("held queue included in the next Composer send", () => {
 	it("sends held messages before the typed prompt and renumbers all attached images", async () => {
 		const addUserEcho = vi.spyOn(useLive.getState(), "addUserEcho");
 		act(() => {
-			useHeldQueue.getState().push(SESSION, "[Image #1: /queued.png] first", [queuedImage]);
+			useHeldQueue.getState().push(SESSION, "[Image #1: /queued.png] first", [queuedImage], [{ id: "held-idea", start: 24, end: 29 }]);
 			useHeldQueue.getState().push(SESSION, "[Image #1: /second.png] second", [
 				{ id: "second-image", path: "/second.png", marker: "[Image #1]" },
 			]);
 			useComposer.getState().setImages(SESSION, [img(currentImage.id, currentImage.path)]);
-			useComposer.getState().setDraft(SESSION, "current 🖼️#1");
+			useComposer.getState().setDraft(SESSION, "current 🖼️#1", [{ id: "current-idea", start: 0, end: 7 }]);
 		});
 
 		fireEvent.keyDown(ta(), { key: "Enter" });
@@ -734,16 +845,52 @@ describe("held queue included in the next Composer send", () => {
 				{ ...currentImage, marker: "[Image #3]", width: undefined, height: undefined },
 			],
 			false,
+			["held-idea", "current-idea"],
+			[
+				{ id: "held-idea", start: 24, end: 29 },
+				{ id: "current-idea", start: expected.indexOf("current"), end: expected.indexOf("current") + 7 },
+			],
 		);
+		expect(h.rpcSend).toHaveBeenCalledWith(SESSION, expect.objectContaining({ message: expected }), ["held-idea", "current-idea"]);
 		addUserEcho.mockRestore();
+	});
+
+	it("maps mixed note and idea ranges through attachment serialization, prefix quotes and restoration", async () => {
+		const idea = "idea 🖼️#1 📎#1 end";
+		const raw = `my note\n${idea}\nother note`;
+		act(() => {
+			const store = useComposer.getState();
+			store.setImages(SESSION, [img("idea-image", "/idea.png"), img("unreferenced", "/other.png")]);
+			store.addFile(SESSION, "/idea.txt");
+			store.addFile(SESSION, "/other.txt");
+			store.addAnnotation(SESSION, { source: "message", text: "quoted note", comment: "not an idea", images: ["/annotation.png"] });
+			store.setDraft(SESSION, raw, [{ id: "idea", start: raw.indexOf(idea), end: raw.indexOf(idea) + idea.length }]);
+		});
+		fireEvent.keyDown(ta(), { key: "Enter" });
+		await waitFor(() => expect(prompts()).toHaveLength(1));
+		const echo = useLive.getState().sessions[SESSION].pendingUserEchoes[0];
+		expect(echo.text).toContain("quoted note");
+		expect(echo.text).toContain("[Image #2: /other.png]");
+		expect(echo.text).toContain("[文件 #2: /other.txt]");
+		expect(echo.ideaRanges?.map((range) => echo.text!.slice(range.start, range.end))).toEqual([
+			"idea [Image #1: /idea.png] [文件 #1: /idea.txt] end",
+		]);
+		act(() => restoreQueuedMessageToComposer(SESSION, echo));
+		const store = useComposer.getState();
+		expect(store.draftIdeas[SESSION].map((range) => store.drafts[SESSION].slice(range.start, range.end))).toEqual([
+			"idea 🖼️#1 [文件 #1: /idea.txt] end",
+		]);
+		const [, command] = h.rpcSend.mock.calls.find(([, command]) => command && typeof command === "object" && "type" in command && command.type === "prompt")!;
+		expect(command).not.toHaveProperty("ideaRanges");
+		expect(command).not.toHaveProperty("ideaIds");
 	});
 
 	it("restores the snapshotted held messages exactly once when the combined send fails", async () => {
 		h.rpcSend.mockRejectedValue(new Error("boom"));
 		act(() => {
-			useHeldQueue.getState().push(SESSION, "held one");
+			useHeldQueue.getState().push(SESSION, "held one", undefined, [{ id: "held-idea", start: 0, end: 8 }]);
 			useHeldQueue.getState().push(SESSION, "held two");
-			useComposer.getState().setDraft(SESSION, "current prompt");
+			useComposer.getState().setDraft(SESSION, "current prompt", [{ id: "current-idea", start: 0, end: 14 }]);
 		});
 
 		fireEvent.keyDown(ta(), { key: "Enter" });
@@ -753,6 +900,8 @@ describe("held queue included in the next Composer send", () => {
 			"held two",
 		]);
 		expect(draft()).toContain("current prompt");
+		expect(useHeldQueue.getState().queues[SESSION]?.[0].ideaRanges).toEqual([{ id: "held-idea", start: 0, end: 8 }]);
+		expect(useComposer.getState().draftIdeas[SESSION]?.map((idea) => idea.id)).toEqual(["current-idea"]);
 	});
 });
 

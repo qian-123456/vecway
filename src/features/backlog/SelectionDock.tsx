@@ -8,6 +8,7 @@ export interface SelectionDockProps {
 	count: number;
 	allSelected: boolean;
 	canFill: boolean;
+	fillTitle: string;
 	opening: boolean;
 	onToggleAll: () => void;
 	onClear: () => void;
@@ -75,7 +76,7 @@ export function SelectionDock(p: SelectionDockProps) {
 									disabled={!p.canFill}
 									onClick={p.onFill}
 									className={`${PILL_OUTLINE} whitespace-nowrap`}
-									title={p.canFill ? t("backlog.fillCurrentTooltip") : t("backlog.noSessionSelectedTooltip")}
+									title={p.fillTitle}
 								>
 									<CornerDownLeft className="h-3 w-3" />
 									{t("backlog.fillCurrent")}

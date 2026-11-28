@@ -84,7 +84,7 @@ import { planMessagePaste } from "./messagePastePlan";
 import { toast } from "../../lib/toast";
 import { modelSwitchNotice } from "./modelSwitchNotice";
 import { isComposing } from "../../lib/hooks";
-import { annotationImageAttachments, formatWithAnnotations, useComposer } from "../../stores/composer";
+import { annotationImageAttachments, formatWithAnnotations, useComposer, type DraftEdit, type DraftIdea } from "../../stores/composer";
 import { moveToMain, moveToSideChat } from "../sidechat/annotationRoute";
 import { MAX_SIDE_CHAT_DEPTH } from "../sidechat/depth";
 import { emptySessionLive, useLive, type SlashCommand } from "../../stores/live";
@@ -93,6 +93,7 @@ import { skillCommandsFromCatalog } from "./slash/skillCatalog";
 import { DEFAULT_SKILL_CONFIG, parseSkillConfig } from "../../lib/skillEnablement";
 import { useSessions } from "../../stores/sessions";
 import { mergeHeldItems, useHeldQueue } from "./heldQueue";
+import { copyPromptIdeas, editPromptIdeas, type PromptTextEdit } from "./promptIdeaRanges";
 import { releaseReadyHeldBatch, restoreReadyHeldBatch, takeReadyHeldBatch, type ReadyHeldBatch } from "./QueuedBar";
 import { abortTurn, interruptAndWait, linkSentSecrets, sendPrompt, useAbortState } from "./send";
 import { useStopHint } from "./stopHint";
@@ -193,6 +194,38 @@ const FINDER_SELECTION_SCRIPT =
 const EMPTY_LIST: string[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
 
+interface TextareaEditSnapshot {
+	text: string;
+	start: number;
+	end: number;
+	inputType?: string;
+}
+
+function textareaSelection(ta: HTMLTextAreaElement): TextareaEditSnapshot {
+	return { text: ta.value, start: ta.selectionStart, end: ta.selectionEnd };
+}
+
+function nativeDraftEdit(snapshot: TextareaEditSnapshot | null, before: string, after: string, caret: number, event: InputEvent): DraftEdit | null {
+	if (!snapshot || snapshot.text !== before ||
+		(snapshot.inputType && event.inputType && snapshot.inputType !== event.inputType)) return null;
+	if (event.inputType === "historyUndo" || event.inputType === "historyRedo") return null;
+	let { start, end } = snapshot;
+	const delta = after.length - before.length;
+	if (start === end && event.inputType?.startsWith("delete")) {
+		// The browser chooses grapheme/word/line boundaries; its resulting caret
+		// locates that deletion even in runs of identical characters.
+		if (delta >= 0 || caret > start || caret - delta < end) return null;
+		start = caret;
+		end = caret - delta;
+	} else if (start === end && event.inputType === "insertReplacementText" && event.data) {
+		start = caret - event.data.length;
+		end = caret - delta;
+	}
+	if (start < 0 || end > before.length || end < start || end + delta < start ||
+		!after.startsWith(before.slice(0, start)) || !after.endsWith(before.slice(end))) return null;
+	return { start, end };
+}
+
 interface SlashToken {
 	query: string;
 	start: number;
@@ -267,17 +300,37 @@ export function Composer({
 	const setDraft = useComposer((s) => s.setDraft);
 	const [attachmentHistory] = useState(() => new NativeAttachmentHistory());
 	const changingNativeDraft = useRef(false);
+	const beforeInput = useRef<TextareaEditSnapshot | null>(null);
+	const composition = useRef<TextareaEditSnapshot | null>(null);
+	const lastNativeInput = useRef<Event | null>(null);
 	useLayoutEffect(() => {
 		attachmentHistory.clear();
+		const ta = taRef.current;
+		// React synthesizes onBeforeInput and misses native paste/delete events.
+		const capture = (event: InputEvent) => {
+			if (ta && !event.defaultPrevented) beforeInput.current = { ...textareaSelection(ta), inputType: event.inputType };
+		};
+		ta?.addEventListener("beforeinput", capture);
 		// Native text history belongs only to this textarea's current draft. Insertion,
 		// handoff and send/release must not let an old token revive a consumed image.
-		return useComposer.subscribe((state, previous) => {
+		const unsubscribe = useComposer.subscribe((state, previous) => {
 			if (!changingNativeDraft.current && (
 				state.drafts[sessionId] !== previous.drafts[sessionId] ||
 				state.images[sessionId] !== previous.images[sessionId] ||
-				state.files[sessionId] !== previous.files[sessionId]
-			)) attachmentHistory.clear();
+				state.files[sessionId] !== previous.files[sessionId] ||
+				state.draftIdeas[sessionId] !== previous.draftIdeas[sessionId]
+			)) {
+				attachmentHistory.clear();
+				beforeInput.current = null;
+				composition.current = null;
+			}
 		});
+		return () => {
+			ta?.removeEventListener("beforeinput", capture);
+			unsubscribe();
+			beforeInput.current = null;
+			composition.current = null;
+		};
 	}, [sessionId, attachmentHistory]);
 
 	// Command chip: an atomic `/name` pinned to the input start; the draft
@@ -305,7 +358,7 @@ export function Composer({
 	// Inline (skill) chips keep their literal in the draft; every draft edit
 	// shifts the recorded offset, and an edit that breaks the literal drops
 	// the chip (the text stays as plain text).
-	const setText = (nextText: string) => {
+	const setText = (nextText: string, edit?: DraftEdit | null, ideas?: readonly DraftIdea[]) => {
 		if (chip?.offset !== undefined) {
 			const prev = useComposer.getState().drafts[sessionId] ?? "";
 			const offset = shiftChipOffset(prev, nextText, chip.offset, chipLiteral(chip).length);
@@ -313,7 +366,7 @@ export function Composer({
 			if (!inlineChipRange(moved, nextText)) setChip(null);
 			else if (offset !== chip.offset) setChip(moved);
 		}
-		setDraft(sessionId, nextText);
+		setDraft(sessionId, nextText, ideas, 0, edit);
 	};
 	const voice = useVoiceInput(`${sessionId}:${!!readonly}`, (transcript) => {
 		const ta = taRef.current;
@@ -323,7 +376,7 @@ export function Composer({
 		voiceSelection.current = null;
 		const start = saved?.sessionId === sessionId && saved.text === draft ? saved.start : ta.selectionStart;
 		const end = saved?.sessionId === sessionId && saved.text === draft ? saved.end : ta.selectionEnd;
-		setText(draft.slice(0, start) + transcript + draft.slice(end));
+		setText(draft.slice(0, start) + transcript + draft.slice(end), { start, end });
 		const caret = start + transcript.length;
 		setCursorPos(caret);
 		requestAnimationFrame(() => {
@@ -1523,6 +1576,9 @@ export function Composer({
 			setTimeout(() => setOverflowHighlighted(false), 2000);
 			return;
 		}
+		const submittedIdeas = useComposer.getState().drafts[sessionId] === raw
+			? useComposer.getState().draftIdeas[sessionId] ?? []
+			: [];
 		// Observe the in-flight operation, not the mounted view: a replacement draft can
 		// have identical text, including after a local-draft handoff or an unmount.
 		const relinquishedDrafts = new Set<string>();
@@ -1560,8 +1616,17 @@ export function Composer({
 			const trimmedRaw = serializeChip(chip, raw).trim();
 			// Privacy: replace marked / auto / accepted ranges with placeholders.
 			// The draft and local history keep the real text; everything sent is masked.
-			const maskedRaw = maskText(raw, privacy.highlights);
-			const trimmedMasked = serializeChip(chip, maskedRaw, inlineRange ? "fuzzy" : "exact").trim();
+			let maskedIdeas = submittedIdeas;
+			const maskedRaw = maskText(raw, privacy.highlights, (start, end, size) => {
+				if (maskedIdeas.length) maskedIdeas = editPromptIdeas(maskedIdeas, start, end, size);
+			});
+			const serializeIdeas = (command: typeof chip, body: string, ideas: readonly DraftIdea[], locate: "exact" | "fuzzy" = "exact") => {
+				const ranges: DraftIdea[] = [];
+				const text = serializeChip(command, body, locate, ideas.length ? (start, end, destination) => {
+					ranges.push(...copyPromptIdeas(ideas, start, end, destination));
+				} : undefined);
+				return { text, ranges };
+			};
 			const sentSecrets = replacedEntries(privacy.highlights);
 			const sessionEntryIds = privacy.sessionEntryIds;
 			const markScopes = privacy.draft.scopes;
@@ -1602,6 +1667,7 @@ export function Composer({
 				afterImages: typeof currentSessionImages,
 				beforeFiles: typeof currentSessionFiles,
 				afterFiles: typeof currentSessionFiles,
+				onEdit?: PromptTextEdit,
 			) => {
 				const replacements = [
 					...getImageTokenRanges(draft).map((range) => ({
@@ -1615,6 +1681,7 @@ export function Composer({
 				].sort((a, b) => b.start - a.start);
 				for (const range of replacements) {
 					const token = range.index < 0 ? " " : range.token.replace(/#\d+/, `#${range.index + 1}`);
+					if (token !== range.token) onEdit?.(range.start, range.end, token.length);
 					draft = draft.slice(0, range.start) + token + draft.slice(range.end);
 				}
 				return draft;
@@ -1629,8 +1696,14 @@ export function Composer({
 				const remainingImages = consumeImages ? images.filter((i) => !currentSessionImages.includes(i)) : images;
 				const remainingFiles = consumeFiles ? files.filter((f) => !currentSessionFiles.includes(f)) : files;
 				const cur = store.drafts[targetId] ?? "";
-				const rest = ownsSubmittedDraft(targetId) ? remainingDraft(cur, raw, 0, 0) : cur;
-				setDraft(targetId, remapDraftAttachments(rest, images, remainingImages, files, remainingFiles));
+				const ownsDraft = ownsSubmittedDraft(targetId);
+				const rest = ownsDraft ? remainingDraft(cur, raw, 0, 0) : cur;
+				const consumed = ownsDraft && cur.startsWith(raw) ? cur.length - rest.length : 0;
+				let ideas = copyPromptIdeas(store.draftIdeas[targetId] ?? [], consumed, cur.length);
+				const next = remapDraftAttachments(rest, images, remainingImages, files, remainingFiles, (start, end, size) => {
+					if (ideas.length) ideas = editPromptIdeas(ideas, start, end, size);
+				});
+				setDraft(targetId, next, ideas, cur.length);
 				if (consumeImages) store.setImages(targetId, remainingImages);
 				if (consumeFiles) store.setFiles(targetId, remainingFiles);
 				if (consumeAnnotations) {
@@ -1640,15 +1713,24 @@ export function Composer({
 					}
 				}
 			};
-			const restoreComposer = (retryRaw = raw) => {
+			const restoreComposer = (retryRaw = raw, retryIdeas: readonly DraftIdea[] = submittedIdeas) => {
 				if (!released) return;
 				const store = useComposer.getState();
 				const images = store.images[inputOwner] ?? [];
 				const files = store.files[inputOwner] ?? [];
 				const restoredImages = [...currentSessionImages, ...images.filter((i) => !currentSessionImages.includes(i))];
 				const restoredFiles = [...currentSessionFiles, ...files.filter((f) => !currentSessionFiles.includes(f))];
-				const cur = remapDraftAttachments(store.drafts[inputOwner] ?? "", images, restoredImages, files, restoredFiles);
-				setDraft(inputOwner, mergeFailedDraft(retryRaw, cur, 0, 0));
+				const current = store.drafts[inputOwner] ?? "";
+				let currentIdeas = store.draftIdeas[inputOwner] ?? [];
+				const cur = remapDraftAttachments(current, images, restoredImages, files, restoredFiles, (start, end, size) => {
+					if (currentIdeas.length) currentIdeas = editPromptIdeas(currentIdeas, start, end, size);
+				});
+				const restored = mergeFailedDraft(retryRaw, cur, 0, 0);
+				const retainCurrent = cur.trim() !== "";
+				setDraft(inputOwner, restored, [
+					...copyPromptIdeas(retryIdeas, 0, retainCurrent ? retryRaw.trimEnd().length : retryRaw.length),
+					...(retainCurrent ? copyPromptIdeas(currentIdeas, 0, cur.length, restored.length - cur.length) : []),
+				], current.length);
 				store.setImages(inputOwner, restoredImages);
 				store.setFiles(inputOwner, restoredFiles);
 				for (const a of prevAnnotations) {
@@ -1664,6 +1746,10 @@ export function Composer({
 				// Clear the serialized chip before a draft materializes, so the
 				// transferred composer state does not carry it to the real session.
 				const sentChip = chip;
+				const serialized = serializeIdeas(chip, maskedRaw, maskedIdeas, inlineRange ? "fuzzy" : "exact");
+				const trimmedMasked = serialized.text.trim();
+				const left = serialized.text.length - serialized.text.trimStart().length;
+				const commandIdeas = copyPromptIdeas(serialized.ranges, left, left + trimmedMasked.length);
 				setChip(null);
 				const restoreSlash = () => {
 					const currentChip = loadChip(inputOwner);
@@ -1671,18 +1757,25 @@ export function Composer({
 						(useComposer.getState().drafts[inputOwner] ?? "") === raw && !currentChip;
 					if (unchanged) {
 						if (inputOwner === sessionId) setChip(sentChip);
-						else setDraft(inputOwner, serializeChip(sentChip, raw));
+						else {
+							const retry = serializeIdeas(sentChip, raw, submittedIdeas);
+							setDraft(inputOwner, retry.text, retry.ranges, raw.length);
+						}
 						return;
 					}
 					// A failed slash has not consumed quotes: keep their identities for retry.
 					releaseComposer(inputOwner, true, true, false);
 					// Keep both commands as text if a newer chip already owns the input.
 					if (currentChip) {
-						setDraft(inputOwner, serializeChip(currentChip, useComposer.getState().drafts[inputOwner] ?? ""));
+						const store = useComposer.getState();
+						const current = store.drafts[inputOwner] ?? "";
+						const retry = serializeIdeas(currentChip, current, store.draftIdeas[inputOwner] ?? []);
+						setDraft(inputOwner, retry.text, retry.ranges, current.length);
 						saveChip(inputOwner, null);
 						if (inputOwner === sessionId) setChip(null);
 					}
-					restoreComposer(serializeChip(sentChip, raw));
+					const retry = serializeIdeas(sentChip, raw, submittedIdeas);
+					restoreComposer(retry.text, retry.ranges);
 				};
 				try {
 					// A draft becomes a real session first unless the command is UI-only.
@@ -1690,10 +1783,15 @@ export function Composer({
 						? await slashTarget(/^\/([^\s/]+)/.exec(trimmedRaw)?.[1] ?? "")
 						: inputOwner;
 					inputOwner = target;
+					let slashIdeas = commandIdeas;
+					const slashText = expandImageTokens(trimmedMasked, slashImages, (start, end, size) => {
+						if (slashIdeas.length) slashIdeas = editPromptIdeas(slashIdeas, start, end, size);
+					});
 					const outcome = await runSlashInput(
 						target,
-						expandImageTokens(trimmedMasked, slashImages),
+						slashText,
 						makeSlashDeps(),
+						slashIdeas,
 					);
 					if (outcome === "keep") {
 						restoreSlash();
@@ -1703,16 +1801,22 @@ export function Composer({
 						// Unknown `/x`: send to omp so its own builtins still run. The
 						// command stays first; file markers and quote blocks follow it.
 						pushHistory(trimmedRaw);
+						slashIdeas = commandIdeas;
+						const trackEdit: PromptTextEdit = (start, end, size) => {
+							if (slashIdeas.length) slashIdeas = editPromptIdeas(slashIdeas, start, end, size);
+						};
 						const command = expandFilesForSend(
-							expandImagesForSend(trimmedMasked, slashImages, "suffix"),
+							expandImagesForSend(trimmedMasked, slashImages, "suffix", trackEdit),
 							currentSessionFiles,
 							"suffix",
+							trackEdit,
 						);
 						const quoteBlocks = formatWithAnnotations("", textAnnotations);
 						await sendSlashPrompt(
 							target,
 							quoteBlocks ? `${command.trimEnd()}\n\n${quoteBlocks}` : command,
 							[...slashAttachments, ...annotationImageAttachments(textAnnotations, slashAttachments)],
+							quoteBlocks ? copyPromptIdeas(slashIdeas, 0, command.trimEnd().length) : slashIdeas,
 						);
 						finishPrivacySend();
 						releaseComposer(target);
@@ -1733,11 +1837,15 @@ export function Composer({
 				}
 				return;
 			}
-			let outgoingRaw = expandImagesForSend(maskedRaw, currentSessionImages);
+			let ideaRanges = maskedIdeas;
+			const trackEdit: PromptTextEdit = (start, end, size) => {
+				if (ideaRanges.length) ideaRanges = editPromptIdeas(ideaRanges, start, end, size);
+			};
+			let outgoingRaw = expandImagesForSend(maskedRaw, currentSessionImages, "prefix", trackEdit);
 
 			// Convert `📎#N` to `[文件 #N: <real path>]` — omp reads the file itself;
 			// deleted tokens still ship their path so nothing silently drops out.
-			outgoingRaw = expandFilesForSend(outgoingRaw, currentSessionFiles);
+			outgoingRaw = expandFilesForSend(outgoingRaw, currentSessionFiles, "prefix", trackEdit);
 
 			const mainImageAttachments: ImageAttachment[] = currentSessionImages.map((img, i) => ({
 				id: img.id || `img-${i + 1}`,
@@ -1753,16 +1861,21 @@ export function Composer({
 				...annotationImageAttachments(textAnnotations, mainImageAttachments),
 			];
 
-			const formatted = formatWithAnnotations(outgoingRaw, textAnnotations);
-			const message = formatted;
+			const quoteBlocks = formatWithAnnotations("", textAnnotations);
+			const body = quoteBlocks ? outgoingRaw.trimEnd() : outgoingRaw;
+			const prefix = quoteBlocks && body ? `${quoteBlocks}\n\n` : quoteBlocks;
+			const message = prefix + body;
+			ideaRanges = copyPromptIdeas(ideaRanges, 0, body.length, prefix.length);
 			let outgoingMessage = message;
 			let outgoingImages = imageAttachments;
+			let outgoingIdeaRanges: readonly DraftIdea[] | undefined = ideaRanges;
+			let outgoingIdeaIds: readonly string[] | undefined;
 			let heldBatch: ReadyHeldBatch | null = null;
 			let heldRestored = false;
 			// Queue (and a plain send that raced turn-end while streaming): hold locally
 			// (ARCHITECTURE §11 B); the post-turn HeldQueueBar sends it with its image attachments.
 			if (action === "queue" || (action === "send" && streaming)) {
-				pushHeld(inputOwner, message, imageAttachments);
+				pushHeld(inputOwner, message, imageAttachments, ideaRanges);
 				pushHistory(raw.trim());
 				finishPrivacySend();
 				releaseComposer();
@@ -1783,14 +1896,18 @@ export function Composer({
 					if (heldBatch) {
 						const merged = mergeHeldItems([
 							...heldBatch.items,
-							{ id: "composer-send", text: message, images: imageAttachments },
+							{ id: "composer-send", text: message, images: imageAttachments, ideaRanges },
 						]);
 						outgoingMessage = merged.text;
 						outgoingImages = merged.images;
+						outgoingIdeaRanges = merged.ideaRanges;
+						outgoingIdeaIds = merged.ideaIds;
 					}
 					await sendPrompt(inputOwner, outgoingMessage, {
 						steer: action === "steer",
 						images: outgoingImages,
+						...(outgoingIdeaRanges?.length ? { ideaRanges: outgoingIdeaRanges } : {}),
+						...(outgoingIdeaIds?.length ? { ideaIds: outgoingIdeaIds } : {}),
 						onEchoed: releaseComposer,
 					});
 					// Cancelled takeover returns without echoing: keep the draft and queue for retry.
@@ -1802,7 +1919,7 @@ export function Composer({
 						return;
 					}
 				} else {
-					pushHeld(inputOwner, message, imageAttachments);
+					pushHeld(inputOwner, message, imageAttachments, ideaRanges);
 					toast.error(t("composer.interruptTimeout"));
 					// Same persistent banner as a stop-button timeout: the interrupt
 					// never got acknowledged either.
@@ -1938,8 +2055,7 @@ export function Composer({
 		const spacerAfter = after.startsWith(" ") || after.startsWith("\n") ? "" : " ";
 		const token = `${spacerBefore}${marker}${spacerAfter}`;
 		const nextText = `${before}${token}${after}`;
-		setText(nextText);
-		setDraft(sessionId, nextText);
+		setText(nextText, { start, end });
 		const nextCursor = before.length + token.length;
 		setCursorPos(nextCursor);
 		const savedScroll = ta?.scrollTop ?? 0;
@@ -2096,6 +2212,7 @@ export function Composer({
 	 * REAL paths from the macOS pasteboard so the file attaches as a token
 	 * (the filename is never pasted as text). */
 	const onPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+		beforeInput.current = { ...textareaSelection(e.currentTarget), inputType: "insertFromPaste" };
 		const items = e.clipboardData?.items;
 		if (!items) return;
 		const fileItems: File[] = [];
@@ -2248,14 +2365,15 @@ export function Composer({
 	const applyTextEdit = (ta: HTMLTextAreaElement, edit: ListEdit) => {
 		if (edit.from !== edit.to || edit.insert !== "") {
 			ta.setSelectionRange(edit.from, edit.to);
+			beforeInput.current = textareaSelection(ta);
 			const ok =
 				edit.insert === ""
 					? document.execCommand("delete")
 					: document.execCommand("insertText", false, edit.insert);
+			beforeInput.current = null;
 			if (!ok) {
 				const next = applyListEdit(ta.value, edit);
-				setText(next);
-				setDraft(sessionId, next);
+				setText(next, { start: edit.from, end: edit.to });
 			}
 		}
 		requestAnimationFrame(() => {
@@ -2314,7 +2432,7 @@ export function Composer({
 					const cutEnd = spaceAfter ? inlineRange.end + 1 : inlineRange.end;
 					const nextText = text.slice(0, inlineRange.start) + text.slice(cutEnd);
 					setChip(null);
-					setDraft(sessionId, nextText);
+					setDraft(sessionId, nextText, undefined, 0, { start: inlineRange.start, end: cutEnd });
 					setCursorPos(inlineRange.start);
 					setTimeout(() => ta.setSelectionRange(inlineRange.start, inlineRange.start), 0);
 					return;
@@ -2348,8 +2466,7 @@ export function Composer({
 			if (ta && token) {
 				e.preventDefault();
 				const nextText = text.slice(0, token.start) + text.slice(token.end);
-				setText(nextText);
-				setDraft(sessionId, nextText);
+				setText(nextText, { start: token.start, end: token.end });
 				setCursorPos(token.start);
 				setTimeout(() => ta.setSelectionRange(token.start, token.start), 0);
 				if (token.isFile) removeFileByIndex(token.num - 1, nextText);
@@ -2551,6 +2668,93 @@ export function Composer({
 			// Enter key that should neither send nor insert a newline (e.g. IME or duplicate)
 			e.preventDefault();
 		}
+	};
+
+	const onTextareaChange = (e: React.FormEvent<HTMLTextAreaElement>) => {
+		// onInput also observes replacement with identical text; React onChange
+		// omits that event. The latter remains useful for explicit change events.
+		if (lastNativeInput.current === e.nativeEvent) return;
+		lastNativeInput.current = e.nativeEvent;
+		const ta = e.currentTarget;
+		const next = ta.value;
+		const caret = ta.selectionStart ?? next.length;
+		const input = e.nativeEvent as InputEvent;
+		const snapshot = beforeInput.current;
+		beforeInput.current = null;
+		startOnType(next);
+		// Space right after an exact arg-taking `/command` makes it a chip.
+		if (!legacyChip) {
+			const tok = detectSpaceToken(text, next, caret);
+			const item = tok ? findCommandItemExact(tok.query, commands) : null;
+			if (tok && item) {
+				setHistoryIdx(-1);
+				selectSlashItem(item, { text, token: tok });
+				return;
+			}
+		}
+		// Space right after an exact subcommand name merges it into the chip.
+		if (subParent) {
+			const fw = detectFirstWordSpace(text, next, caret);
+			const sub = fw ? findSubcommandExact(subParent, fw.word) : null;
+			if (fw && sub) {
+				selectSubcommand({
+					name: sub.name,
+					subOf: subParent.name,
+					title: "",
+					description: sub.description ?? "",
+					argHint: sub.usage,
+					group: "subcommand",
+					icon: subParent.icon,
+					registry: subParent.registry,
+				}, fw.rest);
+				return;
+			}
+		}
+		const store = useComposer.getState();
+		const before = {
+			text: store.drafts[sessionId] ?? "",
+			images: store.images[sessionId] ?? [],
+			files: store.files[sessionId] ?? [],
+			ideas: store.draftIdeas[sessionId],
+		};
+		const history = attachmentHistory;
+		const restored = history.restore(next, input.inputType, before);
+		// Native undo restores characters, not attached idea/attachment identities.
+		let after = restored;
+		const edit = nativeDraftEdit(snapshot, before.text, next, caret, input)
+			?? nativeDraftEdit(composition.current, before.text, next, caret, input);
+		let mapOffset: ((offset: number) => number) | undefined;
+		if (!after) {
+			const sync = syncAttachmentTokens(next, before.images.length, before.files.length);
+			mapOffset = sync.mapOffset;
+			if (edit && mapOffset) edit.normalization = { rawText: next, mapOffset };
+			after = {
+				text: sync.text,
+				images: sync.images ? sync.images.map((i) => before.images[i]) : before.images,
+				files: sync.files ? sync.files.map((i) => before.files[i]) : before.files,
+			};
+		}
+		changingNativeDraft.current = true;
+		try {
+			setText(after.text, restored ? null : edit, restored?.ideas);
+			if (after.images !== before.images) store.setImages(sessionId, after.images);
+			if (after.files !== before.files) store.setFiles(sessionId, after.files);
+			if (!restored) after.ideas = useComposer.getState().draftIdeas[sessionId];
+		} finally {
+			changingNativeDraft.current = false;
+		}
+		if (!restored) history.record(before, after, next);
+		const nextCaret = Math.min(mapOffset ? mapOffset(caret) : caret, after.text.length);
+		if (composition.current) {
+			composition.current = input.isComposing && !mapOffset
+				? { text: after.text, start: edit?.start ?? nextCaret, end: nextCaret }
+				: null;
+		}
+		setCursorPos(nextCaret);
+		if (after.text !== next) setTimeout(() => ta.setSelectionRange(nextCaret, nextCaret), 0);
+		setMenuDismissed(false);
+		setArgHintLine(null);
+		if (historyIdx !== -1) setHistoryIdx(-1);
 	};
 
 	return (
@@ -2803,77 +3007,11 @@ export function Composer({
 								backdropRef.current.scrollTop = ta.scrollTop;
 							}
 						}}
-						onChange={(e) => {
-							const next = e.target.value;
-							const caret = e.target.selectionStart ?? next.length;
-							startOnType(next);
-							// Space right after an exact arg-taking `/command` makes it a chip.
-							if (!legacyChip) {
-								const tok = detectSpaceToken(text, next, caret);
-								const item = tok ? findCommandItemExact(tok.query, commands) : null;
-								if (tok && item) {
-									setHistoryIdx(-1);
-									selectSlashItem(item, { text, token: tok });
-									return;
-								}
-							}
-							// Space right after an exact subcommand name merges it into the chip.
-							if (subParent) {
-								const fw = detectFirstWordSpace(text, next, caret);
-								const sub = fw ? findSubcommandExact(subParent, fw.word) : null;
-								if (fw && sub) {
-									selectSubcommand({
-										name: sub.name,
-										subOf: subParent.name,
-										title: "",
-										description: sub.description ?? "",
-										argHint: sub.usage,
-										group: "subcommand",
-										icon: subParent.icon,
-										registry: subParent.registry,
-									}, fw.rest);
-									return;
-								}
-							}
-							const store = useComposer.getState();
-							const before = {
-								text: store.drafts[sessionId] ?? "",
-								images: store.images[sessionId] ?? [],
-								files: store.files[sessionId] ?? [],
-							};
-							const history = attachmentHistory;
-							const restored = history.restore(next, (e.nativeEvent as InputEvent).inputType, before);
-							// Native undo restores characters, not the objects removed by selection/cut.
-							let after = restored;
-							if (!after) {
-								const sync = syncAttachmentTokens(next, before.images.length, before.files.length);
-								after = {
-									text: sync.text,
-									images: sync.images ? sync.images.map((i) => before.images[i]) : before.images,
-									files: sync.files ? sync.files.map((i) => before.files[i]) : before.files,
-								};
-							}
-							changingNativeDraft.current = true;
-							try {
-								setText(after.text);
-								if (after.images !== before.images) store.setImages(sessionId, after.images);
-								if (after.files !== before.files) store.setFiles(sessionId, after.files);
-							} finally {
-								changingNativeDraft.current = false;
-							}
-							if (!restored) history.record(before, after, next);
-							const nextCaret = Math.min(caret, after.text.length);
-							setCursorPos(nextCaret);
-							if (after.text !== next) {
-								const ta = e.target;
-								setTimeout(() => ta.setSelectionRange(nextCaret, nextCaret), 0);
-							}
-							setMenuDismissed(false);
-							setArgHintLine(null);
-							if (historyIdx !== -1) setHistoryIdx(-1);
-						}}
+						onChange={onTextareaChange}
+						onInput={onTextareaChange}
 						onSelect={(e) => {
 							const ta = e.target as HTMLTextAreaElement;
+							beforeInput.current = textareaSelection(ta);
 							if (ta.selectionStart !== ta.selectionEnd) {
 								setCursorPos(ta.selectionStart);
 								return;
@@ -2925,7 +3063,23 @@ export function Composer({
 								setCursorPos(pos);
 							}
 						}}
-						onKeyDown={onKeyDown}
+						onKeyDown={(e) => {
+							beforeInput.current = textareaSelection(e.currentTarget);
+							onKeyDown(e);
+						}}
+						onCompositionStart={(e) => {
+							composition.current = textareaSelection(e.currentTarget);
+							beforeInput.current = composition.current;
+						}}
+						onCompositionEnd={(e) => {
+							// A final input can follow compositionend (WebKit). Keep the last
+							// preedit range until that synchronous input consumes it.
+							const current = composition.current;
+							if (current) beforeInput.current = current;
+							composition.current = null;
+							if (current?.text === e.currentTarget.value) beforeInput.current = textareaSelection(e.currentTarget);
+						}}
+						onCut={(e) => { beforeInput.current = textareaSelection(e.currentTarget); }}
 						onDragOver={onDragOver}
 						onDragLeave={onDragLeave}
 						onDrop={(e) => void onDrop(e)}

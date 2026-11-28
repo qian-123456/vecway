@@ -20,6 +20,7 @@ import {
 	useEffect,
 	useId,
 	useImperativeHandle,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -28,6 +29,7 @@ import type { ReactNode } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { InfoTip } from "../../components/InfoTip";
 import type {
+	BacklogItem,
 	ProbeTestResult,
 	Schedule,
 	ScheduleDraft,
@@ -38,6 +40,7 @@ import { isComposing, useEscapeKey } from "../../lib/hooks";
 import { gitRepoRoot, testScheduleProbe } from "../../lib/ipc";
 import { basename, trimTrailingSlash } from "../../lib/paths";
 import { useT } from "../../stores/language";
+import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { useSessions } from "../../stores/sessions";
 import { PromptComposer } from "../chat/PromptComposer";
 import { WorkspacePickerPopover } from "../chat/ContextPillBar";
@@ -47,6 +50,7 @@ import {
 	fixAutomationProbeWithAi,
 	openAutomationAiAssistChat,
 } from "./automationAttention";
+import { appendIdeasToPrompt } from "./promptImages";
 import {
 	CADENCE_UNITS,
 	MONTH_DAYS,
@@ -203,6 +207,24 @@ export const AutomationConfigTab = forwardRef<
 
 	const set = <K extends keyof EditorForm>(key: K, value: EditorForm[K]) =>
 		setForm((f) => ({ ...f, [key]: value }));
+
+	const hasAgentPrompt = form.agentTrigger !== "never";
+	const promptCwd = form.cwd.trim();
+	useLayoutEffect(() => {
+		const target = {
+			cwd: promptCwd,
+			fill: hasAgentPrompt
+				? (items: readonly BacklogItem[]) =>
+						setForm((f) => ({ ...f, prompt: appendIdeasToPrompt(f.prompt, items) }))
+				: null,
+		};
+		useSchedulePromptFill.setState({ target });
+		return () => {
+			if (useSchedulePromptFill.getState().target === target) {
+				useSchedulePromptFill.setState({ target: null });
+			}
+		};
+	}, [hasAgentPrompt, promptCwd]);
 
 	useEffect(() => {
 		const defaultCwd =
@@ -1095,7 +1117,7 @@ export const AutomationConfigTab = forwardRef<
 			)}
 
 			{/* Section 4 (Step 2): Wake Agent (shared PromptComposer building block) */}
-			{form.agentTrigger !== "never" && (
+			{hasAgentPrompt && (
 				<div className="space-y-1.5">
 					<PromptComposer
 						id={promptComposerId}

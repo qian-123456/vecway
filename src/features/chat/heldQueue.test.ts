@@ -108,6 +108,22 @@ describe("held queue", () => {
 		]);
 	});
 
+	it("carries only explicit idea identities across reload and a queue merge", () => {
+		const queue = useHeldQueue.getState();
+		queue.push(SID, "same prompt", undefined, [{ id: "one", start: 0, end: 11 }]);
+		queue.push(SID, "same prompt");
+		queue.push(SID, "other prompt", undefined, [{ id: "two", start: 0, end: 5 }, { id: "one", start: 6, end: 12 }]);
+		useHeldQueue.setState({ queues: {} });
+		expect(mergeHeldItems(heldQueueItems(SID)).ideaRanges).toEqual([
+			{ id: "one", start: 0, end: 11 },
+			{ id: "two", start: 36, end: 41 },
+			{ id: "one", start: 42, end: 48 },
+		]);
+		queue.remove(SID, 2);
+		queue.remove(SID, 0);
+		expect(mergeHeldItems(heldQueueItems(SID)).ideaRanges).toBeUndefined();
+	});
+
 	it("shift takes items FIFO one at a time and unshift restores the head", () => {
 		const q = useHeldQueue.getState();
 		q.push(SID, "一");

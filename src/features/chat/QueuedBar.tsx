@@ -9,10 +9,11 @@ import { isResumeCancelled } from "../../lib/ensureLive";
 import { toast } from "../../lib/toast";
 import { tNow } from "../../stores/language";
 import { useSettings } from "../settings/store";
-import { dropEchoesForTexts, isFlowBusy, type UserEcho, useLive } from "../../stores/live";
+import { isFlowBusy, ompQueueSlot, type UserEcho, useLive } from "../../stores/live";
 import { type HeldItem, hasPromptPayload, heldQueueItems, isHeldAutoSendPaused, mergeHeldItems, useHeldQueue } from "./heldQueue";
 import { restoreQueuedMessageToComposer } from "./restoreQueuedMessage";
 import { sendPrompt } from "./send";
+import { serializeOmpQueueMutation } from "./ompQueueMutation";
 
 const EMPTY_LIST: HeldItem[] = [];
 /** Sessions with an auto-send in flight (guards concurrent drains). */
@@ -56,9 +57,14 @@ export async function drainNext(sid: string): Promise<boolean> {
 	const batch = takeReadyHeldBatch(sid);
 	if (!batch) return false;
 	setPreparing(sid, batch.items);
-	const { text, images } = mergeHeldItems(batch.items);
+	const { text, images, ideaIds, ideaRanges } = mergeHeldItems(batch.items);
 	try {
-		await sendPrompt(sid, text, { ...(images.length ? { images } : {}), onEchoed: () => setPreparing(sid, EMPTY_LIST) });
+		await sendPrompt(sid, text, {
+			...(images.length ? { images } : {}),
+			...(ideaIds?.length ? { ideaIds } : {}),
+			...(ideaRanges?.length ? { ideaRanges } : {}),
+			onEchoed: () => setPreparing(sid, EMPTY_LIST),
+		});
 		return true;
 	} catch (err) {
 		restoreReadyHeldBatch(sid, batch);
@@ -133,7 +139,12 @@ export async function sendQueuedNow(sid: string, item: HeldItem, steer: boolean)
 	if (!snapshot) return false;
 	setBusy(item.id, true);
 	try {
-		await sendPrompt(sid, snapshot.text, { steer, ...(snapshot.images?.length ? { images: snapshot.images } : {}) });
+		await sendPrompt(sid, snapshot.text, {
+			steer,
+			...(snapshot.images?.length ? { images: snapshot.images } : {}),
+			...(snapshot.ideaIds?.length ? { ideaIds: snapshot.ideaIds } : {}),
+			...(snapshot.ideaRanges?.length ? { ideaRanges: snapshot.ideaRanges } : {}),
+		});
 		const q = useHeldQueue.getState();
 		// Edits replace the item object but retain its ID; never consume that newer version.
 		const idx = (q.queues[sid] ?? EMPTY_LIST).findIndex((queued) => queued === snapshot);
@@ -150,19 +161,34 @@ export async function sendQueuedNow(sid: string, item: HeldItem, steer: boolean)
 /** Take an omp-side queued echo back out of omp's queue and into the composer draft. */
 export async function removeOmpQueued(
 	sid: string,
-	echo: Pick<UserEcho, "id" | "text" | "images">,
+	echo: UserEcho,
 	queue: "steering" | "followUp",
 ): Promise<void> {
 	if (echo.id in useQueuedBusy.getState().busy) return;
-	const text = echo.text ?? "";
 	setBusy(echo.id, true);
 	try {
-		const response = await rpcSend(sid, { type: "remove_queued_message", message: text, queue }) as
-			| { data?: { removed?: boolean } }
-			| undefined;
-		if (response?.data?.removed === false) return;
-		dropEchoesForTexts(sid, [text]);
-		restoreQueuedMessageToComposer(sid, echo);
+		await serializeOmpQueueMutation(sid, async () => {
+			const live = useLive.getState().sessions[sid];
+			if (!live) return;
+			const current = live.pendingUserEchoes.find((entry) => entry.id === echo.id);
+			if (!current || ompQueueSlot(live.ompQueue, current, live.pendingUserEchoes) !== queue) return;
+			const text = current.text ?? "";
+			// OMP removes the first matching entry in the requested lane, not the
+			// clicked host ID. Resolve that exact FIFO entry inside the mutation lock.
+			const target = live.pendingUserEchoes.find((entry) => entry.text === text &&
+				ompQueueSlot(live.ompQueue, entry, live.pendingUserEchoes) === queue);
+			if (!target) return;
+			const response = await rpcSend(sid, {
+				type: "remove_queued_message", message: text, queue,
+				...((target.ideaIds?.length || target.ideaRanges?.length) && target.promptRequestId
+					? { withdrawnIdeaPrompt: target.promptRequestId } : {}),
+			}) as { data?: { removed?: boolean } } | undefined;
+			if (response?.data?.removed === false) return;
+			// An abort frame may already have restored it while the RPC was pending.
+			if (!useLive.getState().sessions[sid]?.pendingUserEchoes.some((entry) => entry.id === target.id && !entry.delivered)) return;
+			useLive.getState().removeUserEcho(sid, target.id);
+			restoreQueuedMessageToComposer(sid, target);
+		});
 	} catch (err) {
 		toast.error(tNow("chatView.queue.removeFailed", { error: errMsg(err) }));
 	} finally {
@@ -175,7 +201,24 @@ export async function promoteOmpQueued(sid: string, echo: { id: string; text?: s
 	if (echo.id in useQueuedBusy.getState().busy) return;
 	setBusy(echo.id, true);
 	try {
-		await rpcSend(sid, { type: "promote_queued_message", message: echo.text ?? "" });
+		await serializeOmpQueueMutation(sid, async () => {
+			const live = useLive.getState().sessions[sid];
+			if (!live) return;
+			const target = live.pendingUserEchoes.find((entry) => entry.text === (echo.text ?? "") &&
+				ompQueueSlot(live.ompQueue, entry, live.pendingUserEchoes) === "followUp");
+			if (!target) return;
+			const response = await rpcSend(sid, { type: "promote_queued_message", message: target.text ?? "" }) as
+				{ data?: { promoted?: boolean } } | undefined;
+			if (response?.data?.promoted === false) return;
+			useLive.setState((state) => {
+				const current = state.sessions[sid];
+				if (!current) return state;
+				return { sessions: { ...state.sessions, [sid]: { ...current,
+					pendingUserEchoes: current.pendingUserEchoes.map((entry) => entry.id === target.id
+						? { ...entry, steer: true, queueLane: "steering" as const } : entry),
+				} } };
+			});
+		});
 	} catch (err) {
 		toast.error(tNow("chatView.queue.promoteFailed", { error: errMsg(err) }));
 	} finally {

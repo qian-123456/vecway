@@ -108,24 +108,25 @@ export function AddImageButton({ onClick, className }: { onClick: () => void; cl
 
 /** Thumbnails; click opens a full-size preview. `onRemove` adds an X per image. */
 export function ImageThumbs({
-	paths,
+	images,
 	onRemove,
 	size = "h-12 w-12",
 }: {
-	paths: string[];
+	images: readonly { path: string; index: number }[];
 	onRemove?: (path: string) => void;
 	size?: string;
 }) {
 	const { t } = useT();
-	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-	if (paths.length === 0) return null;
+	const [previewPath, setPreviewPath] = useState<string | null>(null);
+	const previewIndex = images.findIndex(({ path }) => path === previewPath);
+	if (images.length === 0) return null;
 	return (
 		<div className="flex flex-wrap gap-1.5">
-			{paths.map((p) => (
+			{images.map(({ path: p }) => (
 				<div key={p} className={`group relative ${size} shrink-0`}>
 					<button
 						type="button"
-						onClick={() => setPreviewIndex(paths.indexOf(p))}
+						onClick={() => setPreviewPath(p)}
 						className="h-full w-full overflow-hidden rounded-md border border-[var(--border-divider)] bg-[var(--bg)]"
 						title={p}
 					>
@@ -143,14 +144,11 @@ export function ImageThumbs({
 					)}
 				</div>
 			))}
-			{previewIndex !== null && (
+			{previewIndex >= 0 && (
 				<ImagePreviewModal
-					images={paths.map((p, idx) => ({
-						path: p,
-						marker: t("backlog.imageMarker", { index: idx + 1 }),
-					}))}
+					images={images.map(({ path, index }) => ({ path, marker: t("backlog.imageMarker", { index }) }))}
 					initialIndex={previewIndex}
-					onClose={() => setPreviewIndex(null)}
+					onClose={() => setPreviewPath(null)}
 				/>
 			)}
 		</div>

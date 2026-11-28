@@ -1,5 +1,7 @@
 /** Expand composer image tokens into the wire form omp reads. */
 
+import { replacePromptText, type PromptTextEdit } from "./promptIdeaRanges";
+
 export const IMAGE_TOKEN_PALETTES = [
 	{ text: "text-amber-400", decoration: "decoration-amber-400", hex: "#fbbf24" },
 	{ text: "text-sky-400", decoration: "decoration-sky-400", hex: "#38bdf8" },
@@ -42,12 +44,12 @@ const marker = (n: number, img: WireImage): string => {
 };
 
 /** Replace `🖼️#N` with `[Image #N, WxH: path]`. Tokens with no attachment stay `[Image #N]`. */
-export function expandImageTokens(text: string, images: readonly WireImage[]): string {
-	return text.replace(TOKEN_RE, (_m, num: string) => {
+export function expandImageTokens(text: string, images: readonly WireImage[], onEdit?: PromptTextEdit): string {
+	return replacePromptText(text, TOKEN_RE, ([, num]) => {
 		const n = parseInt(num, 10);
 		const img = images[n - 1];
 		return img?.path ? marker(n, img) : `[Image #${n}]`;
-	});
+	}, onEdit);
 }
 
 /**
@@ -59,15 +61,26 @@ export function expandImagesForSend(
 	text: string,
 	images: readonly WireImage[],
 	position: "prefix" | "suffix" = "prefix",
+	onEdit?: PromptTextEdit,
 ): string {
-	let out = expandImageTokens(text, images);
+	let out = expandImageTokens(text, images, onEdit);
 	const missing = images
 		.map((img, i) => ({ img, n: i + 1 }))
 		.filter(({ n }) => !out.includes(`[Image #${n}`))
 		.map(({ img, n }) => marker(n, img))
 		.join(" ");
 	if (!missing) return out;
-	if (!out.trim()) return missing;
-	out = position === "prefix" ? `${missing} ${out}` : `${out.trimEnd()} ${missing}`;
+	if (!out.trim()) {
+		onEdit?.(0, out.length, 0);
+		return missing;
+	}
+	if (position === "prefix") {
+		onEdit?.(0, 0, missing.length + 1);
+		out = `${missing} ${out}`;
+	} else {
+		const body = out.trimEnd();
+		onEdit?.(body.length, out.length, 0);
+		out = `${body} ${missing}`;
+	}
 	return out;
 }

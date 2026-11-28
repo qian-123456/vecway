@@ -77,7 +77,7 @@ export function QueuedBubbles({
 	return (
 		<div className={className}>
 			{queuedEchoes.map((e) => {
-				const slot = ompQueue ? ompQueueSlot(ompQueue, e.text ?? "") : null;
+				const slot = ompQueue ? ompQueueSlot(ompQueue, e, echoes) : null;
 				const disabled = e.id in busy;
 				return (
 					<QueuedBubble

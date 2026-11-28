@@ -1,3 +1,7 @@
+import type { BacklogItem } from "../../lib/contracts";
+import { refImagePaths, toComposerText } from "../backlog/ideaTokens";
+import { appendToDraft, buildBatchFillText } from "../backlog/ideasLogic";
+
 /**
  * Scheduled-task instruction ↔ Composer draft with inline image & file tokens.
  * Stored prompts carry `[Image #N: path]` / `[文件 #N: path]` markers (the same
@@ -52,4 +56,24 @@ export function composerDocToPrompt(
 		const path = files[Number(n) - 1]?.path;
 		return path ? `[文件 #${n}: ${path}]` : "";
 	});
+}
+
+/** Append ideas and their inline/legacy images to the persisted automation instruction. */
+export function appendIdeasToPrompt(prompt: string, items: readonly BacklogItem[]): string {
+	if (items.length === 0) return prompt;
+	const images = promptToComposerDoc(prompt).images.map((path) => ({ path }));
+	const byPath = new Map(images.map(({ path }, i) => [path, i + 1]));
+	const numberOf = (path: string) => {
+		const existing = byPath.get(path);
+		if (existing !== undefined) return existing;
+		const number = images.push({ path });
+		byPath.set(path, number);
+		return number;
+	};
+	const bodies = items.map((item) => ({
+		kind: item.kind,
+		body: toComposerText(item.text, refImagePaths(item.refs), numberOf),
+	}));
+	const text = bodies.length === 1 ? bodies[0].body : buildBatchFillText(bodies);
+	return appendToDraft(prompt, composerDocToPrompt(text, images, []));
 }

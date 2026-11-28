@@ -6,7 +6,7 @@ import { errMsg } from "../../../lib/dialogs";
 import { toast } from "../../../lib/toast";
 import { rpcSend } from "../../../lib/ipc";
 import { tNow } from "../../../stores/language";
-import { useComposer } from "../../../stores/composer";
+import { useComposer, type DraftIdea } from "../../../stores/composer";
 import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
 import { useUi } from "../../../stores/ui";
@@ -31,10 +31,11 @@ export async function sendSlashPrompt(
 	sessionId: string,
 	text: string,
 	images?: ImageAttachment[],
+	ideaRanges?: readonly DraftIdea[],
 ): Promise<void> {
 	const name = text.trim().match(/^\/([^\s/]+)/)?.[1];
 	if (name) useLive.getState().noteCommandSent(sessionId, name);
-	await sendPrompt(sessionId, text, images?.length ? { images } : undefined);
+	await sendPrompt(sessionId, text, images?.length || ideaRanges?.length ? { images, ideaRanges } : undefined);
 }
 
 export function buildSlashContext(
@@ -77,6 +78,7 @@ export async function runSlashInput(
 	sessionId: string,
 	input: string,
 	deps: SlashDeps,
+	ideaRanges?: readonly DraftIdea[],
 ): Promise<"sent" | "handled" | "keep" | null> {
 	const trimmed = input.trim();
 	const m = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(trimmed);
@@ -89,7 +91,11 @@ export async function runSlashInput(
 	const ctx: SlashContext = {
 		...base,
 		sendPromptText: async (text) => {
-			await base.sendPromptText(text);
+			if (ideaRanges?.length && text.trim() === trimmed) {
+				await sendSlashPrompt(sessionId, trimmed, undefined, ideaRanges);
+			} else {
+				await base.sendPromptText(text);
+			}
 			sent = true;
 		},
 	};

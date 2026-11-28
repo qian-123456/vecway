@@ -46,6 +46,17 @@ describe("native attachment history", () => {
 		history.clear();
 		expect(history.restore(before.text, "historyUndo", after)).toBeUndefined();
 	});
+
+	it("records idea-only edits and restores their original ranges without inferring from text", () => {
+		const ideas = [{ id: "billing", start: 0, end: 19 }];
+		const before = { text: "Fix billing timeout", images: [], files: [], ideas };
+		const after = { text: "Fix login colors", images: [], files: [], ideas: undefined };
+		const history = new NativeAttachmentHistory();
+		history.record(before, after, after.text);
+		expect(history.restore(before.text, "insertText", after)).toBeUndefined();
+		expect(history.restore(before.text, "historyUndo", after)?.ideas).toBe(ideas);
+		expect(history.restore(after.text, "historyRedo", before)?.ideas).toBeUndefined();
+	});
 });
 
 describe("remainingDraft", () => {
@@ -88,6 +99,16 @@ describe("syncAttachmentTokens", () => {
 		const r = syncAttachmentTokens(`${text} 🖼️#10`, 10, 0);
 		expect(r.images).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 		expect(r.text.endsWith("🖼️#9")).toBe(true);
+	});
+
+	it("projects raw offsets through image and file token widths in one ordered pass", () => {
+		const text = "🖼️#10 middle 📎#10 end";
+		const r = syncAttachmentTokens(text, 10, 10);
+		expect(r.text).toBe("🖼️#1 middle 📎#1 end");
+		expect(r.mapOffset?.(0)).toBe(0);
+		expect(r.mapOffset?.(text.indexOf("middle"))).toBe(r.text.indexOf("middle"));
+		expect(r.mapOffset?.(text.indexOf("end"))).toBe(r.text.indexOf("end"));
+		expect(r.mapOffset?.(text.length)).toBe(r.text.length);
 	});
 });
 

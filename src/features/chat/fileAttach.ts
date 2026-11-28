@@ -2,6 +2,8 @@
  * Mirrors the image-token machinery in Composer.tsx: pasted/dropped files
  * become inline atomic tokens that serialize to `[文件 #N: <path>]` on send. */
 
+import { replacePromptText, type PromptTextEdit } from "./promptIdeaRanges";
+
 export interface InlineFileToken {
 	/** The exact matched token text. */
 	match: string;
@@ -43,21 +45,30 @@ export function expandFilesForSend(
 	text: string,
 	files: ReadonlyArray<{ path?: string }>,
 	position: "prefix" | "suffix" = "prefix",
+	onEdit?: PromptTextEdit,
 ): string {
-	let out = text.replace(/📎\s*#(\d+)/gu, (_match, numStr: string) => {
+	const out = replacePromptText(text, /📎\s*#(\d+)/gu, ([, numStr]) => {
 		const n = parseInt(numStr, 10);
 		const path = files[n - 1]?.path;
 		return path ? `[文件 #${n}: ${path}]` : `[文件 #${n}]`;
-	});
+	}, onEdit);
 	const missing = files
 		.map((f, i) => ({ f, n: i + 1 }))
 		.filter(({ n }) => !out.includes(`[文件 #${n}`))
 		.map(({ f, n }) => `[文件 #${n}: ${f.path}]`)
 		.join(" ");
 	if (!missing) return out;
-	if (!out.trim()) return missing;
-	out = position === "prefix" ? `${missing} ${out}` : `${out.trimEnd()} ${missing}`;
-	return out;
+	if (!out.trim()) {
+		onEdit?.(0, out.length, 0);
+		return missing;
+	}
+	if (position === "prefix") {
+		onEdit?.(0, 0, missing.length + 1);
+		return `${missing} ${out}`;
+	}
+	const body = out.trimEnd();
+	onEdit?.(body.length, out.length, 0);
+	return `${body} ${missing}`;
 }
 
 /** Byte ranges of every inline file token (caret snapping / atomic delete). */

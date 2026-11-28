@@ -23,7 +23,7 @@ Click **Schedules** in the left sidebar to manage tasks.
 ### Configuration Guide
 Click **New schedule**:
 - **Cadence**: Hourly, daily, weekdays, weekly, monthly, custom intervals, or one-time runs.
-- **Prompt**: Instructions for the agent, with image attachment support.
+- **Prompt**: Type instructions, attach images, or open the lightbulb and choose **Fill current** for one or more ideas. Their text and images are appended to the existing instructions and kept when you save and reopen the schedule. Script-only tasks have no agent prompt.
 - **Approval Mode**: Full Access (unattended), Write Approval Required, or Ask Every Time.
 - **Git Worktree Isolation**: Under Advanced Options, run schedules in an independent Git worktree to prevent background runs from touching active code branches.
 
@@ -49,7 +49,7 @@ Click the lightbulb icon in the center header to open the backlog.
 - **Dual Classification**: Tag items as **Idea** or **Bug**.
 - **Context Attachment**: Link the current session context and attach screenshots directly.
 - **Global Shortcut**: Press the system-wide shortcut (default `⌘⇧I`) from any app to pop up the capture box. Press `⌘Enter` to submit.
-- **Fill composer**: Append selected ideas and images to the current session or new-session draft without replacing existing input, sending a message, or starting a background session just to fill it. Items are marked dispatched only after the content is successfully sent.
+- **Fill current**: Append ideas and images to the active chat draft or automation instructions without sending them. In chat, ideas move to review when their own run succeeds; later work in the same session does not move them back to running.
 - **Dispatch to Agent**: Select items and click **Dispatch** to append them to an existing session or start a new session.
 
 ## Skills and Extensions Overview

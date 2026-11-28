@@ -407,6 +407,10 @@ export interface BacklogItem {
 	refs: BacklogRef[];
 	status: BacklogStatus;
 	targetSessionId: string | null;
+	/** Successful completion of this item's explicitly associated composer prompt. */
+	runCompletedAt?: string;
+	/** The associated composer prompt has been admitted but has no result yet. */
+	runInProgress?: boolean;
 	/** Project (cwd) the item was captured in; null = global. */
 	projectDir: string | null;
 	createdAt: string;

@@ -17,7 +17,6 @@ import { tNow } from "../../stores/language";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useSidebarStore } from "../sessions/sidebarStore";
 import { useBacklog } from "./backlogStore";
-import { resetPendingFills } from "./fillComposer";
 import { openIdeasInDrafts } from "./openIdeasInDrafts";
 
 const idea = (id: string, projectDir: string | null, text = id, patch: Partial<BacklogItem> = {}): BacklogItem => ({
@@ -34,8 +33,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	ipc.listWorkspaces.mockReset().mockResolvedValue([globalWorkspace]);
 	localStorage.clear();
-	resetPendingFills();
-	useComposer.setState({ ...composerMethods, drafts: {}, images: {}, files: {}, annotations: {}, focusNonce: {}, history: [] });
+	useComposer.setState({ ...composerMethods, drafts: {}, draftIdeas: {}, images: {}, files: {}, annotations: {}, focusNonce: {}, history: [] });
 	usePendingSession.setState({ drafts: {}, selectedId: null });
 	useSessions.setState({ sessions: {}, workspaces: [] });
 	useUi.setState({ selectedSessionId: "source", selectedIds: new Set(["source"]), centerView: "session" });
@@ -46,7 +44,6 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	useComposer.setState(composerMethods);
-	resetPendingFills();
 	// Preparing drafts must never start/send or write delivery state, including failure paths.
 	for (const forbidden of [ipc.rpcStart, ipc.rpcSend, ipc.dispatchPrompt, ipc.backlogBuildPrompt, ipc.backlogUpdate]) {
 		expect(forbidden).not.toHaveBeenCalled();

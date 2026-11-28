@@ -108,6 +108,7 @@ pub async fn rpc_send(
     state: tauri::State<'_, AppState>,
     session_id: String,
     command: Value,
+    idea_ids: Option<Vec<String>>,
     diagnostic_operation_id: Option<String>,
 ) -> Result<Value, String> {
     let polling = matches!(
@@ -134,7 +135,24 @@ pub async fn rpc_send(
                 Some("prompt" | "steer" | "follow_up" | "abort_and_prompt")
             );
             handle.touch();
-            let resp = crate::rpc::process::send_command(&handle, command).await?;
+            let ideas = idea_ids.unwrap_or_default();
+            let resp = if !ideas.is_empty()
+                && command.get("type").and_then(Value::as_str) == Some("prompt")
+            {
+                let (response, receipt) =
+                    crate::rpc::process::send_idea_prompt(&handle, command).await?;
+                if let Some(receipt) = receipt {
+                    tauri::async_runtime::spawn(crate::backlog::track_prompt(
+                        state.inner().clone(),
+                        ideas,
+                        session_id.clone(),
+                        receipt,
+                    ));
+                }
+                response
+            } else {
+                crate::rpc::process::send_command(&handle, command).await?
+            };
             if is_prompt {
                 state.emit(AppEvent::PromptSent {
                     session_id: session_id.clone(),

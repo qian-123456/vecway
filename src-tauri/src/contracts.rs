@@ -594,6 +594,12 @@ pub struct BacklogItem {
     pub refs: Vec<BacklogRef>,
     pub status: BacklogStatus,
     pub target_session_id: Option<String>,
+    /// Successful completion of the explicitly associated composer prompt, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_completed_at: Option<String>,
+    /// An admitted composer prompt still owns this idea's active run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_in_progress: bool,
     /// Project directory the item belongs to (None = global).
     pub project_dir: Option<String>,
     pub created_at: String,
