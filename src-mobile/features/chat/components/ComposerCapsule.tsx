@@ -326,7 +326,7 @@ export function ComposerCapsule({
 						<span
 							className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m ${
 								recording
-									? "m-pulse bg-m-danger text-white"
+									? "m-pulse bg-m-danger text-[var(--m-danger-text)]"
 									: "text-m-text-2 hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2"
 							}`}
 						>

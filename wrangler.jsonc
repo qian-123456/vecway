@@ -1,0 +1,17 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "vecway-site",
+	"compatibility_date": "2026-03-01",
+	"workers_dev": false,
+	"assets": {
+		"directory": "./site/dist",
+		"html_handling": "auto-trailing-slash",
+		"not_found_handling": "404-page"
+	},
+	"routes": [
+		{
+			"pattern": "vecway.azurewind.xyz",
+			"custom_domain": true
+		}
+	]
+}

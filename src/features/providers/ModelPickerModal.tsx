@@ -226,7 +226,7 @@ export function ModelPickerModal({
 											>
 												{isSelected && (
 													<svg
-														className="h-2.5 w-2.5 text-white"
+														className="h-2.5 w-2.5 text-[var(--accent-fg)]"
 														viewBox="0 0 12 12"
 														fill="none"
 													>
@@ -298,7 +298,7 @@ export function ModelPickerModal({
 						type="button"
 						disabled={selected.size === 0}
 						onClick={handleReplace}
-						className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--bg)] hover:opacity-90 active:scale-95 disabled:opacity-40 transition-all shadow-sm"
+						className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-40 transition-all shadow-sm"
 					>
 						{t("providers.pickerReplace")}
 					</button>

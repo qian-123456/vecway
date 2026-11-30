@@ -511,7 +511,7 @@ export function FileExplorer() {
 							}
 						}}
 						className="min-w-0 flex-1"
-						inputClassName="h-6 w-full rounded-md hairline bg-[var(--well-bg)] py-0.5 pl-6 pr-6 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:ring-1 focus:ring-[#0A84FF]/50 focus:outline-none"
+						inputClassName="h-6 w-full rounded-md hairline bg-[var(--well-bg)] py-0.5 pl-6 pr-6 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:ring-1 focus:ring-[var(--accent)]/50 focus:outline-none"
 						onKeyDown={(e) => {
 							if (isComposing(e)) return;
 							if (e.key === "Escape" && !searchQuery) {
@@ -730,7 +730,7 @@ export function FileExplorer() {
 											className={clsx(
 												"flex h-5 items-center gap-1.5 rounded px-2 text-xs transition-all active:scale-[0.98] cursor-pointer",
 												isSelected
-													? "bg-[#0A84FF]/15 text-[#0A84FF] font-medium"
+													? "bg-[var(--accent)]/15 text-[var(--accent)] font-medium"
 													: "text-neutral-300 hover:bg-[var(--bg-hover)] hover:text-neutral-100",
 											)}
 											title={full}

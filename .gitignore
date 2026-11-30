@@ -1,7 +1,11 @@
 node_modules/
 dist/
+site/dist/
+.wrangler/
 src-tauri/target/
 src-tauri/mobile-dist/
+site/dist/
+.wrangler/
 dist-mobile-native/
 apps/ios/Vecway/Resources/WebBundle/
 apps/android/app/src/main/assets/web/

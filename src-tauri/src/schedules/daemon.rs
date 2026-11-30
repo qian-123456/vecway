@@ -249,28 +249,15 @@ fn should_notify_os(
     true
 }
 
-fn send_os_notification(settings: &Settings, title: &str, body: &str) {
+async fn send_os_notification(settings: &Settings, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
+    // The headless daemon must not trigger an interactive permission prompt or stall waiting on
+    // one; check current authorization silently and wait for submission when already authorized.
+    if let Err(error) =
+        crate::notify::deliver_macos_if_authorized(title, body, settings.notify_sound).await
     {
-        let esc = |s: &str| {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace(['\r', '\n'], " ")
-        };
-        let mut script = format!(
-            "display notification \"{}\" with title \"{}\"",
-            esc(body),
-            esc(title)
-        );
-        if settings.notify_sound {
-            script.push_str(" sound name \"default\"");
-        }
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // The LaunchAgent captures stderr; this process does not install the GUI tracing subscriber.
+        eprintln!("automation notification failed: {error:?}");
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (settings, title, body);
@@ -285,7 +272,7 @@ fn truncate_summary(text: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_headless_error(
+async fn record_headless_error(
     conn: &Connection,
     settings: &Settings,
     schedule: &Schedule,
@@ -331,7 +318,8 @@ fn record_headless_error(
             settings,
             &format!("自动化「{}」运行失败", schedule.name),
             err_msg,
-        );
+        )
+        .await;
     }
 }
 
@@ -387,7 +375,8 @@ async fn execute_claimed_schedule(
             ScheduleRunPhase::Agent,
             None,
             false,
-        );
+        )
+        .await;
         return;
     }
 
@@ -416,7 +405,8 @@ async fn execute_claimed_schedule(
                     ScheduleRunPhase::Agent,
                     None,
                     false,
-                );
+                )
+                .await;
                 return;
             }
         }
@@ -459,7 +449,8 @@ async fn execute_claimed_schedule(
                         ScheduleRunPhase::ProbeOnly,
                         None,
                         true,
-                    );
+                    )
+                    .await;
                     return;
                 }
             }
@@ -539,7 +530,8 @@ async fn execute_claimed_schedule(
                         settings,
                         &format!("自动化「{}」已完成", schedule.name),
                         &detail,
-                    );
+                    )
+                    .await;
                 }
                 return;
             }
@@ -559,7 +551,8 @@ async fn execute_claimed_schedule(
                     ScheduleRunPhase::ProbeOnly,
                     Some(&output),
                     true,
-                );
+                )
+                .await;
                 return;
             }
             ProbeOutcome::WakeAgent { context } => {
@@ -579,7 +572,8 @@ async fn execute_claimed_schedule(
             ScheduleRunPhase::ProbeOnly,
             None,
             true,
-        );
+        )
+        .await;
         return;
     }
 
@@ -610,7 +604,8 @@ async fn execute_claimed_schedule(
                             ScheduleRunPhase::Agent,
                             probe_context.as_deref(),
                             false,
-                        );
+                        )
+                        .await;
                         return;
                     }
                 }
@@ -690,7 +685,8 @@ async fn execute_claimed_schedule(
                 settings,
                 &format!("自动化「{}」等你确认", schedule.name),
                 "需要你的审批或回答，已安全暂停",
-            );
+            )
+            .await;
         }
         return;
     }
@@ -706,7 +702,8 @@ async fn execute_claimed_schedule(
             ScheduleRunPhase::Agent,
             probe_context.as_deref(),
             false,
-        );
+        )
+        .await;
         return;
     }
 
@@ -764,7 +761,7 @@ async fn execute_claimed_schedule(
         } else {
             format!("自动化「{}」运行失败", schedule.name)
         };
-        send_os_notification(settings, &title, &detail);
+        send_os_notification(settings, &title, &detail).await;
     }
 }
 

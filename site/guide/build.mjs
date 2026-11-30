@@ -7,10 +7,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
+import rehypeRaw from "rehype-raw";
+import hljs from "highlight.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const guideDir = process.env.GUIDE_DIR ?? join(here, "..", "..", "docs", "guide");
+const outDir = process.env.GUIDE_OUT_DIR ? process.env.GUIDE_OUT_DIR : here;
+mkdirSync(outDir, { recursive: true });
 const LANGS = ["zh", "en"];
 const CALLOUT_LABELS = {
 	zh: { note: "注意", tip: "提示", warning: "警告" },
@@ -88,13 +91,30 @@ function rehypeGuide({ lang, slug }) {
 	};
 }
 
+function rehypeHljs() {
+	return (tree) => {
+		walk(tree, (n) => {
+			if (n.type !== "element" || n.tagName !== "code") return;
+			const classes = Array.isArray(n.properties?.className) ? n.properties.className : [];
+			const langClass = classes.find((c) => typeof c === "string" && c.startsWith("language-"));
+			if (!langClass) return;
+			const lang = langClass.slice("language-".length);
+			if (!hljs.getLanguage(lang)) return;
+			const code = hastText(n);
+			const highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+			n.properties = { ...n.properties, className: [...classes, "hljs"] };
+			n.children = [{ type: "raw", value: highlighted }];
+		});
+	};
+}
+
 function render(md, lang, slug) {
 	return renderToStaticMarkup(
 		createElement(
 			Markdown,
 			{
 				remarkPlugins: [remarkGfm],
-				rehypePlugins: [[rehypeHighlight, { detect: false, ignoreMissing: true }], [rehypeGuide, { lang, slug }]],
+				rehypePlugins: [rehypeHljs, rehypeRaw, [rehypeGuide, { lang, slug }]],
 			},
 			md,
 		),
@@ -116,31 +136,31 @@ for (const lang of LANGS) {
 
 const imagesSrc = join(guideDir, "images");
 if (existsSync(imagesSrc)) {
-	mkdirSync(join(here, "images"), { recursive: true });
-	cpSync(imagesSrc, join(here, "images"), { recursive: true });
+	mkdirSync(join(outDir, "images"), { recursive: true });
+	cpSync(imagesSrc, join(outDir, "images"), { recursive: true });
 }
 
 const repoRoot = join(here, "..", "..");
 const logoSrc = join(repoRoot, "docs", "images", "vecway-logo.svg");
 if (existsSync(logoSrc)) {
-	cpSync(logoSrc, join(here, "logo.svg"));
+	cpSync(logoSrc, join(outDir, "logo.svg"));
 }
 const llmsSrc = join(repoRoot, "llms.txt");
-if (existsSync(llmsSrc)) {
-	cpSync(llmsSrc, join(here, "llms.txt"));
+if (existsSync(llmsSrc) && !process.env.GUIDE_OUT_DIR) {
+	cpSync(llmsSrc, join(outDir, "llms.txt"));
 }
 
 const json = JSON.stringify(data).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 const html = readFileSync(join(here, "template.html"), "utf8").replace("/*__DATA__*/null", () => json);
-writeFileSync(join(here, "index.html"), html);
+writeFileSync(join(outDir, "index.html"), html);
 
-const baseUrl = "https://qian-123456.github.io/vecway/";
-writeFileSync(join(here, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${baseUrl}sitemap.xml\n`);
-const urls = [baseUrl, ...LANGS.flatMap((l) => data[l].map((c) => `${baseUrl}#/${l}/${c.slug}`))];
-writeFileSync(
-	join(here, "sitemap.xml"),
-	`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
-		.map((u) => `  <url><loc>${u}</loc></url>`)
-		.join("\n")}\n</urlset>\n`,
-);
-console.log(`guide: ${LANGS.map((l) => `${l}=${data[l].length}`).join(" ")} -> site/guide/index.html`);
+const rawBase = process.env.SITE_BASE_URL ?? "https://vecway.azurewind.xyz/";
+const baseUrl = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+if (!process.env.GUIDE_OUT_DIR) {
+	writeFileSync(join(outDir, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${baseUrl}sitemap.xml\n`);
+	writeFileSync(
+		join(outDir, "sitemap.xml"),
+		`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${baseUrl}guide/</loc></url>\n</urlset>\n`,
+	);
+}
+console.log(`guide: ${LANGS.map((l) => `${l}=${data[l].length}`).join(" ")} -> ${join(outDir, "index.html")}`);

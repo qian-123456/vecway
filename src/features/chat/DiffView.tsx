@@ -487,7 +487,7 @@ export function DiffView({
 						<button
 							type="button"
 							onClick={submit}
-							className="rounded bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--bg)] transition-opacity hover:opacity-90"
+							className="rounded bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90"
 						>
 							{t("chat.diff.addNote")}
 						</button>

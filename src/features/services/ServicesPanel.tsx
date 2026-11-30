@@ -245,7 +245,7 @@ export function ServicesPanel() {
 								setAll(e.target.checked);
 								setDisplayLimit(50);
 							}}
-							className="rounded border-[var(--border-divider)] bg-[var(--well-bg)] text-[#0A84FF] focus:ring-0"
+							className="rounded border-[var(--border-divider)] bg-[var(--well-bg)] text-[var(--accent)] accent-[var(--accent)] focus:ring-0"
 						/>
 						{t("services.showAllPorts")}
 					</label>
@@ -265,7 +265,7 @@ export function ServicesPanel() {
 				<div className="shrink-0 border-b border-[var(--border-divider)] bg-[var(--well-bg)]/40 p-2.5">
 					<div className="mb-2 flex items-center justify-between text-[11px] font-medium text-neutral-300">
 						<span className="flex items-center gap-1.5">
-							<TerminalSquare size={13} className="text-[#0A84FF]" />
+							<TerminalSquare size={13} className="text-[var(--accent)]" />
 							{t("services.backgroundTerminals", { count: detachedTabs.length })}
 						</span>
 						<span className="text-[10px] text-neutral-500">{t("services.collapsedFromTerminal")}</span>
@@ -303,7 +303,7 @@ export function ServicesPanel() {
 									<button
 										type="button"
 										onClick={() => handleReattachTerminal(tab.id, tab.title)}
-										className="flex items-center gap-1 rounded bg-[#0A84FF] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0A84FF]/90 active:scale-95 transition-all shadow-xs"
+										className="flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:scale-95 transition-all shadow-xs"
 										title={t("services.restoreToTerminal")}
 									>
 										<RotateCcw size={10} />
@@ -338,7 +338,7 @@ export function ServicesPanel() {
 						type="button"
 						onClick={handleCleanOrphans}
 						disabled={cleaningOrphans}
-						className="flex shrink-0 items-center gap-1 rounded bg-amber-600/90 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-600 disabled:opacity-50 transition-colors"
+						className="flex shrink-0 items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors"
 					>
 						{cleaningOrphans && (
 							<Loader2 size={11} className="animate-spin" />
@@ -483,7 +483,7 @@ export function ServicesPanel() {
 						<button
 							type="button"
 							onClick={() => setDisplayLimit((n) => n + 50)}
-							className="text-xs text-[#0A84FF] hover:underline font-medium"
+							className="text-xs text-[var(--accent)] hover:underline font-medium"
 						>
 							{t("services.expandMore", { count: rows.length - displayLimit })}
 						</button>

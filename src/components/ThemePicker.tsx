@@ -45,14 +45,16 @@ function ThemeCard({
 			onClick={() => onSelect(theme.id)}
 			title={theme.name}
 			aria-pressed={active}
-			className={`rounded-lg border p-2 text-left transition-colors ${
+			className={`group rounded-lg border p-2 text-left transition-colors ${
 				active
-					? "border-amber-500 ring-1 ring-amber-500/40"
-					: "border-[var(--border-divider)] hover:border-neutral-500"
+					? "border-[var(--accent)] bg-[var(--bg-hover)]/50 ring-1 ring-[var(--accent)]/35"
+					: "border-[var(--border-divider)] hover:border-[var(--hairline-strong)] hover:bg-[var(--ghost-hover)]"
 			}`}
 		>
 			<span
-				className={`block w-full overflow-hidden rounded border border-black/20 ${
+				className={`block w-full overflow-hidden rounded border ${
+					theme.dark ? "border-white/12" : "border-black/12"
+				} ${
 					small ? "h-7" : "h-10"
 				}`}
 				style={{ backgroundColor: theme.swatch.bg }}
@@ -72,10 +74,16 @@ function ThemeCard({
 					/>
 				</span>
 			</span>
-			<span className="mt-1.5 flex items-center gap-1 text-[11px] text-neutral-300">
+			<span
+				className={`mt-1.5 flex items-center gap-1 text-[11px] transition-colors ${
+					active
+						? "font-medium text-[var(--text)]"
+						: "text-[var(--text-muted)] group-hover:text-[var(--text)]"
+				}`}
+			>
 				<span className="truncate">{theme.name}</span>
 				{active && (
-					<span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden />
+					<span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden />
 				)}
 			</span>
 		</button>
@@ -158,7 +166,7 @@ export function ThemePicker({ compact = false }: { compact?: boolean }) {
 			{icon}
 			<span className="whitespace-nowrap">{label}</span>
 			{live && (
-				<span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden />
+				<span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden />
 			)}
 		</button>
 	);
@@ -189,12 +197,12 @@ export function ThemePicker({ compact = false }: { compact?: boolean }) {
 			)}
 			{tab === "system" && (
 				<div className="mt-2 space-y-3">
-					<div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-400">
+					<div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
 						<span>{t("theme.system")}</span>
 						<InfoTip text={t("theme.autoSwitchDesc")} />
 					</div>
 					<div>
-						<div className="text-[11px] font-medium text-neutral-400">
+						<div className="text-[11px] font-medium text-[var(--text-muted)]">
 							{t("theme.dayLight")}
 						</div>
 						<div className={`mt-1.5 grid gap-2 ${cols}`}>
@@ -204,7 +212,7 @@ export function ThemePicker({ compact = false }: { compact?: boolean }) {
 						</div>
 					</div>
 					<div>
-						<div className="text-[11px] font-medium text-neutral-400">
+						<div className="text-[11px] font-medium text-[var(--text-muted)]">
 							{t("theme.nightDark")}
 						</div>
 						<div className={`mt-1.5 grid gap-2 ${cols}`}>

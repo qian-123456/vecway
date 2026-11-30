@@ -72,3 +72,29 @@ describe("GeneralSection global automation overlap policy", () => {
 		expect(findMatchingField("general", query)).toMatchObject({ id: "automationOverlapPolicy", sectionId: "general" });
 	});
 });
+
+describe("GeneralSection macOS permissions summary", () => {
+	it("does not count notDetermined personal-data permissions as needing attention", async () => {
+		vi.spyOn(ipc, "macosPermissionsStatus").mockResolvedValue({
+			supported: true,
+			appPath: "/Applications/Vecway.app",
+			appName: "Vecway",
+			permissions: [
+				{ id: "accessibility", state: "granted", canPrompt: true },
+				{ id: "screenRecording", state: "granted", canPrompt: true },
+				{ id: "fullDiskAccess", state: "granted", canPrompt: false },
+				{ id: "localNetwork", state: "unknown", canPrompt: false },
+				{ id: "developerTools", state: "unknown", canPrompt: false },
+				{ id: "reminders", state: "notDetermined", canPrompt: true },
+				{ id: "calendars", state: "notDetermined", canPrompt: true },
+				{ id: "automation", state: "unknown", canPrompt: false },
+				{ id: "contacts", state: "notDetermined", canPrompt: true },
+				{ id: "microphone", state: "notDetermined", canPrompt: true },
+				{ id: "filesAndFolders", state: "unknown", canPrompt: false },
+			],
+		});
+
+		render(<GeneralSection />);
+		await waitFor(() => expect(screen.getByText("关键可检测项均已授权")).toBeDefined());
+	});
+});

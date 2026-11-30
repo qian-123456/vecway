@@ -630,6 +630,8 @@ export const backlogBuildPrompt = (ids: string[]) =>
 // ---- D — notify ----
 
 export const notifyTest = () => invoke<void>("notify_test");
+export const notifySetViewedSession = (sessionId: string | null) =>
+	invoke<void>("notify_set_viewed_session", { sessionId });
 
 // ---- D — settings (OMP config bridge) ----
 
@@ -1137,9 +1139,15 @@ export type MacosPermissionId =
 	| "screenRecording"
 	| "fullDiskAccess"
 	| "localNetwork"
-	| "developerTools";
+	| "developerTools"
+	| "reminders"
+	| "calendars"
+	| "automation"
+	| "contacts"
+	| "microphone"
+	| "filesAndFolders";
 
-export type MacosPermissionState = "granted" | "denied" | "unknown";
+export type MacosPermissionState = "granted" | "denied" | "notDetermined" | "unknown";
 
 export interface MacosPermissionEntry {
 	id: MacosPermissionId;

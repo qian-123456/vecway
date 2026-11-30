@@ -20,10 +20,13 @@ import { tNow } from "../stores/language";
 import { prefersReducedMotion } from "./motion";
 const MODAL_EXIT_MS = 165;
 const CANCEL_BTN_CLASS =
-	"press-scale whitespace-nowrap rounded-lg border border-[var(--border-divider)] px-3 py-1.5 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] hover:text-neutral-200";
+	"press-scale whitespace-nowrap rounded-lg border border-[var(--border-divider)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]";
 const OK_BTN_CLASS =
-	"press-scale whitespace-nowrap rounded-lg px-4 py-1.5 text-xs font-medium text-white";
-const OK_TONE = { normal: "bg-[#0A84FF] hover:bg-[#0A84FF]/90", danger: "bg-[#FF453A] hover:bg-[#FF453A]/90" };
+	"press-scale whitespace-nowrap rounded-lg px-4 py-1.5 text-xs font-medium transition-colors";
+const OK_TONE = {
+	normal: "bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]",
+	danger: "bg-[var(--status-error)] text-[var(--status-error-fg)] hover:opacity-90",
+};
 function ConfirmDialogView({
 	title,
 	message,

@@ -11,7 +11,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import type { FitAddon as Fit } from "@xterm/addon-fit";
-import type { Terminal as XTerm } from "@xterm/xterm";
+import type { ITheme, Terminal as XTerm } from "@xterm/xterm";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ApiError, api, apiUrl, errorMessage } from "../../core/api";
 import { createEventSource } from "../../core/nativeBridge";
@@ -54,13 +54,70 @@ function cssVar(name: string, fallback: string): string {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
-/** Follow active light/dark `--m-*` palette tokens without forcing pure black in light themes. */
-function terminalColors(): { background: string; foreground: string; cursor: string } {
+/** Follow active light/dark `--m-*` palette tokens with a full 16-color ANSI palette. */
+function terminalColors(): ITheme & { background: string } {
 	const light = document.documentElement.dataset.scheme === "light";
-	const background = cssVar(light ? "--m-card" : "--m-code-bg", cssVar("--m-bg", light ? "white" : "black"));
-	const foreground = cssVar("--m-text", light ? "black" : "white");
+	const background = cssVar(light ? "--m-card" : "--m-code-bg", cssVar("--m-bg", light ? "#ffffff" : "#131519"));
+	const foreground = cssVar("--m-text", light ? "#141518" : "#f2f3f5");
 	const cursor = cssVar("--m-accent", foreground);
-	return { background, foreground, cursor };
+	const cursorAccent = cssVar("--m-accent-text", light ? "#fafafb" : "#111215");
+	const dim = cssVar("--m-text-3", light ? "#646873" : "#848996");
+	const red = cssVar("--m-danger", light ? "#bc262c" : "#f27b7b");
+	const green = cssVar("--m-success", light ? "#176b40" : "#5ad48a");
+	const yellow = cssVar("--m-warn", light ? "#935305" : "#eab958");
+	const selectionBackground = cssVar("--m-accent-soft", light ? "#e6e7ea" : "#2c2f37");
+
+	if (light) {
+		return {
+			background,
+			foreground,
+			cursor,
+			cursorAccent,
+			selectionBackground,
+			selectionForeground: foreground,
+			black: "#24292f",
+			red,
+			green,
+			yellow,
+			blue: "#1e5e96",
+			magenta: "#7c3aed",
+			cyan: "#0e6f73",
+			white: "#57606a",
+			brightBlack: dim,
+			brightRed: "#cf222e",
+			brightGreen: "#1a7f37",
+			brightYellow: "#9a6700",
+			brightBlue: "#0969da",
+			brightMagenta: "#8250df",
+			brightCyan: "#1b7c83",
+			brightWhite: "#141518",
+		};
+	}
+
+	return {
+		background,
+		foreground,
+		cursor,
+		cursorAccent,
+		selectionBackground,
+		selectionForeground: foreground,
+		black: "#3b4048",
+		red,
+		green,
+		yellow,
+		blue: "#72b4eb",
+		magenta: "#c084fc",
+		cyan: "#4ec5b8",
+		white: "#c8cdd6",
+		brightBlack: dim,
+		brightRed: "#ff9b9b",
+		brightGreen: "#7ee8a8",
+		brightYellow: "#f6cf7a",
+		brightBlue: "#93c5fd",
+		brightMagenta: "#d8b4fe",
+		brightCyan: "#67e8f9",
+		brightWhite: "#f2f3f5",
+	};
 }
 
 function statusDisplay(phase: Phase, hasOutput: boolean): { label: string; tone: "ok" | "wait" | "bad" } {

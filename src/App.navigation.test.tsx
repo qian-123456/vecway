@@ -12,6 +12,7 @@ const overlayMounts = vi.hoisted(() => ({
 	resumeCwd: 0,
 	resumeModel: 0,
 }));
+const settingsThrow = vi.hoisted(() => ({ message: null as string | null }));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(async (cmd: string) => {
 		if (cmd === "list_sessions") return backend.sessions;
@@ -54,6 +55,9 @@ vi.mock("./features/inbox/InboxPage", () => ({ InboxPage: () => <div data-testid
 vi.mock("./features/settings/SettingsOverlay", () => ({
 	SettingsOverlay: ({ open = true }: { open?: boolean }) => {
 		overlayMounts.settings += 1;
+		if (open && settingsThrow.message) {
+			throw new DOMException(settingsThrow.message, "NotFoundError");
+		}
 		return <div data-testid="settings-overlay" data-open={String(open)} />;
 	},
 }));
@@ -228,5 +232,29 @@ describe("shell navigation ownership", () => {
 
 		act(() => useUi.getState().closeSettings());
 		expect(view.getByTestId("settings-overlay").getAttribute("data-open")).toBe("false");
+	});
+
+	it("isolates SettingsOverlay errors in OverlayErrorBoundary without crashing the app", async () => {
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		settingsThrow.message = "The object can not be found here.";
+		try {
+			const view = render(<App />);
+			act(() => useUi.getState().openSettings());
+			const dialog = await waitFor(() => view.getByRole("alertdialog"));
+			expect(dialog.textContent).toContain("The object can not be found here.");
+			expect(view.getByTestId("home")).toBeTruthy();
+
+			settingsThrow.message = null;
+			const closeBtn = dialog.querySelector("button");
+			expect(closeBtn).toBeTruthy();
+			act(() => {
+				closeBtn?.click();
+			});
+			expect(useUi.getState().centerView).toBe("home");
+			expect(view.queryByRole("alertdialog")).toBeNull();
+		} finally {
+			settingsThrow.message = null;
+			errorSpy.mockRestore();
+		}
 	});
 });

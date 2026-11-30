@@ -665,7 +665,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 																value: inputValue.trim(),
 															})
 														}
-														className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--bg)] hover:opacity-90 disabled:opacity-40"
+														className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
 													>
 														{submittingPrompt && (
 															<Loader2 className="h-3 w-3 animate-spin" />
@@ -701,7 +701,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 														onClick={() =>
 															void handlePromptResponse({ confirmed: true })
 														}
-														className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--bg)] hover:opacity-90 disabled:opacity-40"
+														className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
 													>
 														{submittingPrompt && (
 															<Loader2 className="h-3 w-3 animate-spin" />
@@ -792,7 +792,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 						<button
 							type="button"
 							onClick={() => void handleDismiss()}
-							className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--bg)] hover:opacity-90 active:scale-95 transition-all shadow-sm"
+							className="rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:scale-95 transition-all shadow-sm"
 						>
 							{t("common.finish")}
 						</button>

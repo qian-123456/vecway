@@ -623,7 +623,7 @@ export function BranchAssetSection({
 															});
 														}}
 														title={t("git.branches.checkoutWorktreeTitle")}
-														className="flex items-center gap-1 rounded bg-[var(--well-bg)] hover:bg-indigo-600 px-1.5 py-0.5 text-[10px] text-[var(--text)] hover:text-white transition-colors"
+														className="flex items-center gap-1 rounded bg-[var(--well-bg)] hover:bg-[var(--accent-strong)] px-1.5 py-0.5 text-[10px] text-[var(--text)] hover:text-[var(--accent-fg)] transition-colors"
 													>
 														<Plus size={10} />
 														<span>{t("git.branches.buildWorktree")}</span>

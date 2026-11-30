@@ -3314,7 +3314,7 @@ export function Composer({
 								<button
 									type="button"
 									onClick={() => requestTakeover(sessionId)}
-									className="flex shrink-0 items-center whitespace-nowrap rounded-full bg-purple-600 px-3 py-1 text-xs font-semibold text-white shadow-sm transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-purple-500 active:scale-[0.97] active:bg-purple-700"
+									className="flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--accent-strong)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] shadow-sm transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.97] active:opacity-80"
 								>
 									{t("composer.takeover")}
 								</button>

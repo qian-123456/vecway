@@ -21,7 +21,7 @@ import { useDoctorAutoScheduler } from "./features/heatmap/doctorStore";
 import { startTodos } from "./features/todos/store";
 import { startSettingsSync } from "./features/settings/store";
 
-import { terminalSetCurrentSession } from "./lib/ipc";
+import { notifySetViewedSession, terminalSetCurrentSession } from "./lib/ipc";
 import { RESUME_MISSING_CWD_MODAL, RESUME_MISSING_MODEL_MODAL } from "./lib/ensureLive";
 import { captureDiagnosticError } from "./lib/diagnostics";
 import { claimEscape } from "./lib/escapeClaim";
@@ -161,45 +161,126 @@ function MainCenterView({ activeView }: { activeView: CenterView }) {
 	return <Suspense fallback={null}>{view}</Suspense>;
 }
 
+/**
+ * Isolates lazy overlay failures (including failed dynamic chunk imports when a dev
+ * server disconnects or a stale chunk is requested) so an overlay error never crashes
+ * the entire workbench to RootErrorBoundary.
+ */
+class OverlayErrorBoundary extends React.Component<
+	{ children: ReactNode; label: string; resetKey: string | boolean; onClose: () => void },
+	{ error: string | null }
+> {
+	state = { error: null as string | null };
+	static getDerivedStateFromError(e: unknown) {
+		return { error: e instanceof Error ? e.message : String(e) };
+	}
+	componentDidCatch(error: unknown) {
+		captureDiagnosticError("app_boundary", error);
+	}
+	componentDidUpdate(prevProps: { resetKey: string | boolean }) {
+		if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+			this.setState({ error: null });
+		}
+	}
+	render() {
+		if (this.state.error) {
+			return (
+				<div
+					role="alertdialog"
+					aria-modal="true"
+					className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-6"
+					onMouseDown={(e) => {
+						if (e.target === e.currentTarget) {
+							this.setState({ error: null });
+							this.props.onClose();
+						}
+					}}
+				>
+					<div className="max-w-md rounded-2xl hairline bg-[var(--bg-elevated)] p-6 text-left shadow-apple-modal">
+						<div className="text-sm font-semibold text-[var(--status-error)]">
+							{tNow("shell.renderError", { label: this.props.label })}
+						</div>
+						<p className="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-muted)]">
+							{this.state.error}
+						</p>
+						<div className="mt-4 flex items-center justify-end gap-2">
+							<button
+								type="button"
+								onClick={() => {
+									this.setState({ error: null });
+									this.props.onClose();
+								}}
+								className="whitespace-nowrap rounded-lg hairline bg-[var(--bg-active-fill)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)]"
+							>
+								{tNow("common.close")}
+							</button>
+							<button
+								type="button"
+								onClick={() => this.setState({ error: null })}
+								className="whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+							>
+								{tNow("common.retry")}
+							</button>
+						</div>
+					</div>
+				</div>
+			);
+		}
+		return this.props.children;
+	}
+}
+
 /** Gate each lazy overlay on its open condition so chunks are fetched only when opened. */
 function LazyOverlays() {
 	const modalName = useUi((s) => s.modal?.name ?? null);
+	const closeModal = useUi((s) => s.closeModal);
 	const settingsOpen = useUi((s) => s.centerView === "settings");
+	const closeSettings = useUi((s) => s.closeSettings);
 	const [settingsEverOpened, setSettingsEverOpened] = useState(settingsOpen);
 	useEffect(() => {
 		if (settingsOpen) setSettingsEverOpened(true);
 	}, [settingsOpen]);
 	return (
 		<>
-			{modalName === "diagnose" && (
-				<Suspense fallback={null}>
-					<DiagnoseDialog />
-				</Suspense>
-			)}
-			{modalName === "share-image" && (
-				<Suspense fallback={null}>
-					<ShareImageDialog />
-				</Suspense>
-			)}
-			{modalName === "new-session" && (
-				<Suspense fallback={null}>
-					<NewSessionDialog />
-				</Suspense>
-			)}
-			{modalName === RESUME_MISSING_CWD_MODAL && (
-				<Suspense fallback={null}>
-					<ResumeMissingCwdDialog />
-				</Suspense>
-			)}
-			{modalName === RESUME_MISSING_MODEL_MODAL && (
-				<Suspense fallback={null}>
-					<ResumeMissingModelDialog />
-				</Suspense>
+			{modalName && (
+				<OverlayErrorBoundary label={modalName} resetKey={modalName} onClose={closeModal}>
+					{modalName === "diagnose" && (
+						<Suspense fallback={null}>
+							<DiagnoseDialog />
+						</Suspense>
+					)}
+					{modalName === "share-image" && (
+						<Suspense fallback={null}>
+							<ShareImageDialog />
+						</Suspense>
+					)}
+					{modalName === "new-session" && (
+						<Suspense fallback={null}>
+							<NewSessionDialog />
+						</Suspense>
+					)}
+					{modalName === RESUME_MISSING_CWD_MODAL && (
+						<Suspense fallback={null}>
+							<ResumeMissingCwdDialog />
+						</Suspense>
+					)}
+					{modalName === RESUME_MISSING_MODEL_MODAL && (
+						<Suspense fallback={null}>
+							<ResumeMissingModelDialog />
+						</Suspense>
+					)}
+				</OverlayErrorBoundary>
 			)}
 			{(settingsOpen || settingsEverOpened) && (
-				<Suspense fallback={null}>
-					<SettingsOverlay open={settingsOpen} />
-				</Suspense>
+				<OverlayErrorBoundary
+					label={tNow("common.settings")}
+					resetKey={settingsOpen}
+					onClose={closeSettings}
+				>
+					<Suspense fallback={null}>
+						<SettingsOverlay open={settingsOpen} />
+					</Suspense>
+				</OverlayErrorBoundary>
 			)}
 		</>
 	);
@@ -242,6 +323,10 @@ export default function App() {
 	// preference stays untouched so it is restored on the next normal view.
 	const rightVisible = rightOpen && !CENTER_WITHOUT_RIGHT_PANEL.has(effectiveCenterView);
 	const isRightMaximized = rightVisible && rightMaximized;
+	const viewedSessionId = centerView === "session" && !isRightMaximized ? selectedSessionId : null;
+	useEffect(() => {
+		void notifySetViewedSession(viewedSessionId).catch(() => {});
+	}, [viewedSessionId]);
 	const rightVisibleRef = useRef(rightVisible);
 	rightVisibleRef.current = rightVisible;
 	const { leftWidth: effectiveSidebarWidth, rightWidth: effectiveRightWidth } = computeShellWidths({

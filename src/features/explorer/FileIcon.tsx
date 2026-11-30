@@ -178,7 +178,7 @@ export function FileIcon({
 			return (
 				<span
 					className={clsx(
-						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-sky-600/90 text-white w-3.5 h-3.5 select-none",
+						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-[var(--status-renamed)] text-white dark:text-[var(--bg)] w-3.5 h-3.5 select-none",
 						className,
 					)}
 					title="TypeScript"
@@ -190,7 +190,7 @@ export function FileIcon({
 			return (
 				<span
 					className={clsx(
-						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-amber-400 text-neutral-900 w-3.5 h-3.5 select-none",
+						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-[var(--status-warning)] text-white dark:text-[var(--bg)] w-3.5 h-3.5 select-none",
 						className,
 					)}
 					title="JavaScript"
@@ -202,7 +202,7 @@ export function FileIcon({
 			return (
 				<span
 					className={clsx(
-						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-orange-600/90 text-white w-3.5 h-3.5 select-none",
+						"inline-flex items-center justify-center font-bold text-[9px] leading-none rounded-[2px] bg-[var(--status-error)] text-[var(--status-error-fg)] w-3.5 h-3.5 select-none",
 						className,
 					)}
 					title="Rust"

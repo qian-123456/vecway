@@ -541,7 +541,7 @@ export function HeatmapPanel() {
 																			),
 																		);
 																}}
-																className="rounded-full border border-[var(--accent)]/50 px-2 py-0.5 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+																className="rounded-full border border-[var(--accent)]/50 px-2 py-0.5 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
 															>
 																{t("heatmap.locateToSession")}
 															</button>
@@ -595,7 +595,7 @@ export function HeatmapPanel() {
 																								cIdx,
 																							);
 																				}}
-																				className="rounded-full border border-[var(--accent)]/50 px-2 py-0.5 text-[10px] text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+																				className="rounded-full border border-[var(--accent)]/50 px-2 py-0.5 text-[10px] text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
 																			>
 																				{t("heatmap.locate")}
 																			</button>

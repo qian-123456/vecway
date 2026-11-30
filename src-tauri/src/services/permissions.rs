@@ -5,10 +5,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum MacosPermissionState {
     Granted,
     Denied,
+    NotDetermined,
     Unknown,
 }
 
@@ -66,6 +67,24 @@ pub(crate) fn permission_pane_url(permission_id: &str) -> Result<&'static str, S
         "developerTools" => {
             Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_DevTools")
         }
+        "reminders" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")
+        }
+        "calendars" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+        }
+        "automation" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+        }
+        "contacts" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")
+        }
+        "microphone" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        "filesAndFolders" => {
+            Ok("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+        }
         _ => Err(format!("unsupported permission id: {permission_id}")),
     }
 }
@@ -81,14 +100,53 @@ fn classify_fda_probe<T>(result: std::io::Result<T>) -> Option<MacosPermissionSt
     }
 }
 
+/// Map `EKAuthorizationStatus` raw values (macOS 12–26):
+/// 0 = NotDetermined, 1 = Restricted, 2 = Denied, 3 = FullAccess/Authorized, 4 = WriteOnly.
+#[cfg(any(target_os = "macos", test))]
+fn classify_eventkit_status(status: isize) -> MacosPermissionState {
+    match status {
+        0 => MacosPermissionState::NotDetermined,
+        1 | 2 => MacosPermissionState::Denied,
+        3 | 4 => MacosPermissionState::Granted,
+        _ => MacosPermissionState::Unknown,
+    }
+}
+
+/// Map `CNAuthorizationStatus` and `AVAuthorizationStatus` raw values:
+/// 0 = NotDetermined, 1 = Restricted, 2 = Denied, 3 = Authorized.
+#[cfg(any(target_os = "macos", test))]
+fn classify_tcc_auth_status(status: isize) -> MacosPermissionState {
+    match status {
+        0 => MacosPermissionState::NotDetermined,
+        1 | 2 => MacosPermissionState::Denied,
+        3 => MacosPermissionState::Granted,
+        _ => MacosPermissionState::Unknown,
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{classify_fda_probe, MacosPermissionState};
+    use super::{
+        classify_eventkit_status, classify_fda_probe, classify_tcc_auth_status,
+        MacosPermissionState,
+    };
+    use block2::RcBlock;
     use core_foundation::base::TCFType;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::string::{CFString, CFStringRef};
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::{NSBundle, NSString};
     use std::fs::{self, File};
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    const EK_ENTITY_TYPE_EVENT: usize = 0;
+    const EK_ENTITY_TYPE_REMINDER: usize = 1;
+    const CN_ENTITY_TYPE_CONTACTS: usize = 0;
+    const PROMPT_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
@@ -101,6 +159,59 @@ mod macos {
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
+    #[link(name = "EventKit", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "Contacts", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {}
+
+    fn has_info_plist_key(key: &str) -> bool {
+        let bundle = NSBundle::mainBundle();
+        let ns_key = NSString::from_str(key);
+        bundle.objectForInfoDictionaryKey(&ns_key).is_some()
+    }
+
+    fn eventkit_supports_full_access(is_reminders: bool) -> bool {
+        let Some(cls) = AnyClass::get(c"EKEventStore") else {
+            return false;
+        };
+        let selector = if is_reminders {
+            sel!(requestFullAccessToRemindersWithCompletion:)
+        } else {
+            sel!(requestFullAccessToEventsWithCompletion:)
+        };
+        // SAFETY: `instancesRespondToSelector:` is a standard NSObject class query.
+        let responds: Bool = unsafe { msg_send![cls, instancesRespondToSelector: selector] };
+        responds.as_bool()
+    }
+
+    pub fn has_reminders_usage_description() -> bool {
+        if eventkit_supports_full_access(true) {
+            has_info_plist_key("NSRemindersFullAccessUsageDescription")
+        } else {
+            has_info_plist_key("NSRemindersUsageDescription")
+        }
+    }
+
+    pub fn has_calendars_usage_description() -> bool {
+        if eventkit_supports_full_access(false) {
+            has_info_plist_key("NSCalendarsFullAccessUsageDescription")
+        } else {
+            has_info_plist_key("NSCalendarsUsageDescription")
+        }
+    }
+
+    pub fn has_contacts_usage_description() -> bool {
+        has_info_plist_key("NSContactsUsageDescription")
+    }
+
+    pub fn has_microphone_usage_description() -> bool {
+        has_info_plist_key("NSMicrophoneUsageDescription")
     }
 
     pub fn accessibility_state() -> MacosPermissionState {
@@ -159,6 +270,188 @@ mod macos {
         }
         MacosPermissionState::Unknown
     }
+
+    /// Silent EventKit authorization query (never prompts).
+    fn eventkit_state(entity_type: usize) -> MacosPermissionState {
+        let Some(cls) = AnyClass::get(c"EKEventStore") else {
+            return MacosPermissionState::Unknown;
+        };
+        // SAFETY: Pure class method returning `EKAuthorizationStatus` (`NSInteger`).
+        let status: isize =
+            unsafe { msg_send![cls, authorizationStatusForEntityType: entity_type] };
+        classify_eventkit_status(status)
+    }
+
+    pub fn reminders_state() -> MacosPermissionState {
+        eventkit_state(EK_ENTITY_TYPE_REMINDER)
+    }
+
+    pub fn calendars_state() -> MacosPermissionState {
+        eventkit_state(EK_ENTITY_TYPE_EVENT)
+    }
+
+    /// Silent Contacts authorization query (never prompts).
+    pub fn contacts_state() -> MacosPermissionState {
+        let Some(cls) = AnyClass::get(c"CNContactStore") else {
+            return MacosPermissionState::Unknown;
+        };
+        // SAFETY: Pure class method returning `CNAuthorizationStatus` (`NSInteger`).
+        let status: isize =
+            unsafe { msg_send![cls, authorizationStatusForEntityType: CN_ENTITY_TYPE_CONTACTS] };
+        classify_tcc_auth_status(status)
+    }
+
+    /// Silent AVFoundation microphone authorization query (never prompts).
+    pub fn microphone_state() -> MacosPermissionState {
+        let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
+            return MacosPermissionState::Unknown;
+        };
+        let media_type = NSString::from_str("soun");
+        // SAFETY: Pure class method returning `AVAuthorizationStatus` (`NSInteger`).
+        let status: isize =
+            unsafe { msg_send![cls, authorizationStatusForMediaType: &*media_type] };
+        classify_tcc_auth_status(status)
+    }
+
+    /// On-demand EventKit authorization prompt. Returns `true` if a native prompt was requested.
+    /// Guarded by `NotDetermined` + Info.plist key presence so unpackaged dev builds never abort.
+    fn prompt_eventkit(is_reminders: bool) -> bool {
+        let (entity_type, current_state, has_plist_key) = if is_reminders {
+            (
+                EK_ENTITY_TYPE_REMINDER,
+                reminders_state(),
+                has_reminders_usage_description(),
+            )
+        } else {
+            (
+                EK_ENTITY_TYPE_EVENT,
+                calendars_state(),
+                has_calendars_usage_description(),
+            )
+        };
+        if current_state != MacosPermissionState::NotDetermined || !has_plist_key {
+            return false;
+        }
+        let Some(cls) = AnyClass::get(c"EKEventStore") else {
+            return false;
+        };
+        // SAFETY: `+[EKEventStore new]` returns a retained instance (or nil).
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
+        let Some(store) = store else {
+            return false;
+        };
+
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        let tx = Mutex::new(Some(tx));
+        let block = RcBlock::new(move |granted: Bool, _err: *mut AnyObject| {
+            if let Ok(mut guard) = tx.lock() {
+                if let Some(sender) = guard.take() {
+                    let _ = sender.send(granted.as_bool());
+                }
+            }
+        });
+
+        let use_full_access = eventkit_supports_full_access(is_reminders);
+        // SAFETY: Selector matches `void (^)(BOOL, NSError *)` completion block signature;
+        // `store` and `block` remain alive until `rx.recv_timeout` returns.
+        unsafe {
+            if use_full_access {
+                if is_reminders {
+                    let _: () =
+                        msg_send![&store, requestFullAccessToRemindersWithCompletion: &*block];
+                } else {
+                    let _: () = msg_send![&store, requestFullAccessToEventsWithCompletion: &*block];
+                }
+            } else {
+                let _: () = msg_send![
+                    &store,
+                    requestAccessToEntityType: entity_type,
+                    completion: &*block
+                ];
+            }
+        }
+        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
+        true
+    }
+
+    pub fn prompt_reminders() -> bool {
+        prompt_eventkit(true)
+    }
+
+    pub fn prompt_calendars() -> bool {
+        prompt_eventkit(false)
+    }
+
+    /// On-demand Contacts authorization prompt. Guarded against missing Info.plist key.
+    pub fn prompt_contacts() -> bool {
+        if contacts_state() != MacosPermissionState::NotDetermined
+            || !has_contacts_usage_description()
+        {
+            return false;
+        }
+        let Some(cls) = AnyClass::get(c"CNContactStore") else {
+            return false;
+        };
+        // SAFETY: `+[CNContactStore new]` returns a retained instance (or nil).
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
+        let Some(store) = store else {
+            return false;
+        };
+
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        let tx = Mutex::new(Some(tx));
+        let block = RcBlock::new(move |granted: Bool, _err: *mut AnyObject| {
+            if let Ok(mut guard) = tx.lock() {
+                if let Some(sender) = guard.take() {
+                    let _ = sender.send(granted.as_bool());
+                }
+            }
+        });
+
+        // SAFETY: Selector matches `void (^)(BOOL, NSError *)` completion handler signature.
+        unsafe {
+            let _: () = msg_send![
+                &store,
+                requestAccessForEntityType: CN_ENTITY_TYPE_CONTACTS,
+                completionHandler: &*block
+            ];
+        }
+        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
+        true
+    }
+
+    /// On-demand Microphone authorization prompt. Guarded against missing Info.plist key.
+    pub fn prompt_microphone() -> bool {
+        if microphone_state() != MacosPermissionState::NotDetermined
+            || !has_microphone_usage_description()
+        {
+            return false;
+        }
+        let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
+            return false;
+        };
+        let media_type = NSString::from_str("soun");
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        let tx = Mutex::new(Some(tx));
+        let block = RcBlock::new(move |granted: Bool| {
+            if let Ok(mut guard) = tx.lock() {
+                if let Some(sender) = guard.take() {
+                    let _ = sender.send(granted.as_bool());
+                }
+            }
+        });
+
+        // SAFETY: Selector matches `void (^)(BOOL)` completion handler signature.
+        unsafe {
+            let _: () = msg_send![
+                cls,
+                requestAccessForMediaType: &*media_type,
+                completionHandler: &*block
+            ];
+        }
+        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
+        true
+    }
 }
 
 #[tauri::command]
@@ -183,6 +476,11 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             Err(_) => (None, DEFAULT_APP_NAME.to_string()),
         };
 
+        let reminders_state = macos::reminders_state();
+        let calendars_state = macos::calendars_state();
+        let contacts_state = macos::contacts_state();
+        let microphone_state = macos::microphone_state();
+
         let permissions = vec![
             MacosPermissionEntry {
                 id: "accessibility".to_string(),
@@ -206,6 +504,40 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             },
             MacosPermissionEntry {
                 id: "developerTools".to_string(),
+                state: MacosPermissionState::Unknown,
+                can_prompt: false,
+            },
+            MacosPermissionEntry {
+                id: "reminders".to_string(),
+                state: reminders_state,
+                can_prompt: reminders_state == MacosPermissionState::NotDetermined
+                    && macos::has_reminders_usage_description(),
+            },
+            MacosPermissionEntry {
+                id: "calendars".to_string(),
+                state: calendars_state,
+                can_prompt: calendars_state == MacosPermissionState::NotDetermined
+                    && macos::has_calendars_usage_description(),
+            },
+            MacosPermissionEntry {
+                id: "automation".to_string(),
+                state: MacosPermissionState::Unknown,
+                can_prompt: false,
+            },
+            MacosPermissionEntry {
+                id: "contacts".to_string(),
+                state: contacts_state,
+                can_prompt: contacts_state == MacosPermissionState::NotDetermined
+                    && macos::has_contacts_usage_description(),
+            },
+            MacosPermissionEntry {
+                id: "microphone".to_string(),
+                state: microphone_state,
+                can_prompt: microphone_state == MacosPermissionState::NotDetermined
+                    && macos::has_microphone_usage_description(),
+            },
+            MacosPermissionEntry {
+                id: "filesAndFolders".to_string(),
                 state: MacosPermissionState::Unknown,
                 can_prompt: false,
             },
@@ -238,6 +570,21 @@ pub async fn macos_open_permission_pane(
             match permission_id.as_str() {
                 "accessibility" => macos::prompt_accessibility(),
                 "screenRecording" => macos::prompt_screen_recording(),
+                "reminders" | "calendars" | "contacts" | "microphone" => {
+                    let id = permission_id.clone();
+                    let prompted = tokio::task::spawn_blocking(move || match id.as_str() {
+                        "reminders" => macos::prompt_reminders(),
+                        "calendars" => macos::prompt_calendars(),
+                        "contacts" => macos::prompt_contacts(),
+                        "microphone" => macos::prompt_microphone(),
+                        _ => false,
+                    })
+                    .await
+                    .map_err(|e| format!("permission prompt task failed: {e}"))?;
+                    if prompted {
+                        return Ok(());
+                    }
+                }
                 _ => {}
             }
         }
@@ -303,6 +650,30 @@ mod tests {
             permission_pane_url("developerTools").unwrap(),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_DevTools"
         );
+        assert_eq!(
+            permission_pane_url("reminders").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders"
+        );
+        assert_eq!(
+            permission_pane_url("calendars").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+        );
+        assert_eq!(
+            permission_pane_url("automation").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+        );
+        assert_eq!(
+            permission_pane_url("contacts").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts"
+        );
+        assert_eq!(
+            permission_pane_url("microphone").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        );
+        assert_eq!(
+            permission_pane_url("filesAndFolders").unwrap(),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+        );
     }
 
     #[test]
@@ -351,5 +722,92 @@ mod tests {
             classify_fda_probe::<()>(Err(io::Error::from(io::ErrorKind::NotFound))),
             None
         );
+    }
+
+    #[test]
+    fn test_classify_eventkit_and_tcc_status() {
+        assert_eq!(
+            classify_eventkit_status(0),
+            MacosPermissionState::NotDetermined
+        );
+        assert_eq!(classify_eventkit_status(1), MacosPermissionState::Denied);
+        assert_eq!(classify_eventkit_status(2), MacosPermissionState::Denied);
+        assert_eq!(classify_eventkit_status(3), MacosPermissionState::Granted);
+        assert_eq!(classify_eventkit_status(4), MacosPermissionState::Granted);
+        assert_eq!(classify_eventkit_status(99), MacosPermissionState::Unknown);
+
+        assert_eq!(
+            classify_tcc_auth_status(0),
+            MacosPermissionState::NotDetermined
+        );
+        assert_eq!(classify_tcc_auth_status(1), MacosPermissionState::Denied);
+        assert_eq!(classify_tcc_auth_status(2), MacosPermissionState::Denied);
+        assert_eq!(classify_tcc_auth_status(3), MacosPermissionState::Granted);
+        assert_eq!(classify_tcc_auth_status(4), MacosPermissionState::Unknown);
+    }
+
+    #[test]
+    fn test_macos_bundle_plist_and_entitlements_cover_host_capabilities() {
+        let info_plist = include_str!("../../Info.plist");
+        for key in [
+            "NSAppleEventsUsageDescription",
+            "NSAudioCaptureUsageDescription",
+            "NSBluetoothAlwaysUsageDescription",
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsUsageDescription",
+            "NSCalendarsWriteOnlyAccessUsageDescription",
+            "NSCameraUsageDescription",
+            "NSContactsUsageDescription",
+            "NSDesktopFolderUsageDescription",
+            "NSDocumentsFolderUsageDescription",
+            "NSDownloadsFolderUsageDescription",
+            "NSLocalNetworkUsageDescription",
+            "NSLocationUsageDescription",
+            "NSMicrophoneUsageDescription",
+            "NSNetworkVolumesUsageDescription",
+            "NSPhotoLibraryAddUsageDescription",
+            "NSPhotoLibraryUsageDescription",
+            "NSRemindersFullAccessUsageDescription",
+            "NSRemindersUsageDescription",
+            "NSRemovableVolumesUsageDescription",
+            "NSSpeechRecognitionUsageDescription",
+            "NSSystemAdministrationUsageDescription",
+        ] {
+            assert!(
+                info_plist.contains(&format!("<key>{key}</key>")),
+                "Info.plist is missing privacy usage description key: {key}"
+            );
+        }
+
+        let entitlements = include_str!("../../Entitlements.plist");
+        for key in [
+            "com.apple.security.automation.apple-events",
+            "com.apple.security.device.audio-input",
+            "com.apple.security.device.camera",
+            "com.apple.security.personal-information.addressbook",
+            "com.apple.security.personal-information.calendars",
+            "com.apple.security.personal-information.location",
+            "com.apple.security.personal-information.photos-library",
+        ] {
+            assert!(
+                entitlements.contains(&format!("<key>{key}</key>")),
+                "Entitlements.plist is missing Hardened Runtime entitlement: {key}"
+            );
+        }
+        assert!(
+            !entitlements.contains("com.apple.security.app-sandbox"),
+            "Entitlements.plist must not enable App Sandbox for a terminal/agent host"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_silent_status_queries_do_not_panic() {
+        // Verifies silent status checks work safely even in an unpackaged test binary
+        // without Info.plist and never abort via TCC.
+        let _ = macos::reminders_state();
+        let _ = macos::calendars_state();
+        let _ = macos::contacts_state();
+        let _ = macos::microphone_state();
     }
 }

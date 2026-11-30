@@ -154,7 +154,7 @@ function CommitComposer({
 					onClick={() => void save()}
 					disabled={busy || (custom && !message.trim())}
 					title={t("git.changes.saveAllTitle")}
-					className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-neutral-800 disabled:text-neutral-500"
+					className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--status-success)] px-3 py-1.5 text-xs font-medium text-white dark:text-[var(--bg)] shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:bg-neutral-800 disabled:text-neutral-500"
 				>
 					{busy ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
 					<span className="truncate">

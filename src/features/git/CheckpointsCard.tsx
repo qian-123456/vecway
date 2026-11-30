@@ -60,7 +60,7 @@ export function CheckpointsCard() {
 					type="button"
 					disabled={busy}
 					onClick={() => void answer(true)}
-					className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-50"
+					className="rounded bg-[var(--accent-strong)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
 				>
 					{t("git.checkpoints.enable")}
 				</button>

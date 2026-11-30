@@ -18,7 +18,7 @@ export function ModeActivityDot({
     const { t } = useT();
     const attention = activity.badge > 0 ? (
         <span
-            className="min-w-[14px] shrink-0 rounded-full bg-indigo-500 px-1 text-center font-mono text-[9px] font-medium leading-[14px] text-white"
+            className="min-w-[14px] shrink-0 rounded-full bg-[var(--accent-strong)] px-1 text-center font-mono text-[9px] font-medium leading-[14px] text-[var(--accent-fg)]"
             title={t("sessions.sessionsNeedAttention", { count: activity.badge })}
         >
             {activity.badge > 99 ? "99+" : activity.badge}

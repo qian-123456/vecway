@@ -25,7 +25,7 @@ export function renderHighlightedCode(
 			first === "#"
 		) {
 			parts.push(
-				<span key={match.index} className="italic text-neutral-500">
+				<span key={match.index} className="italic text-[var(--text-40)]">
 					{token}
 				</span>,
 			);
@@ -33,20 +33,24 @@ export function renderHighlightedCode(
 			parts.push(
 				<span
 					key={match.index}
-					className={kind === "del" ? "text-rose-200/90" : "text-emerald-300"}
+					className={
+						kind === "del"
+							? "text-[var(--status-error)]"
+							: "text-[var(--status-success)]"
+					}
 				>
 					{token}
 				</span>,
 			);
 		} else if (/^\d/.test(first)) {
 			parts.push(
-				<span key={match.index} className="text-amber-300">
+				<span key={match.index} className="text-[var(--status-warning)]">
 					{token}
 				</span>,
 			);
 		} else {
 			parts.push(
-				<span key={match.index} className="font-semibold text-purple-400">
+				<span key={match.index} className="font-semibold text-[var(--status-renamed)]">
 					{token}
 				</span>,
 			);

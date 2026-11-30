@@ -111,7 +111,7 @@ export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () =
 						type="button"
 						disabled={saving}
 						onClick={() => void save()}
-						className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--bg)] hover:opacity-90 disabled:opacity-40"
+						className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-40"
 					>
 						{saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
 						<span>{t("common.save")}</span>

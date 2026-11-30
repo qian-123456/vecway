@@ -772,7 +772,7 @@ export function DiffModal({
 											type="button"
 											disabled={sending}
 											onClick={sendToAgent}
-											className="press-scale flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#FF9F0A] px-3 py-1 text-xs font-medium text-white hover:bg-[#FF9F0A]/90 disabled:opacity-40 transition-colors"
+											className="press-scale flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-strong)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-colors"
 											title={t("git.diff.sendToAgentTitle")}
 										>
 											<Send size={13} /> {sending ? t("git.diff.sending") : t("git.diff.sendToAgent")}

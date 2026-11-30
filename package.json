@@ -14,6 +14,7 @@
 		"build:app": "node scripts/tauri.mjs build",
 		"preview": "vite preview",
 		"guide:build": "node site/guide/build.mjs",
+		"site:build": "node site/build.mjs",
 		"test": "vitest run",
 		"tauri": "node scripts/tauri.mjs"
 	},

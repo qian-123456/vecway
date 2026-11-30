@@ -27,7 +27,7 @@ export function Switch({
 				className={`relative h-[31px] w-[51px] rounded-m-pill transition-colors duration-(--m-dur) ease-m ${checked ? "bg-m-accent" : "bg-m-surface-2"}`}
 			>
 				<span
-					className="m-switch-knob absolute top-[2px] left-[2px] h-[27px] rounded-m-pill bg-white shadow-[0_2px_6px_rgb(0_0_0/0.25)]"
+					className={`m-switch-knob absolute top-[2px] left-[2px] h-[27px] rounded-m-pill shadow-[0_2px_6px_rgb(0_0_0/0.25)] ${checked ? "bg-m-accent-text" : "bg-white"}`}
 				/>
 			</span>
 		</button>

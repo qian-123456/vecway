@@ -255,7 +255,7 @@ export const ScheduleRow = React.memo(function ScheduleRow({
 					<button
 						type="button"
 						onClick={handleInspect}
-						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 text-[11.5px] font-medium text-rose-800 transition-colors hover:bg-rose-500/25 dark:text-rose-200 dark:hover:text-white"
+						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--status-error)]/35 bg-[var(--status-error)]/12 px-2.5 text-[11.5px] font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
 					>
 						{t("schedules.actionInspectAndFix")}
 					</button>
@@ -263,7 +263,7 @@ export const ScheduleRow = React.memo(function ScheduleRow({
 					<button
 						type="button"
 						onClick={handleInspect}
-						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 text-[11.5px] font-medium text-amber-800 transition-colors hover:bg-amber-500/25 dark:text-amber-200 dark:hover:text-white"
+						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/12 px-2.5 text-[11.5px] font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20"
 					>
 						{t("schedules.actionReviewPatch")}
 					</button>
@@ -271,7 +271,7 @@ export const ScheduleRow = React.memo(function ScheduleRow({
 					<button
 						type="button"
 						onClick={handleInspect}
-						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 text-[11.5px] font-medium text-amber-800 transition-colors hover:bg-amber-500/25 dark:text-amber-200 dark:hover:text-white"
+						className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/12 px-2.5 text-[11.5px] font-medium text-[var(--status-warning)] transition-colors hover:bg-[var(--status-warning)]/20"
 					>
 						{t("schedules.actionReviewAndHandle")}
 					</button>

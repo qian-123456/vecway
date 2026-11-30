@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { getWorkspacePalette, WORKSPACE_PALETTES } from "./sidebarPalette";
 
 describe("getWorkspacePalette", () => {
-	it("returns dedicated indigo palette for the global workspace", () => {
+	it("returns dedicated semantic accent palette for the global workspace", () => {
 		expect(getWorkspacePalette("global").folderColor).toBe(
-			"text-indigo-600 dark:text-indigo-400",
+			"text-[var(--accent)]",
 		);
 	});
 
@@ -21,9 +21,15 @@ describe("getWorkspacePalette", () => {
 		expect(WORKSPACE_PALETTES).toContainEqual(pUitest);
 	});
 
-	it("covers all palette options with valid tailwind color classes", () => {
+	it("covers all palette options with distinct high-contrast semantic token classes", () => {
+		const seen = new Set<string>();
 		for (const palette of WORKSPACE_PALETTES) {
-			expect(palette.folderColor).toMatch(/^text-(sky|emerald|amber|purple|rose|teal)-600 dark:text-(sky|emerald|amber|purple|rose|teal)-400$/);
+			expect(palette.folderColor).toMatch(
+				/^text-\[var\(--(status-(renamed|success|warning|error)|accent-strong|text-muted)\)\]$/,
+			);
+			expect(seen.has(palette.folderColor)).toBe(false);
+			seen.add(palette.folderColor);
 		}
+		expect(seen.has(getWorkspacePalette("global").folderColor)).toBe(false);
 	});
 });

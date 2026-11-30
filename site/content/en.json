@@ -1,0 +1,405 @@
+{
+  "lang": "en",
+  "htmlLang": "en",
+  "ogLocale": "en_US",
+  "ogLocaleAlt": "zh_CN",
+  "urlPath": "/",
+  "altUrlPath": "/zh/",
+  "altLangLabel": "中文",
+  "altLangAria": "Switch to Simplified Chinese",
+  "guidePath": "/guide/#/en/01-getting-started",
+  "meta": {
+    "title": "Vecway — Native macOS Workbench for oh-my-pi (omp) AI Coding Agents",
+    "description": "Open-source native macOS multi-agent workbench for oh-my-pi (omp). Configure OAuth subscriptions & API keys in GUI, parallel Git worktrees, Subagents, Inbox, Side Chat & Quotes, scheduled automations, built with Tauri 2 & Rust. Windows & Linux coming soon.",
+    "keywords": "Vecway, oh-my-pi GUI, omp desktop app, oh-my-pi desktop client, omp macOS GUI, AI coding agent workbench macOS, Git worktree multi-agent coding, scheduled AI coding automations, Tauri AI coding GUI, OAuth subscriptions GUI"
+  },
+  "nav": {
+    "guide": "Guide",
+    "github": "GitHub",
+    "releases": "Changelog",
+    "themeToggle": "Toggle Light or Dark theme"
+  },
+  "hero": {
+    "kicker": "NATIVE MACOS · OH-MY-PI (OMP)",
+    "title": "Beyond the terminal.\nRun agents in parallel.",
+    "lead": "Native macOS workbench for oh-my-pi (omp). Syncs live with your CLI.",
+    "downloadArm": "Download Apple Silicon",
+    "downloadIntel": "Download Intel Mac",
+    "downloadExt": ".dmg",
+    "githubCta": "View on GitHub",
+    "platformNote": "macOS 12+ · Windows & Linux coming soon",
+    "intelLink": "Intel (.dmg)",
+    "armLink": "Apple Silicon (.dmg)",
+    "releaseNotesLink": "Changelog",
+    "guideLink": "Guide",
+    "specStrip": [
+      "v0.3.0",
+      "Apple Notarized",
+      "Tauri 2 + Rust",
+      "MIT"
+    ],
+    "screenshotAlt": "Vecway native macOS AI coding workbench with multi-worktree agents, live execution trace, and TTFT/TPS telemetry"
+  },
+  "console": {
+    "heading": "VECWAY · WORKFLOW",
+    "hint": "Click tabs to explore",
+    "labels": {
+      "signal": "Task",
+      "rule": "Flow",
+      "outcome": "Result"
+    }
+  },
+  "routing": {
+    "title": "Core Workflows",
+    "scenarios": [
+      {
+        "id": "worktrees",
+        "tab": "Parallel Worktrees",
+        "signal": "3 agents on one repo",
+        "rule": "Isolate into native Git worktrees",
+        "outcome": "Zero collisions · per-turn snapshots",
+        "latency": "3 parallel",
+        "summary": "Run multiple omp agents concurrently across isolated Git worktrees with live session states, per-turn checkpoints, and automatic idle suspend."
+      },
+      {
+        "id": "subagents",
+        "tab": "Subagents",
+        "signal": "Complex multi-step task",
+        "rule": "Inspect live subagent tree & runs",
+        "outcome": "Clear delegation · zero blind spots",
+        "latency": "Live tree",
+        "summary": "Monitor delegated subagents in a dedicated Subagents panel with real-time task hierarchy, status, and tool execution progress."
+      },
+      {
+        "id": "inbox",
+        "tab": "Inbox",
+        "signal": "Approval, error, or question",
+        "rule": "Aggregate into unified Inbox",
+        "outcome": "Keyboard jump · phone approvals",
+        "latency": "All projects",
+        "summary": "Bring every agent awaiting approval, input, or error recovery across all repositories into one Inbox, with remote mobile approvals."
+      },
+      {
+        "id": "sidechat",
+        "tab": "Side Chat & Quotes",
+        "signal": "Quick detour or exact quote",
+        "rule": "Isolated Side Chat + inline annotate",
+        "outcome": "Main context stays clean & focused",
+        "latency": "Zero bloat",
+        "summary": "Ask quick side questions in an isolated Side Chat without polluting main context, or highlight any text to quote and annotate straight back into the composer."
+      }
+    ]
+  },
+  "themes": {
+    "index": "01 / 31 THEMES + GLASS",
+    "title": "31 themes. One click.",
+    "metaRight": "2572 × 1582 @2x · Tauri 2 + Rust",
+    "items": [
+      {
+        "id": "vecway-dark",
+        "label": "Vecway Dark",
+        "sub": "Ink & Bone",
+        "mode": "dark",
+        "shotKey": "hero-dark-en",
+        "swatch": { "bg": "#0E0F11", "accent": "#ECEDF0" },
+        "alt": "Vecway native macOS AI coding workbench in Vecway Dark (Ink & Bone) theme with multi-worktree agents and live execution trace"
+      },
+      {
+        "id": "vecway-light",
+        "label": "Vecway Light",
+        "sub": "Alabaster & Graphite",
+        "mode": "light",
+        "shotKey": "hero-light-en",
+        "swatch": { "bg": "#F7F7F8", "accent": "#18191D" },
+        "alt": "Vecway native macOS AI coding workbench in Vecway Light theme with alabaster surfaces and parallel agent sidebar"
+      },
+      {
+        "id": "tokyo-night",
+        "label": "Tokyo Night",
+        "sub": "Midnight Indigo",
+        "mode": "dark",
+        "shotKey": "theme-alt-1",
+        "swatch": { "bg": "#16161E", "accent": "#7AA2F7" },
+        "alt": "Vecway running Tokyo Night dark theme with midnight indigo surfaces and cobalt accents"
+      },
+      {
+        "id": "sakura",
+        "label": "Sakura",
+        "sub": "Warm Rose Paper",
+        "mode": "light",
+        "shotKey": "theme-alt-2",
+        "swatch": { "bg": "#FAF1F4", "accent": "#B5285A" },
+        "alt": "Vecway running Sakura light theme with warm rose-paper surfaces and crimson accents"
+      },
+      {
+        "id": "appearance",
+        "label": "31 Themes + Glass",
+        "sub": "Appearance Panel",
+        "mode": null,
+        "shotDark": "appearance-panel",
+        "shotLight": "appearance-panel-light",
+        "swatch": { "bg": "#15161A", "accent": "#EAB958" },
+        "alt": "Vecway Settings Appearance panel featuring Dark, Light, System, and frosted-glass Background themes"
+      }
+    ]
+  },
+  "beyond": {
+    "index": "02 / MULTI-AGENT WORKBENCH",
+    "title": "Built for multi-agent coding.",
+    "items": [
+      {
+        "id": "worktrees",
+        "num": "01",
+        "shotDark": "beyond-worktree-diff",
+        "shotLight": "beyond-worktree-diff-light",
+        "routeIndex": 0,
+        "title": "Parallel Worktrees",
+        "summary": "Run multiple omp agents on the same repo in isolated Git worktrees with per-turn checkpoints.",
+        "alt": "Vecway multi-agent workspace running parallel omp agents inside isolated Git worktrees"
+      },
+      {
+        "id": "subagents",
+        "num": "02",
+        "shotDark": "vecway-subagents",
+        "shotLight": "vecway-subagents-light",
+        "routeIndex": 1,
+        "title": "Subagents",
+        "summary": "Track delegated and nested sub-agent trees alongside live Context %, Tokens, Model, executed Tools, and Result—impossible in the omp TUI.",
+        "alt": "Vecway Subagents panel displaying delegated subagent runs, task hierarchy, and live execution status",
+        "subViews": [
+          {
+            "id": "tree",
+            "num": "01",
+            "label": "Agent Tree",
+            "shotDark": "vecway-subagents",
+            "shotLight": "vecway-subagents-light",
+            "title": "Subagents · Agent Tree",
+            "summary": "Track delegated and nested sub-agent trees alongside live status, step progress, and elapsed time—impossible in the omp TUI.",
+            "alt": "Vecway Subagents panel displaying delegated and nested subagent task trees with live status"
+          },
+          {
+            "id": "hover",
+            "num": "02",
+            "label": "Hover Metrics",
+            "shotDark": "vecway-subagents-hover-dark-en",
+            "shotLight": "vecway-subagents-hover-light-en",
+            "title": "Subagents · Hover Metrics",
+            "summary": "Hover any sub-agent row to inspect Context %, Tokens, Model, and active tools inline without leaving your main session.",
+            "alt": "Vecway Subagents hover metrics card showing Context %, Tokens, Model, and live tool activity"
+          },
+          {
+            "id": "detail",
+            "num": "03",
+            "label": "Sub-agent Detail",
+            "shotDark": "vecway-subagents-detail-dark-en",
+            "shotLight": "vecway-subagents-detail-light-en",
+            "title": "Subagents · Sub-agent Detail",
+            "summary": "Click into any sub-agent to inspect its full Context %, Tokens, Model, executed Tools timeline, and final Result.",
+            "alt": "Vecway Sub-agent Detail sheet showing Context %, Tokens, Model, executed Tools, and final Result"
+          }
+        ]
+      },
+      {
+        "id": "inbox",
+        "num": "03",
+        "shotDark": "vecway-inbox",
+        "shotLight": "vecway-inbox-light",
+        "routeIndex": 2,
+        "title": "Inbox",
+        "summary": "One unified queue across all repos for approvals, questions, errors, and automation updates.",
+        "alt": "Vecway Inbox aggregating agent approvals, errors, and automation updates across projects"
+      },
+      {
+        "id": "sidechat",
+        "num": "04",
+        "shotDark": "beyond-annotate-sidechat",
+        "shotLight": "beyond-annotate-sidechat-light",
+        "routeIndex": 3,
+        "title": "Side Chat & Quotes",
+        "summary": "Ask quick questions in an isolated Side Chat without polluting main context, or highlight text to quote and annotate straight into the composer.",
+        "alt": "Vecway isolated Side Chat alongside inline text quote and annotation back to the composer"
+      },
+      {
+        "id": "automations",
+        "num": "05",
+        "shotDark": "vecway-automations",
+        "shotLight": "vecway-automations-light",
+        "title": "Automations",
+        "summary": "Runs a free local pre-script first ($0 tokens); only wakes the agent in an isolated worktree when a new signal appears.",
+        "alt": "Vecway Scheduled Automations running free local pre-scripts before waking AI coding agents in isolated Git worktrees",
+        "subViews": [
+          {
+            "id": "overview",
+            "num": "01",
+            "label": "Overview",
+            "shotDark": "vecway-automations",
+            "shotLight": "vecway-automations-light",
+            "title": "Automations · Overview",
+            "summary": "Runs a free local pre-script first ($0 tokens); quiet runs auto-collapse, and only new signals wake an agent in an isolated worktree.",
+            "alt": "Vecway Scheduled Automations overview showing active schedules, quiet pre-script runs, and isolated worktree agent triggers"
+          },
+          {
+            "id": "confirm",
+            "num": "02",
+            "label": "AI Confirmation Card",
+            "shotDark": "vecway-automations-confirm-dark-en",
+            "shotLight": "vecway-automations-confirm-light-en",
+            "title": "Automations · AI Confirmation Card",
+            "summary": "Describe a recurring goal in chat—the agent inspects your repo, tests the probe script, and presents a one-click Confirmation Card.",
+            "alt": "Vecway in-chat AI Confirmation Card for a script-gated scheduled automation"
+          },
+          {
+            "id": "config",
+            "num": "03",
+            "label": "Script-Gated Config",
+            "shotDark": "vecway-automations-config-dark-en",
+            "shotLight": "vecway-automations-config-light-en",
+            "title": "Automations · Script-Gated Config",
+            "summary": "Pick from 3 workflow modes (always wake, on-signal pre-script, or script-only alert), or click Ask AI to write script.",
+            "alt": "Vecway Scheduled Automations configuration screen with 3 workflow modes, local pre-script gate, and AI script assistant"
+          },
+          {
+            "id": "choice",
+            "num": "04",
+            "label": "AI vs Manual Entry",
+            "shotDark": "vecway-automations-choice-dark-en",
+            "shotLight": "vecway-automations-choice-light-en",
+            "title": "Automations · AI vs Manual Entry",
+            "summary": "Start any scheduled automation from AI chat or manual configuration—both share the same local cursor and isolated worktree runner.",
+            "alt": "Vecway Scheduled Automations creation dialog offering Create with AI in chat or Manual setup"
+          }
+        ]
+      },
+      {
+        "id": "trace",
+        "num": "06",
+        "shotDark": "vecway-trace",
+        "shotLight": "vecway-trace-light",
+        "title": "Trace & Telemetry",
+        "summary": "Expand full thinking and tool traces alongside live TTFT, TPS, cache hits, and 5-way context breakdown.",
+        "alt": "Vecway expanded execution trace with structured tool calls and live request telemetry showing TTFT, TPS, and cache hits"
+      }
+    ]
+  },
+  "facts": {
+    "index": "03 / CORE ENGINEERING",
+    "title": "Zero config friction. Fast, private, always in sync.",
+    "items": [
+      {
+        "id": "providers",
+        "num": "01",
+        "shotDark": "s03-providers-dark-en",
+        "shotLight": "s03-providers-light-en",
+        "title": "GUI Subscriptions & APIs",
+        "detail": "Sign in via OAuth, add API keys, custom endpoints, or batch-import .env right in Settings — saved to models.yml with zero manual editing.",
+        "alt": "Vecway Settings Providers & Models panel showing OAuth subscriptions, API keys, and custom gateway configuration without manual YAML editing"
+      },
+      {
+        "id": "memory",
+        "num": "02",
+        "shotDark": "s03-memory-dark-en",
+        "shotLight": "s03-memory-light-en",
+        "title": "Auto Idle Suspend",
+        "detail": "Auto-suspends idle agent processes after timeout (keeping at most 2 idle sessions live) and wakes on demand in milliseconds.",
+        "alt": "Vecway Settings Sessions panel configuring automatic idle suspension of background agent processes"
+      },
+      {
+        "id": "capture",
+        "num": "03",
+        "shotDark": "s03-capture-dark-en",
+        "shotLight": "s03-capture-light-en",
+        "title": "Quick Idea Capture",
+        "detail": "Hit ⌘⇧I from any app to capture ideas or bugs with images, then open into session drafts in one click.",
+        "alt": "Vecway Quick Idea Capture drawer capturing ideas and bugs globally via shortcut with one-click dispatch into session drafts"
+      },
+      {
+        "id": "privacy",
+        "num": "04",
+        "shotDark": "s03-privacy-dark-en",
+        "shotLight": "s03-privacy-light-en",
+        "title": "Privacy Placeholders",
+        "detail": "Masks API keys and secrets as ⟦LABEL_xxxx⟧ before hitting LLMs, then restores them locally for tool runs.",
+        "alt": "Vecway Privacy Placeholders settings showing local secret masking before upstream LLM calls and automatic local restoration"
+      },
+      {
+        "id": "share",
+        "num": "05",
+        "shotDark": "s03-share-dark-en",
+        "shotLight": "s03-share-light-en",
+        "title": "Instant Share Cards",
+        "detail": "Select chat turns to render styled share-card PNGs, or export via share links, Markdown, and HTML.",
+        "alt": "Vecway Instant Share dialog previewing a styled share-card PNG with one-click copy and export options"
+      },
+      {
+        "id": "mobile",
+        "num": "06",
+        "shotDark": "s03-mobile-dark-en",
+        "shotLight": "s03-mobile-light-en",
+        "title": "Mobile Remote & CLI Sync",
+        "detail": "Approve prompts from your phone over LAN or Tunnel while sharing ~/.omp/agent/sessions/ live with omp.",
+        "alt": "Vecway Mobile Remote pairing panel for LAN, Cloudflare Tunnel, and IPv6 access alongside live omp CLI session synchronization"
+      }
+    ]
+  },
+  "specs": {
+    "rows": [
+      { "label": "Product", "value": "Vecway" },
+      { "label": "Underlying CLI", "value": "oh-my-pi (omp) — live bidirectional sync via ~/.omp/agent/sessions/ & models.yml" },
+      { "label": "Providers & Auth", "value": "GUI setup for OAuth subscriptions, API keys, and custom OpenAI-compatible gateways (zero manual config editing)" },
+      { "label": "Latest Release", "value": "v0.3.0 — Apple Developer ID signed & notarized" },
+      { "label": "Platform", "value": "macOS 12.0+ (Apple Silicon M1–M5 aarch64 & Intel x64) · Windows & Linux coming soon" },
+      { "label": "Stack", "value": "Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4" },
+      { "label": "Idle Reclamation", "value": "Auto-suspends idle agent processes after timeout (keeping at most 2 idle sessions live), waking on demand in milliseconds" },
+      { "label": "Themes", "value": "31 solid themes (16 Dark, 15 Light) + frosted-glass Wallpaper mode" },
+      { "label": "License", "value": "MIT Open Source — github.com/qian-123456/vecway" }
+    ]
+  },
+  "faq": {
+    "index": "04 / FAQ",
+    "title": "FAQ.",
+    "items": [
+      {
+        "q": "What is Vecway?",
+        "a": "Vecway is a free, MIT-licensed native macOS workbench for running oh-my-pi (omp) AI coding agents. If omp isn't installed yet, Vecway installs it automatically on first launch."
+      },
+      {
+        "q": "Do I need to edit config files for subscriptions or API keys?",
+        "a": "No. You can sign in to OAuth subscriptions, paste API keys, or configure custom OpenAI-compatible gateways directly inside Vecway's GUI—no manual YAML editing needed, and everything stays synced with ~/.omp/agent/models.yml."
+      },
+      {
+        "q": "Does it sync with the omp CLI?",
+        "a": "Yes. Vecway shares ~/.omp/agent/sessions/ and ~/.omp/agent/models.yml with omp in real time, keeping your full omp configuration intact while switching between terminal and desktop."
+      },
+      {
+        "q": "How do multiple agents edit the same repo safely?",
+        "a": "Vecway isolates parallel agents into native Git worktrees and separate branches, with automatic per-turn checkpoints for instant rollback."
+      },
+      {
+        "q": "What platforms are supported?",
+        "a": "macOS 12+ on Apple Silicon and Intel is available today, signed and notarized by Apple. Windows and Linux versions are coming soon."
+      }
+    ]
+  },
+  "install": {
+    "title": "Get Vecway v0.3.0.",
+    "platformNote": "macOS 12+ · Windows & Linux coming soon",
+    "armLabel": "Apple Silicon (.dmg)",
+    "intelLabel": "Intel Mac (.dmg)",
+    "githubLabel": "GitHub",
+    "sourceLabel": "SOURCE",
+    "copy": "Copy",
+    "copied": "Copied",
+    "buildCommand": "git clone https://github.com/qian-123456/vecway.git && cd vecway && pnpm install && pnpm tauri dev"
+  },
+  "footer": {
+    "tagline": "MIT · Vecway for oh-my-pi (omp)",
+    "links": [
+      { "label": "Guide", "href": "/guide/#/en/01-getting-started" },
+      { "label": "GitHub", "href": "https://github.com/qian-123456/vecway" },
+      { "label": "Changelog", "href": "https://github.com/qian-123456/vecway/releases/latest" },
+      { "label": "oh-my-pi", "href": "https://github.com/can1357/oh-my-pi" },
+      { "label": "llms.txt", "href": "/llms.txt" },
+      { "label": "llms-full.txt", "href": "/llms-full.txt" }
+    ]
+  }
+}

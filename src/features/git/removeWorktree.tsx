@@ -114,7 +114,7 @@ function RemoveWorktreeModal({ wt, onResolve }: ModalProps) {
 						type="button"
 						disabled={!canConfirm}
 						onClick={() => onResolve({ force, deleteBranch })}
-						className="rounded bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-40"
+						className="rounded bg-[var(--status-error)] px-3.5 py-1.5 text-xs font-medium text-[var(--status-error-fg)] hover:opacity-90 disabled:opacity-40"
 					>
 						{t("worktree.remove.confirm")}
 					</button>

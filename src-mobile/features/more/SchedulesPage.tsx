@@ -425,7 +425,7 @@ export function SchedulesPage() {
 											onClick={() => setFilter(tab.id)}
 											className={`shrink-0 rounded-full px-3.5 py-1.5 text-m-xs font-medium whitespace-nowrap transition-colors duration-(--m-dur-fast) ${
 												active
-													? "bg-m-accent text-m-accent-fg"
+													? "bg-m-accent text-m-accent-text"
 													: "bg-m-surface text-m-text-2 active:bg-m-surface-hover"
 											}`}
 										>

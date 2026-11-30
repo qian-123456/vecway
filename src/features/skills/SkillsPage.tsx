@@ -241,7 +241,7 @@ function DeleteConfirmBody({
 					type="button"
 					onClick={onConfirm}
 					disabled={busy}
-					className="flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500 disabled:opacity-50"
+					className="flex items-center gap-1 rounded-md bg-[var(--status-error)] px-2.5 py-1 text-xs font-medium text-[var(--status-error-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
 				>
 					<Trash2 size={12} />
 					{t("skills.moveToTrash")}
@@ -837,7 +837,7 @@ function DetailDrawer({
 								className={clsx(
 									"flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium shadow-apple-card hairline transition-all active:scale-95",
 									selectedSessionId && !standby
-										? "bg-amber-600/90 text-white hover:bg-amber-500"
+										? "bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
 										: "cursor-not-allowed bg-neutral-800 text-neutral-500 opacity-50",
 								)}
 							>
@@ -864,7 +864,7 @@ function DetailDrawer({
 										"flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium shadow-apple-card hairline transition-all active:scale-95 disabled:opacity-50",
 										enablement.enabled
 											? "bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
-											: "bg-emerald-600 text-white hover:bg-emerald-500",
+											: "bg-[var(--status-success)] text-white dark:text-[var(--bg)] hover:opacity-90",
 									)}
 								>
 									<Power size={13} />
@@ -883,7 +883,7 @@ function DetailDrawer({
 										"flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium shadow-apple-card hairline transition-all active:scale-95 disabled:opacity-50",
 										extension.enabled
 											? "bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
-											: "bg-emerald-600 text-white hover:bg-emerald-500",
+											: "bg-[var(--status-success)] text-white dark:text-[var(--bg)] hover:opacity-90",
 									)}
 								>
 									<Power size={13} />

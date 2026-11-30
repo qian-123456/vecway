@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installViewportTracking } from "./viewport";
 import { applyTheme } from "./theme";
-import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, resolveThemeId } from "./themes";
+import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, resolveThemeId, themeById } from "./themes";
+import { collectVizThemeVars } from "../ui/visualize/themeVars";
 
 afterEach(() => {
  vi.unstubAllGlobals();
@@ -77,5 +78,33 @@ describe("theme browser chrome", () => {
   applyTheme("light", "sakura");
   expect(document.documentElement.dataset.theme).toBe("sakura");
   expect(resolveThemeId("light", "nonexistent")).toBe(DEFAULT_LIGHT_THEME);
+ });
+ it("aliases legacy native-dark and native-light ids to official vecway themes", () => {
+  expect(DEFAULT_DARK_THEME).toBe("vecway-dark");
+  expect(DEFAULT_LIGHT_THEME).toBe("vecway-light");
+  expect(themeById("native-dark")?.id).toBe("vecway-dark");
+  expect(themeById("native-light")?.id).toBe("vecway-light");
+  expect(resolveThemeId("dark", "native-dark")).toBe("vecway-dark");
+  expect(resolveThemeId("light", "native-light")).toBe("vecway-light");
+  applyTheme("dark", "native-dark");
+  expect(document.documentElement.dataset.theme).toBe("vecway-dark");
+ });
+ it("collects distinct visualize series vars and reads --m-accent-text for --primary-foreground", () => {
+  const root = document.documentElement;
+  root.dataset.scheme = "light";
+  root.style.setProperty("--m-accent", "#18191d");
+  root.style.setProperty("--m-accent-text", "#fafafb");
+  root.style.setProperty("--m-tree-sky", "#1e5e96");
+  root.style.setProperty("--m-success", "#176b40");
+  root.style.setProperty("--m-warn", "#935305");
+  root.style.setProperty("--m-tree-purple", "#7c3aed");
+  root.style.setProperty("--m-danger", "#bc262c");
+  root.style.setProperty("--m-danger-text", "#ffffff");
+  const vars = collectVizThemeVars();
+  expect(vars["--primary-foreground"]).toBe("#fafafb");
+  expect(vars["--destructive-foreground"]).toBe("#ffffff");
+  expect(vars["--viz-series-2"]).toBe("#1e5e96");
+  const series = [1, 2, 3, 4, 5, 6].map((n) => vars[`--viz-series-${n}`]);
+  expect(new Set(series).size).toBe(6);
  });
 });

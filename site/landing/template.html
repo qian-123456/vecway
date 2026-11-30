@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="{{HTML_LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{META_TITLE}}</title>
+<meta name="description" content="{{META_DESCRIPTION}}">
+<meta name="keywords" content="{{META_KEYWORDS}}">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="{{CANONICAL_URL}}">
+<link rel="alternate" hreflang="en" href="{{EN_URL}}">
+<link rel="alternate" hreflang="zh-Hans" href="{{ZH_URL}}">
+<link rel="alternate" hreflang="x-default" href="{{EN_URL}}">
+<link rel="icon" type="image/svg+xml" href="/assets/vecway-logo.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+<link rel="preload" as="image" href="{{HERO_LIGHT_WEBP}}" type="image/webp" media="(prefers-color-scheme: light)" fetchpriority="high">
+<link rel="preload" as="image" href="{{HERO_DARK_WEBP}}" type="image/webp" media="(prefers-color-scheme: dark)" fetchpriority="high">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Vecway">
+<meta property="og:title" content="{{META_TITLE}}">
+<meta property="og:description" content="{{META_DESCRIPTION}}">
+<meta property="og:url" content="{{CANONICAL_URL}}">
+<meta property="og:locale" content="{{OG_LOCALE}}">
+<meta property="og:locale:alternate" content="{{OG_LOCALE_ALT}}">
+<meta property="og:image" content="{{OG_IMAGE_URL}}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{META_TITLE}}">
+<meta name="twitter:description" content="{{META_DESCRIPTION}}">
+<meta name="twitter:image" content="{{OG_IMAGE_URL}}">
+<script>
+(function(){try{var t=localStorage.getItem("vecway.site.theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();
+</script>
+<script type="application/ld+json">{{JSON_LD}}</script>
+<style>{{INLINE_CSS}}</style>
+</head>
+<body>
+<div class="vector-canvas-wrap" aria-hidden="true">
+	<canvas id="vector-canvas"></canvas>
+</div>
+
+<header class="site-header">
+	<div class="nav-shell">
+		<a class="brand" href="{{URL_PATH}}" aria-label="Vecway">
+			<img src="/assets/vecway-logo.svg" alt="Vecway logo" width="26" height="26">
+			<span>Vecway</span>
+		</a>
+		<nav class="nav-links" aria-label="Primary">
+			<a class="nav-link" href="{{GUIDE_PATH}}">{{NAV_GUIDE}}</a>
+			<a class="nav-link nav-link-github" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">
+				<svg class="nav-github-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+				<span>{{NAV_GITHUB}}</span>
+			</a>
+			<a class="nav-link nav-link-hide-xs" href="{{RELEASE_URL}}" target="_blank" rel="noopener noreferrer">{{NAV_RELEASES}}</a>
+			<span class="nav-sep" aria-hidden="true"></span>
+			<a class="nav-link" href="{{ALT_URL_PATH}}" lang="{{ALT_LANG_ATTR}}" data-lang-switch="{{ALT_LANG_CODE}}" aria-label="{{ALT_LANG_ARIA}}">{{ALT_LANG_LABEL}}</a>
+			<button class="theme-btn" id="theme-toggle" type="button" aria-label="{{NAV_THEME_TOGGLE}}" title="{{NAV_THEME_TOGGLE}}">
+				<svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+				<svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+			</button>
+		</nav>
+	</div>
+</header>
+
+<main class="page-shell">
+	<section class="hero-split container">
+		<div class="hero-copy-guard" id="hero-copy-guard">
+			<p class="hero-eyebrow"><span class="eyebrow-rule" aria-hidden="true"></span><span>{{HERO_KICKER}}</span></p>
+			<h1 class="hero-title">{{HERO_TITLE}}</h1>
+			<p class="hero-lead">{{HERO_LEAD}}</p>
+			<div class="btn-row">
+				<a class="btn-primary" id="hero-download-btn" href="{{ARM_DMG_URL}}" data-intel-label="{{HERO_DOWNLOAD_INTEL}} ({{HERO_DOWNLOAD_EXT}})">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+					<span data-btn-label>{{HERO_DOWNLOAD_ARM}} ({{HERO_DOWNLOAD_EXT}})</span>
+				</a>
+				<a class="btn-secondary" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+					<span>{{HERO_GITHUB_CTA}}</span>
+				</a>
+			</div>
+			<p class="platform-note">
+				<span class="platform-dot" aria-hidden="true"></span>
+				<span>{{HERO_PLATFORM_NOTE}}</span>
+			</p>
+			<div class="hero-sublinks">
+				<a id="hero-alt-download" href="{{INTEL_DMG_URL}}" data-arm-label="{{HERO_ARM_LINK}}">{{HERO_INTEL_LINK}}</a>
+				<a href="{{RELEASE_URL}}" target="_blank" rel="noopener noreferrer">{{HERO_RELEASE_NOTES_LINK}}</a>
+				<a href="{{GUIDE_PATH}}">{{HERO_GUIDE_LINK}}</a>
+			</div>
+			<div class="spec-inline">{{SPEC_STRIP_HTML}}</div>
+		</div>
+
+		<aside class="route-console" id="route-console" aria-label="{{CONSOLE_HEADING}}">
+			<div class="route-console-head">
+				<span class="route-live-dot"><i></i><span>{{CONSOLE_HEADING}}</span></span>
+				<span id="console-index">01 / 04</span>
+			</div>
+			<div class="route-tabs" id="route-tabs" role="tablist" aria-label="{{ROUTING_TITLE}}">
+				{{ROUTING_TABS_HTML}}
+			</div>
+			<div class="route-body" role="tabpanel">
+				<div class="route-step">
+					<span class="route-label">{{ROUTING_LABEL_SIGNAL}}</span>
+					<span class="route-val" id="val-signal">{{ROUTING_INIT_SIGNAL}}</span>
+				</div>
+				<div class="route-step">
+					<span class="route-label">{{ROUTING_LABEL_RULE}}</span>
+					<span class="route-val" id="val-rule">{{ROUTING_INIT_RULE}}</span>
+				</div>
+				<div class="route-step">
+					<span class="route-label">{{ROUTING_LABEL_OUTCOME}}</span>
+					<span class="route-val" id="val-target">{{ROUTING_INIT_OUTCOME}}</span>
+				</div>
+			</div>
+			<div class="route-footer">
+				<span>{{CONSOLE_HINT}}</span>
+				<span id="val-latency">{{ROUTING_INIT_LATENCY}}</span>
+			</div>
+		</aside>
+	</section>
+
+	<section class="workbench-section container" id="themes" aria-label="{{THEMES_TITLE}}">
+		<div class="showcase-unit" id="themes-unit">
+			<div class="workbench-header">
+				<div>
+					<p class="section-kicker">{{THEMES_INDEX}}</p>
+					<h2 class="section-title">{{THEMES_TITLE}}</h2>
+				</div>
+				<div class="theme-dock" id="theme-dock" role="tablist" aria-label="{{THEMES_TITLE}}">
+					{{THEME_CHIPS_HTML}}
+				</div>
+			</div>
+			<figure class="workbench-bezel" style="margin:0 auto;">
+				<div class="shot-frame" id="hero-shot-stage">
+					<div class="shot-layer is-active">
+						<picture>
+							<source srcset="{{HERO_LIGHT_WEBP}}" type="image/webp">
+							<img src="{{HERO_LIGHT_PNG}}" alt="{{HERO_SCREENSHOT_ALT}}" width="2572" height="1582" fetchpriority="high" decoding="async">
+						</picture>
+					</div>
+				</div>
+				<figcaption class="workbench-meta">
+					<span id="stage-active-label">{{THEMES_INIT_LABEL}}</span>
+					<span>{{THEMES_META_RIGHT}}</span>
+				</figcaption>
+			</figure>
+		</div>
+	</section>
+
+	<section class="section-block showcase-section container" id="beyond" aria-label="{{BEYOND_TITLE}}">
+		<div class="showcase-unit" id="beyond-unit">
+			<div class="section-head-compact">
+				<p class="section-kicker">{{BEYOND_INDEX}}</p>
+				<h2 class="section-title">{{BEYOND_TITLE}}</h2>
+			</div>
+
+			<div class="feature-strip" id="feature-strip" role="tablist" aria-label="{{BEYOND_TITLE}}">
+				{{BEYOND_TABS_HTML}}
+			</div>
+
+			<figure class="workbench-bezel" style="margin:0 auto;" role="tabpanel">
+				<div class="shot-frame" id="beyond-shot-stage">
+					<div class="shot-layer is-active">
+						<picture>
+							<source srcset="{{BEYOND_INIT_LIGHT_WEBP}}" type="image/webp">
+							<img src="{{BEYOND_INIT_LIGHT_PNG}}" alt="{{BEYOND_INIT_ALT}}" width="2572" height="1582" loading="lazy" decoding="async">
+						</picture>
+					</div>
+				</div>
+				<div class="feature-substrip" id="feature-substrip" role="tablist" hidden></div>
+				<figcaption class="feature-caption-bar">
+					<strong class="feature-caption-title" id="feat-detail-title">{{BEYOND_INIT_TITLE}}</strong>
+					<span class="feature-caption-desc" id="feat-detail-desc">{{BEYOND_INIT_SUMMARY}}</span>
+				</figcaption>
+			</figure>
+		</div>
+	</section>
+
+	<section class="section-block fact-section container" id="architecture" aria-label="{{FACTS_TITLE}}">
+		<div class="showcase-unit" id="facts-unit">
+			<div class="section-head-compact">
+				<p class="section-kicker">{{FACTS_INDEX}}</p>
+				<h2 class="section-title">{{FACTS_TITLE}}</h2>
+			</div>
+			<div class="facts-split">
+				<div class="facts-list" id="facts-list" role="tablist" aria-orientation="vertical" aria-label="{{FACTS_TITLE}}">
+					{{FACTS_ROWS_HTML}}
+				</div>
+				<figure class="workbench-bezel facts-bezel" style="margin:0;" role="tabpanel">
+					<div class="shot-frame" id="facts-shot-stage">
+						<div class="shot-layer is-active">
+							<picture>
+								<source srcset="{{FACTS_INIT_LIGHT_WEBP}}" type="image/webp">
+								<img src="{{FACTS_INIT_LIGHT_PNG}}" alt="{{FACTS_INIT_ALT}}" width="2572" height="1582" loading="lazy" decoding="async">
+							</picture>
+						</div>
+					</div>
+					<figcaption class="facts-stage-meta">
+						<span id="facts-stage-num">01 / 06</span>
+						<span id="facts-stage-title">{{FACTS_INIT_TITLE}}</span>
+					</figcaption>
+				</figure>
+			</div>
+		</div>
+	</section>
+
+	<section class="section-block faq-section container" id="faq">
+		<div class="section-head-compact">
+			<p class="section-kicker">{{FAQ_INDEX}}</p>
+			<h2 class="section-title">{{FAQ_TITLE}}</h2>
+		</div>
+		<div class="faq-list">{{FAQ_ITEMS_HTML}}</div>
+	</section>
+
+	<section class="section-block closing-section container" id="install">
+		<div class="closing-cta">
+			<div class="closing-cta-top">
+				<div class="closing-heading-group">
+					<h2 class="closing-title">{{INSTALL_TITLE}}</h2>
+					<p class="platform-note closing-platform-note">
+						<span class="platform-dot" aria-hidden="true"></span>
+						<span>{{INSTALL_PLATFORM_NOTE}}</span>
+					</p>
+				</div>
+				<div class="btn-row">
+					<a class="btn-primary" href="{{ARM_DMG_URL}}">
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+						<span>{{INSTALL_ARM_LABEL}}</span>
+					</a>
+					<a class="btn-secondary" href="{{INTEL_DMG_URL}}">{{INSTALL_INTEL_LABEL}}</a>
+					<a class="btn-secondary" href="{{REPO_URL}}" target="_blank" rel="noopener noreferrer">{{INSTALL_GITHUB_LABEL}}</a>
+				</div>
+			</div>
+			<div class="source-bar">
+				<span class="source-tag">{{INSTALL_SOURCE_LABEL}}</span>
+				<code class="source-cmd" id="build-cmd-code">{{INSTALL_BUILD_CMD}}</code>
+				<button class="copy-btn" id="copy-build-cmd" type="button" data-copy="{{INSTALL_COPY}}" data-copied="{{INSTALL_COPIED}}">{{INSTALL_COPY}}</button>
+			</div>
+		</div>
+	</section>
+</main>
+
+<footer class="site-footer">
+	<div class="footer-inner">
+		<div>{{FOOTER_TAGLINE}}</div>
+		<div class="footer-links">
+			{{FOOTER_LINKS_HTML}}
+			<a href="{{ALT_URL_PATH}}" lang="{{ALT_LANG_ATTR}}" data-lang-switch="{{ALT_LANG_CODE}}">{{ALT_LANG_LABEL}}</a>
+		</div>
+	</div>
+</footer>
+
+<script id="site-payload" type="application/json">{{SITE_PAYLOAD_JSON}}</script>
+<script>{{INLINE_JS}}</script>
+</body>
+</html>

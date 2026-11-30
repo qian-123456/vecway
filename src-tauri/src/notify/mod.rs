@@ -2,9 +2,16 @@
 
 pub mod commands;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::deliver_if_authorized as deliver_macos_if_authorized;
+
 use std::time::{Duration, Instant};
 
 use tauri::Manager as _;
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt as _;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -30,6 +37,9 @@ pub fn message_for(new: SessionStatus, s: &Settings) -> Option<&'static str> {
 
 /// Status-change → notification subscriber; SessionsChanged + 60 s tick → dock badge.
 pub fn init(state: AppState) {
+    #[cfg(target_os = "macos")]
+    macos::install_foreground_delegate();
+
     let started = Instant::now();
     let mut rx = state.bus.subscribe();
     tauri::async_runtime::spawn(async move {
@@ -121,7 +131,8 @@ async fn on_status(state: &AppState, session_id: &str, new: SessionStatus) {
     let Some(body) = message_for(new, &settings) else {
         return;
     };
-    if window_focused(state) {
+    let viewing_session = state.notification_viewed_session.read().as_deref() == Some(session_id);
+    if viewing_session && window_focused(state) {
         return;
     }
     // Quiet hours: suppress native notifications, keep the dock badge current.
@@ -153,17 +164,41 @@ async fn on_status(state: &AppState, session_id: &str, new: SessionStatus) {
         Some(s) if !s.is_empty() => format!("{body} · {s}"),
         _ => body.to_string(),
     };
-    if let Err(e) = send(state, &title, &body, settings.notify_sound) {
-        tracing::warn!("notification failed: {e}");
+    send(state, &title, &body, settings.notify_sound);
+}
+
+pub fn send(state: &AppState, title: &str, body: &str, sound: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = state;
+        let (title, body) = (title.to_owned(), body.to_owned());
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = macos::deliver(&title, &body, sound).await {
+                tracing::warn!(?error, "notification failed");
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    if let Err(error) = show_with_plugin(state, title, body, sound) {
+        tracing::warn!(?error, "notification failed");
     }
 }
 
-pub fn send(state: &AppState, title: &str, body: &str, sound: bool) -> Result<(), String> {
+#[cfg(not(target_os = "macos"))]
+fn show_with_plugin(
+    state: &AppState,
+    title: &str,
+    body: &str,
+    sound: bool,
+) -> Result<(), commands::NotifyTestError> {
     let mut b = state.app.notification().builder().title(title).body(body);
     if sound {
         b = b.sound("default");
     }
-    b.show().map_err(|e| e.to_string())
+    b.show().map_err(|e| commands::NotifyTestError::System {
+        detail: e.to_string(),
+    })
 }
 
 /// Recompute and set the macOS Dock badge (cleared when disabled).

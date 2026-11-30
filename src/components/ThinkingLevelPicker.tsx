@@ -262,7 +262,9 @@ function ThinkingLevelControl({
 					}}
 					className={clsx(
 						"flex min-h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[16px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-[var(--accent)] pointer-coarse:min-h-10",
-						shown === "max" ? "text-[#924ff7]" : "text-[var(--accent)] hover:opacity-85",
+						shown === "max"
+							? "text-[var(--accent-strong)] hover:opacity-85"
+							: "text-[var(--accent)] hover:opacity-85",
 					)}
 				>
 					<span>{statusName(shown)}</span>

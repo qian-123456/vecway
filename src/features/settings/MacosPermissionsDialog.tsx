@@ -2,6 +2,7 @@ import {
 	AlertCircle,
 	AppWindow,
 	CheckCircle2,
+	CircleDashed,
 	ExternalLink,
 	FolderOpen,
 	HelpCircle,
@@ -24,12 +25,31 @@ import {
 import { useT } from "../../stores/language";
 import { Button, Chip } from "./ui";
 
-const PERMISSION_ORDER: readonly MacosPermissionId[] = [
-	"accessibility",
-	"screenRecording",
-	"fullDiskAccess",
-	"localNetwork",
-	"developerTools",
+const PERMISSION_GROUPS: readonly {
+	id: "system" | "personal";
+	items: readonly MacosPermissionId[];
+}[] = [
+	{
+		id: "system",
+		items: [
+			"accessibility",
+			"screenRecording",
+			"fullDiskAccess",
+			"localNetwork",
+			"developerTools",
+		],
+	},
+	{
+		id: "personal",
+		items: [
+			"reminders",
+			"calendars",
+			"automation",
+			"contacts",
+			"microphone",
+			"filesAndFolders",
+		],
+	},
 ];
 
 const FALLBACK_ENTRIES: readonly MacosPermissionEntry[] = [
@@ -38,6 +58,12 @@ const FALLBACK_ENTRIES: readonly MacosPermissionEntry[] = [
 	{ id: "fullDiskAccess", state: "unknown", canPrompt: false },
 	{ id: "localNetwork", state: "unknown", canPrompt: false },
 	{ id: "developerTools", state: "unknown", canPrompt: false },
+	{ id: "reminders", state: "notDetermined", canPrompt: false },
+	{ id: "calendars", state: "notDetermined", canPrompt: false },
+	{ id: "automation", state: "unknown", canPrompt: false },
+	{ id: "contacts", state: "notDetermined", canPrompt: false },
+	{ id: "microphone", state: "notDetermined", canPrompt: false },
+	{ id: "filesAndFolders", state: "unknown", canPrompt: false },
 ];
 
 export interface MacosPermissionsDialogProps {
@@ -62,6 +88,12 @@ function statusBadgeProps(
 				tone: "warning",
 				icon: AlertCircle,
 				label: t("settingsSections.general.permissionsDialog.statusDenied"),
+			};
+		case "notDetermined":
+			return {
+				tone: "neutral",
+				icon: CircleDashed,
+				label: t("settingsSections.general.permissionsDialog.statusOnDemand"),
 			};
 		case "unknown":
 			return {
@@ -146,6 +178,9 @@ export function MacosPermissionsDialog({
 		try {
 			if (prompt) {
 				await macosOpenPermissionPane(id, true);
+				if (mountedRef.current) {
+					void refresh();
+				}
 			} else {
 				await macosOpenPermissionPane(id);
 			}
@@ -161,9 +196,6 @@ export function MacosPermissionsDialog({
 	const appName = status?.appName || "Vecway";
 	const appPath = status?.appPath ?? null;
 	const entryMap = new Map((status?.permissions ?? FALLBACK_ENTRIES).map((e) => [e.id, e]));
-	const entries = PERMISSION_ORDER.map(
-		(id) => entryMap.get(id) ?? FALLBACK_ENTRIES.find((e) => e.id === id)!,
-	);
 
 	return (
 		<Modal
@@ -199,7 +231,7 @@ export function MacosPermissionsDialog({
 			</div>
 
 			{/* Scrollable body */}
-			<div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+			<div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
 				{/* App locator strip */}
 				<div className="rounded-xl hairline bg-[var(--well-bg)] px-3.5 py-2.5">
 					<div className="flex items-center justify-between gap-3">
@@ -234,58 +266,76 @@ export function MacosPermissionsDialog({
 					</div>
 				)}
 
-				{/* 5 permission rows */}
-				<div className="divide-y divide-[var(--border-divider)]">
-					{entries.map((entry) => {
-						const badge = statusBadgeProps(entry.state, t);
-						const showRequest = entry.canPrompt && entry.state === "denied";
-						const isBusy = openingId === entry.id;
-						const title = t(`settingsSections.general.permissionsDialog.items.${entry.id}.title`);
-						const desc = t(`settingsSections.general.permissionsDialog.items.${entry.id}.desc`);
+				{/* Grouped permission rows */}
+				<div className="space-y-4">
+					{PERMISSION_GROUPS.map((group) => (
+						<section key={group.id} data-permission-group={group.id}>
+							<h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--text-40)]">
+								{t(`settingsSections.general.permissionsDialog.groups.${group.id}`)}
+							</h3>
+							<div className="divide-y divide-[var(--border-divider)]">
+								{group.items.map((id) => {
+									const entry = entryMap.get(id) ?? FALLBACK_ENTRIES.find((e) => e.id === id)!;
+									const badge = statusBadgeProps(entry.state, t);
+									const showRequest =
+										entry.canPrompt &&
+										(entry.state === "denied" || entry.state === "notDetermined");
+									const isBusy = openingId === entry.id;
+									const title = t(`settingsSections.general.permissionsDialog.items.${entry.id}.title`);
+									const desc = t(`settingsSections.general.permissionsDialog.items.${entry.id}.desc`);
 
-						return (
-							<div
-								key={entry.id}
-								data-permission-id={entry.id}
-								className="flex items-center justify-between gap-4 py-3 first:pt-1 last:pb-1"
-							>
-								<div className="min-w-0 flex-1">
-									<div className="flex flex-wrap items-center gap-2">
-										<span className="text-[13px] font-medium leading-5 text-[var(--text)]">
-											{title}
-										</span>
-										<Chip tone={badge.tone} icon={badge.icon}>
-											{badge.label}
-										</Chip>
-									</div>
-									<p className="mt-0.5 text-xs leading-[18px] text-[var(--text-60)]">{desc}</p>
-								</div>
-								<div className="flex shrink-0 items-center gap-1.5">
-									{showRequest && (
-										<Button
-											size="sm"
-											variant="secondary"
-											loading={isBusy}
-											onClick={() => void handleOpenPane(entry.id, true)}
+									return (
+										<div
+											key={entry.id}
+											data-permission-id={entry.id}
+											className="flex items-center justify-between gap-4 py-3 first:pt-1 last:pb-1"
 										>
-											{t("settingsSections.general.permissionsDialog.requestAccess")}
-										</Button>
-									)}
-									<Button
-										size="sm"
-										variant="secondary"
-										icon={ExternalLink}
-										loading={isBusy}
-										aria-label={`${t("settingsSections.general.permissionsDialog.openSettings")} - ${title}`}
-										onClick={() => void handleOpenPane(entry.id)}
-									>
-										{t("settingsSections.general.permissionsDialog.openSettings")}
-									</Button>
-								</div>
+											<div className="min-w-0 flex-1">
+												<div className="flex flex-wrap items-center gap-2">
+													<span className="text-[13px] font-medium leading-5 text-[var(--text)]">
+														{title}
+													</span>
+													<Chip tone={badge.tone} icon={badge.icon}>
+														{badge.label}
+													</Chip>
+												</div>
+												<p className="mt-0.5 text-xs leading-[18px] text-[var(--text-60)]">{desc}</p>
+											</div>
+											<div className="flex shrink-0 items-center gap-1.5">
+												{showRequest && (
+													<Button
+														size="sm"
+														variant="secondary"
+														loading={isBusy}
+														className="whitespace-nowrap"
+														onClick={() => void handleOpenPane(entry.id, true)}
+													>
+														{t("settingsSections.general.permissionsDialog.requestAccess")}
+													</Button>
+												)}
+												<Button
+													size="sm"
+													variant="secondary"
+													icon={ExternalLink}
+													loading={isBusy}
+													className="whitespace-nowrap"
+													aria-label={`${t("settingsSections.general.permissionsDialog.openSettings")} - ${title}`}
+													onClick={() => void handleOpenPane(entry.id)}
+												>
+													{t("settingsSections.general.permissionsDialog.openSettings")}
+												</Button>
+											</div>
+										</div>
+									);
+								})}
 							</div>
-						);
-					})}
+						</section>
+					))}
 				</div>
+
+				<p className="text-[11px] leading-4 text-[var(--text-40)]">
+					{t("settingsSections.general.permissionsDialog.otherCapabilitiesNote")}
+				</p>
 			</div>
 
 			{/* Footer */}

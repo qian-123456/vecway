@@ -415,7 +415,7 @@ fn set_blocked(state: &AppState, notice: BlockedNotice) {
     let message = due.then(|| notice.message.clone());
     live().lock().blocked = Some(notice);
     if let Some(message) = message {
-        let _ = crate::notify::send(state, "模型额度已用尽", &message, true);
+        crate::notify::send(state, "模型额度已用尽", &message, true);
     }
 }
 
@@ -641,7 +641,7 @@ fn record_unavailable_scope(
         apply::record(state, &entry)?;
         let _ = state.app.emit("model_switch:changed", ());
     }
-    let _ = crate::notify::send(
+    crate::notify::send(
         state,
         "模型规则已跳过",
         &format!("{}：{message}", scope_label(scope)),
@@ -717,7 +717,7 @@ async fn auto_revert(
     if !current.drifted_roles.is_empty() {
         // Due, but a manual edit blocks the restore: say so once per switch, not per poll.
         if notify_due(format!("revert-drift|{}", entry.id), now_millis()) {
-            let _ = crate::notify::send(
+            crate::notify::send(
                 state,
                 &format!("模型模板未自动恢复（{}）", scope_label(scope)),
                 &format!(
@@ -744,7 +744,7 @@ async fn revert(state: &AppState, entry: &ModelSwitchLogEntry) -> Result<(), Str
         store::mark_log_undone(&conn, &entry.id, &crate::schedules::store::now_rfc3339())?;
     }
     let _ = state.app.emit("model_switch:changed", ());
-    let _ = crate::notify::send(
+    crate::notify::send(
         state,
         &format!("模型模板已自动恢复（{}）", scope_label(&entry.scope)),
         &format!("{}：额度回落，已恢复为切换前的模型", entry.template_name),
@@ -803,7 +803,7 @@ async fn run_loop(state: AppState) {
             Err(error) => {
                 failures = failures.saturating_add(1);
                 if failures == FAILURE_NOTIFY_AT {
-                    let _ = crate::notify::send(
+                    crate::notify::send(
                         &state,
                         "模型额度检查失败",
                         &format!("连续 {failures} 次检查额度失败：{error}"),

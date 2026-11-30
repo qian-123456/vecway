@@ -47,8 +47,8 @@ input[type="number"] {
  * per theme on html[data-theme="…"], so switching themes restyles the whole
  * app without touching component classes. Derived shades use color-mix()
  * against --bg / --text so tints adapt automatically to light and dark
- * palettes. The default "ompws" palette reproduces the previous look
- * (neutral grays + amber accent + indigo interactive accent).
+ * palettes. The default "vecway-dark" (Ink & Bone) palette pairs achromatic
+ * obsidian/titanium surfaces with high-contrast semantic status tokens.
  */
 @theme inline {
 	/* neutral — structural ramp */
@@ -63,100 +63,112 @@ input[type="number"] {
 	--color-neutral-200: var(--text);
 	--color-neutral-100: var(--text);
 	--color-neutral-50: var(--text);
+	--color-slate-400: var(--text-muted);
 
 	/* amber — primary brand accent */
-	--color-amber-950: color-mix(in srgb, var(--accent) 20%, var(--bg));
-	--color-amber-900: color-mix(in srgb, var(--accent) 30%, var(--bg));
-	--color-amber-800: color-mix(in srgb, var(--accent) 42%, var(--bg));
-	--color-amber-700: color-mix(in srgb, var(--accent) 58%, var(--bg));
-	--color-amber-600: color-mix(in srgb, var(--accent) 85%, black);
+	--color-amber-950: color-mix(in srgb, var(--accent) 16%, var(--bg));
+	--color-amber-900: color-mix(in srgb, var(--accent) 26%, var(--bg));
+	--color-amber-800: color-mix(in srgb, var(--accent) 38%, var(--bg));
+	--color-amber-700: color-mix(in srgb, var(--accent) 56%, var(--bg));
+	--color-amber-600: color-mix(in srgb, var(--accent) 90%, var(--text));
 	--color-amber-500: var(--accent);
 	--color-amber-400: var(--accent);
 	--color-amber-300: var(--accent-hover);
-	--color-amber-200: color-mix(in srgb, var(--accent-hover) 60%, var(--text));
+	--color-amber-200: color-mix(in srgb, var(--accent-hover) 65%, var(--text));
 	--color-amber-100: color-mix(in srgb, var(--accent-hover) 35%, var(--text));
 
 	/* indigo / purple / violet — secondary (interactive) accent */
-	--color-indigo-950: color-mix(in srgb, var(--accent-strong) 20%, var(--bg));
-	--color-indigo-900: color-mix(in srgb, var(--accent-strong) 30%, var(--bg));
-	--color-indigo-800: color-mix(in srgb, var(--accent-strong) 42%, var(--bg));
+	--color-indigo-950: color-mix(in srgb, var(--accent-strong) 18%, var(--bg));
+	--color-indigo-900: color-mix(in srgb, var(--accent-strong) 28%, var(--bg));
+	--color-indigo-800: color-mix(in srgb, var(--accent-strong) 40%, var(--bg));
 	--color-indigo-700: color-mix(in srgb, var(--accent-strong) 58%, var(--bg));
-	--color-indigo-600: color-mix(in srgb, var(--accent-strong) 92%, black);
+	--color-indigo-600: color-mix(in srgb, var(--accent-strong) 90%, var(--text));
 	--color-indigo-500: var(--accent-strong);
-	--color-indigo-400: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
-	--color-indigo-300: color-mix(in srgb, var(--accent-strong) 55%, var(--text));
-	--color-indigo-200: color-mix(in srgb, var(--accent-strong) 38%, var(--text));
-	--color-indigo-100: color-mix(in srgb, var(--accent-strong) 25%, var(--text));
-	--color-purple-300: color-mix(in srgb, var(--accent-strong) 55%, var(--text));
-	--color-purple-400: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
+	--color-indigo-400: color-mix(in srgb, var(--accent-strong) 78%, var(--text));
+	--color-indigo-300: color-mix(in srgb, var(--accent-strong) 62%, var(--text));
+	--color-indigo-200: color-mix(in srgb, var(--accent-strong) 44%, var(--text));
+	--color-indigo-100: color-mix(in srgb, var(--accent-strong) 28%, var(--text));
+	--color-purple-300: color-mix(in srgb, var(--accent-strong) 62%, var(--text));
+	--color-purple-400: color-mix(in srgb, var(--accent-strong) 78%, var(--text));
 	--color-purple-500: var(--accent-strong);
-	--color-purple-600: color-mix(in srgb, var(--accent-strong) 92%, black);
+	--color-purple-600: color-mix(in srgb, var(--accent-strong) 90%, var(--text));
 	--color-purple-700: color-mix(in srgb, var(--accent-strong) 58%, var(--bg));
-	--color-purple-800: color-mix(in srgb, var(--accent-strong) 42%, var(--bg));
-	--color-purple-900: color-mix(in srgb, var(--accent-strong) 30%, var(--bg));
-	--color-purple-950: color-mix(in srgb, var(--accent-strong) 20%, var(--bg));
-	--color-violet-300: color-mix(in srgb, var(--accent-strong) 55%, var(--text));
-	--color-violet-400: color-mix(in srgb, var(--accent-strong) 72%, var(--text));
+	--color-purple-800: color-mix(in srgb, var(--accent-strong) 40%, var(--bg));
+	--color-purple-900: color-mix(in srgb, var(--accent-strong) 28%, var(--bg));
+	--color-purple-950: color-mix(in srgb, var(--accent-strong) 18%, var(--bg));
+	--color-violet-300: color-mix(in srgb, var(--accent-strong) 62%, var(--text));
+	--color-violet-400: color-mix(in srgb, var(--accent-strong) 78%, var(--text));
 	--color-violet-500: var(--accent-strong);
-	--color-violet-600: color-mix(in srgb, var(--accent-strong) 92%, black);
+	--color-violet-600: color-mix(in srgb, var(--accent-strong) 90%, var(--text));
 
 	/* emerald / teal — success */
-	--color-emerald-200: color-mix(in srgb, var(--status-success) 50%, var(--text));
-	--color-emerald-300: color-mix(in srgb, var(--status-success) 68%, var(--text));
+	--color-emerald-200: color-mix(in srgb, var(--status-success) 52%, var(--text));
+	--color-emerald-300: color-mix(in srgb, var(--status-success) 72%, var(--text));
 	--color-emerald-400: var(--status-success);
 	--color-emerald-500: var(--status-success);
-	--color-emerald-600: color-mix(in srgb, var(--status-success) 82%, black);
-	--color-emerald-700: color-mix(in srgb, var(--status-success) 58%, var(--bg));
+	--color-emerald-600: color-mix(in srgb, var(--status-success) 88%, var(--text));
+	--color-emerald-700: color-mix(in srgb, var(--status-success) 76%, var(--text));
 	--color-emerald-800: color-mix(in srgb, var(--status-success) 42%, var(--bg));
 	--color-emerald-900: color-mix(in srgb, var(--status-success) 30%, var(--bg));
-	--color-emerald-950: color-mix(in srgb, var(--status-success) 20%, var(--bg));
-	--color-teal-300: color-mix(in srgb, var(--status-success) 68%, var(--text));
+	--color-emerald-950: color-mix(in srgb, var(--status-success) 18%, var(--bg));
+	--color-teal-300: color-mix(in srgb, var(--status-success) 72%, var(--text));
 	--color-teal-400: var(--status-success);
-	--color-teal-500: color-mix(in srgb, var(--status-success) 82%, black);
+	--color-teal-500: var(--status-success);
+	--color-teal-600: color-mix(in srgb, var(--status-success) 88%, var(--text));
+	--color-teal-700: color-mix(in srgb, var(--status-success) 76%, var(--text));
 
 	/* rose / red / pink — error / danger */
 	--color-rose-100: color-mix(in srgb, var(--status-error) 35%, var(--text));
-	--color-rose-200: color-mix(in srgb, var(--status-error) 50%, var(--text));
-	--color-rose-300: color-mix(in srgb, var(--status-error) 68%, var(--text));
+	--color-rose-200: color-mix(in srgb, var(--status-error) 52%, var(--text));
+	--color-rose-300: color-mix(in srgb, var(--status-error) 72%, var(--text));
 	--color-rose-400: var(--status-error);
 	--color-rose-500: var(--status-error);
-	--color-rose-600: color-mix(in srgb, var(--status-error) 82%, black);
+	--color-rose-600: color-mix(in srgb, var(--status-error) 88%, var(--text));
+	--color-rose-700: color-mix(in srgb, var(--status-error) 76%, var(--text));
 	--color-rose-800: color-mix(in srgb, var(--status-error) 42%, var(--bg));
 	--color-rose-900: color-mix(in srgb, var(--status-error) 30%, var(--bg));
-	--color-rose-950: color-mix(in srgb, var(--status-error) 20%, var(--bg));
-	--color-red-200: color-mix(in srgb, var(--status-error) 50%, var(--text));
-	--color-red-300: color-mix(in srgb, var(--status-error) 68%, var(--text));
+	--color-rose-950: color-mix(in srgb, var(--status-error) 18%, var(--bg));
+	--color-red-200: color-mix(in srgb, var(--status-error) 52%, var(--text));
+	--color-red-300: color-mix(in srgb, var(--status-error) 72%, var(--text));
 	--color-red-400: var(--status-error);
 	--color-red-500: var(--status-error);
+	--color-red-600: color-mix(in srgb, var(--status-error) 88%, var(--text));
+	--color-red-700: color-mix(in srgb, var(--status-error) 76%, var(--text));
 	--color-red-800: color-mix(in srgb, var(--status-error) 42%, var(--bg));
 	--color-red-900: color-mix(in srgb, var(--status-error) 30%, var(--bg));
-	--color-red-950: color-mix(in srgb, var(--status-error) 20%, var(--bg));
-	--color-pink-400: color-mix(in srgb, var(--status-error) 72%, var(--text));
+	--color-red-950: color-mix(in srgb, var(--status-error) 18%, var(--bg));
+	--color-pink-400: color-mix(in srgb, var(--status-error) 76%, var(--text));
 
 	/* orange / yellow — warning */
-	--color-orange-300: color-mix(in srgb, var(--status-warning) 68%, var(--text));
+	--color-orange-300: color-mix(in srgb, var(--status-warning) 72%, var(--text));
 	--color-orange-400: var(--status-warning);
-	--color-orange-500: color-mix(in srgb, var(--status-warning) 82%, black);
-	--color-orange-600: color-mix(in srgb, var(--status-warning) 58%, var(--bg));
-	--color-yellow-300: color-mix(in srgb, var(--status-warning) 68%, var(--text));
+	--color-orange-500: var(--status-warning);
+	--color-orange-600: color-mix(in srgb, var(--status-warning) 88%, var(--text));
+	--color-yellow-300: color-mix(in srgb, var(--status-warning) 72%, var(--text));
 	--color-yellow-400: var(--status-warning);
-	--color-yellow-500: color-mix(in srgb, var(--status-warning) 82%, black);
+	--color-yellow-500: var(--status-warning);
 
 	/* sky / blue / cyan — info / renamed */
-	--color-sky-200: color-mix(in srgb, var(--status-renamed) 50%, var(--text));
-	--color-sky-300: color-mix(in srgb, var(--status-renamed) 68%, var(--text));
+	--color-sky-200: color-mix(in srgb, var(--status-renamed) 52%, var(--text));
+	--color-sky-300: color-mix(in srgb, var(--status-renamed) 72%, var(--text));
 	--color-sky-400: var(--status-renamed);
-	--color-sky-500: color-mix(in srgb, var(--status-renamed) 82%, black);
-	--color-sky-600: color-mix(in srgb, var(--status-renamed) 58%, var(--bg));
-	--color-sky-950: color-mix(in srgb, var(--status-renamed) 20%, var(--bg));
-	--color-blue-500: color-mix(in srgb, var(--status-renamed) 82%, black);
-	--color-blue-600: color-mix(in srgb, var(--status-renamed) 58%, var(--bg));
+	--color-sky-500: var(--status-renamed);
+	--color-sky-600: color-mix(in srgb, var(--status-renamed) 88%, var(--text));
+	--color-sky-700: color-mix(in srgb, var(--status-renamed) 76%, var(--text));
+	--color-sky-800: color-mix(in srgb, var(--status-renamed) 42%, var(--bg));
+	--color-sky-950: color-mix(in srgb, var(--status-renamed) 18%, var(--bg));
+	--color-blue-500: var(--status-renamed);
+	--color-blue-600: color-mix(in srgb, var(--status-renamed) 88%, var(--text));
 	--color-cyan-400: var(--status-renamed);
+	--color-cyan-500: var(--status-renamed);
+	--color-cyan-600: color-mix(in srgb, var(--status-renamed) 88%, var(--text));
 }
 
 /*
- * Theme palettes. The :root block is the default "ompws" theme; the others
- * are ported from omp-web's palettes (same semantic variable names).
+ * Theme palettes. The :root block defines the official "vecway-dark"
+ * (Ink & Bone) theme, also inherited by legacy "ompws". Every theme enforces
+ * monotonic surface elevation and WCAG AA+ contrast across text, accents,
+ * and semantic status tokens.
  */
 :root {
 	/* Stacking scale — mirrors Z_LOCAL / Z_LAYER in src/components/FloatingLayer.tsx (zLayerGuard.test.ts enforces sync). See docs/LAYERS.md */
@@ -174,44 +186,46 @@ input[type="number"] {
 	--z-lightbox: 600;
 	--z-toast: 700;
 	color-scheme: dark;
-	--bg: #161618;
-	--bg-panel: #1C1C1E;
-	--bg-hover: #2C2C2E;
-	--bg-selected: #3A3A3C;
-	--bg-active-fill: rgba(255, 255, 255, 0.10);
-	--border: rgba(255, 255, 255, 0.08);
-	--border-divider: rgba(255, 255, 255, 0.07);
-	--text: #F5F5F7;
-	--text-muted: rgba(235, 235, 245, 0.60);
-	--text-dim: rgba(235, 235, 245, 0.35);
-	--text-quaternary: rgba(235, 235, 245, 0.18);
-	--accent: #0A84FF;
-	--accent-strong: #5E5CE6;
-	--accent-hover: #409CFF;
-	--accent-fg: #ffffff;
-	--seg-thumb-bg: rgba(255, 255, 255, 0.13);
-	--seg-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.10);
-	--status-error: #FF453A;
-	--status-success: #30D158;
-	--status-warning: #FF9F0A;
-	--status-renamed: #64D2FF;
+	--bg: #0E0F11;
+	--bg-panel: #15161A;
+	--bg-hover: #22242A;
+	--bg-selected: #2C2F37;
+	--bg-active-fill: color-mix(in oklab, var(--text) 10%, transparent);
+	--border: #262830;
+	--border-divider: color-mix(in oklab, var(--text) 7.5%, transparent);
+	--text: #F2F3F5;
+	--text-muted: #A0A4AE;
+	--text-dim: #848996;
+	--text-quaternary: color-mix(in oklab, var(--text) 22%, transparent);
+	--accent: #ECEDF0;
+	--accent-strong: #C4C8D4;
+	--accent-hover: #FFFFFF;
+	--accent-fg: #111215;
+	--seg-thumb-bg: color-mix(in oklab, var(--bg-hover) 94%, var(--text) 6%);
+	--seg-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.30), inset 0 0.5px 0 rgba(255, 255, 255, 0.10);
+	--status-error: #F27B7B;
+	--status-error-fg: #1B0909;
+	--status-success: #5AD48A;
+	--status-warning: #EAB958;
+	--status-renamed: #72B4EB;
+	--selection-bg: color-mix(in oklab, var(--accent) 26%, transparent);
 
-	/* Apple HIG vibrancy, hairline, overlay & shadow tokens (dark palette default) */
-	--chrome-glass: rgba(28, 28, 30, 0.76);
-	--popover-glass: rgba(34, 34, 38, 0.86);
-	--modal-glass: color-mix(in oklab, var(--bg-panel) 94%, transparent);
+	/* Dynamic vibrancy, hairline, overlay & shadow tokens (dark palette default) */
+	--chrome-glass: color-mix(in oklab, var(--bg-panel) 80%, transparent);
+	--popover-glass: color-mix(in oklab, var(--bg-hover) 88%, transparent);
+	--modal-glass: color-mix(in oklab, var(--bg-panel) 95%, transparent);
 	--rim-light: rgba(255, 255, 255, 0.13);
 	--rim-light-subtle: rgba(255, 255, 255, 0.07);
 	--hairline: rgba(255, 255, 255, 0.08);
 	--hairline-strong: rgba(255, 255, 255, 0.14);
 	--overlay: rgba(0, 0, 0, 0.52);
 	--well-bg: rgba(0, 0, 0, 0.35);
-	--switch-off: #39393D;
+	--switch-off: color-mix(in oklab, var(--bg-selected) 85%, var(--text) 15%);
 	--shadow-apple-card: inset 0 0.5px 0 var(--rim-light-subtle), 0 0 0 0.5px var(--hairline), 0 4px 16px rgba(0, 0, 0, 0.34);
 	--shadow-apple-modal: inset 0 0.5px 0 var(--rim-light), 0 0 0 0.5px var(--hairline-strong), 0 18px 44px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.24);
 	/* Elevated Composer & raised ear surface tokens (dark default) */
 	--bg-ear: color-mix(in oklab, var(--bg-panel) 76%, var(--bg));
-	--composer-surface: color-mix(in oklab, var(--bg-panel) 94%, #ffffff 3%);
+	--composer-surface: color-mix(in oklab, var(--bg-panel) 92%, var(--bg-hover) 8%);
 	--composer-border: color-mix(in oklab, var(--text) 10%, transparent);
 	--composer-halo: 0 22px 52px -16px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.30);
 	--composer-prism: radial-gradient(110% 80% at 20% -35%, rgba(255, 255, 255, 0.045), transparent 55%);
@@ -219,22 +233,43 @@ input[type="number"] {
 
 	/* Derived chat tokens (Codex-style). These mix against each theme's
 	 * --text, so every light/dark palette resolves them automatically:
+	 *   --text-80  prominent secondary copy
 	 *   --text-60  activity summary / secondary text
+	 *   --text-50  muted citation / tool metadata
 	 *   --text-40  completed tool rows / meta text
 	 *   --text-30  children / tertiary text
 	 *   --line        1px hairline borders & dividers
 	 *   --ghost-hover quiet row hover fill
+	 *   --ghost-active pressed/selected quiet row fill
 	 *   --chat-user-bg user message bubble
 	 *   --track-bg    progress / ratio bar empty track */
+	--text-80: color-mix(in oklab, var(--text) 80%, transparent);
 	--text-60: color-mix(in oklab, var(--text) 60%, transparent);
+	--text-50: color-mix(in oklab, var(--text) 50%, transparent);
 	--text-40: color-mix(in oklab, var(--text) 40%, transparent);
 	--text-30: color-mix(in oklab, var(--text) 30%, transparent);
 	--line: color-mix(in oklab, var(--text) 8%, transparent);
 	--ghost-hover: color-mix(in oklab, var(--text) 6%, transparent);
+	--ghost-active: color-mix(in oklab, var(--text) 12%, transparent);
 	--chat-user-bg: color-mix(in oklab, var(--text) 8%, transparent);
 	--track-bg: color-mix(in oklab, var(--text) 13%, transparent);
 	--status-info: var(--accent);
 	--tree-line: color-mix(in oklab, var(--accent) 42%, transparent);
+
+	/* Component compatibility aliases */
+	--border-active: color-mix(in oklab, var(--accent) 46%, var(--border));
+	--primary: var(--accent);
+	--card-bg: var(--bg-panel);
+	--bg-card: var(--bg-panel);
+	--panel: var(--bg-panel);
+	--bg-surface: var(--bg-panel);
+	--bg-card-subtle: color-mix(in oklab, var(--bg-panel) 72%, var(--bg));
+	--bg-input: var(--well-bg);
+	--text-normal: var(--text);
+	--color-danger: var(--status-error);
+	--warn: var(--status-warning);
+	--ok: var(--status-success);
+	--danger: var(--status-error);
 
 	/* scrollbars use native WKWebView overlay appearance — no tokens needed */
 	/* Apple HIG spring & sheet curves */
@@ -263,555 +298,647 @@ input[type="number"] {
 	--chat-user-font-size: 14px;
 }
 
+html[data-theme="vecway-dark"] {
+	--bg: #0E0F11;
+	--bg-panel: #15161A;
+	--bg-hover: #22242A;
+	--bg-selected: #2C2F37;
+	--border: #262830;
+	--text: #F2F3F5;
+	--text-muted: #A0A4AE;
+	--text-dim: #848996;
+	--accent: #ECEDF0;
+	--accent-strong: #C4C8D4;
+	--accent-hover: #FFFFFF;
+	--accent-fg: #111215;
+	--status-error: #F27B7B;
+	--status-error-fg: #1B0909;
+	--status-success: #5AD48A;
+	--status-warning: #EAB958;
+	--status-renamed: #72B4EB;
+	--chat-user-bg: #1D1F25;
+}
+
+html[data-theme="ompws"] {
+	--bg: #0E0F11;
+	--bg-panel: #15161A;
+	--bg-hover: #22242A;
+	--bg-selected: #2C2F37;
+	--border: #262830;
+	--text: #F2F3F5;
+	--text-muted: #A0A4AE;
+	--text-dim: #848996;
+	--accent: #ECEDF0;
+	--accent-strong: #C4C8D4;
+	--accent-hover: #FFFFFF;
+	--accent-fg: #111215;
+	--status-error: #F27B7B;
+	--status-error-fg: #1B0909;
+	--status-success: #5AD48A;
+	--status-warning: #EAB958;
+	--status-renamed: #72B4EB;
+	--chat-user-bg: #1D1F25;
+}
+
 html[data-theme="omp"] {
-	--bg: #000;
-	--bg-panel: #0a0a0c;
-	--bg-hover: #141417;
-	--bg-selected: #1c1c21;
-	--border: #232329;
-	--text: #f5f5f5;
-	--text-muted: #c9c9d1;
-	--text-dim: #8e8e96;
-	--accent: #ec5bab;
-	--accent-strong: #ad2674;
-	--accent-hover: #f483bb;
-	--accent-fg: #ffffff;
-	--status-error: #ff9b92;
-	--status-success: #7dd8a8;
-	--status-warning: #f0c36a;
-	--status-renamed: #7ca8ff;
+	--bg: #09090D;
+	--bg-panel: #121218;
+	--bg-hover: #21212C;
+	--bg-selected: #2D2939;
+	--border: #272633;
+	--text: #F4F4F7;
+	--text-muted: #B8B8C6;
+	--text-dim: #8A8A9C;
+	--accent: #F06AB0;
+	--accent-strong: #C97AE6;
+	--accent-hover: #F68AC2;
+	--accent-fg: #190712;
+	--status-error: #FF8585;
+	--status-error-fg: #1B0909;
+	--status-success: #6EDAA2;
+	--status-warning: #F2C368;
+	--status-renamed: #78AEFF;
 }
 
 html[data-theme="dark"] {
-	--bg: #1b1916;
-	--bg-panel: #231f1b;
-	--bg-hover: #2b2721;
-	--bg-selected: #332e26;
-	--border: #38322b;
-	--text: #ebe6dc;
-	--text-muted: #a39b8e;
-	--text-dim: #938c81;
-	--accent: #e07b54;
-	--accent-strong: #c2542e;
-	--accent-hover: #e89371;
-	--accent-fg: #141416;
-	--status-error: #ff8a80;
-	--status-success: #69d5a5;
-	--status-warning: #f0c36a;
-	--status-renamed: #7ca8ff;
+	--bg: #151311;
+	--bg-panel: #1D1A17;
+	--bg-hover: #29241F;
+	--bg-selected: #342E27;
+	--border: #332E28;
+	--text: #EFECE6;
+	--text-muted: #A8A095;
+	--text-dim: #91897E;
+	--accent: #E6845C;
+	--accent-strong: #C79A6B;
+	--accent-hover: #F09B78;
+	--accent-fg: #1A0E09;
+	--status-error: #F4766E;
+	--status-error-fg: #1B0909;
+	--status-success: #6FD099;
+	--status-warning: #EBB95E;
+	--status-renamed: #74B0EC;
 }
 
 html[data-theme="dracula"] {
-	--bg: #282a36;
-	--bg-panel: #21222c;
-	--bg-hover: #343746;
-	--bg-selected: #44475a;
-	--border: #44475a;
-	--text: #f8f8f2;
-	--text-muted: #b4b8d0;
-	--text-dim: #6272a4;
-	--accent: #ff79c6;
-	--accent-strong: #bd93f9;
-	--accent-hover: #ffa2d8;
-	--accent-fg: #141416;
-	--status-error: #f55;
-	--status-success: #50fa7b;
-	--status-warning: #ffb86c;
-	--status-renamed: #8be9fd;
+	--bg: #21222C;
+	--bg-panel: #282A36;
+	--bg-hover: #36394A;
+	--bg-selected: #43475C;
+	--border: #42465C;
+	--text: #F8F8F2;
+	--text-muted: #BDC2DC;
+	--text-dim: #949CC2;
+	--accent: #FF79C6;
+	--accent-strong: #BD93F9;
+	--accent-hover: #FFA0D8;
+	--accent-fg: #1A1322;
+	--status-error: #FF7A7A;
+	--status-error-fg: #1B0909;
+	--status-success: #50FA7B;
+	--status-warning: #FFB86C;
+	--status-renamed: #8BE9FD;
 }
 
 html[data-theme="harbor"] {
-	--bg: #1b1b1b;
-	--bg-panel: #242424;
-	--bg-hover: #2e2e2e;
-	--bg-selected: #383838;
-	--border: #3d3d3d;
-	--text: #efebdc;
-	--text-muted: #c0b8a0;
-	--text-dim: #817f68;
-	--accent: #e75a50;
-	--accent-strong: #d2483e;
-	--accent-hover: #f0736a;
-	--accent-fg: #ffffff;
-	--status-error: #f44336;
-	--status-success: #77838a;
-	--status-warning: #e1ce98;
-	--status-renamed: #e58980;
+	--bg: #181716;
+	--bg-panel: #21201E;
+	--bg-hover: #2E2C29;
+	--bg-selected: #3A3733;
+	--border: #3B3833;
+	--text: #F0ECE0;
+	--text-muted: #BCB49E;
+	--text-dim: #968F7D;
+	--accent: #F27166;
+	--accent-strong: #E3946A;
+	--accent-hover: #F78C82;
+	--accent-fg: #1A0A09;
+	--status-error: #F4786D;
+	--status-error-fg: #1B0909;
+	--status-success: #6BCB97;
+	--status-warning: #E5CB7E;
+	--status-renamed: #7BB5E8;
 }
 
 html[data-theme="one-dark-pro"] {
-	--bg: #282c34;
-	--bg-panel: #21252b;
-	--bg-hover: #2c313c;
-	--bg-selected: #3e4451;
-	--border: #3a3f4b;
-	--text: #abb2bf;
-	--text-muted: #8b94a5;
-	--text-dim: #5c6370;
-	--accent: #61afef;
-	--accent-strong: #4d8cd6;
-	--accent-hover: #7ec7ff;
-	--accent-fg: #141416;
-	--status-error: #e06c75;
-	--status-success: #98c379;
-	--status-warning: #e5c07b;
-	--status-renamed: #61afef;
+	--bg: #1E2128;
+	--bg-panel: #262A33;
+	--bg-hover: #323845;
+	--bg-selected: #3E4556;
+	--border: #3D4454;
+	--text: #D6DCE8;
+	--text-muted: #A8B0C0;
+	--text-dim: #939CAE;
+	--accent: #61AFEF;
+	--accent-strong: #C678DD;
+	--accent-hover: #82C2F6;
+	--accent-fg: #0E1722;
+	--status-error: #F2828A;
+	--status-error-fg: #1B0909;
+	--status-success: #98C379;
+	--status-warning: #E5C07B;
+	--status-renamed: #56B6C2;
 }
 
 html[data-theme="rose-pine"] {
 	--bg: #191724;
-	--bg-panel: #1f1d2e;
-	--bg-hover: #26233a;
-	--bg-selected: #403d52;
-	--border: #393552;
-	--text: #e0def4;
-	--text-muted: #908caa;
-	--text-dim: #6e6a86;
-	--accent: #ebbcba;
-	--accent-strong: #c4a7e7;
-	--accent-hover: #f2cecc;
-	--accent-fg: #141416;
-	--status-error: #eb6f92;
-	--status-success: #9ccfd8;
-	--status-warning: #f6c177;
-	--status-renamed: #c4a7e7;
+	--bg-panel: #1F1D2E;
+	--bg-hover: #2C2840;
+	--bg-selected: #393452;
+	--border: #3A3554;
+	--text: #E0DEF4;
+	--text-muted: #A6A2C0;
+	--text-dim: #918CAE;
+	--accent: #EBBCBA;
+	--accent-strong: #C4A7E7;
+	--accent-hover: #F2CECC;
+	--accent-fg: #19131C;
+	--status-error: #F07899;
+	--status-error-fg: #1B0909;
+	--status-success: #9CCFD8;
+	--status-warning: #F6C177;
+	--status-renamed: #C4A7E7;
 }
 
 html[data-theme="catppuccin-mocha"] {
-	--bg: #1e1e2e;
-	--bg-panel: #181825;
-	--bg-hover: #262638;
-	--bg-selected: #313244;
-	--border: #45475a;
-	--text: #cdd6f4;
-	--text-muted: #a6adc8;
-	--text-dim: #6c7086;
-	--accent: #cba6f7;
-	--accent-strong: #b4befe;
-	--accent-hover: #d8bcf9;
-	--accent-fg: #141416;
-	--status-error: #f38ba8;
-	--status-success: #a6e3a1;
-	--status-warning: #f9e2af;
-	--status-renamed: #89b4fa;
+	--bg: #181825;
+	--bg-panel: #1E1E2E;
+	--bg-hover: #2C2C42;
+	--bg-selected: #373852;
+	--border: #42445C;
+	--text: #CDD6F4;
+	--text-muted: #A6ADC8;
+	--text-dim: #8F96B2;
+	--accent: #CBA6F7;
+	--accent-strong: #89B4FA;
+	--accent-hover: #D9BCF9;
+	--accent-fg: #151121;
+	--status-error: #F38BA8;
+	--status-error-fg: #1B0909;
+	--status-success: #A6E3A1;
+	--status-warning: #F9E2AF;
+	--status-renamed: #89DCEB;
 }
 
 html[data-theme="gruvbox-dark"] {
-	--bg: #282828;
-	--bg-panel: #1d2021;
-	--bg-hover: #32302f;
-	--bg-selected: #3c3836;
-	--border: #504945;
-	--text: #ebdbb2;
-	--text-muted: #bdae93;
-	--text-dim: #928374;
-	--accent: #fe8019;
-	--accent-strong: #d65d0e;
-	--accent-hover: #ff9c42;
-	--accent-fg: #141416;
-	--status-error: #fb4934;
-	--status-success: #b8bb26;
-	--status-warning: #fabd2f;
-	--status-renamed: #83a598;
+	--bg: #1D2021;
+	--bg-panel: #262524;
+	--bg-hover: #36332F;
+	--bg-selected: #443F39;
+	--border: #4D4741;
+	--text: #EBDBB2;
+	--text-muted: #C6B79A;
+	--text-dim: #A49580;
+	--accent: #FE8019;
+	--accent-strong: #FABD2F;
+	--accent-hover: #FF9B42;
+	--accent-fg: #1B1005;
+	--status-error: #FC7362;
+	--status-error-fg: #1B0909;
+	--status-success: #B8BB26;
+	--status-warning: #FABD2F;
+	--status-renamed: #83A598;
 }
 
 html[data-theme="nord"] {
-	--bg: #2e3440;
-	--bg-panel: #272c36;
-	--bg-hover: #3b4252;
-	--bg-selected: #434c5e;
-	--border: #4c566a;
-	--text: #eceff4;
-	--text-muted: #d8dee9;
-	--text-dim: #8892b0;
-	--accent: #88c0d0;
-	--accent-strong: #5e81ac;
-	--accent-hover: #9bd6e6;
-	--accent-fg: #141416;
-	--status-error: #bf616a;
-	--status-success: #a3be8c;
-	--status-warning: #ebcb8b;
-	--status-renamed: #81a1c1;
+	--bg: #232832;
+	--bg-panel: #2B313D;
+	--bg-hover: #3A4252;
+	--bg-selected: #454F62;
+	--border: #485368;
+	--text: #ECEFF4;
+	--text-muted: #C2CBD9;
+	--text-dim: #9CA8BE;
+	--accent: #88C0D0;
+	--accent-strong: #81A1C1;
+	--accent-hover: #A1D3E2;
+	--accent-fg: #111C22;
+	--status-error: #F0929B;
+	--status-error-fg: #1B0909;
+	--status-success: #A3BE8C;
+	--status-warning: #EBCB8B;
+	--status-renamed: #8FBCBB;
 }
 
 html[data-theme="tokyo-night"] {
-	--bg: #1a1b26;
-	--bg-panel: #16161e;
-	--bg-hover: #24283b;
-	--bg-selected: #283457;
-	--border: #2f354d;
-	--text: #c0caf5;
-	--text-muted: #9aa5ce;
-	--text-dim: #565f89;
-	--accent: #7aa2f7;
-	--accent-strong: #567ecc;
-	--accent-hover: #8db4ff;
-	--accent-fg: #141416;
-	--status-error: #f7768e;
-	--status-success: #9ece6a;
-	--status-warning: #e0af68;
-	--status-renamed: #7dcfff;
+	--bg: #16161E;
+	--bg-panel: #1D1F2C;
+	--bg-hover: #2A2E42;
+	--bg-selected: #343B57;
+	--border: #363D58;
+	--text: #C8D3F5;
+	--text-muted: #9AA5CE;
+	--text-dim: #8692BD;
+	--accent: #7AA2F7;
+	--accent-strong: #BB9AF7;
+	--accent-hover: #96B7FA;
+	--accent-fg: #0F1524;
+	--status-error: #F7768E;
+	--status-error-fg: #1B0909;
+	--status-success: #9ECE6A;
+	--status-warning: #E0AF68;
+	--status-renamed: #7DCFFF;
 }
 
 html[data-theme="kanagawa"] {
-	--bg: #1f1f28;
-	--bg-panel: #16161d;
-	--bg-hover: #2a2a37;
-	--bg-selected: #363649;
-	--border: #363649;
-	--text: #dcd7ba;
-	--text-muted: #98968b;
-	--text-dim: #727169;
-	--accent: #7aa89f;
-	--accent-strong: #5d857c;
-	--accent-hover: #93c2b9;
-	--accent-fg: #141416;
-	--status-error: #e46876;
-	--status-success: #98bb6c;
-	--status-warning: #c0a36e;
-	--status-renamed: #7fb4ca;
+	--bg: #16161D;
+	--bg-panel: #1F1F28;
+	--bg-hover: #2D2D3B;
+	--bg-selected: #38384A;
+	--border: #3A3A4E;
+	--text: #DCD7BA;
+	--text-muted: #B0AC98;
+	--text-dim: #959283;
+	--accent: #7AA89F;
+	--accent-strong: #A893CC;
+	--accent-hover: #96C2B9;
+	--accent-fg: #111716;
+	--status-error: #EB7886;
+	--status-error-fg: #1B0909;
+	--status-success: #98BB6C;
+	--status-warning: #E6C384;
+	--status-renamed: #7FB4CA;
 }
 
 html[data-theme="everforest"] {
-	--bg: #2b3339;
-	--bg-panel: #1e2327;
-	--bg-hover: #343f44;
-	--bg-selected: #3d484d;
-	--border: #414b52;
-	--text: #d3c6aa;
-	--text-muted: #9da9a0;
-	--text-dim: #7a8478;
-	--accent: #a7c080;
-	--accent-strong: #87a15e;
-	--accent-hover: #bdd39c;
-	--accent-fg: #141416;
-	--status-error: #e67e80;
-	--status-success: #a7c080;
-	--status-warning: #dbbc7f;
-	--status-renamed: #7fbbb3;
+	--bg: #1E2428;
+	--bg-panel: #262E33;
+	--bg-hover: #343F45;
+	--bg-selected: #3F4C52;
+	--border: #435056;
+	--text: #DDD2B8;
+	--text-muted: #B0BAA9;
+	--text-dim: #99A498;
+	--accent: #A7C080;
+	--accent-strong: #7FBBB3;
+	--accent-hover: #BDD39C;
+	--accent-fg: #141C10;
+	--status-error: #EE888A;
+	--status-error-fg: #1B0909;
+	--status-success: #83C092;
+	--status-warning: #DBBC7F;
+	--status-renamed: #7FBBB3;
 }
 
 html[data-theme="night-owl"] {
-	--bg: #011627;
-	--bg-panel: #01111d;
-	--bg-hover: #0e2d47;
-	--bg-selected: #1d3b53;
-	--border: #143752;
-	--text: #d6deeb;
-	--text-muted: #8aa4c4;
-	--text-dim: #5f7e9e;
-	--accent: #c792ea;
-	--accent-strong: #9d63d0;
-	--accent-hover: #dcb0f4;
-	--accent-fg: #141416;
-	--status-error: #f07178;
-	--status-success: #addb67;
-	--status-warning: #ffcb8b;
-	--status-renamed: #7fdbca;
+	--bg: #011322;
+	--bg-panel: #081E32;
+	--bg-hover: #14324E;
+	--bg-selected: #1E4163;
+	--border: #1E3F5E;
+	--text: #DCE4F0;
+	--text-muted: #95B0CF;
+	--text-dim: #7E9CBD;
+	--accent: #C792EA;
+	--accent-strong: #82AAFF;
+	--accent-hover: #D9AEF2;
+	--accent-fg: #120B1C;
+	--status-error: #F27980;
+	--status-error-fg: #1B0909;
+	--status-success: #ADDB67;
+	--status-warning: #FFCB8B;
+	--status-renamed: #7FDBCA;
 }
 
 html[data-theme="ayu-dark"] {
-	--bg: #0b0e14;
-	--bg-panel: #0d1017;
-	--bg-hover: #161b24;
-	--bg-selected: #1d2430;
-	--border: #1a212e;
-	--text: #bfbdb6;
-	--text-muted: #8a9199;
-	--text-dim: #626a73;
-	--accent: #ff9940;
-	--accent-strong: #e0822e;
-	--accent-hover: #ffb35c;
-	--accent-fg: #141416;
-	--status-error: #ef6b73;
-	--status-success: #aad94c;
-	--status-warning: #e6b450;
-	--status-renamed: #39bae6;
+	--bg: #0B0E14;
+	--bg-panel: #131822;
+	--bg-hover: #1F2737;
+	--bg-selected: #283347;
+	--border: #263042;
+	--text: #D4D2CA;
+	--text-muted: #98A0AA;
+	--text-dim: #7F8894;
+	--accent: #FFA44D;
+	--accent-strong: #73B8FF;
+	--accent-hover: #FFB973;
+	--accent-fg: #171007;
+	--status-error: #F2777F;
+	--status-error-fg: #1B0909;
+	--status-success: #AAD94C;
+	--status-warning: #F2C265;
+	--status-renamed: #59C2FF;
 }
 
 html[data-theme="solarized-dark"] {
-	--bg: #002b36;
-	--bg-panel: #073642;
-	--bg-hover: #0e4653;
-	--bg-selected: #175464;
-	--border: #134a59;
-	--text: #93a1a1;
-	--text-muted: #7b9194;
-	--text-dim: #586e75;
-	--accent: #2aa198;
-	--accent-strong: #1f7d75;
-	--accent-hover: #48c3b8;
-	--accent-fg: #ffffff;
-	--status-error: #e0554d;
-	--status-success: #97b23c;
-	--status-warning: #d0a423;
-	--status-renamed: #3d9be0;
+	--bg: #002630;
+	--bg-panel: #07333E;
+	--bg-hover: #144957;
+	--bg-selected: #1D5968;
+	--border: #1D5564;
+	--text: #C9D6D4;
+	--text-muted: #9FB4B7;
+	--text-dim: #8FA7AB;
+	--accent: #35B8AF;
+	--accent-strong: #54ACE6;
+	--accent-hover: #56CFC6;
+	--accent-fg: #041B1A;
+	--status-error: #F6847D;
+	--status-error-fg: #1B0909;
+	--status-success: #A7C246;
+	--status-warning: #E2B536;
+	--status-renamed: #5CB2EE;
+}
+
+html[data-theme="vecway-light"] {
+	--bg: #F7F7F8;
+	--bg-panel: #FFFFFF;
+	--bg-hover: #EAEBEF;
+	--bg-selected: #DFE1E7;
+	--border: #E2E4E9;
+	--text: #141518;
+	--text-muted: #555861;
+	--text-dim: #646873;
+	--accent: #18191D;
+	--accent-strong: #3F424D;
+	--accent-hover: #2C2E35;
+	--accent-fg: #FAFAFB;
+	--status-error: #BC262C;
+	--status-error-fg: #FFFFFF;
+	--status-success: #176B40;
+	--status-warning: #935305;
+	--status-renamed: #1E5E96;
+	--chat-user-bg: #ECEEF2;
 }
 
 html[data-theme="sakura"] {
-	--bg: #fcf6f8;
-	--bg-panel: #fffdfe;
-	--bg-hover: #f5eaee;
-	--bg-selected: #eddbe2;
-	--border: #ead8df;
-	--text: #3a222b;
-	--text-muted: #7d5c68;
-	--text-dim: #ac8b97;
-	--accent: #c93b6b;
-	--accent-strong: #9e2a5b;
-	--accent-hover: #e26d95;
-	--accent-fg: #ffffff;
-	--status-error: #c23545;
-	--status-success: #268e60;
-	--status-warning: #ad6b0a;
-	--status-renamed: #3a6fd8;
+	--bg: #FAF1F4;
+	--bg-panel: #FFFDFE;
+	--bg-hover: #F0E2E7;
+	--bg-selected: #E5D0D8;
+	--border: #E4CFD7;
+	--text: #351D27;
+	--text-muted: #634551;
+	--text-dim: #70505E;
+	--accent: #B5285A;
+	--accent-strong: #8C2660;
+	--accent-hover: #991F4B;
+	--accent-fg: #FFFFFF;
+	--status-error: #B32234;
+	--status-error-fg: #FFFFFF;
+	--status-success: #196B48;
+	--status-warning: #8F5206;
+	--status-renamed: #235BB5;
 }
 
 html[data-theme="glacier"] {
-	--bg: #f5f9fc;
-	--bg-panel: #fcfeff;
-	--bg-hover: #e6eff6;
-	--bg-selected: #d6e5f0;
-	--border: #d8e6ef;
-	--text: #1b3242;
-	--text-muted: #56738a;
-	--text-dim: #88a2b5;
-	--accent: #0d94bd;
-	--accent-strong: #4f5fd8;
-	--accent-hover: #3bb0d6;
-	--accent-fg: #ffffff;
-	--status-error: #cf4a56;
-	--status-success: #2e9e63;
-	--status-warning: #b07a12;
-	--status-renamed: #4f5fd8;
+	--bg: #F1F6FA;
+	--bg-panel: #FCFEFF;
+	--bg-hover: #E2ECF4;
+	--bg-selected: #D2E2EE;
+	--border: #D1E0EB;
+	--text: #162C3B;
+	--text-muted: #456075;
+	--text-dim: #506C82;
+	--accent: #086E8C;
+	--accent-strong: #3949B8;
+	--accent-hover: #065972;
+	--accent-fg: #FFFFFF;
+	--status-error: #B82936;
+	--status-error-fg: #FFFFFF;
+	--status-success: #156E46;
+	--status-warning: #915605;
+	--status-renamed: #2A58B5;
 }
 
 html[data-theme="lavender"] {
-	--bg: #f8f6fc;
-	--bg-panel: #fdfcff;
-	--bg-hover: #ece6f7;
-	--bg-selected: #ded4f0;
-	--border: #e0d7f2;
-	--text: #38304f;
-	--text-muted: #6b6288;
-	--text-dim: #9a92b5;
-	--accent: #7c5cd6;
-	--accent-strong: #6344b8;
-	--accent-hover: #9a7ce8;
-	--accent-fg: #ffffff;
-	--status-error: #c9486b;
-	--status-success: #2e8f5e;
-	--status-warning: #a87814;
-	--status-renamed: #2f7fc4;
+	--bg: #F4F1FA;
+	--bg-panel: #FDFCFF;
+	--bg-hover: #E7E0F4;
+	--bg-selected: #D9CEEE;
+	--border: #DBD1EE;
+	--text: #2D2542;
+	--text-muted: #554B72;
+	--text-dim: #625880;
+	--accent: #6241B8;
+	--accent-strong: #4B3199;
+	--accent-hover: #51339E;
+	--accent-fg: #FFFFFF;
+	--status-error: #B52B52;
+	--status-error-fg: #FFFFFF;
+	--status-success: #176D47;
+	--status-warning: #8E5406;
+	--status-renamed: #1E60A8;
 }
 
 html[data-theme="light"] {
-	--bg: #f8f7f4;
-	--bg-panel: #ffffff;
-	--bg-hover: #eeece6;
-	--bg-selected: #e5e1d8;
-	--border: #e4e0d6;
-	--text: #2b2823;
-	--text-muted: #69635a;
-	--text-dim: #8a8377;
-	--accent: #b03e22;
-	--accent-strong: #6e59c7;
-	--accent-hover: #96331b;
-	--accent-fg: #ffffff;
-	--status-error: #b42318;
-	--status-success: #18794e;
-	--status-warning: #8a5a00;
-	--status-renamed: #2563eb;
+	--bg: #F7F5F0;
+	--bg-panel: #FFFDF9;
+	--bg-hover: #EAE5DB;
+	--bg-selected: #DFD8CA;
+	--border: #E0D9CD;
+	--text: #221F1B;
+	--text-muted: #5C554C;
+	--text-dim: #6B645A;
+	--accent: #B03E22;
+	--accent-strong: #87582C;
+	--accent-hover: #943118;
+	--accent-fg: #FFFFFF;
+	--status-error: #B5261E;
+	--status-error-fg: #FFFFFF;
+	--status-success: #176B45;
+	--status-warning: #925305;
+	--status-renamed: #1F5FA8;
 }
 
 html[data-theme="one-light"] {
-	--bg: #f6f7f8;
-	--bg-panel: #ffffff;
-	--bg-hover: #eaebed;
-	--bg-selected: #dfe1e4;
-	--border: #e1e3e6;
-	--text: #383a42;
-	--text-muted: #696c77;
-	--text-dim: #a0a1a7;
-	--accent: #2f65d9;
-	--accent-strong: #5856d6;
-	--accent-hover: #1e4fb8;
-	--accent-fg: #ffffff;
-	--status-error: #e45649;
-	--status-success: #50a14f;
-	--status-warning: #c18401;
-	--status-renamed: #4078f2;
+	--bg: #F4F5F7;
+	--bg-panel: #FFFFFF;
+	--bg-hover: #E7E9EE;
+	--bg-selected: #DBDDE5;
+	--border: #DCDFE6;
+	--text: #2C2E36;
+	--text-muted: #585C68;
+	--text-dim: #666A78;
+	--accent: #2757C8;
+	--accent-strong: #7A36B3;
+	--accent-hover: #1E46A6;
+	--accent-fg: #FFFFFF;
+	--status-error: #C02C25;
+	--status-error-fg: #FFFFFF;
+	--status-success: #226E2E;
+	--status-warning: #925A00;
+	--status-renamed: #1B66B8;
 }
 
 html[data-theme="catppuccin-latte"] {
-	--bg: #eff1f5;
-	--bg-panel: #f9fafc;
-	--bg-hover: #e3e7ef;
-	--bg-selected: #d4d9e4;
-	--border: #d5dae5;
-	--text: #4c4f69;
-	--text-muted: #65687e;
-	--text-dim: #8c8fa1;
-	--accent: #1e66f5;
-	--accent-strong: #8839ef;
-	--accent-hover: #04a5e5;
-	--accent-fg: #ffffff;
-	--status-error: #d20f39;
-	--status-success: #40a02b;
-	--status-warning: #df8e1d;
-	--status-renamed: #1e66f5;
+	--bg: #ECEFF5;
+	--bg-panel: #FAFBFE;
+	--bg-hover: #DFE4EE;
+	--bg-selected: #D1D8E6;
+	--border: #CFD6E4;
+	--text: #33364D;
+	--text-muted: #545870;
+	--text-dim: #60647E;
+	--accent: #1955D4;
+	--accent-strong: #702ED1;
+	--accent-hover: #1344B0;
+	--accent-fg: #FFFFFF;
+	--status-error: #BE1136;
+	--status-error-fg: #FFFFFF;
+	--status-success: #246D1B;
+	--status-warning: #925200;
+	--status-renamed: #0C6B7C;
 }
 
 html[data-theme="rose-pine-dawn"] {
-	--bg: #faf4ed;
-	--bg-panel: #fffaf3;
-	--bg-hover: #f2e9e1;
-	--bg-selected: #dfdad9;
-	--border: #cecacd;
-	--text: #575279;
-	--text-muted: #6e6a86;
-	--text-dim: #9893a5;
-	--accent: #286983;
-	--accent-strong: #286983;
-	--accent-hover: #1f5469;
-	--accent-fg: #ffffff;
-	--status-error: #b4637a;
-	--status-success: #286983;
-	--status-warning: #ea9d34;
-	--status-renamed: #907aa9;
+	--bg: #F6EFE6;
+	--bg-panel: #FFFBF6;
+	--bg-hover: #EBE0D4;
+	--bg-selected: #DECFC2;
+	--border: #DDD0C5;
+	--text: #3F3A59;
+	--text-muted: #5F5977;
+	--text-dim: #6C6684;
+	--accent: #235D75;
+	--accent-strong: #6B518E;
+	--accent-hover: #1A4B5F;
+	--accent-fg: #FFFFFF;
+	--status-error: #A43451;
+	--status-error-fg: #FFFFFF;
+	--status-success: #1E6B5B;
+	--status-warning: #915406;
+	--status-renamed: #5B488C;
 }
 
 html[data-theme="solarized-light"] {
-	--bg: #fdf6e3;
-	--bg-panel: #eee8d5;
-	--bg-hover: #e6dfc6;
-	--bg-selected: #d8cfb1;
-	--border: #d5cdae;
-	--text: #4f5d66;
-	--text-muted: #74888e;
-	--text-dim: #96a5a5;
-	--accent: #268bd2;
-	--accent-strong: #1a6eb2;
-	--accent-hover: #4aa3e0;
-	--accent-fg: #ffffff;
-	--status-error: #cb3b2e;
-	--status-success: #778f0b;
-	--status-warning: #a07f06;
-	--status-renamed: #2aa198;
+	--bg: #F5EDD6;
+	--bg-panel: #FFFBF0;
+	--bg-hover: #E9DFC2;
+	--bg-selected: #DCD0AE;
+	--border: #D8CBA6;
+	--text: #31434A;
+	--text-muted: #4D6167;
+	--text-dim: #586C72;
+	--accent: #15639E;
+	--accent-strong: #0D6C66;
+	--accent-hover: #0F4F80;
+	--accent-fg: #FFFFFF;
+	--status-error: #B82B22;
+	--status-error-fg: #FFFFFF;
+	--status-success: #4B6906;
+	--status-warning: #8A5900;
+	--status-renamed: #0E6C66;
 }
 
 html[data-theme="github-light"] {
-	--bg: #ffffff;
-	--bg-panel: #f6f8fa;
-	--bg-hover: #eff2f5;
-	--bg-selected: #e4e9ee;
-	--border: #d7dde3;
-	--text: #25292e;
-	--text-muted: #59636e;
-	--text-dim: #8b959e;
-	--accent: #0969da;
-	--accent-strong: #0550ae;
-	--accent-hover: #2f81f7;
-	--accent-fg: #ffffff;
-	--status-error: #cf222e;
-	--status-success: #1a7f37;
-	--status-warning: #9a6700;
-	--status-renamed: #8250df;
+	--bg: #F6F8FA;
+	--bg-panel: #FFFFFF;
+	--bg-hover: #EAEEF2;
+	--bg-selected: #DCE3EB;
+	--border: #D5DCE4;
+	--text: #1F2328;
+	--text-muted: #525B66;
+	--text-dim: #606A76;
+	--accent: #0960C8;
+	--accent-strong: #054A9E;
+	--accent-hover: #074EA6;
+	--accent-fg: #FFFFFF;
+	--status-error: #B91E29;
+	--status-error-fg: #FFFFFF;
+	--status-success: #156E30;
+	--status-warning: #8F5700;
+	--status-renamed: #6B3EC4;
 }
 
 html[data-theme="nord-light"] {
-	--bg: #eceff4;
-	--bg-panel: #e5e9f0;
-	--bg-hover: #dce1ea;
-	--bg-selected: #d1d8e4;
-	--border: #d5dae4;
-	--text: #2e3440;
-	--text-muted: #4f5b70;
-	--text-dim: #7b88a1;
-	--accent: #5e81ac;
-	--accent-strong: #4d6f9c;
-	--accent-hover: #7d9fc4;
-	--accent-fg: #ffffff;
-	--status-error: #b3515c;
-	--status-success: #6f9f50;
-	--status-warning: #a9822a;
-	--status-renamed: #4d7fb0;
+	--bg: #EAEFF5;
+	--bg-panel: #F8FAFC;
+	--bg-hover: #DCE4EE;
+	--bg-selected: #CED8E6;
+	--border: #CCD6E4;
+	--text: #242B36;
+	--text-muted: #4B576B;
+	--text-dim: #58647A;
+	--accent: #396091;
+	--accent-strong: #2E4F7D;
+	--accent-hover: #2C4D77;
+	--accent-fg: #FFFFFF;
+	--status-error: #AD3340;
+	--status-error-fg: #FFFFFF;
+	--status-success: #376B2E;
+	--status-warning: #8C570A;
+	--status-renamed: #23658A;
 }
 
 html[data-theme="tokyo-night-light"] {
-	--bg: #e1e2e7;
-	--bg-panel: #d4d6e4;
-	--bg-hover: #c8ccdd;
-	--bg-selected: #bcc1d6;
-	--border: #c3c8da;
-	--text: #37527f;
-	--text-muted: #7481a6;
-	--text-dim: #8990b3;
-	--accent: #2e7de9;
-	--accent-strong: #1e67c8;
-	--accent-hover: #5a97f0;
-	--accent-fg: #ffffff;
-	--status-error: #d84a78;
-	--status-success: #4f9a6b;
-	--status-warning: #966c22;
-	--status-renamed: #007196;
+	--bg: #EFF1F8;
+	--bg-panel: #FAFBFD;
+	--bg-hover: #E1E5F2;
+	--bg-selected: #D3D9EB;
+	--border: #D2D8EA;
+	--text: #25304D;
+	--text-muted: #505C7A;
+	--text-dim: #5D6988;
+	--accent: #255FD0;
+	--accent-strong: #6A40BA;
+	--accent-hover: #1D4DAB;
+	--accent-fg: #FFFFFF;
+	--status-error: #BC2A54;
+	--status-error-fg: #FFFFFF;
+	--status-success: #246B40;
+	--status-warning: #8E5507;
+	--status-renamed: #0B6A88;
 }
 
 html[data-theme="ayu-light"] {
-	--bg: #fafafa;
-	--bg-panel: #f3f4f6;
-	--bg-hover: #e9eaee;
-	--bg-selected: #dfe1e8;
-	--border: #e2e4e9;
-	--text: #5c6166;
-	--text-muted: #868d96;
-	--text-dim: #a6adb5;
-	--accent: #f0821e;
-	--accent-strong: #c96a10;
-	--accent-hover: #ffa14d;
-	--accent-fg: #141416;
-	--status-error: #d64f44;
-	--status-success: #6ca029;
-	--status-warning: #bb851a;
-	--status-renamed: #2f88c4;
+	--bg: #F6F6F3;
+	--bg-panel: #FFFFFF;
+	--bg-hover: #EAEAE3;
+	--bg-selected: #DDDCD2;
+	--border: #DDDCD4;
+	--text: #2E3238;
+	--text-muted: #585E67;
+	--text-dim: #656C76;
+	--accent: #A84A06;
+	--accent-strong: #8A450A;
+	--accent-hover: #8B3D05;
+	--accent-fg: #FFFFFF;
+	--status-error: #BC2E27;
+	--status-error-fg: #FFFFFF;
+	--status-success: #386D14;
+	--status-warning: #8E5804;
+	--status-renamed: #16679E;
 }
 
 html[data-theme="gruvbox-light"] {
-	--bg: #fbf1c7;
-	--bg-panel: #f1e6c2;
-	--bg-hover: #e8dcab;
-	--bg-selected: #ddd0a3;
-	--border: #dccfa4;
-	--text: #3c3836;
-	--text-muted: #7c6f64;
-	--text-dim: #928374;
-	--accent: #d65d0e;
-	--accent-strong: #b54e08;
-	--accent-hover: #ef7c2e;
-	--accent-fg: #ffffff;
-	--status-error: #cc241d;
-	--status-success: #7f8f12;
-	--status-warning: #b07d13;
-	--status-renamed: #458588;
+	--bg: #F6ECC8;
+	--bg-panel: #FFF9E6;
+	--bg-hover: #EAE0B4;
+	--bg-selected: #DFD09E;
+	--border: #D9CA98;
+	--text: #332E2B;
+	--text-muted: #5D5249;
+	--text-dim: #6A5F54;
+	--accent: #A63F08;
+	--accent-strong: #8E3B0E;
+	--accent-hover: #8A3306;
+	--accent-fg: #FFFFFF;
+	--status-error: #B31E18;
+	--status-error-fg: #FFFFFF;
+	--status-success: #4F650A;
+	--status-warning: #895605;
+	--status-renamed: #256769;
 }
 
 html[data-theme="everforest-light"] {
-	--bg: #fdf6e3;
-	--bg-panel: #f4f0d5;
-	--bg-hover: #ece7c5;
-	--bg-selected: #e0dab0;
-	--border: #e2dcbc;
-	--text: #5c6a72;
-	--text-muted: #808f85;
-	--text-dim: #939f91;
-	--accent: #8da101;
-	--accent-strong: #718a04;
-	--accent-hover: #a5bd2c;
-	--accent-fg: #141416;
-	--status-error: #d64c48;
-	--status-success: #8da101;
-	--status-warning: #dfa000;
-	--status-renamed: #35a77c;
+	--bg: #F6F0DC;
+	--bg-panel: #FFFDF4;
+	--bg-hover: #EAE3C8;
+	--bg-selected: #DDD4B3;
+	--border: #DBD2B2;
+	--text: #334047;
+	--text-muted: #516067;
+	--text-dim: #5C6B6A;
+	--accent: #4D691D;
+	--accent-strong: #1E6B52;
+	--accent-hover: #3D5516;
+	--accent-fg: #FFFFFF;
+	--status-error: #B82E2C;
+	--status-error-fg: #FFFFFF;
+	--status-success: #246C43;
+	--status-warning: #8D5800;
+	--status-renamed: #1B6B62;
 }
 /*
  * Wallpaper theme: fully decoupled from dark/light presets.
@@ -873,10 +1000,11 @@ html[data-theme="wallpaper"][data-wallpaper-appearance="light"] {
 }
 
 /*
- * Light-family theme overrides for Apple vibrancy, hairline, overlay & shadow tokens.
+ * Light-family theme overrides for vibrancy, hairline, overlay & shadow tokens.
  * Applies whenever a light theme or light mode is active.
  */
 html[data-mode="light"],
+html[data-theme="vecway-light"],
 html[data-theme="light"],
 html[data-theme="one-light"],
 html[data-theme="catppuccin-latte"],
@@ -891,28 +1019,30 @@ html[data-theme="everforest-light"],
 html[data-theme="sakura"],
 html[data-theme="glacier"],
 html[data-theme="lavender"] {
-	--chrome-glass: color-mix(in oklab, var(--bg) 92%, var(--text) 4.2%);
-	--popover-glass: color-mix(in oklab, #ffffff 86%, var(--bg));
-	--modal-glass: color-mix(in oklab, var(--bg-panel) 95%, #ffffff 3%);
+	--chrome-glass: color-mix(in oklab, var(--bg) 90%, var(--bg-hover) 10%);
+	--popover-glass: color-mix(in oklab, var(--bg-panel) 92%, var(--bg) 8%);
+	--modal-glass: color-mix(in oklab, var(--bg-panel) 96%, var(--bg) 4%);
 	--rim-light: rgba(255, 255, 255, 0.82);
 	--rim-light-subtle: rgba(255, 255, 255, 0.62);
 	--hairline: rgba(0, 0, 0, 0.08);
 	--hairline-strong: rgba(0, 0, 0, 0.14);
 	--border-divider: color-mix(in oklab, var(--text) 8.5%, transparent);
-	--bg-active-fill: rgba(0, 0, 0, 0.06);
+	--bg-active-fill: color-mix(in oklab, var(--text) 6%, transparent);
 	--overlay: rgba(0, 0, 0, 0.28);
 	--well-bg: rgba(0, 0, 0, 0.045);
-	--switch-off: #E9E9EB;
+	--switch-off: color-mix(in oklab, var(--bg-selected) 88%, var(--text) 12%);
+	--status-error-fg: #FFFFFF;
+	--selection-bg: color-mix(in oklab, var(--accent) 18%, transparent);
 	--shadow-apple-card: inset 0 0.5px 0 var(--rim-light-subtle), 0 0 0 0.5px var(--hairline), 0 2px 12px rgba(0, 0, 0, 0.07);
 	--shadow-apple-modal: inset 0 0.5px 0 var(--rim-light), 0 0 0 0.5px var(--hairline-strong), 0 18px 42px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.07);
 	--bg-ear: color-mix(in oklab, var(--bg) 90%, var(--text) 5%);
-	--composer-surface: color-mix(in oklab, #ffffff 84%, var(--bg));
+	--composer-surface: color-mix(in oklab, var(--bg-panel) 94%, var(--bg) 6%);
 	--composer-border: color-mix(in oklab, var(--text) 11%, transparent);
 	--composer-halo:
 		0 18px 46px -14px color-mix(in oklab, var(--text) 14%, transparent),
 		0 2px 6px color-mix(in oklab, var(--text) 4%, transparent);
 	--composer-prism:
-		radial-gradient(120% 90% at 22% -30%, rgba(255, 255, 255, 0.78), transparent 55%),
+		radial-gradient(120% 90% at 22% -30%, color-mix(in oklab, var(--bg-panel) 78%, transparent), transparent 55%),
 		linear-gradient(
 			90deg,
 			color-mix(in oklab, var(--accent) 5.8%, transparent),
@@ -922,7 +1052,7 @@ html[data-theme="lavender"] {
 		);
 	--composer-rim: linear-gradient(
 		180deg,
-		rgba(255, 255, 255, 0.94),
+		color-mix(in oklab, var(--bg-panel) 94%, transparent),
 		color-mix(in oklab, var(--text) 8%, transparent) 38px,
 		color-mix(in oklab, var(--text) 12%, transparent)
 	);
@@ -935,7 +1065,7 @@ html[data-mode="dark"] {
 
 html[data-mode="light"] {
 	color-scheme: light;
-	--seg-thumb-bg: #ffffff;
+	--seg-thumb-bg: var(--bg-panel);
 	--seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 }
 html,
@@ -968,13 +1098,13 @@ body {
 	user-select: none;
 }
 
-/* Selection: refined translucent sapphire highlight with natural text contrast */
+/* Selection: theme-derived highlight with natural text contrast */
 ::selection,
 a::selection,
 strong::selection,
 code::selection,
 pre::selection {
-    background: rgba(56, 189, 248, 0.32) !important;
+    background: var(--selection-bg) !important;
     color: inherit !important;
     text-shadow: none !important;
 }
@@ -1460,7 +1590,7 @@ html.is-window-resizing .apple-modal-surface {
 		0 12px 40px rgba(0, 0, 0, 0.2);
 }
 html[data-mode="light"] .liquid-glass {
-	background: color-mix(in srgb, var(--bg-panel) 82%, rgba(255, 255, 255, 0.65));
+	background: color-mix(in oklab, var(--bg-panel) 86%, transparent);
 	border-color: rgba(0, 0, 0, 0.08);
 	box-shadow:
 		0 10px 28px rgba(0, 0, 0, 0.10),
@@ -2069,7 +2199,7 @@ button[role="switch"][aria-checked="true"]:active:not(:disabled) .apple-switch-k
 .hljs-comment,
 .hljs-code,
 .hljs-formula {
-	color: #8b949e;
+	color: var(--text-dim);
 }
 .hljs-name,
 .hljs-quote,
@@ -2102,6 +2232,7 @@ button[role="switch"][aria-checked="true"]:active:not(:disabled) .apple-switch-k
 }
 
 html[data-mode="light"],
+html[data-theme="vecway-light"],
 html[data-theme="light"],
 html[data-theme="one-light"],
 html[data-theme="catppuccin-latte"],
@@ -2123,13 +2254,13 @@ html[data-theme="lavender"] {
 	.hljs-template-variable,
 	.hljs-type,
 	.hljs-variable.language_ {
-		color: #d73a49;
+		color: #c82838;
 	}
 	.hljs-title,
 	.hljs-title.class_,
 	.hljs-title.class_.inherited__,
 	.hljs-title.function_ {
-		color: #6f42c1;
+		color: #6237b5;
 	}
 	.hljs-attr,
 	.hljs-attribute,
@@ -2141,40 +2272,40 @@ html[data-theme="lavender"] {
 	.hljs-selector-attr,
 	.hljs-selector-class,
 	.hljs-selector-id {
-		color: #005cc5;
+		color: #0550ae;
 	}
 	.hljs-regexp,
 	.hljs-string,
 	.hljs-meta .hljs-string {
-		color: #032f62;
+		color: #0a3069;
 	}
 	.hljs-built_in,
 	.hljs-symbol {
-		color: #e36209;
+		color: #b34d06;
 	}
 	.hljs-comment,
 	.hljs-code,
 	.hljs-formula {
-		color: #6a737d;
+		color: var(--text-dim);
 	}
 	.hljs-name,
 	.hljs-quote,
 	.hljs-selector-tag,
 	.hljs-selector-pseudo {
-		color: #22863a;
+		color: #166e35;
 	}
 	.hljs-subst,
 	.hljs-params {
 		color: var(--text);
 	}
 	.hljs-section {
-		color: #005cc5;
+		color: #0550ae;
 	}
 	.hljs-bullet {
 		color: #735c0f;
 	}
 	.hljs-addition {
-		color: #22863a;
+		color: #166e35;
 	}
 	.hljs-deletion {
 		color: #b31d28;
@@ -2229,10 +2360,10 @@ button:active,
 	--es-dur: 240ms;
 	--es-ease: var(--ease-out);
 	--es-fill: var(--accent);
-	--es-normal-start: #6377df;
-	--es-normal-end: #9a70d6;
-	--es-purple: #924ff7;
-	--es-blue: #0285ff;
+	--es-normal-start: color-mix(in oklab, var(--accent) 88%, var(--bg-selected));
+	--es-normal-end: var(--accent-strong);
+	--es-purple: var(--accent-strong);
+	--es-blue: var(--accent);
 	/* Thumb-center offset from p%: +13px at the left end, -13px at the right. */
 	--es-off: calc(13px - var(--es-p) / 50 * 13px);
 	/* Extra range shift so its right edge meets the thumb center; 0 at both ends. */
@@ -2347,8 +2478,8 @@ button:active,
 	width: 3px;
 	height: 3px;
 	border-radius: 999px;
-	background: #ffffffb8;
-	box-shadow: 0 0 5px #ffffff57;
+	background: color-mix(in srgb, var(--accent-fg) 75%, transparent);
+	box-shadow: 0 0 5px color-mix(in srgb, var(--accent-fg) 40%, transparent);
 	will-change: transform;
 	transition-property: transform;
 	transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
@@ -2394,7 +2525,7 @@ button:active,
 	}
 }
 .es-tick[data-selected="true"] {
-	color: #ffffff4d;
+	color: color-mix(in srgb, var(--accent-fg) 38%, transparent);
 }
 .es-tick[data-selected="false"] {
 	color: color-mix(in srgb, var(--text-dim) 50%, transparent);
@@ -2509,8 +2640,8 @@ button:active,
 	width: 3px;
 	height: 3px;
 	border-radius: 999px;
-	background: #ffffffb8;
-	box-shadow: 0 0 5px #ffffff57;
+	background: color-mix(in srgb, var(--accent-fg) 75%, transparent);
+	box-shadow: 0 0 5px color-mix(in srgb, var(--accent-fg) 40%, transparent);
 }
 @keyframes es-fast-travel {
 	0% {

@@ -12,12 +12,14 @@ const TOKEN_MAP: Record<string, string> = {
 	"--popover": "--m-surface",
 	"--popover-foreground": "--m-text",
 	"--primary": "--m-accent",
+	"--primary-foreground": "--m-accent-text",
 	"--secondary": "--m-surface-2",
 	"--secondary-foreground": "--m-text",
 	"--muted": "--m-surface-hover",
 	"--muted-foreground": "--m-text-3",
 	"--accent-foreground": "--m-accent-text",
 	"--destructive": "--m-danger",
+	"--destructive-foreground": "--m-danger-text",
 	"--border": "--m-border",
 	"--input": "--m-border",
 	"--ring": "--m-accent",
@@ -25,10 +27,10 @@ const TOKEN_MAP: Record<string, string> = {
 
 const SERIES_MAP: Record<string, string> = {
 	"--viz-series-1": "--m-accent",
-	"--viz-series-2": "--m-accent-text",
+	"--viz-series-2": "--m-tree-sky",
 	"--viz-series-3": "--m-success",
 	"--viz-series-4": "--m-warn",
-	"--viz-series-5": "--m-accent",
+	"--viz-series-5": "--m-tree-purple",
 	"--viz-series-6": "--m-danger",
 };
 
@@ -51,11 +53,13 @@ export function collectVizThemeVars(): Record<string, string> {
 	if (primary) {
 		out["--accent"] = `color-mix(in srgb, ${primary} 14%, transparent)`;
 	}
-	const isDark =
-		root.dataset.scheme === "dark" ||
-		root.dataset.mode === "dark" ||
-		(!root.dataset.scheme && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
-	out["--primary-foreground"] = isDark ? "#0d0d0d" : "#ffffff";
+	if (!out["--primary-foreground"]) {
+		const isDark =
+			root.dataset.scheme === "dark" ||
+			root.dataset.mode === "dark" ||
+			(!root.dataset.scheme && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+		out["--primary-foreground"] = isDark ? "#111215" : "#fafafb";
+	}
 
 	return out;
 }

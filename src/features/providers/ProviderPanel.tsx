@@ -187,7 +187,7 @@ function ChatProviderPanel() {
 						<button
 							type="button"
 							onClick={() => setDialog({ mode: "add" })}
-							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--bg)] shadow-xs transition-all hover:opacity-90 active:scale-95"
+							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] shadow-xs transition-all hover:bg-[var(--accent-hover)] active:scale-95"
 						>
 							<Plus className="h-3.5 w-3.5" />
 							<span>{t("providers.addProviderBtn")}</span>
@@ -230,7 +230,7 @@ function ChatProviderPanel() {
 							<button
 								type="button"
 								onClick={() => setDialog({ mode: "add" })}
-								className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--bg)] shadow-sm transition-all hover:opacity-90 active:scale-95"
+								className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95"
 							>
 								<Plus className="h-3.5 w-3.5" />
 								<span>{t("providers.addProviderBtn")}</span>

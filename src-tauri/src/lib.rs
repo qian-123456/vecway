@@ -539,8 +539,10 @@ pub fn run() {
     diagnostics::install_panic_hook();
     diagnostics::record_app_started();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -745,6 +747,7 @@ pub fn run() {
             backlog::commands::backlog_build_prompt,
             // D — notify
             notify::commands::notify_test,
+            notify::commands::notify_set_viewed_session,
             // D — settings (OMP config bridge)
             settings::omp_config_list,
             settings::omp_config_set,

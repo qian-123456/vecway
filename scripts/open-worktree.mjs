@@ -155,16 +155,28 @@ function cwdOf(pid) {
 	return line ? line.slice(1) : null;
 }
 
-/** Dev binary (`target/debug/vecway`) belonging to `wtPath`. */
-function devPidFor(wtPath) {
+function dataDirOfPid(pid) {
+	const out = sh("ps", ["eww", "-p", String(pid), "-o", "command="]);
+	if (out.status !== 0) return null;
+	const m = out.stdout.match(/\bOMPWS_DATA_DIR=([^\s]+)/);
+	return m ? m[1] : null;
+}
+
+/** Dev binary (`target/debug/vecway`) belonging to `wtPath` and `expectedDataDir`. */
+function devPidFor(wtPath, expectedDataDir) {
 	const roots = [wtPath, path.join(wtPath, "src-tauri")];
 	const out = sh("ps", ["-axo", "pid=,command="]);
 	if (out.status !== 0) return null;
 	for (const line of out.stdout.split("\n")) {
-		const m = line.trim().match(/^(\d+)\s+(.*)$/);
-		if (!m || !m[2].includes("target/debug/vecway")) continue;
+		const m = line.trim().match(/^(\d+)\s+([^\s]+)/);
+		if (!m || !m[2].endsWith("target/debug/vecway")) continue;
 		const pid = Number(m[1]);
-		if (roots.includes(cwdOf(pid))) return pid;
+		if (!roots.includes(cwdOf(pid))) continue;
+		if (expectedDataDir) {
+			const procDataDir = dataDirOfPid(pid);
+			if (procDataDir && path.resolve(procDataDir) !== path.resolve(expectedDataDir)) continue;
+		}
+		return pid;
 	}
 	return null;
 }
@@ -239,7 +251,7 @@ if (flags.has("--close")) {
 	// Prefer the recorded launcher (kills the whole pnpm→tauri→cargo tree);
 	// fall back to the dev binary found for this worktree (hand-started runs).
 	const recorded = state?.pid && pidAlive(state.pid) ? state.pid : null;
-	const target = recorded ?? devPidFor(wt.path);
+	const target = recorded ?? devPidFor(wt.path, dataDir);
 	if (!target) {
 		console.log(`no running instance for ${slug}`);
 		fs.rmSync(statePath(slug), { force: true });
@@ -262,7 +274,7 @@ if (flags.has("--close")) {
 }
 
 if (flags.has("--dry-run")) {
-	const running = devPidFor(wt.path);
+	const running = devPidFor(wt.path, dataDir);
 	report({
 		wt,
 		port,
@@ -280,7 +292,7 @@ if (flags.has("--dry-run")) {
 }
 
 // Already running for this worktree → report it, never spawn a duplicate.
-const runningPid = devPidFor(wt.path);
+const runningPid = devPidFor(wt.path, dataDir);
 if (runningPid) {
 	const recorded = state?.port ?? port;
 	report({

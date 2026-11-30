@@ -1,0 +1,405 @@
+{
+  "lang": "zh",
+  "htmlLang": "zh-Hans",
+  "ogLocale": "zh_CN",
+  "ogLocaleAlt": "en_US",
+  "urlPath": "/zh/",
+  "altUrlPath": "/",
+  "altLangLabel": "EN",
+  "altLangAria": "Switch to English",
+  "guidePath": "/guide/#/zh/01-getting-started",
+  "meta": {
+    "title": "Vecway — 专为 oh-my-pi (omp) 打造的 macOS 原生多智能体工作台",
+    "description": "开源免费的 oh-my-pi (omp) macOS 原生多智能体编程工作台。界面直配 OAuth 订阅与 API Key、并行工作树、Subagents 面板、收件箱、辅助对话与批注、定时自动化，基于 Tauri 2 与 Rust 原生构建。Windows 与 Linux 版本即将推出。",
+    "keywords": "Vecway, oh-my-pi 桌面客户端, omp GUI, omp 工作台, AI 编程智能体工作台, Git Worktree 多智能体并行开发, 定时自动化 AI 编程, macOS 原生 AI 编程客户端"
+  },
+  "nav": {
+    "guide": "手册",
+    "github": "GitHub",
+    "releases": "更新日志",
+    "themeToggle": "切换浅色或深色主题"
+  },
+  "hero": {
+    "kicker": "MACOS 原生 · OH-MY-PI (OMP)",
+    "title": "不止于终端，\n把多智能体握在手心。",
+    "lead": "专为 oh-my-pi (omp) 打造的 macOS 原生工作台，与终端会话双向实时同步。",
+    "downloadArm": "下载 Apple Silicon 版",
+    "downloadIntel": "下载 Intel Mac 版",
+    "downloadExt": ".dmg",
+    "githubCta": "访问 GitHub",
+    "platformNote": "支持 macOS 12+ · Windows 与 Linux 版本即将推出",
+    "intelLink": "Intel (.dmg)",
+    "armLink": "Apple Silicon (.dmg)",
+    "releaseNotesLink": "更新日志",
+    "guideLink": "使用手册",
+    "specStrip": [
+      "v0.3.0",
+      "Apple 签名公证",
+      "Tauri 2 + Rust",
+      "MIT"
+    ],
+    "screenshotAlt": "Vecway 中文界面，展示多工作树并行智能体、展开执行链路与首字延迟/TPS 指标"
+  },
+  "console": {
+    "heading": "VECWAY · 工作流",
+    "hint": "点击切换场景",
+    "labels": {
+      "signal": "场景",
+      "rule": "编排",
+      "outcome": "结果"
+    }
+  },
+  "routing": {
+    "title": "核心工作流",
+    "scenarios": [
+      {
+        "id": "worktrees",
+        "tab": "并行工作树",
+        "signal": "同仓并发 3 个智能体",
+        "rule": "隔离至原生 Git 工作树",
+        "outcome": "零冲突并行 · 每轮自动快照",
+        "latency": "3 路并行",
+        "summary": "基于原生 Git Worktree，多个 omp 智能体在同一仓库的不同分支与目录中并行编码，每轮自动落盘快照。"
+      },
+      {
+        "id": "subagents",
+        "tab": "Subagents 面板",
+        "signal": "复杂任务拆解委派",
+        "rule": "子智能体面板实时追踪",
+        "outcome": "层级清晰 · 进度一眼看清",
+        "latency": "实时追踪",
+        "summary": "在专属 Subagents 面板中同屏查看所有委派子智能体的任务层级、运行状态与工具调用进度。"
+      },
+      {
+        "id": "inbox",
+        "tab": "收件箱",
+        "signal": "审批、提问或运行报错",
+        "rule": "跨项目汇入统一收件箱",
+        "outcome": "快捷键直达 · 手机远程审批",
+        "latency": "全局聚合",
+        "summary": "跨仓库聚合所有等待审批、人工确认或异常恢复的智能体，支持键盘直达介入与手机远程控制。"
+      },
+      {
+        "id": "sidechat",
+        "tab": "辅助对话与批注",
+        "signal": "旁枝追问或精准纠偏",
+        "rule": "独立辅助对话 + 划选引用批注",
+        "outcome": "主上下文洁净 · 指令直达焦点",
+        "latency": "零污染",
+        "summary": "在独立辅助对话中随时追问不污染主上下文，或划选任意文本附带引用批注一键回填输入框。"
+      }
+    ]
+  },
+  "themes": {
+    "index": "01 / 31 套主题与晶透",
+    "title": "31 套主题，一键切换。",
+    "metaRight": "2572 × 1582 @2x · Tauri 2 + Rust",
+    "items": [
+      {
+        "id": "vecway-dark",
+        "label": "Vecway 深色",
+        "sub": "玄墨与骨白",
+        "mode": "dark",
+        "shotKey": "hero-dark-zh",
+        "swatch": { "bg": "#0E0F11", "accent": "#ECEDF0" },
+        "alt": "Vecway 中文界面（Vecway 深色主题），展示多工作树并行智能体与实时执行面板"
+      },
+      {
+        "id": "vecway-light",
+        "label": "Vecway 浅色",
+        "sub": "霜白与石墨",
+        "mode": "light",
+        "shotKey": "hero-light-zh",
+        "swatch": { "bg": "#F7F7F8", "accent": "#18191D" },
+        "alt": "Vecway 中文界面（Vecway 浅色主题），展示霜白界面与多工作树并行侧栏"
+      },
+      {
+        "id": "tokyo-night",
+        "label": "Tokyo Night",
+        "sub": "午夜靛青",
+        "mode": "dark",
+        "shotKey": "theme-alt-1-zh",
+        "swatch": { "bg": "#16161E", "accent": "#7AA2F7" },
+        "alt": "Vecway 中文界面内置 Tokyo Night 深色主题，呈现午夜靛青表面与钴蓝高光"
+      },
+      {
+        "id": "sakura",
+        "label": "樱花 Sakura",
+        "sub": "温润樱纸",
+        "mode": "light",
+        "shotKey": "theme-alt-2-zh",
+        "swatch": { "bg": "#FAF1F4", "accent": "#B5285A" },
+        "alt": "Vecway 中文界面内置樱花（Sakura）浅色主题，温润樱纸底色搭配绯红点缀"
+      },
+      {
+        "id": "appearance",
+        "label": "31 套主题与晶透",
+        "sub": "外观面板",
+        "mode": null,
+        "shotDark": "appearance-panel-zh",
+        "shotLight": "appearance-panel-light-zh",
+        "swatch": { "bg": "#15161A", "accent": "#EAB958" },
+        "alt": "Vecway 中文外观设置面板，展示深色、浅色、跟随系统与磨砂晶透背景主题色板"
+      }
+    ]
+  },
+  "beyond": {
+    "index": "02 / 多智能体工作台",
+    "title": "专为多智能体编程而生。",
+    "items": [
+      {
+        "id": "worktrees",
+        "num": "01",
+        "shotDark": "beyond-worktree-diff-zh",
+        "shotLight": "beyond-worktree-diff-light-zh",
+        "routeIndex": 0,
+        "title": "并行工作树",
+        "summary": "同一仓库并行驱动多个隔离 Git 工作树智能体，零冲突编码，每轮自动快照。",
+        "alt": "Vecway 中文多工作树并行面板，同一仓库同时运行隔离分支的 omp 智能体"
+      },
+      {
+        "id": "subagents",
+        "num": "02",
+        "shotDark": "vecway-subagents-zh",
+        "shotLight": "vecway-subagents-light-zh",
+        "routeIndex": 1,
+        "title": "Subagents 面板",
+        "summary": "实时透视委派与嵌套子代理树，直接查看 Context 占比、Tokens、模型、已执行 Tools 与最终 Result——告别 omp TUI 的黑盒盲猜。",
+        "alt": "Vecway 中文 Subagents 面板，展示委派子智能体的任务层级与实时运行状态",
+        "subViews": [
+          {
+            "id": "tree",
+            "num": "01",
+            "label": "Sub-agents 树",
+            "shotDark": "vecway-subagents-zh",
+            "shotLight": "vecway-subagents-light-zh",
+            "title": "Subagents 面板 · Sub-agents 树",
+            "summary": "实时透视委派与嵌套子代理树，直接查看运行状态、当前步骤与耗时——告别 omp TUI 的黑盒盲猜。",
+            "alt": "Vecway 中文 Subagents 面板，展示委派与嵌套子代理的任务层级与实时运行状态"
+          },
+          {
+            "id": "hover",
+            "num": "02",
+            "label": "悬停指标卡",
+            "shotDark": "vecway-subagents-hover-dark-zh",
+            "shotLight": "vecway-subagents-hover-light-zh",
+            "title": "Subagents 面板 · 悬停指标卡",
+            "summary": "鼠标悬停任意子代理行，即刻浮现 Context 占比、Tokens、所用模型与当前工具调用，无需打断主会话。",
+            "alt": "Vecway 中文 Subagents 悬停指标卡，展示 Context 占比、Tokens、模型与工具状态"
+          },
+          {
+            "id": "detail",
+            "num": "03",
+            "label": "子代理详情页",
+            "shotDark": "vecway-subagents-detail-dark-zh",
+            "shotLight": "vecway-subagents-detail-light-zh",
+            "title": "Subagents 面板 · 子代理详情页",
+            "summary": "点开任意子代理即可深入检查完整 Context 占比、Tokens 消耗、所用模型、已执行 Tools 明细与最终 Result 输出。",
+            "alt": "Vecway 中文子代理详情页，展示 Context 占比、Tokens、模型、已执行 Tools 与最终 Result"
+          }
+        ]
+      },
+      {
+        "id": "inbox",
+        "num": "03",
+        "shotDark": "vecway-inbox-zh",
+        "shotLight": "vecway-inbox-light-zh",
+        "routeIndex": 2,
+        "title": "收件箱",
+        "summary": "跨项目统一汇聚待审批、提问、报错与自动化动态，键盘直达介入。",
+        "alt": "Vecway 中文收件箱，聚合跨项目待审批、报错与自动化动态"
+      },
+      {
+        "id": "sidechat",
+        "num": "04",
+        "shotDark": "beyond-annotate-sidechat-zh",
+        "shotLight": "beyond-annotate-sidechat-light-zh",
+        "routeIndex": 3,
+        "title": "辅助对话与批注",
+        "summary": "独立辅助对话追问不污染主上下文；划选任意文本即可引用批注并回填输入框。",
+        "alt": "Vecway 中文独立辅助对话面板与划选文本引用批注交互"
+      },
+      {
+        "id": "automations",
+        "num": "05",
+        "shotDark": "vecway-automations-zh",
+        "shotLight": "vecway-automations-light-zh",
+        "title": "定时自动化",
+        "summary": "先零成本跑本地探路脚本（无变化自动静默折叠），仅在捕获新信号时才于独立工作树唤醒智能体，关闭应用照常运行。",
+        "alt": "Vecway 中文定时自动化面板，展示本地前置探路脚本与隔离工作树执行状态",
+        "subViews": [
+          {
+            "id": "overview",
+            "num": "01",
+            "label": "运行总览",
+            "shotDark": "vecway-automations-zh",
+            "shotLight": "vecway-automations-light-zh",
+            "title": "定时自动化 · 运行总览",
+            "summary": "先零成本跑本地探路脚本（无变化自动静默折叠），仅在捕获新信号时才于独立工作树唤醒智能体，关闭应用照常运行。",
+            "alt": "Vecway 中文定时自动化总览面板，展示运行中任务、静默探路记录与隔离工作树执行状态"
+          },
+          {
+            "id": "confirm",
+            "num": "02",
+            "label": "AI 对话确认卡片",
+            "shotDark": "vecway-automations-confirm-dark-zh",
+            "shotLight": "vecway-automations-confirm-light-zh",
+            "title": "定时自动化 · AI 对话确认卡片",
+            "summary": "在对话中用自然语言描述周期目标，智能体自动探查仓库、实测探路脚本并生成一键确认卡片。",
+            "alt": "Vecway 中文对话内 AI 定时自动化确认卡片，展示探测脚本与唤醒条件"
+          },
+          {
+            "id": "config",
+            "num": "03",
+            "label": "脚本与触发配置",
+            "shotDark": "vecway-automations-config-dark-zh",
+            "shotLight": "vecway-automations-config-light-zh",
+            "title": "定时自动化 · 脚本与触发配置",
+            "summary": "支持每次唤醒、信号门控、纯脚本通知三种模式，可随时点击「让 AI 写脚本」自动生成探测逻辑。",
+            "alt": "Vecway 中文定时自动化配置界面，展示三种触发模式、本地前置脚本与 AI 写脚本入口"
+          },
+          {
+            "id": "choice",
+            "num": "04",
+            "label": "AI 与手动入口",
+            "shotDark": "vecway-automations-choice-dark-zh",
+            "shotLight": "vecway-automations-choice-light-zh",
+            "title": "定时自动化 · AI 与手动入口",
+            "summary": "新建定时任务可自由选择「在对话中让 AI 创建」或「手动配置」，底层共用同一套游标去重与工作树执行引擎。",
+            "alt": "Vecway 中文新建定时自动化入口，提供在对话中让 AI 创建与手动配置两种方式"
+          }
+        ]
+      },
+      {
+        "id": "trace",
+        "num": "06",
+        "shotDark": "vecway-trace-zh",
+        "shotLight": "vecway-trace-light-zh",
+        "title": "执行追踪与指标",
+        "summary": "展开完整思考与工具调用链路，实时透视首字延迟（TTFT）、输出速度（TPS）、缓存命中与五维上下文构成。",
+        "alt": "Vecway 中文展开执行追踪与请求指标面板，展示思考、工具调用、首字延迟、输出速度与缓存命中"
+      }
+    ]
+  },
+  "facts": {
+    "index": "03 / 核心工程",
+    "title": "免手改配置，轻量、私密、随时同步。",
+    "items": [
+      {
+        "id": "providers",
+        "num": "01",
+        "shotDark": "s03-providers-dark-zh",
+        "shotLight": "s03-providers-light-zh",
+        "title": "GUI 订阅与 API 接入",
+        "detail": "在设置界面直接 OAuth 登录订阅账号、填入 API Key、配置自定义端点或批量导入 .env，自动同步 models.yml 告别手改配置。",
+        "alt": "Vecway 中文设置界面模型供应商面板，支持 OAuth 订阅登录、API Key 与自定义网关接入，无需手改配置文件"
+      },
+      {
+        "id": "memory",
+        "num": "02",
+        "shotDark": "s03-memory-dark-zh",
+        "shotLight": "s03-memory-light-zh",
+        "title": "闲置自动回收，极省内存",
+        "detail": "闲置会话超时自动挂起释放后台智能体进程（默认最多保留 2 个闲置活进程），发消息时毫秒级按需唤醒。",
+        "alt": "Vecway 中文会话设置界面，展示闲置超时自动挂起释放后台智能体进程配置"
+      },
+      {
+        "id": "capture",
+        "num": "03",
+        "shotDark": "s03-capture-dark-zh",
+        "shotLight": "s03-capture-light-zh",
+        "title": "想法收集，一键派单",
+        "detail": "全局快捷键 ⌘⇧I 随时记录灵感或缺陷（支持附图），一键转入项目会话草稿派发。",
+        "alt": "Vecway 中文想法收集抽屉，支持全局快捷键随时记下灵感与附图并一键转入项目会话草稿"
+      },
+      {
+        "id": "privacy",
+        "num": "04",
+        "shotDark": "s03-privacy-dark-zh",
+        "shotLight": "s03-privacy-light-zh",
+        "title": "隐私替换占位符",
+        "detail": "发往大模型前自动将密钥替换为 ⟦LABEL_xxxx⟧ 占位符，本地执行工具时透明还原。",
+        "alt": "Vecway 中文隐私占位符设置面板，展示密钥在发往大模型前自动替换并在本地执行工具时透明还原"
+      },
+      {
+        "id": "share",
+        "num": "05",
+        "shotDark": "s03-share-dark-zh",
+        "shotLight": "s03-share-light-zh",
+        "title": "一键生成分享长图",
+        "detail": "勾选对话渲染精美分享长图直拷剪贴板，同时支持分享链接、Markdown 与 HTML 导出。",
+        "alt": "Vecway 中文一键分享弹窗，预览精美对话分享长图并支持复制图片、保存本地与链接导出"
+      },
+      {
+        "id": "mobile",
+        "num": "06",
+        "shotDark": "s03-mobile-dark-zh",
+        "shotLight": "s03-mobile-light-zh",
+        "title": "手机远程与终端同步",
+        "detail": "支持手机扫码远程审批进度，并与 omp 终端实时共享 ~/.omp/agent/sessions/ 双向同步。",
+        "alt": "Vecway 中文手机远程访问面板，支持局域网、Cloudflare Tunnel 与 IPv6 配对并与 omp 终端双向同步"
+      }
+    ]
+  },
+  "specs": {
+    "rows": [
+      { "label": "产品名称", "value": "Vecway" },
+      { "label": "底层引擎", "value": "oh-my-pi (omp) — 通过 ~/.omp/agent/sessions/ 双向实时同步并完整兼容 models.yml" },
+      { "label": "模型与订阅接入", "value": "内置图形化设置界面，直连 OAuth 订阅账号、API Key 与自定义兼容网关，无需手改配置文件" },
+      { "label": "最新版本", "value": "v0.3.0 — Apple Developer ID 签名并已通过 Apple 公证" },
+      { "label": "运行平台", "value": "macOS 12.0+（Apple Silicon 与 Intel）· Windows 与 Linux 版本即将推出" },
+      { "label": "技术栈", "value": "Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4" },
+      { "label": "闲置回收", "value": "闲置会话超时自动挂起释放后台智能体进程（默认最多保留 2 个闲置活进程），发消息时毫秒级按需唤醒" },
+      { "label": "外观主题", "value": "31 套内置纯色主题（16 深色 + 15 浅色）与磨砂晶透背景模式" },
+      { "label": "开源协议", "value": "MIT 许可证 — github.com/qian-123456/vecway" }
+    ]
+  },
+  "faq": {
+    "index": "04 / 常见问题",
+    "title": "常见问题。",
+    "items": [
+      {
+        "q": "Vecway 是什么？",
+        "a": "Vecway 是免费、MIT 开源的 macOS 原生桌面工作台，专为运行 oh-my-pi（omp）AI 编程智能体而打造。若本机未装 omp，首次启动会自动安装。"
+      },
+      {
+        "q": "接入订阅账号或 API Key 需要手动改配置文件吗？",
+        "a": "不需要。直接在 Vecway 设置界面即可登录 OAuth 订阅账号、填入 API Key 或添加自定义 OpenAI 兼容网关，无需手改 YAML，且自动与 ~/.omp/agent/models.yml 保持同步。"
+      },
+      {
+        "q": "会替代原来的 omp 终端吗？",
+        "a": "不会。Vecway 与终端共享 ~/.omp/agent/sessions/ 和 models.yml 并实时双向同步，完整保留原有 omp 配置，随时可在命令行与桌面间无缝切换。"
+      },
+      {
+        "q": "多个智能体同时改同一个仓库会冲突吗？",
+        "a": "不会。Vecway 基于原生 Git Worktree 将并发智能体隔离至独立分支与目录，并每轮自动落盘快照支持一键回滚。"
+      },
+      {
+        "q": "支持哪些操作系统？",
+        "a": "目前已正式支持 macOS 12+ 的 Apple Silicon 与 Intel Mac，均已通过 Apple 签名与公证；Windows 与 Linux 版本即将推出。"
+      }
+    ]
+  },
+  "install": {
+    "title": "获取 Vecway v0.3.0。",
+    "platformNote": "支持 macOS 12+ · Windows 与 Linux 版本即将推出",
+    "armLabel": "Apple Silicon (.dmg)",
+    "intelLabel": "Intel Mac (.dmg)",
+    "githubLabel": "GitHub",
+    "sourceLabel": "源码运行",
+    "copy": "复制",
+    "copied": "已复制",
+    "buildCommand": "git clone https://github.com/qian-123456/vecway.git && cd vecway && pnpm install && pnpm tauri dev"
+  },
+  "footer": {
+    "tagline": "MIT 开源 · Vecway for oh-my-pi (omp)",
+    "links": [
+      { "label": "手册", "href": "/guide/#/zh/01-getting-started" },
+      { "label": "GitHub", "href": "https://github.com/qian-123456/vecway" },
+      { "label": "更新日志", "href": "https://github.com/qian-123456/vecway/releases/latest" },
+      { "label": "oh-my-pi", "href": "https://github.com/can1357/oh-my-pi" },
+      { "label": "llms.txt", "href": "/llms.txt" },
+      { "label": "llms-full.txt", "href": "/llms-full.txt" }
+    ]
+  }
+}

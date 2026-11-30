@@ -141,7 +141,7 @@ function SwitcherItemRow({
 					onSwipeClose();
 					onRemove?.();
 				}}
-				className="absolute inset-y-0 right-0 flex items-center justify-center bg-m-danger px-4 text-m-xs font-semibold whitespace-nowrap text-white active:opacity-85"
+				className="absolute inset-y-0 right-0 flex items-center justify-center bg-m-danger px-4 text-m-xs font-semibold whitespace-nowrap text-[var(--m-danger-text)] active:opacity-85"
 				style={{ width: `${SWIPE_OPEN_PX}px` }}
 			>
 				{removeLabel}

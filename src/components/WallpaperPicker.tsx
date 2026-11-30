@@ -328,7 +328,7 @@ export function WallpaperPicker() {
 								<button
 									type="button"
 									title={t("common.delete")}
-									className="absolute top-2 right-2 rounded-full bg-black/60 p-1 text-white/80 hover:bg-red-600 hover:text-white backdrop-blur-sm"
+									className="absolute top-2 right-2 rounded-full bg-black/60 p-1 text-white/80 hover:bg-[var(--status-error)] hover:text-[var(--status-error-fg)] backdrop-blur-sm"
 									onClick={(e) => {
 										e.stopPropagation();
 										removeCustomWallpaper(c.id);
@@ -361,7 +361,7 @@ export function WallpaperPicker() {
 
 function CheckBadge() {
 	return (
-		<span className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent,#0A84FF)] text-[var(--accent-fg,#fff)] shadow-md ring-1 ring-black/30">
+		<span className="absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-md ring-1 ring-black/30">
 			<Check className="h-3 w-3 stroke-[2.5]" />
 		</span>
 	);

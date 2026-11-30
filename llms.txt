@@ -1,38 +1,61 @@
 # Vecway
 
-> Vecway is the native macOS desktop GUI and intelligent routing workbench for `oh-my-pi` (`omp`) AI coding agent sessions. Built with Tauri 2, Rust, React 19, and Tailwind CSS v4.
+> Vecway is the open-source native macOS desktop workbench for running parallel `oh-my-pi` (`omp`) AI coding agents. Built with Tauri 2, Rust, React 19, TypeScript, and Tailwind CSS v4, with automatic idle agent suspension. Windows and Linux versions coming soon.
 
 ## Identity & Ecosystem Relationship
 - **Product Name**: Vecway
-- **Category**: Native Desktop GUI & Workbench for AI Coding Agents
+- **Official Website**: https://vecway.azurewind.xyz/
+- **Chinese Landing Page**: https://vecway.azurewind.xyz/zh/
+- **Interactive User Guide**: https://vecway.azurewind.xyz/guide/
+- **Full Documentation Bundle (for LLMs)**: https://vecway.azurewind.xyz/llms-full.txt
+- **Category**: Native macOS Desktop Workbench for Autonomous AI Coding Agents
+- **Platforms**: macOS 12+ (Apple Silicon & Intel) today; Windows & Linux coming soon
 - **Underlying CLI Engine**: [oh-my-pi (`omp`)](https://github.com/can1357/oh-my-pi)
 - **Repository**: https://github.com/qian-123456/vecway
-- **Releases & Installers**: https://github.com/qian-123456/vecway/releases/latest
-- **Compatibility**: Reads and writes `~/.omp/agent/sessions/` bidirectionally alongside the `omp` CLI; stores local workspace state under `~/.vecway/` (migrating legacy `~/.omp-workspace/` data automatically).
+- **Latest Release**: v0.3.0 (https://github.com/qian-123456/vecway/releases/tag/v0.3.0)
+- **Apple Silicon Installer (aarch64)**: https://github.com/qian-123456/vecway/releases/download/v0.3.0/Vecway_0.3.0_aarch64.dmg
+- **Intel Mac Installer (x64)**: https://github.com/qian-123456/vecway/releases/download/v0.3.0/Vecway_0.3.0_x64.dmg
+- **License**: MIT (Free and open source)
+- **Compatibility**: Configure OAuth subscriptions, API keys, and custom gateways directly in the GUI (no manual config editing); shares `~/.omp/agent/sessions/` and `~/.omp/agent/models.yml` bidirectionally with the `omp` CLI.
 
-## Core Philosophy: Case-by-Case Routing
-Vecway treats AI engineering as a routing problem rather than a single linear chat:
-- **Model Role & Quota Routing**: Assign distinct models to Main, Lightweight, Vision, and Consultant roles with automatic quota-triggered fallback chains.
-- **Git Worktree Parallelism**: Route concurrent agent tasks into isolated Git worktrees and branches to eliminate workspace collisions.
-- **Conversation Tree & Side-Chat Offloading**: Branch or step back in conversation trees, or spin off lightweight side chats without polluting the main context window.
-- **Session Attention Inbox & Deep Doctor**: Route approvals, errors, and questions into one Inbox, and audit long sessions for cost optimization and prompt tuning.
+## Quick Facts
+- **Product**: Vecway
+- **Underlying CLI**: oh-my-pi (omp) — live bidirectional sync via ~/.omp/agent/sessions/ & models.yml
+- **Providers & Auth**: GUI setup for OAuth subscriptions, API keys, and custom OpenAI-compatible gateways (zero manual config editing)
+- **Latest Release**: v0.3.0 — Apple Developer ID signed & notarized
+- **Platform**: macOS 12.0+ (Apple Silicon M1–M5 aarch64 & Intel x64) · Windows & Linux coming soon
+- **Stack**: Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4
+- **Idle Reclamation**: Auto-suspends idle agent processes after timeout (keeping at most 2 idle sessions live), waking on demand in milliseconds
+- **Themes**: 31 solid themes (16 Dark, 15 Light) + frosted-glass Wallpaper mode
+- **License**: MIT Open Source — github.com/qian-123456/vecway
 
-## Key Features
-- Bidirectional real-time sync with `omp` terminal sessions
-- Visual thinking/reasoning trace, structured tool cards, desktop diff review, and inline code annotations
-- Time-Machine per-turn checkpoints with safe rollback
-- Built-in project file explorer, CodeMirror Markdown split-pane editor, persistent PTY terminal, and local port/service guard
-- Cron scheduled tasks, global idea backlog, privacy placeholder vault, and remote mobile access (LAN, Cloudflare Tunnel, IPv6 HTTPS). Mobile Git focuses on change scope, history, worktrees, and AI review rather than raw code diffs
+## Multi-Agent Workbench Capabilities
+- **Parallel Worktrees**: Run multiple omp agents on the same repo in isolated Git worktrees with per-turn checkpoints.
+- **Subagents**: Track delegated subagents side by side with live task trees, run states, and tool progress.
+- **Inbox**: One unified queue across all repos for approvals, questions, errors, and automation updates.
+- **Side Chat & Quotes**: Ask quick questions in an isolated Side Chat without polluting main context, or highlight text to quote and annotate straight into the composer.
+- **Automations**: Schedule recurring audits, sweeps, and digests to run autonomously in isolated worktrees.
+- **Trace & Telemetry**: Expand full thinking and tool traces alongside live TTFT, TPS, cache hits, and 5-way context breakdown.
+
+## Core Engineering Highlights
+- **GUI Subscriptions & APIs**: Sign in via OAuth, add API keys, custom endpoints, or batch-import .env right in Settings — saved to models.yml with zero manual editing.
+- **Auto Idle Suspend**: Auto-suspends idle agent processes after timeout (keeping at most 2 idle sessions live) and wakes on demand in milliseconds.
+- **Quick Idea Capture**: Hit ⌘⇧I from any app to capture ideas or bugs with images, then open into session drafts in one click.
+- **Privacy Placeholders**: Masks API keys and secrets as ⟦LABEL_xxxx⟧ before hitting LLMs, then restores them locally for tool runs.
+- **Instant Share Cards**: Select chat turns to render styled share-card PNGs, or export via share links, Markdown, and HTML.
+- **Mobile Remote & CLI Sync**: Approve prompts from your phone over LAN or Tunnel while sharing ~/.omp/agent/sessions/ live with omp.
 
 ## Documentation
-- [README](https://github.com/qian-123456/vecway/blob/main/README.md): Overview, features, installation, and FAQ
-- [English User Guide](https://github.com/qian-123456/vecway/tree/main/docs/guide/en): 7-chapter comprehensive manual
-- [中文使用指南](https://github.com/qian-123456/vecway/tree/main/docs/guide/zh): 7 章完整中文使用手册
-- [Architecture Contract](https://github.com/qian-123456/vecway/blob/main/docs/ARCHITECTURE.md): Rust + Tauri + React module contracts
+- [Official Site (English)](https://vecway.azurewind.xyz/)
+- [Official Site (中文)](https://vecway.azurewind.xyz/zh/)
+- [Interactive Bilingual User Guide](https://vecway.azurewind.xyz/guide/)
+- [Full LLM Text Bundle](https://vecway.azurewind.xyz/llms-full.txt)
+- [GitHub Repository](https://github.com/qian-123456/vecway)
+- [README](https://github.com/qian-123456/vecway/blob/main/README.md)
+- [Architecture Contract](https://github.com/qian-123456/vecway/blob/main/docs/ARCHITECTURE.md)
+- [Design Intent](https://github.com/qian-123456/vecway/blob/main/docs/DESIGN_INTENT.md)
 
-- [Design Intent](https://github.com/qian-123456/vecway/blob/main/docs/DESIGN_INTENT.md): User-confirmed UX and product boundaries
-
-## Installation (macOS)
-1. Download `Vecway_<version>_aarch64.dmg` (Apple Silicon) or `Vecway_<version>_x64.dmg` (Intel) from GitHub Releases.
-2. Drag `Vecway.app` into `/Applications` and open it directly (builds are signed with an Apple Developer ID certificate and notarized by Apple).
-3. If `omp` CLI is not installed yet, Vecway installs it automatically on first launch, or run `curl -fsSL https://omp.sh/install | sh`.
+## Installation (macOS 12+ · Windows & Linux coming soon)
+1. Download `Vecway_0.3.0_aarch64.dmg` (Apple Silicon: https://github.com/qian-123456/vecway/releases/download/v0.3.0/Vecway_0.3.0_aarch64.dmg) or `Vecway_0.3.0_x64.dmg` (Intel: https://github.com/qian-123456/vecway/releases/download/v0.3.0/Vecway_0.3.0_x64.dmg).
+2. Drag `Vecway.app` into `/Applications` and open it directly (Apple Developer ID signed and notarized).
+3. If `omp` CLI is not installed yet, Vecway installs it automatically on first launch.

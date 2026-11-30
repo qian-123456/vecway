@@ -648,7 +648,7 @@ function TakeoverModal({
 						type="button"
 						disabled={busy}
 						onClick={handleConfirm}
-						className="press-scale flex items-center gap-1.5 rounded-lg bg-purple-600 px-3.5 py-1.5 font-medium text-white hover:bg-purple-500 disabled:opacity-60 transition-colors"
+						className="press-scale flex items-center gap-1.5 rounded-lg bg-[var(--accent-strong)] px-3.5 py-1.5 font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-60 transition-opacity"
 					>
 						{busy && <Loader2 size={12} className="animate-spin" />}
 						{t("sessions.confirmTakeover")}

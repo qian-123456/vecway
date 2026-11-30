@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN" data-scheme="dark" data-theme="native-dark">
+<html lang="zh-CN" data-scheme="dark" data-theme="vecway-dark">
 	<head>
 		<meta charset="UTF-8" />
 		<meta
 			name="viewport"
 			content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
 		/>
-		<meta name="theme-color" content="#ffffff" />
+		<meta name="theme-color" content="#0e0f11" />
 		<meta name="apple-mobile-web-app-capable" content="yes" />
 		<meta name="mobile-web-app-capable" content="yes" />
 		<meta name="color-scheme" content="light dark" />
@@ -15,17 +15,42 @@
 			// Apply the saved scheme and palette before first paint (no flash). Mirrors app/theme.ts.
 			(function () {
 				try {
+					var aliases = { "native-dark": "vecway-dark", "native-light": "vecway-light" };
+					var bgs = {
+						"vecway-dark": "#0e0f11",
+						"oled-dark": "#000000",
+						"omp-pink": "#09090d",
+						"tokyo-night": "#16161e",
+						"catppuccin-mocha": "#181825",
+						"rose-pine": "#191724",
+						"nord": "#232832",
+						"everforest": "#1e2428",
+						"gruvbox-dark": "#1d2021",
+						"vecway-light": "#f7f7f8",
+						"pure-light": "#f6f8fa",
+						"warm-sand": "#f7f5f0",
+						"sakura": "#faf1f4",
+						"glacier": "#f1f6fa",
+						"lavender": "#f4f1fa",
+						"catppuccin-latte": "#eceff5",
+						"everforest-light": "#f6f0dc",
+					};
 					var p = (JSON.parse(localStorage.getItem("ompm.prefs") || "null") || {}).state || {};
 					var pref = p.scheme === "light" || p.scheme === "dark" ? p.scheme : "system";
 					var dark = pref === "dark" || (pref === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
 					var scheme = dark ? "dark" : "light";
 					var rawTheme = dark ? p.darkTheme : p.lightTheme;
-					var theme = typeof rawTheme === "string" && /^[a-z0-9-]+$/.test(rawTheme)
-						? rawTheme
-						: (dark ? "native-dark" : "native-light");
+					var normalized = typeof rawTheme === "string" && /^[a-z0-9-]+$/.test(rawTheme)
+						? (aliases[rawTheme] || rawTheme)
+						: "";
+					var theme = normalized && bgs[normalized] ? normalized : (dark ? "vecway-dark" : "vecway-light");
+					var bg = bgs[theme] || (dark ? "#0e0f11" : "#f7f7f8");
 					var el = document.documentElement;
 					el.dataset.scheme = scheme;
 					el.dataset.theme = theme;
+					el.style.backgroundColor = bg;
+					var meta = document.querySelector('meta[name="theme-color"]');
+					if (meta) meta.content = bg;
 				} catch (e) {}
 			})();
 		</script>

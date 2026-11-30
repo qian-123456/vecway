@@ -14,7 +14,7 @@ import { type KindGroup, kindGroup } from "./kinds";
 import { useT } from "../../../stores/language";
 
 export const BTN_PRIMARY =
-	"shrink-0 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--bg)] shadow-sm transition-all hover:opacity-90 active:scale-95 disabled:opacity-50";
+	"shrink-0 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-50";
 
 export const BTN_GHOST =
 	"shrink-0 whitespace-nowrap rounded-lg hairline bg-[var(--bg-active-fill)] px-3 py-1.5 text-xs text-neutral-300 transition-all hover:bg-[var(--bg-hover)] hover:text-neutral-100 active:scale-95 disabled:opacity-50";

@@ -1,15 +1,36 @@
 import { Check } from "lucide-react";
-import { DARK_THEMES, LIGHT_THEMES, resolveThemeId, type MobileThemeDef } from "../../../app/themes";
+import { DARK_THEMES, LIGHT_THEMES, resolveThemeId, themeById, type MobileThemeDef, type MobileThemeSwatch } from "../../../app/themes";
 import { usePrefs, type SchemePref } from "../../../core/stores/prefs";
 import { ListGroup, SelectRow, Switch } from "../../../ui";
 import { SettingRow, SettingsSheet } from "../rows";
 import { FOLD_OPEN_KEY, MSG_SIZE_KEY, MSG_SIZES, msgSizeFromPref, msgSizePx } from "../settingsMap";
 
+const FALLBACK_LIGHT_SWATCH: MobileThemeSwatch = {
+	bg: "#f7f7f8",
+	elev: "#efeff2",
+	card: "#ffffff",
+	bubble: "#eceef2",
+	accent: "#18191d",
+	text: "#141518",
+};
+const FALLBACK_DARK_SWATCH: MobileThemeSwatch = {
+	bg: "#0e0f11",
+	elev: "#15161a",
+	card: "#1b1d22",
+	bubble: "#1d1f25",
+	accent: "#ecedf0",
+	text: "#f2f3f5",
+};
+
 function SchemeSelector({
 	value,
+	lightSwatch,
+	darkSwatch,
 	onChange,
 }: {
 	value: SchemePref;
+	lightSwatch: MobileThemeSwatch;
+	darkSwatch: MobileThemeSwatch;
 	onChange: (next: SchemePref) => void;
 }) {
 	const items: ReadonlyArray<{ value: SchemePref; label: string }> = [
@@ -21,6 +42,7 @@ function SchemeSelector({
 		<div role="radiogroup" aria-label="色彩模式" className="grid grid-cols-3 gap-3 pt-1">
 			{items.map((item) => {
 				const selected = value === item.value;
+				const preview = item.value === "light" ? lightSwatch : darkSwatch;
 				return (
 					<button
 						key={item.value}
@@ -37,28 +59,28 @@ function SchemeSelector({
 							}`}
 							style={
 								item.value === "light"
-									? { backgroundColor: "#F6F6F4" }
+									? { backgroundColor: lightSwatch.bg }
 									: item.value === "dark"
-										? { backgroundColor: "#14161A" }
-										: { background: "linear-gradient(135deg, #F6F6F4 50%, #14161A 50%)" }
+										? { backgroundColor: darkSwatch.bg }
+										: { background: `linear-gradient(135deg, ${lightSwatch.bg} 50%, ${darkSwatch.bg} 50%)` }
 							}
 						>
-							{/* Miniature Apple-style chat frame preview */}
+							{/* Miniature chat frame preview synced to active light/dark themes */}
 							<span className="flex w-full flex-col justify-between p-1">
 								<span className="flex justify-end">
 									<span
 										className="h-2 w-8 rounded-[5px_5px_2px_5px]"
-										style={{ backgroundColor: item.value === "light" ? "#2563EB" : "#3B82F6" }}
+										style={{ backgroundColor: item.value === "system" ? lightSwatch.accent : preview.accent }}
 									/>
 								</span>
 								<span className="space-y-1">
 									<span
 										className="block h-1.5 w-3/4 rounded-full"
-										style={{ backgroundColor: item.value === "light" ? "#1C1917" : "#F3F4F6", opacity: 0.72 }}
+										style={{ backgroundColor: preview.text, opacity: 0.72 }}
 									/>
 									<span
 										className="block h-1.5 w-1/2 rounded-full"
-										style={{ backgroundColor: item.value === "light" ? "#1C1917" : "#F3F4F6", opacity: 0.35 }}
+										style={{ backgroundColor: preview.text, opacity: 0.35 }}
 									/>
 								</span>
 							</span>
@@ -67,7 +89,7 @@ function SchemeSelector({
 						<span
 							aria-hidden
 							className={`flex h-5 w-5 items-center justify-center rounded-full border transition-colors ${
-								selected ? "border-m-accent bg-m-accent text-white" : "border-m-border-strong bg-transparent"
+								selected ? "border-m-accent bg-m-accent text-m-accent-text" : "border-m-border-strong bg-transparent"
 							}`}
 						>
 							{selected && <Check size={12} strokeWidth={2.5} />}
@@ -110,7 +132,7 @@ function ThemeSwatchGrid({
 						{/* Mini chat surface preview */}
 						<span
 							aria-hidden
-							className="flex h-12 w-full flex-col justify-between overflow-hidden rounded-[10px] border border-black/10 p-2"
+							className="flex h-12 w-full flex-col justify-between overflow-hidden rounded-[10px] border border-m-border p-2"
 							style={{ backgroundColor: s.bg }}
 						>
 							<span className="flex justify-end">
@@ -136,7 +158,7 @@ function ThemeSwatchGrid({
 							) : (
 								<span
 									aria-hidden
-									className="h-3 w-3 shrink-0 rounded-m-pill border border-black/15"
+									className="h-3 w-3 shrink-0 rounded-m-pill border border-m-border-strong"
 									style={{ backgroundColor: s.accent }}
 								/>
 							)}
@@ -158,11 +180,19 @@ export function AppearanceSheet({ open, onClose }: { open: boolean; onClose: () 
 	const setExtra = usePrefs((s) => s.setExtra);
 	const previewSize = { fontSize: `${msgSizePx(size)}px` };
 
+	const lightSwatch = themeById(lightTheme)?.swatch ?? FALLBACK_LIGHT_SWATCH;
+	const darkSwatch = themeById(darkTheme)?.swatch ?? FALLBACK_DARK_SWATCH;
+
 	return (
 		<SettingsSheet open={open} onClose={onClose} title="外观设置">
 			<ListGroup title="色彩模式" note="外观只影响这台手机，不会改动电脑上的设置。">
 				<SettingRow name="显示模式" hint="跟随系统，或固定为浅色、深色" stacked>
-					<SchemeSelector value={scheme} onChange={(v) => set({ scheme: v })} />
+					<SchemeSelector
+						value={scheme}
+						lightSwatch={lightSwatch}
+						darkSwatch={darkSwatch}
+						onChange={(v) => set({ scheme: v })}
+					/>
 				</SettingRow>
 				{scheme !== "dark" && (
 					<SettingRow

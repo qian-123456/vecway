@@ -447,7 +447,7 @@ function MarkerLayer({
 						onMouseEnter={(e) => aim(m.id, e.currentTarget)}
 						onMouseLeave={() => aim(null)}
 						style={{ top: m.top, left: m.left }}
-						className={`pointer-events-auto absolute z-10 flex h-5 w-5 items-center justify-center rounded-full ${KIND_CLASS[m.kind]} text-[11px] leading-none text-white shadow-sm transition-transform hover:scale-110`}
+						className={`pointer-events-auto absolute z-10 flex h-5 w-5 items-center justify-center rounded-full ${KIND_CLASS[m.kind]} text-[11px] leading-none text-[var(--accent-fg)] shadow-sm transition-transform hover:scale-110`}
 					>
 						{m.n}
 					</button>

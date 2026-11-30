@@ -3254,6 +3254,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -5945,6 +5947,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "block2",
  "chrono",
  "core-foundation 0.10.1",
  "dirs 6.0.0",
@@ -5959,6 +5962,9 @@ dependencies = [
  "local-ip-address",
  "notify",
  "notify-debouncer-full",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "parking_lot",
  "portable-pty",
  "qrcode",

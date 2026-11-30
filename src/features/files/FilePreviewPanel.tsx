@@ -217,7 +217,7 @@ function TextBody({ tab }: { tab: FileTab }) {
 							dirty || tab.mode === "edit"
 								? `flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 transition-colors disabled:opacity-40 ${
 										dirty && !saving
-											? "bg-[#0A84FF]/15 text-sky-300 hover:bg-[#0A84FF]/25"
+											? "bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)]/25"
 											: "text-neutral-300 hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
 									}`
 								: "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-300 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:opacity-40"

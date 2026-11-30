@@ -11,6 +11,8 @@ export function applyTheme(scheme: Scheme, themeId?: string, pref: SchemePref = 
 	const resolvedTheme = resolveThemeId(scheme, themeId);
 	root.dataset.scheme = scheme;
 	root.dataset.theme = resolvedTheme;
+	// Clear any cold-start inline background so `html { background: var(--m-bg); }` tracks live theme switches.
+	root.style.backgroundColor = "";
 	let statusBarMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-status-bar-style"]');
 	if (!statusBarMeta) {
 		statusBarMeta = document.createElement("meta");

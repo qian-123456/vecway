@@ -645,7 +645,7 @@ export function AutomationOverviewView({
 								</div>
 							</div>
 							<div className="flex shrink-0 items-center gap-1.5 text-m-xs font-m-mono">
-								<span className="text-emerald-500">+{worktree.data.addedLines}</span>
+								<span className="text-m-success">+{worktree.data.addedLines}</span>
 								<span className="text-m-danger">-{worktree.data.removedLines}</span>
 							</div>
 						</div>

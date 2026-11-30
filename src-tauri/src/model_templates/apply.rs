@@ -337,7 +337,7 @@ pub(crate) async fn apply_template(
         );
         record(state, &entry)?;
         let _ = state.app.emit("model_switch:changed", ());
-        let _ = crate::notify::send(
+        crate::notify::send(
             state,
             &format!("模型模板未切换（{label}）"),
             &format!("{}：{}", template.name, preview.preflight.message),
@@ -398,7 +398,7 @@ pub(crate) async fn apply_template(
     );
     record(state, &entry)?;
     let _ = state.app.emit("model_switch:changed", ());
-    let _ = crate::notify::send(
+    crate::notify::send(
         state,
         &format!("模型模板已切换（{label}）"),
         &format!("{}：{reason}", template.name),
@@ -769,7 +769,7 @@ pub(crate) async fn undo_switch(state: &AppState, log_id: &str) -> Result<Switch
             format!("{}：{reason}", entry.template_name),
         )
     };
-    let _ = crate::notify::send(state, &title, &body, true);
+    crate::notify::send(state, &title, &body, true);
     Ok(SwitchResult {
         log_id: log_id.to_string(),
         status: "undone".to_string(),

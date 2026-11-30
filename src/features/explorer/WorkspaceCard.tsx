@@ -126,7 +126,7 @@ export function WorkspaceCard({
 							className={clsx(
 								"flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs transition-all active:scale-[0.98]",
 								currentWorkspace?.id === ws.id
-									? "bg-[#0A84FF]/15 text-[#0A84FF] font-medium"
+									? "bg-[var(--accent)]/15 text-[var(--accent)] font-medium"
 									: "text-neutral-300 hover:bg-[var(--bg-hover)] hover:text-neutral-100",
 							)}
 						>
@@ -138,7 +138,7 @@ export function WorkspaceCard({
 								</span>
 							</div>
 							{currentWorkspace?.id === ws.id && (
-								<span className="h-1.5 w-1.5 rounded-full bg-[#0A84FF] shrink-0" />
+								<span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0" />
 							)}
 						</button>
 					))}

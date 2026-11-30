@@ -1814,7 +1814,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 							type="button"
 							disabled={importable === 0 || importing}
 							onClick={() => void handleImport()}
-							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--bg)] shadow-sm transition-all hover:opacity-90 active:scale-95 disabled:opacity-40"
+							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-40"
 						>
 							{importing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
 							<span>{t("providers.confirmImportBtn", { count: importable })}</span>
@@ -1824,7 +1824,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 							type="button"
 							disabled={saving}
 							onClick={() => void handleSave()}
-							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--bg)] shadow-sm transition-all hover:opacity-90 active:scale-95 disabled:opacity-40"
+							className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:opacity-40"
 						>
 							{saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
 							<span>{t("common.save")}</span>

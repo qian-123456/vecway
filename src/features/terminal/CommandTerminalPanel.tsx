@@ -460,7 +460,7 @@ export function CommandTerminalPanel() {
 							<button
 								type="button"
 								onClick={() => handleReconnect(activeTab.id)}
-								className="flex items-center gap-1.5 rounded-lg bg-[#0A84FF] px-2.5 py-1 font-medium text-white hover:bg-[#0A84FF]/90 active:scale-95 transition-all shadow-sm"
+								className="flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:scale-95 transition-all shadow-sm"
 							>
 								<RefreshCw size={12} />
 								{t("terminal.reconnect")}
@@ -477,7 +477,7 @@ export function CommandTerminalPanel() {
 							<button
 								type="button"
 								onClick={() => handleReconnect(activeTab.id)}
-								className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#0A84FF] px-2.5 py-1 font-medium text-white hover:bg-[#0A84FF]/90 active:scale-95 transition-all shadow-sm"
+								className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:scale-95 transition-all shadow-sm"
 							>
 								<RefreshCw size={12} />
 								{t("terminal.retry")}
@@ -551,7 +551,7 @@ export function CommandTerminalPanel() {
 									}
 								}}
 								placeholder={t("terminal.searchPlaceholder")}
-								className="w-44 rounded-lg hairline bg-[var(--well-bg)] px-2.5 py-1 text-xs text-neutral-200 outline-none focus:ring-1 focus:ring-[#0A84FF]/50"
+								className="w-44 rounded-lg hairline bg-[var(--well-bg)] px-2.5 py-1 text-xs text-neutral-200 outline-none focus:ring-1 focus:ring-[var(--accent)]/50"
 							/>
 							{searchQuery.trim() && (
 								<span className="shrink-0 text-[11px] text-neutral-400 select-none">
@@ -587,7 +587,7 @@ export function CommandTerminalPanel() {
 								className={clsx(
 									"rounded-md px-1.5 py-0.5 text-[10px] font-mono transition-all active:scale-95",
 									searchCaseSensitive
-										? "bg-[#0A84FF] text-white"
+										? "bg-[var(--accent)] text-[var(--accent-fg)]"
 										: "text-neutral-400 hover:bg-[var(--bg-hover)]",
 								)}
 							>
@@ -600,7 +600,7 @@ export function CommandTerminalPanel() {
 								className={clsx(
 									"rounded-md px-1.5 py-0.5 text-[10px] font-mono transition-all active:scale-95",
 									searchWholeWord
-										? "bg-[#0A84FF] text-white"
+										? "bg-[var(--accent)] text-[var(--accent-fg)]"
 										: "text-neutral-400 hover:bg-[var(--bg-hover)]",
 								)}
 							>
@@ -612,7 +612,7 @@ export function CommandTerminalPanel() {
 								title={t("terminal.matchRegex")}
 								className={clsx(
 									"rounded-md px-1.5 py-0.5 text-[10px] font-mono transition-all active:scale-95",
-									searchRegex ? "bg-[#0A84FF] text-white" : "text-neutral-400 hover:bg-[var(--bg-hover)]",
+									searchRegex ? "bg-[var(--accent)] text-[var(--accent-fg)]" : "text-neutral-400 hover:bg-[var(--bg-hover)]",
 								)}
 							>
 								.*

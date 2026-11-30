@@ -634,7 +634,7 @@ export function WorktreeGraph({
 											}}
 											title={t("worktree.graph.spawnWorktreeTitle")}
 											aria-label={t("worktree.graph.spawnWorktreeTitle")}
-											className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded bg-neutral-800 hover:bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-neutral-300 hover:text-white transition-all shadow-md opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+											className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded bg-neutral-800 hover:bg-[var(--accent-strong)] px-2 py-0.5 text-[10px] font-medium text-neutral-300 hover:text-[var(--accent-fg)] transition-all shadow-md opacity-0 group-hover:opacity-100 focus-within:opacity-100"
 										>
 											<Plus size={10} />
 											<span>{t("worktree.graph.buildWorktree")}</span>

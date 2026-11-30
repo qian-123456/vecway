@@ -33,7 +33,13 @@ export function NotificationsSection() {
 			await notifyTest();
 			setTestResult({ ok: true, at: new Date().toLocaleTimeString(locale, { hour12: false }) });
 		} catch (err) {
-			setTestResult({ ok: false, error: errMsg(err) });
+			let error = errMsg(err);
+			if (typeof err === "object" && err !== null && "kind" in err) {
+				if (err.kind === "denied") error = t("notifications.testDenied");
+				else if (err.kind === "unbundled") error = t("notifications.testUnbundled");
+				else if (err.kind === "system" && "detail" in err && typeof err.detail === "string") error = err.detail;
+			}
+			setTestResult({ ok: false, error });
 		} finally {
 			setTesting(false);
 		}

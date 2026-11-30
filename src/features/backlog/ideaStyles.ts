@@ -3,7 +3,7 @@ import type { BacklogKind } from "../../lib/contracts";
 
 /** Solid accent-filled pill action; `--accent` is the theme's primary fill. */
 export const PILL_PRIMARY =
-	"inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--bg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:cursor-not-allowed disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-dim)] disabled:shadow-none disabled:active:scale-100";
+	"inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:cursor-not-allowed disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-dim)] disabled:shadow-none disabled:active:scale-100";
 
 /** Light accent pill for repeated draft actions, without a solid primary fill. */
 export const PILL_ACCENT =
@@ -19,7 +19,7 @@ export const PILL_DANGER =
 
 /** Green solid pill (标记完成). */
 export const PILL_SUCCESS =
-	"inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-success)] px-3 py-1 text-[11px] font-medium text-[var(--bg)] shadow-sm transition-all hover:brightness-110 active:scale-95";
+	"inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--status-success)] px-3 py-1 text-[11px] font-medium text-white dark:text-[var(--bg)] shadow-sm transition-all hover:opacity-90 active:scale-95";
 
 /** Round icon button used for row actions and header toggles. */
 export const ROUND_ICON =

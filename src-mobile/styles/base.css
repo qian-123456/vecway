@@ -31,6 +31,7 @@
 	--color-m-accent-soft-text: var(--m-accent-soft-text);
 	--color-m-link: var(--m-link);
 	--color-m-danger: var(--m-danger);
+	--color-m-danger-text: var(--m-danger-text);
 	--color-m-danger-bg: var(--m-danger-bg);
 	--color-m-warn: var(--m-warn);
 	--color-m-warn-bg: var(--m-warn-bg);
@@ -648,10 +649,10 @@ html[data-scheme="light"] .m-glass-btn:active {
 	--es-dur: 0.24s;
 	--es-ease: var(--m-ease);
 	--es-fill: var(--m-accent);
-	--es-normal-start: #6377df;
-	--es-normal-end: #9a70d6;
-	--es-purple: #924ff7;
-	--es-blue: #0285ff;
+	--es-normal-start: color-mix(in srgb, var(--m-accent) 82%, var(--m-surface-2));
+	--es-normal-end: var(--m-accent);
+	--es-purple: var(--m-accent);
+	--es-blue: color-mix(in srgb, var(--m-accent) 68%, var(--m-text));
 	--es-off: calc(13px - var(--es-p) / 50 * 13px);
 	--es-lt: calc(var(--es-off) * min(var(--es-p) * var(--es-z) / 100, (100 - var(--es-p)) * var(--es-z) / 100, 1));
 	position: relative;
@@ -761,8 +762,8 @@ html[data-scheme="light"] .m-glass-btn:active {
 	width: 3px;
 	height: 3px;
 	border-radius: 999px;
-	background: #ffffffb8;
-	box-shadow: 0 0 5px #ffffff57;
+	background: color-mix(in srgb, var(--m-accent-text) 72%, transparent);
+	box-shadow: 0 0 5px color-mix(in srgb, var(--m-accent-text) 34%, transparent);
 	will-change: transform;
 	transition-property: transform;
 	transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
@@ -802,7 +803,7 @@ html[data-scheme="light"] .m-glass-btn:active {
 	inset: -6px;
 }
 .es-tick[data-selected="true"] {
-	color: #ffffff4d;
+	color: color-mix(in srgb, var(--m-accent-text) 48%, transparent);
 }
 .es-tick[data-selected="false"] {
 	color: color-mix(in srgb, var(--m-text-3) 55%, transparent);

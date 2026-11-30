@@ -59,6 +59,7 @@ pub struct AppState {
     /// Capacity 1024.
     pub bus: tokio::sync::broadcast::Sender<AppEvent>,
     pub settings: Arc<parking_lot::RwLock<Settings>>,
+    pub(crate) notification_viewed_session: Arc<parking_lot::RwLock<Option<String>>>,
 }
 
 impl AppState {
@@ -69,6 +70,7 @@ impl AppState {
             db: Arc::new(parking_lot::Mutex::new(db)),
             bus,
             settings: Arc::new(parking_lot::RwLock::new(settings)),
+            notification_viewed_session: Arc::default(),
         }
     }
 

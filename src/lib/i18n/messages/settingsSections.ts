@@ -141,18 +141,19 @@ export default defineMessages({
 			macosPermissionsJump: "系统权限",
 			macosPermissionsTitle: "系统权限",
 			macosPermissionsLabel: "macOS 系统权限",
-			macosPermissionsDesc: "管理辅助功能、屏幕录制、完全磁盘访问等权限，让桌面验收、截图与命令行工具顺畅运行",
+			macosPermissionsDesc: "管理辅助功能、屏幕录制、完全磁盘访问以及提醒事项、日历、自动化等系统权限，让内置终端、命令行工具与后台自动化顺畅运行",
 			macosPermissionsManage: "管理权限",
 			macosPermissionsSummaryReady: "关键可检测项均已授权",
 			macosPermissionsSummaryAttention: "{count} 项可检测权限待授权",
 			permissionsDialog: {
 				title: "macOS 系统权限",
-				subtitle: "子工具、Agent 与桌面验收脚本会继承 {appName} 的系统权限",
+				subtitle: "内置终端、子工具与后台自动化会继承 {appName} 的系统权限",
 				revealInFinder: "在访达中显示",
 				revealTip: "若列表中未出现，点击在访达中显示后拖入系统设置列表，或点击列表左下角「+」添加",
 				pathFallback: "未解析到应用路径",
 				statusGranted: "已授权",
 				statusDenied: "未授权",
+				statusOnDemand: "按需触发",
 				statusManual: "手动确认",
 				requestAccess: "请求授权",
 				openSettings: "打开设置",
@@ -161,6 +162,11 @@ export default defineMessages({
 				loadFailed: "读取系统权限状态失败：{error}",
 				openFailed: "打开系统设置失败：{error}",
 				revealFailed: "在访达中显示失败：{error}",
+				groups: {
+					system: "系统与开发",
+					personal: "个人数据与自动化",
+				},
+				otherCapabilitiesNote: "摄像头、照片图库、位置与蓝牙等低频能力已在应用包中声明，调用时按需弹窗，平时不主动打扰。",
 				items: {
 					accessibility: {
 						title: "辅助功能",
@@ -181,6 +187,30 @@ export default defineMessages({
 					developerTools: {
 						title: "开发者工具",
 						desc: "允许本地编译生成的二进制立即运行，无需每次编译都经过 Gatekeeper 扫描",
+					},
+					reminders: {
+						title: "提醒事项",
+						desc: "用于内置终端与后台自动化通过 remindctl 等工具读写 Apple 提醒事项",
+					},
+					calendars: {
+						title: "日历",
+						desc: "用于本地工具与自动化任务读取、创建或更新 Apple 日历日程",
+					},
+					automation: {
+						title: "自动化（控制其他应用）",
+						desc: "用于通过脚本控制备忘录、访达、邮件、系统事件等其他 macOS 应用",
+					},
+					contacts: {
+						title: "通讯录",
+						desc: "用于本地命令行工具按需查询或同步联系人信息",
+					},
+					microphone: {
+						title: "麦克风",
+						desc: "用于输入框语音转文字，以及内置终端内调用录音或语音工具",
+					},
+					filesAndFolders: {
+						title: "文件和文件夹",
+						desc: "未开启完全磁盘访问时，按需授权桌面、文稿、下载及外接/网络磁盘目录",
 					},
 				},
 			},
@@ -487,18 +517,19 @@ export default defineMessages({
 			macosPermissionsJump: "Permissions",
 			macosPermissionsTitle: "System Permissions",
 			macosPermissionsLabel: "macOS Permissions",
-			macosPermissionsDesc: "Manage Accessibility, Screen Recording, Full Disk Access, and other permissions for desktop acceptance, screenshots, and CLI tools",
+			macosPermissionsDesc: "Manage Accessibility, Screen Recording, Full Disk Access, Reminders, Calendars, and Automation for built-in terminal tools and background automations",
 			macosPermissionsManage: "Manage Permissions",
 			macosPermissionsSummaryReady: "Detectable permissions granted",
 			macosPermissionsSummaryAttention: "{count} detectable permissions need attention",
 			permissionsDialog: {
 				title: "macOS Permissions",
-				subtitle: "Child tools, agents, and desktop acceptance scripts inherit {appName}'s macOS permissions",
+				subtitle: "Built-in terminal tools, agents, and background automations inherit {appName}'s macOS permissions",
 				revealInFinder: "Reveal in Finder",
 				revealTip: "If missing from System Settings, reveal the app in Finder and drag it into the list, or click \"+\" at the bottom-left",
 				pathFallback: "Application path unavailable",
 				statusGranted: "Granted",
 				statusDenied: "Not Granted",
+				statusOnDemand: "On Demand",
 				statusManual: "Check Manually",
 				requestAccess: "Request Access",
 				openSettings: "Open Settings",
@@ -507,6 +538,11 @@ export default defineMessages({
 				loadFailed: "Failed to check macOS permissions: {error}",
 				openFailed: "Failed to open System Settings: {error}",
 				revealFailed: "Failed to reveal app in Finder: {error}",
+				groups: {
+					system: "System & Developer",
+					personal: "Personal Data & Automation",
+				},
+				otherCapabilitiesNote: "Camera, Photo Library, Location, and Bluetooth are also declared in the app bundle and prompt only when invoked.",
 				items: {
 					accessibility: {
 						title: "Accessibility",
@@ -527,6 +563,30 @@ export default defineMessages({
 					developerTools: {
 						title: "Developer Tools",
 						desc: "Allows locally built binaries to run immediately without macOS Gatekeeper scanning every compile",
+					},
+					reminders: {
+						title: "Reminders",
+						desc: "Allows CLI tools like remindctl and background automations to read and update Apple Reminders",
+					},
+					calendars: {
+						title: "Calendars",
+						desc: "Allows local tools and automations to read, create, and update Apple Calendar events",
+					},
+					automation: {
+						title: "Automation (Control Apps)",
+						desc: "Allows scripts and tools to control Notes, Finder, Mail, System Events, and other macOS apps",
+					},
+					contacts: {
+						title: "Contacts",
+						desc: "Allows local CLI tools to look up or sync contacts on demand",
+					},
+					microphone: {
+						title: "Microphone",
+						desc: "Used for voice transcription in the composer and audio tools launched in the terminal",
+					},
+					filesAndFolders: {
+						title: "Files and Folders",
+						desc: "Grants per-folder access to Desktop, Documents, Downloads, and external/network volumes when Full Disk Access is off",
 					},
 				},
 			},

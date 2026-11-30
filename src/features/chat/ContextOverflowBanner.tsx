@@ -126,7 +126,7 @@ export function ContextOverflowBanner({
 						type="button"
 						disabled={isActionDisabled}
 						onClick={() => void handleSwitchAndCompact()}
-						className="flex items-center gap-1.5 rounded-lg border border-amber-600/40 bg-amber-600 px-3 py-1 font-medium text-white shadow-xs transition-colors hover:bg-amber-700 disabled:opacity-50"
+						className="flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)] px-3 py-1 font-medium text-[var(--accent-fg)] shadow-xs transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
 					>
 						{busy ? (
 							<Loader2 size={12} className="animate-spin" />

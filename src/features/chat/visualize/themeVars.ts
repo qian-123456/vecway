@@ -22,6 +22,7 @@ const TOKEN_MAP: Record<string, string> = {
 	"--muted-foreground": "--text-muted",
 	"--accent-foreground": "--accent",
 	"--destructive": "--status-error",
+	"--destructive-foreground": "--status-error-fg",
 	"--border": "--line",
 	"--input": "--hairline-strong",
 	"--ring": "--accent",
@@ -56,12 +57,18 @@ export function collectVizThemeVars(): Record<string, string> {
 		// A tinted accent surface (info tint, not the accent itself).
 		out["--accent"] = `color-mix(in srgb, ${primary} 14%, transparent)`;
 	}
+	const accentFg = computed.getPropertyValue("--accent-fg").trim();
 	out["--primary-foreground"] =
-		resolvedIsDark() ? "rgb(13 13 13)" : "rgb(255 255 255)";
+		accentFg || (resolvedIsDark() ? "rgb(13 13 13)" : "rgb(255 255 255)");
 	return out;
 }
 
 function resolvedIsDark(): boolean {
+	const mode = document.documentElement.dataset.mode;
+	if (mode === "light") return false;
+	if (mode === "dark") return true;
 	const id = document.documentElement.dataset.theme;
+	if (id === "vecway-light") return false;
+	if (id === "vecway-dark" || id === "ompws") return true;
 	return themeById(id ?? "")?.dark ?? true;
 }

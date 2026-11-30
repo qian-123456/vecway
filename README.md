@@ -13,11 +13,15 @@
 [![Built with Tauri 2](https://img.shields.io/badge/built%20with-Tauri%202-blue?style=flat-square&logo=tauri)](https://tauri.app/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
-[English](#english) | [中文说明](#中文说明) | [User Guide](docs/guide/en) | [中文手册](docs/guide/zh) | [`llms.txt`](llms.txt)
+[Website](https://vecway.azurewind.xyz) | [官方网站](https://vecway.azurewind.xyz/zh/) | [English](#english) | [中文说明](#中文说明) | [User Guide](docs/guide/en) | [中文手册](docs/guide/zh) | [`llms.txt`](llms.txt)
 
 <br/>
 
-<img src="docs/images/workbench-overview.png" alt="Vecway — Native Desktop GUI Workbench for oh-my-pi (omp)" width="900" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.15);" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-overview.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/workbench-clean.png" />
+  <img src="docs/images/workbench-overview.png" alt="Vecway — Native Desktop GUI Workbench for oh-my-pi (omp)" width="900" />
+</picture>
 
 </div>
 
@@ -26,7 +30,7 @@
 <a name="english"></a>
 ## English
 
-**Vecway** *(formerly `omp-workspace` / `omp-studio`)* is a fast, native desktop GUI and multi-path routing workbench built for [`oh-my-pi` (`omp`)](https://github.com/can1357/oh-my-pi) AI coding agent sessions. Engineered with **Tauri 2, Rust, React 19, TypeScript, and Tailwind CSS v4**, it turns raw terminal agent power into a calm, structured desktop workspace.
+**Vecway** is a fast, native desktop GUI and multi-path routing workbench built for [`oh-my-pi` (`omp`)](https://github.com/can1357/oh-my-pi) AI coding agent sessions. Engineered with **Tauri 2, Rust, React 19, TypeScript, and Tailwind CSS v4**, it turns raw terminal agent power into a calm, structured desktop workspace.
 
 Vecway works **alongside** the `omp` CLI rather than replacing it: terminal sessions under `~/.omp/agent/sessions/` appear in the sidebar in real time, and any desktop session can be taken over in your terminal whenever you want.
 
@@ -34,20 +38,78 @@ Vecway works **alongside** the `omp` CLI rather than replacing it: terminal sess
 
 | Attribute | Details |
 |---|---|
-| **Product** | **Vecway** (formerly `omp-workspace` / `omp-studio`) |
+| **Product** | **Vecway** |
+| **Website** | [vecway.azurewind.xyz](https://vecway.azurewind.xyz) · [中文官网](https://vecway.azurewind.xyz/zh/) |
 | **Underlying Agent CLI** | [`oh-my-pi` (`omp`)](https://github.com/can1357/oh-my-pi) — full bidirectional session sync |
-| **Core Philosophy** | **Vector × Way** — Case-by-case intelligent routing across models, branches, and workflows |
-| **Platform** | macOS 12+ (Apple Silicon & Intel) |
+| **Providers & Auth** | GUI setup for OAuth subscriptions, API keys, and custom gateways (no manual config editing) |
+| **Core Workflow** | Parallel Git worktrees, Subagents panel, unified Inbox, Side Chat & Quotes, scheduled automations, live TTFT/TPS telemetry |
+| **Platform & Engine** | macOS 12+ (Apple Silicon & Intel) · Windows & Linux coming soon · Tauri 2 + Rust (auto idle agent suspend) |
 | **Stack** | Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4 |
 | **License** | MIT |
 
-### 🔀 Why Vecway? — The Case-by-Case Routing Philosophy
+### 🔀 Why Vecway? — Multi-Agent Orchestration Built for `omp`
 
-Complex engineering rarely fits a single linear chat or one fixed model. Vecway embeds **routing** into every layer of the workbench:
-- **Model Role & Fallback Routing**: Route Main, Lightweight, Vision, and Consultant tasks to the right models automatically, backed by quota-triggered fallback chains.
-- **Git Worktree Parallel Routing**: Route concurrent coding tasks into isolated Git worktrees and branches so multiple `omp` agents never step on each other's files.
-- **Conversation Tree & Side-Chat Routing**: Fork sibling branches, step back cleanly, or peel off quick questions into a lightweight Side Chat without polluting your main context window.
-- **Session Attention Inbox & Doctor**: Route all approvals, runtime questions, and errors into one Inbox, and let a lightweight Session Doctor audit long runs for prompt and cost waste.
+Complex AI coding rarely fits a single terminal tab. Vecway adds desktop-native orchestration on top of your existing `omp` CLI setup:
+- **GUI Subscriptions & API Keys (No Config Editing)**: Sign in to OAuth subscriptions, paste API keys, or configure custom OpenAI-compatible gateways directly inside Vecway's GUI—synced cleanly with `~/.omp/agent/models.yml`.
+- **Parallel Worktrees & Auto Idle Suspend**: Run multiple `omp` agents simultaneously across isolated Git worktrees with live lifecycle states, per-turn checkpoints, and automatic idle agent process suspension (keeping at most 2 idle sessions live, waking on demand in milliseconds).
+- **Subagents Panel**: Inspect delegated subagents side by side with live task trees, run states, and tool activity.
+- **Inbox & Mobile Remote**: Aggregate every agent awaiting approval, input, or error recovery across all projects into one unified Inbox, with remote phone approvals over LAN or Cloudflare Tunnel.
+- **Side Chat & Quote/Annotate**: Ask quick questions in an isolated Side Chat without polluting main context, or highlight any text to quote and annotate straight back into the composer.
+- **Scheduled Automations & Execution Telemetry**: Run recurring audits, sweeps, and digests autonomously in isolated Git worktrees even when Vecway is closed, and inspect expanded tool traces with live TTFT, TPS, cache hits, and 5-way context breakdown.
+- **Idea Capture, Privacy Placeholders & Instant Sharing**: Capture fleeting ideas or bugs from any app via `⌘⇧I` and open them into session drafts in one click; mask secrets as `⟦LABEL_xxxx⟧` before hitting LLMs; render selected chat turns into styled share-card PNGs, share links, Markdown, or HTML.
+
+### 🖼️ Beyond the `omp` TUI — Visual Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/worktree-diff.png" alt="Parallel Multi-Agent Git Worktrees" width="100%" />
+      <br />
+      <strong>Parallel Multi-Agent Worktrees</strong> — Run multiple <code>omp</code> agents concurrently across isolated Git worktrees on the same repo without collisions, with automatic per-turn checkpoints.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-subagents.png" alt="Subagents Panel with Live Task Hierarchy" width="100%" />
+      <br />
+      <strong>Subagents Panel</strong> — Track delegated subagents side by side with live task trees, run states, and tool execution progress.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-inbox.png" alt="Unified Inbox Across Projects" width="100%" />
+      <br />
+      <strong>Inbox &amp; Mobile Remote</strong> — One unified queue for every agent awaiting approval, input, or error recovery across all projects, with keyboard jump and remote phone approvals.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/annotate-sidechat.png" alt="Side Chat and Inline Quote Annotation" width="100%" />
+      <br />
+      <strong>Side Chat &amp; Quotes</strong> — Ask quick side questions in an isolated Side Chat without polluting main context, or highlight any text to quote and annotate straight back into the composer.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-automations.png" alt="Scheduled AI Coding Automations" width="100%" />
+      <br />
+      <strong>Scheduled Automations</strong> — Run recurring audits, flake watchers, and TODO sweeps autonomously in isolated Git worktrees — even after closing Vecway.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-trace.png" alt="Expanded Execution Trace and Request Telemetry" width="100%" />
+      <br />
+      <strong>Execution Trace &amp; Request Telemetry</strong> — Expand full thinking and structured tool calls alongside live TTFT, TPS, cache hit counts, and request duration.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/appearance-themes.png" alt="31 Themes and Frosted-Glass Appearance Settings" width="100%" />
+      <br />
+      <strong>31 Themes + Frosted Glass</strong> — Official Ink &amp; Bone (<code>Vecway Dark</code>) and Alabaster &amp; Graphite (<code>Vecway Light</code>), 31 built-in themes, frosted-glass backgrounds, and density controls.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/context-tokens.png" alt="Context Window Token Breakdown Donut" width="100%" />
+      <br />
+      <strong>Context Spectrum &amp; Session Doctor</strong> — Live 5-way token donut decomposing Conversation, Tool calls, Thinking, System prompt, and Free space with one-click Compact and Session Doctor auditing.
+    </td>
+  </tr>
+</table>
 
 ### 🌟 Key Features
 
@@ -76,20 +138,21 @@ Complex engineering rarely fits a single linear chat or one fixed model. Vecway 
 - **Persistent Multi-tab Terminal**: Built-in PTY terminal that can collapse background servers into background service chips.
 - **Port & Service Guard**: Detects open development ports and terminates stray zombie processes with one click.
 
-#### 5. ⏰ Automation, Inbox & Backlog
+#### 5. ⏰ Automations, Inbox & Idea Capture
 - **Scheduled Tasks (Cron)**: Automate daily standup summaries, dependency security audits, or TODO sweeps; runs safely in dedicated isolated worktrees.
-- **Session Attention Inbox**: Centralized hub (the bell icon) aggregating all sessions needing your attention (tool approvals, questions, runtime errors, interrupted sessions, and unread reviews).
-- **Idea Backlog**: Global shortcut to quickly jot down inspirations and bugs, with one-click agent dispatching.
+- **Unified Inbox**: Centralized hub (the bell icon) aggregating all sessions needing your attention (tool approvals, questions, runtime errors, interrupted sessions, and unread reviews).
+- **Idea Capture & One-Click Dispatch**: Press `⌘⇧I` (customizable global shortcut) from any app to capture fleeting ideas or bugs with optional images, and open them into editable project session drafts in one click.
 
-#### 6. 🧠 Model Governance & Agent Settings
+#### 6. 🧠 Model Governance, Privacy & Sharing
 - **Unified Providers**: Full support for API Keys, custom OpenAI-compatible base URLs, and OAuth subscriptions.
 - **Readable Model Selection**: A grouped, scrollable two-pane picker keeps provider names and model identifiers accessible; thinking controls use the selected model's catalog and runtime capabilities.
 - **Role Precedence & Fallback Chains**: Assign specialized models for Main, Lightweight, Vision, and Consultant roles, backed by automated retry chains.
-- **Custom Subagents**: Create specialized subagent personas with built-in "Help me draft" assistant.
-- **Privacy Vault**: Mask sensitive API keys, tokens, and corporate credentials before they hit LLMs.
+- **Subagents Panel & Custom Subagents**: Monitor live delegated subagent trees and create specialized subagent personas with a built-in drafting assistant.
+- **Privacy Placeholders**: Bundled `omp` extension masks secrets (stored locally in `~/.vecway/privacy/secrets.json`) into `⟦LABEL_xxxx⟧` placeholders before sending to upstream LLMs, restores real values locally before tool execution, and shows click-to-reveal lock chips in chat.
+- **Instant Sharing**: Select one or more chat turns to render styled share-card PNGs (copy to clipboard or save to disk), or export via share links, Markdown, and HTML.
 
-#### 7. 📊 Deep Doctor & Mobile Remote Access
-- **Token Usage Breakdown**: Context water-gauge meter with 5-category cost decomposition (Tool calls, Skills, System Prompt, MCP, Reasoning/Output).
+#### 7. 📊 Request Telemetry, Deep Doctor & Mobile Remote Access
+- **Request Telemetry & Token Breakdown**: Inspect per-request TTFT, TPS, cache hits, and duration alongside the 5-category context water-gauge meter (Conversation, Tool calls, Thinking, System Prompt, Free space).
 - **Session Doctor**: Independent lightweight model analyzing long sessions across 4 axes: Cost Optimization, Prompt Tuning, Code Traps, and Free Audit.
 - **Mobile Access**: Pair your phone via local LAN, Cloudflare Tunnel, or IPv6 HTTPS for on-the-go progress tracking and approvals.
 
@@ -104,7 +167,8 @@ Download the latest release for your Mac architecture from [GitHub Releases](htt
 | **Apple Silicon** (Recommended) | M1 / M2 / M3 / M4 / M5 series Mac | `Vecway_<version>_aarch64.dmg` |
 | **Intel Mac** | Older Intel-based Mac | `Vecway_<version>_x64.dmg` |
 
-> ✅ **Signed & Notarized**: Official releases are signed with an Apple Developer ID certificate and notarized by Apple. Drag `Vecway.app` into **Applications** and open it directly.
+> ✅ **Signed & Notarized**: Official releases are signed with an Apple Developer ID certificate and notarized by Apple. Drag `Vecway.app` into **Applications** and open it directly.  
+> 🚧 **Platforms**: macOS 12+ is supported today. **Windows & Linux versions are coming soon.**
 
 ---
 
@@ -165,17 +229,73 @@ New worktrees need the current tracked launchers and package commands; uncommitt
 <a name="中文说明"></a>
 ## 中文说明
 
-**Vecway**（原名 `omp-workspace` / `omp-studio`）是专为 [`oh-my-pi`（`omp`）](https://github.com/can1357/oh-my-pi) 智能体命令行引擎打造的高性能原生桌面 GUI 与智能路由工作台。采用 **Tauri 2 + Rust + React 19 + TypeScript + Tailwind CSS v4** 技术栈构建，将命令行的硬核能力与原生桌面的清晰秩序融为一体。
+**Vecway** 是专为 [`oh-my-pi`（`omp`）](https://github.com/can1357/oh-my-pi) 智能体命令行引擎打造的高性能原生桌面 GUI 与智能路由工作台。采用 **Tauri 2 + Rust + React 19 + TypeScript + Tailwind CSS v4** 技术栈构建，将命令行的硬核能力与原生桌面的清晰秩序融为一体。
 
 工作台与终端 `omp` 紧密协作而非割裂替代：终端中创建的会话会实时呈现在左侧栏，桌面发起的任务亦可随时在终端中无缝续接。
 
-### 🔀 设计哲学：Vector × Way（因境择路）
+### 🔀 为什么用 Vecway？— 专为 `omp` 打造的多智能体编排层
 
-复杂研发从来不是一条直线走到底——Vecway 把**“分情况路由、走最优路径、留兜底方案”**的思维贯穿在产品每一层：
-- **模型角色与额度路由**：为主力、轻量、视觉、顾问等不同角色指派专属模型，并配置额度触发的自动降级回退链。
-- **Git Worktree 并行隔离路由**：为不同任务自动路由到独立的工作树与分支目录，多智能体同时编码互不踩踏。
-- **分支对话树与侧聊分流**：随时在历史节点分叉回溯，或把临时旁枝问题分流到轻量级 Side Chat，不污染主上下文。
-- **全盘注意力调度与体检**：把所有审批、报错与待回复统一路由进收件箱（Inbox），并用独立轻量模型为长会话做成本与提示词体检。
+复杂 AI 编程很少只靠一个终端标签页就能搞定。Vecway 在你现有的 `omp` CLI 之上补齐桌面原生编排能力：
+- **GUI 订阅与 API 接入（告别手改配置）**：在设置界面直接登录 OAuth 订阅账号、填入 API Key 或添加自定义 OpenAI 兼容网关，无需手动编辑 YAML，并与 `~/.omp/agent/models.yml` 实时同步。
+- **并行工作树与闲置自动回收**：基于原生 Git Worktree 并行驱动多个 `omp` 智能体同时编码，每轮自动快照；闲置会话超时自动挂起释放后台智能体进程（默认最多保留 2 个闲置活进程），发消息时毫秒级按需唤醒。
+- **Subagents 面板**：同屏追踪所有委派子智能体的任务树、运行状态与工具调用进度。
+- **收件箱与手机远程审批**：跨仓库聚合所有等待审批、人工输入或报错恢复的智能体，支持快捷键直达与手机端远程审批。
+- **辅助对话与引用批注**：旁枝追问走独立辅助对话绝不污染主上下文；划选任意文本即可附带引用批注一键回填输入框。
+- **定时自动化与执行追踪指标**：按周期在独立 Git 工作树无人值守跑巡检与清理（关闭应用照常运行），并展开完整思考/工具链路与实时首字延迟（TTFT）、输出速度（TPS）、缓存命中与五维上下文构成。
+- **想法收集、隐私替换占位符与一键分享**：全局快捷键 `⌘⇧I` 随时记录想法/缺陷并一键转入项目会话草稿；发往大模型前自动替换为 `⟦LABEL_xxxx⟧` 占位符并在本地工具执行时还原；勾选对话即可生成精美分享长图、分享链接、Markdown 或 HTML。
+
+### 🖼️ 超越 `omp` 终端 — 界面亮点一览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/worktree-diff-zh.png" alt="Git Worktree 多智能体并行编码" width="100%" />
+      <br />
+      <strong>并行工作树</strong> — 在同一仓库下并行驱动多个隔离 Git Worktree 的 <code>omp</code> 智能体同时编码，零文件冲突，每轮自动生成可回滚快照。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-subagents-zh.png" alt="Subagents 子智能体面板" width="100%" />
+      <br />
+      <strong>Subagents 面板</strong> — 实时追踪所有委派子智能体的任务树、运行状态与工具调用进度。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-inbox-zh.png" alt="跨项目统一收件箱" width="100%" />
+      <br />
+      <strong>收件箱与手机远程审批</strong> — 跨项目聚合所有待审批、报错与待确认智能体，支持键盘直达介入与手机远程审批。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/annotate-sidechat-zh.png" alt="独立辅助对话与划选引用批注" width="100%" />
+      <br />
+      <strong>辅助对话与批注</strong> — 旁枝追问分流至独立辅助对话面板，绝不污染主上下文；划选任意文本即可附带引用批注一键回填输入框。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-automations-zh.png" alt="定时自动化 AI 编程任务" width="100%" />
+      <br />
+      <strong>定时自动化</strong> — 按周期在独立 Git 工作树自动跑依赖安全审计、TODO 清理与周报起草，关闭窗口依然后台执行。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/vecway-trace-zh.png" alt="展开执行追踪与请求指标" width="100%" />
+      <br />
+      <strong>执行追踪与请求指标</strong> — 展开完整思考与工具调用链路，实时透视首字延迟（TTFT）、输出速度（TPS）、缓存命中与请求耗时。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/appearance-themes-zh.png" alt="31 套主题与磨砂晶透外观设置" width="100%" />
+      <br />
+      <strong>31 套主题与磨砂晶透</strong> — 内置官方玄墨骨白（<code>Vecway Dark</code>）与霜白石墨（<code>Vecway Light</code>）、31 套纯色主题、磨砂晶透背景与字体密度调节。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/context-tokens-zh.png" alt="上下文窗口 Token 构成环形水位计" width="100%" />
+      <br />
+      <strong>上下文透视与 Session Doctor</strong> — 环形水位计实时拆解对话、工具调用、思考、系统提示词与剩余空间，支持一键压缩与会话体检。
+    </td>
+  </tr>
+</table>
 
 ### 🌟 核心特性全景
 
@@ -204,20 +324,21 @@ New worktrees need the current tracked launchers and package commands; uncommitt
 - **内置持久化终端**：基于 PTY 的多标签交互式终端，可将正在运行的服务器一键折叠收纳为后台服务。
 - **端口与服务治理**：自动扫描本机端口占用，快速识别开发服务器，一键清理残留僵尸进程。
 
-#### 5. ⏰ 自动化巡检、收件箱与想法收集
+#### 5. ⏰ 定时自动化、收件箱与想法收集
 - **周期定时任务（Cron）**：支持每日晨会准备、依赖安全巡检、TODO 盘点等模板，支持在独立 Worktree 中全自动或受控运行。
-- **会话通知中心（Inbox）**：点击左侧栏顶部的铃铛图标，跨项目聚合所有需要人工介入的会话动态（待审批、智能体提问、运行报错、异常中断与待验收完成），支持键盘极速穿梭直达目标会话。
-- **随手想法收集箱（Backlog）**：全局快捷键随时唤出捕获灵感与缺陷，支持带截图与上下文一键派发给 Agent。
+- **收件箱（Inbox）**：点击左侧栏顶部的铃铛图标，跨项目聚合所有需要人工介入的会话动态（待审批、智能体提问、运行报错、异常中断与待验收完成），支持键盘极速穿梭直达目标会话。
+- **想法收集，一键派单**：全局快捷键 `⌘⇧I`（可自定义）在任意应用中快速记录灵感与缺陷（支持附图），一键转入项目会话草稿派发给智能体。
 
-#### 6. 🧠 模型治理与智能体体系
+#### 6. 🧠 模型治理、隐私保护与一键分享
 - **多供应商接入**：原生支持 API Key、自定义 Base URL 兼容网关与 OAuth 订阅账号统一配置。
 - **完整模型选择信息**：可滚动双栏选择器保留供应商名称与模型标识，思考选项依据所选模型的目录和运行时能力显示。
 - **模型角色分工与回退链**：支持为主力、轻量、视觉、深度思考等角色分配最佳模型，并配置自动降级重试回退链。
-- **自定义子代理**：可视化创建与管理专属 Agent，内置“让 AI 帮我写”快速起草智能体设定。
-- **隐私脱敏库**：敏感配置与密钥在发送给大模型前自动占位脱敏，保护企业与个人资产安全。
+- **Subagents 面板与自定义子代理**：实时追踪委派子智能体树，并可视化创建专属 Agent（内置“让 AI 帮我写”辅助起草）。
+- **隐私替换占位符**：内置 `omp` 扩展将本地密钥库（`~/.vecway/privacy/secrets.json`）中的敏感信息在发往大模型前自动替换为 `⟦LABEL_xxxx⟧` 占位符，本地执行工具前透明还原，聊天界面展示可点击查看的加密胶囊。
+- **一键分享**：勾选一条或多条对话即可渲染精美分享长图（直接复制剪贴板或保存本地），并支持分享链接、Markdown 复制与 HTML 导出。
 
-#### 7. 📊 深度体检与手机远程互联
-- **Token 用量分析**：直观的上下文水位计，精准拆解工具调用、技能注入、系统提示词、MCP 与思考开销五大维度。
+#### 7. 📊 请求指标、深度体检与手机远程互联
+- **请求指标与 Token 用量分析**：实时展示每次请求的首字延迟（TTFT）、输出速度（TPS）、缓存命中与总耗时，配合五维上下文水位计拆解开销。
 - **会话深度体检（Session Doctor）**：由独立轻量模型回看长会话，针对「省钱瘦身」、「提问调优」、「代码暗坑」开具诊断单并生成一键纠偏提示词。
 - **全场景手机远程访问**：支持同一局域网扫码直连、Cloudflare Tunnel 隧道穿透或 IPv6 直连，手机端随时查看进展与远程审批。
 
@@ -230,7 +351,8 @@ New worktrees need the current tracked launchers and package commands; uncommitt
 - **苹果 M 系列芯片（Apple Silicon: M1/M2/M3/M4/M5）**：下载 `Vecway_<version>_aarch64.dmg`（绝大多数用户推荐）
 - **老款 Intel 芯片**：下载 `Vecway_<version>_x64.dmg`
 
-> ✅ **已签名并公证**：正式版安装包均已通过 **Apple Developer ID** 证书签名与 **Apple 官方公证**，下载后拖入「应用程序」即可直接双击打开。
+> ✅ **已签名并公证**：正式版安装包均已通过 **Apple Developer ID** 证书签名与 **Apple 官方公证**，下载后拖入「应用程序」即可直接双击打开。  
+> 🚧 **平台支持**：目前已正式支持 macOS 12+，**Windows 与 Linux 版本即将推出**。
 
 ---
 
@@ -273,6 +395,7 @@ cd src-tauri && cargo clippy  # 后端 Rust 代码检查
 
 ### 📖 文档与指引
 
+- 官方网站：[vecway.azurewind.xyz](https://vecway.azurewind.xyz)（英文）、[vecway.azurewind.xyz/zh/](https://vecway.azurewind.xyz/zh/)（中文）
 - 完整使用指南：[`docs/guide/zh/`](docs/guide/zh)（中文版）、[`docs/guide/en/`](docs/guide/en)（英文版）
 - AI 检索索引文件：[`llms.txt`](llms.txt)
 - 系统架构与模块契约：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

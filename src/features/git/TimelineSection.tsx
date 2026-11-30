@@ -369,7 +369,7 @@ function CommitRow({
 								<button
 									type="submit"
 									disabled={!currentCustom.trim() || busy}
-									className="rounded bg-indigo-600 px-2 text-[11px] text-white hover:bg-indigo-500 disabled:opacity-40"
+									className="rounded bg-[var(--accent-strong)] px-2 text-[11px] font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40"
 								>
 									{t("git.timeline.run")}
 								</button>

@@ -53,7 +53,7 @@ export function IconButton({
 			{(badge === true || (typeof badge === "number" && badge > 0)) && (
 				<span
 					aria-hidden
-					className={`absolute top-0.5 right-0.5 flex items-center justify-center rounded-m-pill bg-m-danger font-medium whitespace-nowrap text-white ${
+					className={`absolute top-0.5 right-0.5 flex items-center justify-center rounded-m-pill bg-m-danger font-medium whitespace-nowrap text-[var(--m-danger-text)] ${
 						badge === true ? "h-2.5 w-2.5" : "h-[18px] min-w-[18px] px-1 text-[11px] leading-none tabular-nums"
 					}`}
 				>

@@ -56,188 +56,203 @@ export const DEFAULT_WALLPAPER_STATE: WallpaperState = {
 
 export const THEMES: ThemeDef[] = [
 	{
-		id: "ompws",
-		get name() { return tNow("theme.themeDefault"); },
+		id: "vecway-dark",
+		get name() { return tNow("theme.themeVecwayDark"); },
 		dark: true,
-		swatch: { bg: "#161618", panel: "#1C1C1E", accent: "#0A84FF", text: "#F5F5F7" },
+		swatch: { bg: "#0E0F11", panel: "#15161A", accent: "#ECEDF0", text: "#F2F3F5" },
 	},
 	{
 		id: "omp",
 		name: "OMP",
 		dark: true,
-		swatch: { bg: "#000000", panel: "#0a0a0c", accent: "#ec5bab", text: "#f5f5f5" },
+		swatch: { bg: "#09090D", panel: "#121218", accent: "#F06AB0", text: "#F4F4F7" },
 	},
 	{
 		id: "dark",
 		name: "Dark",
 		dark: true,
-		swatch: { bg: "#1b1916", panel: "#231f1b", accent: "#e07b54", text: "#ebe6dc" },
+		swatch: { bg: "#151311", panel: "#1D1A17", accent: "#E6845C", text: "#EFECE6" },
 	},
 	{
 		id: "dracula",
 		name: "Dracula",
 		dark: true,
-		swatch: { bg: "#282a36", panel: "#21222c", accent: "#ff79c6", text: "#f8f8f2" },
+		swatch: { bg: "#21222C", panel: "#282A36", accent: "#FF79C6", text: "#F8F8F2" },
 	},
 	{
 		id: "harbor",
 		name: "Harbor",
 		dark: true,
-		swatch: { bg: "#1b1b1b", panel: "#242424", accent: "#e75a50", text: "#efebdc" },
+		swatch: { bg: "#181716", panel: "#21201E", accent: "#F27166", text: "#F0ECE0" },
 	},
 	{
 		id: "one-dark-pro",
 		name: "One Dark Pro",
 		dark: true,
-		swatch: { bg: "#282c34", panel: "#21252b", accent: "#61afef", text: "#abb2bf" },
+		swatch: { bg: "#1E2128", panel: "#262A33", accent: "#61AFEF", text: "#D6DCE8" },
 	},
 	{
 		id: "rose-pine",
 		name: "Rosé Pine",
 		dark: true,
-		swatch: { bg: "#191724", panel: "#1f1d2e", accent: "#ebbcba", text: "#e0def4" },
+		swatch: { bg: "#191724", panel: "#1F1D2E", accent: "#EBBCBA", text: "#E0DEF4" },
 	},
 	{
 		id: "catppuccin-mocha",
 		name: "Catppuccin Mocha",
 		dark: true,
-		swatch: { bg: "#1e1e2e", panel: "#181825", accent: "#cba6f7", text: "#cdd6f4" },
+		swatch: { bg: "#181825", panel: "#1E1E2E", accent: "#CBA6F7", text: "#CDD6F4" },
 	},
 	{
 		id: "gruvbox-dark",
 		name: "Gruvbox Dark",
 		dark: true,
-		swatch: { bg: "#282828", panel: "#1d2021", accent: "#fe8019", text: "#ebdbb2" },
+		swatch: { bg: "#1D2021", panel: "#262524", accent: "#FE8019", text: "#EBDBB2" },
 	},
 	{
 		id: "nord",
 		name: "Nord",
 		dark: true,
-		swatch: { bg: "#2e3440", panel: "#272c36", accent: "#88c0d0", text: "#eceff4" },
+		swatch: { bg: "#232832", panel: "#2B313D", accent: "#88C0D0", text: "#ECEFF4" },
 	},
 	{
 		id: "tokyo-night",
 		name: "Tokyo Night",
 		dark: true,
-		swatch: { bg: "#1a1b26", panel: "#16161e", accent: "#7aa2f7", text: "#c0caf5" },
+		swatch: { bg: "#16161E", panel: "#1D1F2C", accent: "#7AA2F7", text: "#C8D3F5" },
 	},
 	{
 		id: "kanagawa",
 		name: "Kanagawa",
 		dark: true,
-		swatch: { bg: "#1f1f28", panel: "#16161d", accent: "#7aa89f", text: "#dcd7ba" },
+		swatch: { bg: "#16161D", panel: "#1F1F28", accent: "#7AA89F", text: "#DCD7BA" },
 	},
 	{
 		id: "everforest",
 		name: "Everforest",
 		dark: true,
-		swatch: { bg: "#2b3339", panel: "#1e2327", accent: "#a7c080", text: "#d3c6aa" },
+		swatch: { bg: "#1E2428", panel: "#262E33", accent: "#A7C080", text: "#DDD2B8" },
 	},
 	{
 		id: "night-owl",
 		name: "Night Owl",
 		dark: true,
-		swatch: { bg: "#011627", panel: "#01111d", accent: "#c792ea", text: "#d6deeb" },
+		swatch: { bg: "#011322", panel: "#081E32", accent: "#C792EA", text: "#DCE4F0" },
 	},
 	{
 		id: "ayu-dark",
 		name: "Ayu Dark",
 		dark: true,
-		swatch: { bg: "#0b0e14", panel: "#0d1017", accent: "#ff9940", text: "#bfbdb6" },
+		swatch: { bg: "#0B0E14", panel: "#131822", accent: "#FFA44D", text: "#D4D2CA" },
 	},
 	{
 		id: "solarized-dark",
 		name: "Solarized Dark",
 		dark: true,
-		swatch: { bg: "#002b36", panel: "#073642", accent: "#2aa198", text: "#93a1a1" },
+		swatch: { bg: "#002630", panel: "#07333E", accent: "#35B8AF", text: "#C9D6D4" },
+	},
+	{
+		id: "vecway-light",
+		get name() { return tNow("theme.themeVecwayLight"); },
+		dark: false,
+		swatch: { bg: "#F7F7F8", panel: "#FFFFFF", accent: "#18191D", text: "#141518" },
 	},
 	{
 		id: "sakura",
 		get name() { return tNow("theme.themeSakura"); },
 		dark: false,
-		swatch: { bg: "#fdf4f6", panel: "#f9eaee", accent: "#d6336c", text: "#472b36" },
+		swatch: { bg: "#FAF1F4", panel: "#FFFDFE", accent: "#B5285A", text: "#351D27" },
 	},
 	{
 		id: "glacier",
 		get name() { return tNow("theme.themeGlacier"); },
 		dark: false,
-		swatch: { bg: "#f6fafc", panel: "#ecf3f8", accent: "#0d94bd", text: "#1f3a4d" },
+		swatch: { bg: "#F1F6FA", panel: "#FCFEFF", accent: "#086E8C", text: "#162C3B" },
 	},
 	{
 		id: "lavender",
 		get name() { return tNow("theme.themeLavender"); },
 		dark: false,
-		swatch: { bg: "#f8f6fc", panel: "#f0ecf8", accent: "#7c5cd6", text: "#38304f" },
+		swatch: { bg: "#F4F1FA", panel: "#FDFCFF", accent: "#6241B8", text: "#2D2542" },
 	},
 	{
 		id: "light",
 		name: "Light",
 		dark: false,
-		swatch: { bg: "#faf9f6", panel: "#f2f0ea", accent: "#b03e22", text: "#2b2823" },
+		swatch: { bg: "#F7F5F0", panel: "#FFFDF9", accent: "#B03E22", text: "#221F1B" },
 	},
 	{
 		id: "one-light",
 		name: "One Light",
 		dark: false,
-		swatch: { bg: "#fafafa", panel: "#f0f0f0", accent: "#2f65d9", text: "#383a42" },
+		swatch: { bg: "#F4F5F7", panel: "#FFFFFF", accent: "#2757C8", text: "#2C2E36" },
 	},
 	{
 		id: "catppuccin-latte",
 		name: "Catppuccin Latte",
 		dark: false,
-		swatch: { bg: "#eff1f5", panel: "#e6e9ef", accent: "#1e66f5", text: "#4c4f69" },
+		swatch: { bg: "#ECEFF5", panel: "#FAFBFE", accent: "#1955D4", text: "#33364D" },
 	},
 	{
 		id: "rose-pine-dawn",
 		name: "Rosé Pine Dawn",
 		dark: false,
-		swatch: { bg: "#faf4ed", panel: "#fffaf3", accent: "#286983", text: "#575279" },
+		swatch: { bg: "#F6EFE6", panel: "#FFFBF6", accent: "#235D75", text: "#3F3A59" },
 	},
 	{
 		id: "solarized-light",
 		name: "Solarized Light",
 		dark: false,
-		swatch: { bg: "#fdf6e3", panel: "#eee8d5", accent: "#268bd2", text: "#4f5d66" },
+		swatch: { bg: "#F5EDD6", panel: "#FFFBF0", accent: "#15639E", text: "#31434A" },
 	},
 	{
 		id: "github-light",
 		name: "GitHub Light",
 		dark: false,
-		swatch: { bg: "#ffffff", panel: "#f6f8fa", accent: "#0969da", text: "#25292e" },
+		swatch: { bg: "#F6F8FA", panel: "#FFFFFF", accent: "#0960C8", text: "#1F2328" },
 	},
 	{
 		id: "nord-light",
 		name: "Nord Light",
 		dark: false,
-		swatch: { bg: "#eceff4", panel: "#e5e9f0", accent: "#5e81ac", text: "#2e3440" },
+		swatch: { bg: "#EAEFF5", panel: "#F8FAFC", accent: "#396091", text: "#242B36" },
 	},
 	{
 		id: "tokyo-night-light",
 		name: "Tokyo Night Light",
 		dark: false,
-		swatch: { bg: "#e1e2e7", panel: "#d4d6e4", accent: "#2e7de9", text: "#3760bf" },
+		swatch: { bg: "#EFF1F8", panel: "#FAFBFD", accent: "#255FD0", text: "#25304D" },
 	},
 	{
 		id: "ayu-light",
 		name: "Ayu Light",
 		dark: false,
-		swatch: { bg: "#fafafa", panel: "#f3f4f6", accent: "#f0821e", text: "#5c6166" },
+		swatch: { bg: "#F6F6F3", panel: "#FFFFFF", accent: "#A84A06", text: "#2E3238" },
 	},
 	{
 		id: "gruvbox-light",
 		name: "Gruvbox Light",
 		dark: false,
-		swatch: { bg: "#fbf1c7", panel: "#ebdbb2", accent: "#d65d0e", text: "#3c3836" },
+		swatch: { bg: "#F6ECC8", panel: "#FFF9E6", accent: "#A63F08", text: "#332E2B" },
 	},
 	{
 		id: "everforest-light",
 		name: "Everforest Light",
 		dark: false,
-		swatch: { bg: "#fdf6e3", panel: "#f4f0d5", accent: "#8da101", text: "#5c6a72" },
+		swatch: { bg: "#F6F0DC", panel: "#FFFDF4", accent: "#4D691D", text: "#334047" },
 	},
 ];
 
-export const DEFAULT_THEME: ThemeDef["id"] = "ompws";
+export const DEFAULT_THEME: ThemeDef["id"] = "vecway-dark";
+export const DEFAULT_LIGHT_THEME: ThemeDef["id"] = "vecway-light";
+
+const LEGACY_THEME_ALIASES: Record<string, string> = {
+	ompws: "vecway-dark",
+};
+
+function normalizeThemeId(id: string): string {
+	return LEGACY_THEME_ALIASES[id] ?? id;
+}
 
 export const FONT_SIZES: { id: FontSize; name: string }[] = [
 	{ id: "sm", get name() { return tNow("theme.fontSizeSm"); } },
@@ -287,15 +302,16 @@ let fontSize: FontSize = "md";
 let uiScale: UiScale = "standard";
 /** Themes used while the choice is "system": one for OS dark, one for OS light. */
 let systemDarkTheme: string = DEFAULT_THEME;
-let systemLightTheme: string = "light";
+let systemLightTheme: string = DEFAULT_LIGHT_THEME;
 
 export function themeById(id: string): ThemeDef | undefined {
-	return THEMES.find((t) => t.id === id);
+	const canonical = normalizeThemeId(id);
+	return THEMES.find((t) => t.id === canonical);
 }
 
 /** The resolved concrete theme id when choice is "system". */
 export function resolvedThemeId(choice: ThemeChoice = themeChoice): string {
-	if (choice !== "system") return choice;
+	if (choice !== "system") return normalizeThemeId(choice);
 	try {
 		return window.matchMedia("(prefers-color-scheme: dark)").matches
 			? systemDarkTheme
@@ -444,19 +460,43 @@ function subscribe(callback: () => void): () => void {
  */
 export function initTheme(): void {
 	const storedTheme = readStorage(KEYS.theme);
-	if (storedTheme === "system" || THEMES.some((t) => t.id === storedTheme)) {
-		themeChoice = storedTheme as ThemeChoice;
+	if (storedTheme === "system") {
+		themeChoice = "system";
+	} else if (storedTheme) {
+		const canonical = normalizeThemeId(storedTheme);
+		if (THEMES.some((t) => t.id === canonical)) {
+			themeChoice = canonical as ThemeChoice;
+			if (canonical !== storedTheme) writeStorage(KEYS.theme, canonical);
+		} else {
+			themeChoice = "system";
+		}
+	} else {
+		themeChoice = "system";
 	}
+
 	const storedDark = readStorage(KEYS.systemDark);
-	if (themeById(storedDark ?? "")?.dark) systemDarkTheme = storedDark as string;
-	const storedLight = readStorage(KEYS.systemLight);
-	if (themeById(storedLight ?? "") && !themeById(storedLight ?? "")?.dark) {
-		systemLightTheme = storedLight as string;
+	const canonicalDark = storedDark ? normalizeThemeId(storedDark) : "";
+	if (canonicalDark && themeById(canonicalDark)?.dark) {
+		systemDarkTheme = canonicalDark;
+		if (canonicalDark !== storedDark) writeStorage(KEYS.systemDark, canonicalDark);
+	} else {
+		systemDarkTheme = DEFAULT_THEME;
 	}
+
+	const storedLight = readStorage(KEYS.systemLight);
+	const canonicalLight = storedLight ? normalizeThemeId(storedLight) : "";
+	const lightDef = canonicalLight ? themeById(canonicalLight) : undefined;
+	if (lightDef && !lightDef.dark) {
+		systemLightTheme = canonicalLight;
+		if (canonicalLight !== storedLight) writeStorage(KEYS.systemLight, canonicalLight);
+	} else {
+		systemLightTheme = DEFAULT_LIGHT_THEME;
+	}
+
 	const storedFont = readStorage(KEYS.fontSize);
-	if (storedFont && VALID_FONT_SIZES.has(storedFont)) fontSize = storedFont as FontSize;
+	fontSize = storedFont && VALID_FONT_SIZES.has(storedFont) ? (storedFont as FontSize) : "md";
 	const storedScale = readStorage(KEYS.uiScale);
-	if (storedScale && VALID_UI_SCALES.has(storedScale)) uiScale = storedScale as UiScale;
+	uiScale = storedScale && VALID_UI_SCALES.has(storedScale) ? (storedScale as UiScale) : "standard";
 	loadWallpaperStorage();
 
 	apply();
@@ -540,28 +580,31 @@ export function removeCustomWallpaper(id: string): void {
 }
 
 export function setTheme(choice: ThemeChoice): void {
-	themeChoice = choice;
-	writeStorage(KEYS.theme, choice);
+	const normalized = choice === "system" ? "system" : normalizeThemeId(choice);
+	themeChoice = normalized as ThemeChoice;
+	writeStorage(KEYS.theme, normalized);
 	apply();
 	emitChange();
 }
 
 /** Theme used while following the system in OS dark mode. */
 export function setSystemDarkTheme(id: string): void {
-	const def = themeById(id);
-	if (!def || !def.dark || id === systemDarkTheme) return;
-	systemDarkTheme = id;
-	writeStorage(KEYS.systemDark, id);
+	const canonical = normalizeThemeId(id);
+	const def = themeById(canonical);
+	if (!def || !def.dark || canonical === systemDarkTheme) return;
+	systemDarkTheme = canonical;
+	writeStorage(KEYS.systemDark, canonical);
 	apply();
 	emitChange();
 }
 
 /** Theme used while following the system in OS light mode. */
 export function setSystemLightTheme(id: string): void {
-	const def = themeById(id);
-	if (!def || def.dark || id === systemLightTheme) return;
-	systemLightTheme = id;
-	writeStorage(KEYS.systemLight, id);
+	const canonical = normalizeThemeId(id);
+	const def = themeById(canonical);
+	if (!def || def.dark || canonical === systemLightTheme) return;
+	systemLightTheme = canonical;
+	writeStorage(KEYS.systemLight, canonical);
 	apply();
 	emitChange();
 }

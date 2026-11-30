@@ -945,7 +945,7 @@ export function WorktreeSection({
 							type="button"
 							disabled={creating}
 							onClick={handleCreateWorktree}
-							className="flex shrink-0 items-center gap-1 rounded bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+							className="flex shrink-0 items-center gap-1 rounded bg-[var(--accent-strong)] px-2.5 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-50"
 						>
 							{creating && <Loader2 size={11} className="animate-spin" />}
 							<span>{t("worktree.create")}</span>

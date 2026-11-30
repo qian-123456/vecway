@@ -88,12 +88,12 @@ export function AutomationTurnCard({
 
 				const statusBadge =
 					status === "saved"
-						? { text: "已保存", cls: "bg-emerald-500/15 text-emerald-500", icon: <CheckCircle2 size={13} /> }
+						? { text: "已保存", cls: "bg-m-success-bg text-m-success", icon: <CheckCircle2 size={13} /> }
 						: status === "dismissed"
 							? { text: "已忽略", cls: "bg-m-surface text-m-text-3", icon: <XCircle size={13} /> }
 							: status === "running"
 								? { text: "生成中", cls: "bg-m-accent-soft text-m-accent-soft-text", icon: <Sparkles size={13} /> }
-								: { text: "待确认", cls: "bg-amber-500/15 text-amber-500", icon: <CalendarClock size={13} /> };
+								: { text: "待确认", cls: "bg-m-warn-bg text-m-warn", icon: <CalendarClock size={13} /> };
 
 				return (
 					<button

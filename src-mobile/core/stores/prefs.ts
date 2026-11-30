@@ -28,8 +28,8 @@ export const usePrefs = create<PrefsState>()(
 	persist(
 		(set) => ({
 			scheme: "system",
-			lightTheme: "native-light",
-			darkTheme: "native-dark",
+			lightTheme: "vecway-light",
+			darkTheme: "vecway-dark",
 			notifySound: true,
 			titleFlash: true,
 			extra: {},

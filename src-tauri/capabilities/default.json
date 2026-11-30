@@ -13,8 +13,6 @@
 		"core:window:allow-set-badge-count",
 		"core:window:allow-start-dragging",
 		"core:webview:allow-set-webview-zoom",
-		"notification:default",
-		"notification:allow-notify",
 		"global-shortcut:default",
 		"dialog:default",
 		"opener:default",

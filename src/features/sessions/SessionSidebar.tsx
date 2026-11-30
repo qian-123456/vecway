@@ -1373,7 +1373,7 @@ export function SessionSidebar() {
 		>
 			<Bell size={16} strokeWidth={1.5} />
 			{inboxBadge > 0 && (
-				<span className="absolute right-0.5 top-0.5 min-w-[13px] rounded-full bg-indigo-500 px-[3px] text-center font-mono text-[8.5px] font-medium leading-[13px] text-white">
+				<span className="absolute right-0.5 top-0.5 min-w-[13px] rounded-full bg-[var(--accent-strong)] px-[3px] text-center font-mono text-[8.5px] font-medium leading-[13px] text-[var(--accent-fg)]">
 					{inboxBadge > 99 ? "99+" : inboxBadge}
 				</span>
 			)}
@@ -2612,7 +2612,7 @@ export function SessionSidebar() {
 							title={t("sidebar.updateAvailableTooltip", {
 								version: appUpdateInfo?.version ?? "",
 							})}
-							className="press-scale flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[var(--accent)] text-[var(--bg)] shadow-xs transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
+							className="press-scale flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
 						>
 							<ArrowDownToLine size={11} strokeWidth={2} className="shrink-0" />
 						</button>

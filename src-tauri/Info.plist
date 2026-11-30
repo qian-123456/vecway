@@ -4,9 +4,49 @@
 <dict>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to control other applications using Apple Events.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to capture system audio.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to use Bluetooth.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>A tool or agent running in Vecway wants full access to your calendars.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access your calendars.</string>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to add events to your calendars.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to use your camera.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access your contacts.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access files in your Desktop folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access files in your Downloads folder.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Allow Vecway to serve and discover local network sessions for mobile remote access.</string>
+    <string>Allow Vecway and tools running within it to access the local network and mobile remote sessions.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access your location.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Record audio to transcribe voice input in the composer.</string>
+    <string>Record audio for voice input in Vecway or tools running within it.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access files on a network volume.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to add items to your Photo Library.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access your Photo Library.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>A tool or agent running in Vecway wants full access to your reminders.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access your reminders.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to access files on a removable volume.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>A tool or agent running in Vecway wants to use speech recognition.</string>
+    <key>NSSystemAdministrationUsageDescription</key>
+    <string>A tool or agent running in Vecway requires elevated privileges.</string>
 </dict>
 </plist>

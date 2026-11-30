@@ -348,7 +348,7 @@ export function ScheduleFormPage({
 							onClick={() => setActiveTab("overview")}
 							className={`min-h-9 rounded-xl text-m-sm font-medium whitespace-nowrap transition-colors duration-(--m-dur-fast) ${
 								activeTab === "overview"
-									? "bg-m-accent text-m-accent-fg"
+									? "bg-m-accent text-m-accent-text"
 									: "text-m-text-2 active:text-m-text"
 							}`}
 						>
@@ -361,7 +361,7 @@ export function ScheduleFormPage({
 							onClick={() => setActiveTab("config")}
 							className={`min-h-9 rounded-xl text-m-sm font-medium whitespace-nowrap transition-colors duration-(--m-dur-fast) ${
 								activeTab === "config"
-									? "bg-m-accent text-m-accent-fg"
+									? "bg-m-accent text-m-accent-text"
 									: "text-m-text-2 active:text-m-text"
 							}`}
 						>
