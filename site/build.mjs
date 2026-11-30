@@ -467,8 +467,14 @@ mkdirSync(join(distDir, "assets"), { recursive: true });
 const template = readFileSync(join(here, "landing", "template.html"), "utf8");
 const css = readFileSync(join(here, "landing", "styles.css"), "utf8");
 const js = readFileSync(join(here, "landing", "app.js"), "utf8");
-const enContent = JSON.parse(readFileSync(join(here, "content", "en.json"), "utf8"));
-const zhContent = JSON.parse(readFileSync(join(here, "content", "zh.json"), "utf8"));
+function loadContent(filename) {
+	const raw = readFileSync(join(here, "content", filename), "utf8")
+		.split("{{RELEASE_TAG}}").join(RELEASE_TAG)
+		.split("{{VERSION}}").join(VERSION);
+	return JSON.parse(raw);
+}
+const enContent = loadContent("en.json");
+const zhContent = loadContent("zh.json");
 
 // 3. Render EN (/), ZH (/zh/), and 404.html
 writeFileSync(join(distDir, "index.html"), renderLanding(enContent, template, css, js));

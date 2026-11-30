@@ -33,7 +33,7 @@
     "releaseNotesLink": "Changelog",
     "guideLink": "Guide",
     "specStrip": [
-      "v0.3.0",
+      "{{RELEASE_TAG}}",
       "Apple Notarized",
       "Tauri 2 + Rust",
       "MIT"
@@ -346,7 +346,7 @@
       { "label": "Product", "value": "Vecway" },
       { "label": "Underlying CLI", "value": "oh-my-pi (omp) — live bidirectional sync via ~/.omp/agent/sessions/ & models.yml" },
       { "label": "Providers & Auth", "value": "GUI setup for OAuth subscriptions, API keys, and custom OpenAI-compatible gateways (zero manual config editing)" },
-      { "label": "Latest Release", "value": "v0.3.0 — Apple Developer ID signed & notarized" },
+      { "label": "Latest Release", "value": "{{RELEASE_TAG}} — Apple Developer ID signed & notarized" },
       { "label": "Platform", "value": "macOS 12.0+ (Apple Silicon M1–M5 aarch64 & Intel x64) · Windows & Linux coming soon" },
       { "label": "Stack", "value": "Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4" },
       { "label": "Idle Reclamation", "value": "Auto-suspends idle agent processes after timeout (keeping at most 2 idle sessions live), waking on demand in milliseconds" },
@@ -381,7 +381,7 @@
     ]
   },
   "install": {
-    "title": "Get Vecway v0.3.0.",
+    "title": "Get Vecway {{RELEASE_TAG}}.",
     "platformNote": "macOS 12+ · Windows & Linux coming soon",
     "armLabel": "Apple Silicon (.dmg)",
     "intelLabel": "Intel Mac (.dmg)",

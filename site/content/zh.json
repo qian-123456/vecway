@@ -33,7 +33,7 @@
     "releaseNotesLink": "更新日志",
     "guideLink": "使用手册",
     "specStrip": [
-      "v0.3.0",
+      "{{RELEASE_TAG}}",
       "Apple 签名公证",
       "Tauri 2 + Rust",
       "MIT"
@@ -346,7 +346,7 @@
       { "label": "产品名称", "value": "Vecway" },
       { "label": "底层引擎", "value": "oh-my-pi (omp) — 通过 ~/.omp/agent/sessions/ 双向实时同步并完整兼容 models.yml" },
       { "label": "模型与订阅接入", "value": "内置图形化设置界面，直连 OAuth 订阅账号、API Key 与自定义兼容网关，无需手改配置文件" },
-      { "label": "最新版本", "value": "v0.3.0 — Apple Developer ID 签名并已通过 Apple 公证" },
+      { "label": "最新版本", "value": "{{RELEASE_TAG}} — Apple Developer ID 签名并已通过 Apple 公证" },
       { "label": "运行平台", "value": "macOS 12.0+（Apple Silicon 与 Intel）· Windows 与 Linux 版本即将推出" },
       { "label": "技术栈", "value": "Tauri 2 · Rust · React 19 · TypeScript · Tailwind CSS v4" },
       { "label": "闲置回收", "value": "闲置会话超时自动挂起释放后台智能体进程（默认最多保留 2 个闲置活进程），发消息时毫秒级按需唤醒" },
@@ -381,7 +381,7 @@
     ]
   },
   "install": {
-    "title": "获取 Vecway v0.3.0。",
+    "title": "获取 Vecway {{RELEASE_TAG}}。",
     "platformNote": "支持 macOS 12+ · Windows 与 Linux 版本即将推出",
     "armLabel": "Apple Silicon (.dmg)",
     "intelLabel": "Intel Mac (.dmg)",
