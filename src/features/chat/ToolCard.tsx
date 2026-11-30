@@ -65,6 +65,7 @@ type ToolFamily =
 	| "web"
 	| "task"
 	| "wait"
+	| "ask"
 	| "other";
 
 const TOOL_FAMILY: Record<string, ToolFamily> = {
@@ -103,6 +104,7 @@ const TOOL_FAMILY: Record<string, ToolFamily> = {
 	wait: "wait",
 	wait_threads: "wait",
 	await: "wait",
+	ask: "ask",
 };
 
 /** Verb-first labels per status, Codex-style ("正在读取" / "已读取" / "运行失败"). */
@@ -162,6 +164,11 @@ const VERBS: Record<ToolFamily, { readonly doing: string; readonly did: string; 
 		get did() { return tNow("tools.verbs.waitDid"); },
 		get base() { return tNow("tools.verbs.waitBase"); },
 	},
+	ask: {
+		get doing() { return tNow("tools.verbs.askDoing"); },
+		get did() { return tNow("tools.verbs.askDid"); },
+		get base() { return tNow("tools.verbs.askBase"); },
+	},
 	other: {
 		get doing() { return tNow("tools.verbs.otherDoing"); },
 		get did() { return tNow("tools.verbs.otherDid"); },
@@ -186,6 +193,7 @@ const FAMILY_ICON: Record<ToolFamily, LucideIcon> = {
 	web: Globe,
 	task: Bot,
 	wait: Hourglass,
+	ask: MessageCircleQuestion,
 	other: Wrench,
 };
 
@@ -223,6 +231,7 @@ function toolDetail(
 			return pick(args, ["url", "uri", "query"]) ?? "";
 		case "todo":
 		case "wait":
+		case "ask":
 			return "";
 		case "task": {
 			const desc = pick(args, ["task", "description", "name"]);

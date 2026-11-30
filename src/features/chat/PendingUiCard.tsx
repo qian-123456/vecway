@@ -408,6 +408,27 @@ function PendingUiDialog({
 					</div>
 				</div>
 			)}
+
+			{method !== "select" &&
+				method !== "confirm" &&
+				method !== "input" &&
+				method !== "editor" && (
+					<div className="mt-2 flex flex-col gap-2">
+						{!title && !message && typeof request.html === "string" && (
+							<div className="whitespace-pre-wrap text-[12px] text-[var(--text-40)]">
+								{request.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}
+							</div>
+						)}
+						<button
+							type="button"
+							disabled={busy}
+							onClick={() => respond({ cancelled: true })}
+							className={`${btnGhost} self-start`}
+						>
+							{t("chatView.pendingUi.cancel")}
+						</button>
+					</div>
+				)}
 		</div>
 	);
 }

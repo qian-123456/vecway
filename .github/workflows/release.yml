@@ -99,12 +99,12 @@ jobs:
 
             ### 本次更新 / What's New
             #### 新特性 / Features
-            - **移动端与局域网配对 / Mobile Companion & LAN Pairing**：新增 iOS / Android 移动端支持，支持桌面端局域网 TLS 加密与二维码配对、工作区抽屉、Plan 视图及侧边对话同步。 / Added iOS & Android companion support with pinned LAN TLS & QR pairing, workspace drawer, Plan sheet, and side-chat sync.
-            - **自动化草稿与定时任务 / Automation Drafts & Schedules**：新增自动化任务草稿箱、定时调度管理与相关设置。 / Added automation drafts, schedule management, and settings.
-            - **思考强度快速模式与交互优化 / Thinking Fast Mode & UX Polish**：思考强度选择器新增一键快速模式开关、空白侧边对话关闭支持多草稿撤销，并全面打磨桌面端与移动端交互细节。 / Added one-click fast-mode toggle in the thinking level picker, per-tab multi-draft undo for blank side-chat close, and desktop/mobile UI polish.
+            - **工具输出图片预览与粘贴识别 / Tool Image Preview & Paste Sniffing**：支持在对话工具卡片中直接预览执行返回的图片，并在粘贴或无扩展名图片时自动识别类型。 / Added inline preview for images returned by tool executions, plus image kind preservation on paste and extensionless image sniffing.
+            - **Plan 执行与工作流反馈加固 / Plan Execution & Workflow Hardening**：强化 Plan 执行状态流转、Git 状态反馈以及灵感（Ideas）编辑输入保留与派发追踪。 / Hardened plan execution and workflow feedback, and preserved Ideas editor input with dispatched work tracking.
 
             #### 修复与性能 / Fixes & Performance
-            - **内存与稳定性优化 / Memory & Reliability**：限制空闲会话转录缓存并精简后台轮询；修复恢复子代理归属展示、外部模型上下文窗口解析及工作树归属校验等问题。 / Bounded idle transcript caches and trimmed background polling; fixed resumed subagent visibility, external model context windows, and worktree ownership checks.
+            - **对话可靠性与模型恢复 / Chat Reliability & Model Restoration**：修复未送达与已提交提示词对账、回复断层、模型回退恢复与显式思考强度保持，以及空批注提示换行问题。 / Reconciled undelivered and committed prompts, closed reply gaps, honored explicit effort on model restoration, and kept empty annotation prompts on one line.
+            - **桌面与移动端体验对齐 / Desktop & Mobile UX Alignment**：根据确认的设计意图对齐桌面端与移动端交互细节，并更新文档与站点资源。 / Aligned desktop and mobile UX with confirmed design intent and refreshed docs and site assets.
             ---
 
             ### 帮助与反馈 / Support

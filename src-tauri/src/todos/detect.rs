@@ -14,7 +14,6 @@ use crate::state::{AppEvent, AppState};
 
 /// Todos for stale sessions (older than this) are not auto-created from status.
 const MAX_AGE_HOURS: i64 = 48;
-const DIALOG_METHODS: &[&str] = &["select", "confirm", "input", "editor"];
 
 pub fn ui_key(session_id: &str, request_id: &str) -> String {
     format!("ui:{session_id}:{request_id}")
@@ -26,7 +25,7 @@ pub fn dialog_request(frame: &Value) -> Option<(TodoKind, String)> {
         return None;
     }
     let method = frame.get("method").and_then(Value::as_str)?;
-    if !DIALOG_METHODS.contains(&method) {
+    if !crate::rpc::is_dialog_method(method) {
         return None;
     }
     let id = frame.get("id").and_then(Value::as_str)?.to_string();

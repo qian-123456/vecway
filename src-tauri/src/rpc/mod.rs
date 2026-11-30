@@ -31,6 +31,7 @@ use crate::contracts::{LiveSessionInfo, PendingUiRequest, SessionMeta, StartOpts
 use crate::state::{AppEvent, AppState};
 use crate::{catalog, paths};
 
+pub(crate) use process::is_dialog_method;
 pub use process::{prompt_shape_args, send_command, SessionHandle};
 
 type ResumeLocks = parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;

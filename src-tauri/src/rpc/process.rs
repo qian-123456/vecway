@@ -125,7 +125,11 @@ impl PendingMap {
 }
 
 /// UI-request methods that wait for a host answer (track for rpc_pending_ui).
-const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
+pub(crate) const DIALOG_METHODS: [&str; 5] = ["select", "confirm", "input", "editor", "form"];
+
+pub(crate) fn is_dialog_method(method: &str) -> bool {
+    DIALOG_METHODS.contains(&method)
+}
 
 /// One queued outbound JSONL command for the child's stdin writer.
 pub(crate) struct StdinMessage {

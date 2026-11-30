@@ -80,8 +80,6 @@ pub struct Change {
     pub runtime: bool,
 }
 
-const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
-
 fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -140,7 +138,7 @@ pub fn apply(rt: &mut Runtime, pending: Option<PendingKind>, ev: &LiveEvent) -> 
                     .get("method")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if DIALOG_METHODS.contains(&method) {
+                if crate::rpc::is_dialog_method(method) {
                     let id = str_field(frame, "id");
                     let title = frame
                         .get("title")

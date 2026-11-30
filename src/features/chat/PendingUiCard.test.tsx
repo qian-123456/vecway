@@ -188,6 +188,13 @@ describe("modern ask RPC fallback", () => {
 		expect(textbox().value).toBe("Recovered value");
 	});
 
+	it("renders a readable fallback with cancel for unparsed form requests", async () => {
+		render(<PendingUiCard sessionId="session" req={request({ method: "form", html: "<form><p>No fields here</p></form>" })} />);
+		expect(screen.getByText("No fields here")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: tNow("chatView.pendingUi.cancel") }));
+		await waitFor(() => expect(h.respond).toHaveBeenCalledWith("session", { id: "request-1", cancelled: true }));
+	});
+
 	it("shows supplied text literally instead of rendering arbitrary HTML", () => {
 		const title = '<script>alert("not HTML")</script>\n\nQuestion?';
 		const view = render(<PendingUiCard sessionId="session" req={request({ method: "input", title, placeholder: "Custom answer" })} />);

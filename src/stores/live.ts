@@ -895,7 +895,7 @@ function liveRequestFromMessage(
 }
 
 /** Dialog methods that wait for a host answer (mirrors the Rust side). */
-const INTERACTIVE_METHODS = new Set(["select", "confirm", "input", "editor"]);
+const INTERACTIVE_METHODS = new Set(["select", "confirm", "input", "editor", "form"]);
 
 function requestId(req: unknown): string {
 	return str(asFrame(req).id);

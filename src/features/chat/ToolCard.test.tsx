@@ -35,6 +35,14 @@ describe("wait tool", () => {
 });
 
 describe("ask tool results", () => {
+	it("labels a running ask call cleanly without dumping raw form html", () => {
+		expect(toolActivityLabel("ask", { html: "<form><p>Confirm?</p></form>" }, null, "running")).toEqual({
+			verb: "正在询问",
+			object: "",
+			objectIsCode: true,
+		});
+	});
+
 	it("renders current form answers, empty fields and option notes as compact rows", () => {
 		render(<ToolCard
 			sessionId="s"

@@ -354,7 +354,7 @@ describe("live reducer — liveRequests", () => {
 });
 
 describe("live reducer — pending UI", () => {
-	it("tracks select/confirm/input/editor, ignores setWidget", () => {
+	it("tracks select/confirm/input/editor/form, ignores setWidget", () => {
 		frame({
 			type: "extension_ui_request",
 			id: "w1",
@@ -370,8 +370,10 @@ describe("live reducer — pending UI", () => {
 			options: ["Approve", "Deny"],
 		});
 		frame({ type: "extension_ui_request", id: "u2", method: "confirm" });
-		expect(live().pendingUi).toHaveLength(2);
+		frame({ type: "extension_ui_request", id: "u3", method: "form", html: "<form><input name='v'></form>" });
+		expect(live().pendingUi).toHaveLength(3);
 		expect(live().pendingUi[0].sessionId).toBe(SID);
+		expect(live().pendingUi[2].request).toMatchObject({ id: "u3", method: "form" });
 	});
 
 	it("cancel removes the matching request; dismissUi removes after respond", () => {

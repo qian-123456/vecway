@@ -994,7 +994,7 @@ async fn run_headless_omp_turn(
         match ty {
             "extension_ui_request" => {
                 let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
-                if matches!(method, "select" | "confirm" | "input" | "editor") {
+                if crate::rpc::is_dialog_method(method) {
                     paused_awaiting = true;
                     awaiting_kind = Some(if method == "confirm" {
                         PendingKind::Approval
