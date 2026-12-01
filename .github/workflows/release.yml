@@ -71,6 +71,17 @@ jobs:
             echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
           fi
 
+      - name: Generate release notes from CHANGELOG.md
+        id: release_notes
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          BODY="$(node scripts/release-notes.mjs --tag "$TAG" --verify-versions)"
+          {
+            echo 'body<<__VECWAY_RELEASE_BODY__'
+            printf '%s\n' "$BODY"
+            echo '__VECWAY_RELEASE_BODY__'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and Publish Tauri App
         uses: tauri-apps/tauri-action@v0
         env:
@@ -85,30 +96,7 @@ jobs:
         with:
           tagName: ${{ github.event.inputs.tag_name || github.ref_name }}
           releaseName: 'Vecway ${{ github.event.inputs.tag_name || github.ref_name }}'
-          releaseBody: |
-            ### 下载与安装 / Download
-            - **Apple Silicon (M1–M5)**: 下载 `*aarch64.dmg`（推荐） / Download `*aarch64.dmg` (Recommended)
-            - **Intel Mac**: 下载 `*x64.dmg`
-            - 打开 `.dmg` 后将 `Vecway.app` 拖入「应用程序」即可使用（`.app.tar.gz` 与 `.sig` 供应用内自动更新使用）。
-            - Drag `Vecway.app` into **Applications** to install (`.app.tar.gz` and `.sig` are for the built-in updater).
-
-            > **系统与引擎**：macOS 12.0+；首次启动将自动安装底层 [`omp`](https://github.com/can1357/oh-my-pi) CLI 引擎。  
-            > **Requirements**: macOS 12.0+; installs the [`omp`](https://github.com/can1357/oh-my-pi) CLI automatically on first launch if missing.
-
-            ---
-
-            ### 本次更新 / What's New
-            #### 新特性 / Features
-            - **工具输出图片预览与粘贴识别 / Tool Image Preview & Paste Sniffing**：支持在对话工具卡片中直接预览执行返回的图片，并在粘贴或无扩展名图片时自动识别类型。 / Added inline preview for images returned by tool executions, plus image kind preservation on paste and extensionless image sniffing.
-            - **Plan 执行与工作流反馈加固 / Plan Execution & Workflow Hardening**：强化 Plan 执行状态流转、Git 状态反馈以及灵感（Ideas）编辑输入保留与派发追踪。 / Hardened plan execution and workflow feedback, and preserved Ideas editor input with dispatched work tracking.
-
-            #### 修复与性能 / Fixes & Performance
-            - **对话可靠性与模型恢复 / Chat Reliability & Model Restoration**：修复未送达与已提交提示词对账、回复断层、模型回退恢复与显式思考强度保持，以及空批注提示换行问题。 / Reconciled undelivered and committed prompts, closed reply gaps, honored explicit effort on model restoration, and kept empty annotation prompts on one line.
-            - **桌面与移动端体验对齐 / Desktop & Mobile UX Alignment**：根据确认的设计意图对齐桌面端与移动端交互细节，并更新文档与站点资源。 / Aligned desktop and mobile UX with confirmed design intent and refreshed docs and site assets.
-            ---
-
-            ### 帮助与反馈 / Support
-            - [在线用户手册](https://github.com/qian-123456/vecway/tree/main/docs/guide/zh) · [GitHub Issues](https://github.com/qian-123456/vecway/issues)
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

@@ -4,6 +4,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { asRecord } from "../features/settings/modelRoles";
 import { useOmpConfigStore } from "../features/settings/ompConfigStore";
 import { openSettingsTarget } from "../features/settings/settingsTargets";
+import { isComposing } from "../lib/hooks";
 import { type ModelOption, toModelKey } from "../lib/models";
 import { useModelCatalog } from "../stores/modelCatalog";
 import { FloatingLayer } from "./FloatingLayer";
@@ -344,7 +345,7 @@ export function ModelMenuContent({
 	};
 
 	const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
-		if (ev.nativeEvent.isComposing || (ev.target instanceof Element && ev.target.closest("button, summary"))) return;
+		if (isComposing(ev) || (ev.target instanceof Element && ev.target.closest("button, summary"))) return;
 		if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
 			ev.preventDefault();
 			const delta = ev.key === "ArrowDown" ? 1 : -1;

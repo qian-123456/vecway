@@ -2,6 +2,15 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
+import bundledChangelogRaw from "../../CHANGELOG.md?raw";
+import {
+	type ChangelogEntry,
+	compareSemver,
+	extractReleaseNotesBody,
+	formatChangelogEntries,
+	parseChangelog,
+	selectChangelogRange,
+} from "../lib/changelog";
 import { errMsg } from "../lib/dialogs";
 import { appRelaunch } from "../lib/ipc";
 import { toast } from "../lib/toast";
@@ -11,12 +20,32 @@ const APP_UPDATE_LAST_CHECK_KEY = "ompws:app-update-last-check";
 const APP_UPDATE_AUTO_CHECK_KEY = "ompws:app-update-auto-check";
 const APP_UPDATE_INTERVAL_KEY = "ompws:app-update-check-interval-hours";
 const APP_UPDATE_SEEN_KEY = "ompws:app-update-seen-version";
+const APP_UPDATE_RUNNING_VERSION_KEY = "ompws:app-update-running-version";
+const APP_UPDATE_PENDING_KEY = "ompws:app-update-pending";
+const APP_UPDATE_LAST_CHANGE_KEY = "ompws:app-update-last-change";
+const REMOTE_CHANGELOG_BASE_URL = "https://raw.githubusercontent.com/qian-123456/vecway";
+const REMOTE_CHANGELOG_TIMEOUT_MS = 3500;
+
+export const BUNDLED_CHANGELOG_ENTRIES: readonly ChangelogEntry[] = parseChangelog(bundledChangelogRaw);
 const DEFAULT_APP_CHECK_INTERVAL_HOURS = 24;
 const UPDATE_CHECK_TICK_MS = 60 * 1000;
 export interface AppUpdateInfo {
 	version: string;
 	currentVersion: string;
 	date?: string;
+	notes?: string;
+}
+
+export interface AppLastUpdate {
+	fromVersion: string;
+	toVersion: string;
+	updatedAt: number;
+	notes?: string;
+}
+
+interface PendingUpdateRecord {
+	fromVersion: string;
+	toVersion: string;
 	notes?: string;
 }
 
@@ -39,6 +68,7 @@ interface AppUpdateState {
 	updateHandle: Update | null;
 	lastSeenVersion: string | null;
 	markUpdateSeen: () => void;
+	lastUpdate: AppLastUpdate | null;
 
 	autoCheck: boolean;
 	checkIntervalHours: number;
@@ -73,6 +103,96 @@ function storedSeenVersion(): string | null {
 	return localStorage.getItem(APP_UPDATE_SEEN_KEY);
 }
 
+function storedLastUpdate(): AppLastUpdate | null {
+	if (typeof localStorage === "undefined") return null;
+	try {
+		const raw = localStorage.getItem(APP_UPDATE_LAST_CHANGE_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Partial<AppLastUpdate>;
+		if (typeof parsed.fromVersion === "string" && typeof parsed.toVersion === "string" && typeof parsed.updatedAt === "number") {
+			return {
+				fromVersion: parsed.fromVersion,
+				toVersion: parsed.toVersion,
+				updatedAt: parsed.updatedAt,
+				...(typeof parsed.notes === "string" && parsed.notes ? { notes: parsed.notes } : {}),
+			};
+		}
+	} catch {
+		// ignore malformed storage
+	}
+	return null;
+}
+
+function readPendingUpdate(): PendingUpdateRecord | null {
+	if (typeof localStorage === "undefined") return null;
+	try {
+		const raw = localStorage.getItem(APP_UPDATE_PENDING_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw) as Partial<PendingUpdateRecord>;
+		if (typeof parsed.fromVersion === "string" && typeof parsed.toVersion === "string") {
+			return {
+				fromVersion: parsed.fromVersion,
+				toVersion: parsed.toVersion,
+				...(typeof parsed.notes === "string" && parsed.notes ? { notes: parsed.notes } : {}),
+			};
+		}
+	} catch {
+		// ignore malformed storage
+	}
+	return null;
+}
+
+function reconcileVersionTransition(currentVersion: string): AppLastUpdate | undefined {
+	if (typeof localStorage === "undefined") return undefined;
+	const pending = readPendingUpdate();
+	const prevRunning = localStorage.getItem(APP_UPDATE_RUNNING_VERSION_KEY);
+	let recorded: AppLastUpdate | undefined;
+
+	if (pending && compareSemver(currentVersion, pending.fromVersion) > 0) {
+		recorded = {
+			fromVersion: pending.fromVersion,
+			toVersion: currentVersion,
+			updatedAt: Date.now(),
+			...(pending.notes ? { notes: pending.notes } : {}),
+		};
+	} else if (prevRunning && compareSemver(currentVersion, prevRunning) > 0) {
+		recorded = {
+			fromVersion: prevRunning,
+			toVersion: currentVersion,
+			updatedAt: Date.now(),
+		};
+	}
+
+	if (recorded) {
+		localStorage.setItem(APP_UPDATE_LAST_CHANGE_KEY, JSON.stringify(recorded));
+		localStorage.removeItem(APP_UPDATE_PENDING_KEY);
+	} else if (pending && compareSemver(currentVersion, pending.toVersion) >= 0) {
+		localStorage.removeItem(APP_UPDATE_PENDING_KEY);
+	}
+
+	localStorage.setItem(APP_UPDATE_RUNNING_VERSION_KEY, currentVersion);
+	return recorded;
+}
+
+async function fetchRemoteChangelogRange(fromVersion: string, toVersion: string): Promise<string | null> {
+	if (typeof fetch !== "function") return null;
+	const tag = `v${toVersion.trim().replace(/^v/i, "")}`;
+	const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+	const timer = controller ? setTimeout(() => controller.abort(), REMOTE_CHANGELOG_TIMEOUT_MS) : undefined;
+	try {
+		const res = await fetch(`${REMOTE_CHANGELOG_BASE_URL}/${encodeURIComponent(tag)}/CHANGELOG.md`, {
+			signal: controller?.signal,
+		});
+		if (!res.ok) return null;
+		const text = await res.text();
+		const range = selectChangelogRange(parseChangelog(text), fromVersion, toVersion);
+		return range.length > 0 ? formatChangelogEntries(range) : null;
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
 export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 	appVersion: null,
 	updateInfo: null,
@@ -87,6 +207,7 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 	autoCheck: storedAutoCheck(),
 	checkIntervalHours: storedIntervalHours(),
 	lastSeenVersion: storedSeenVersion(),
+	lastUpdate: storedLastUpdate(),
 	markUpdateSeen: () => {
 		const version = get().updateInfo?.version;
 		if (!version) return;
@@ -110,6 +231,7 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 		set({ checkIntervalHours: clamped });
 	},
 	checkOnStartup: async () => {
+		await get().loadVersion();
 		const { autoCheck, checkIntervalHours, check } = get();
 		if (!autoCheck) return;
 		const last = storedLastCheck();
@@ -121,7 +243,11 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 	loadVersion: async () => {
 		try {
 			const version = await getVersion();
-			set({ appVersion: version });
+			const recorded = reconcileVersionTransition(version);
+			set((prev) => ({
+				appVersion: version,
+				lastUpdate: recorded ?? prev.lastUpdate ?? storedLastUpdate(),
+			}));
 		} catch {
 			// In web or tests without Tauri runtime
 		}
@@ -134,16 +260,25 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 			await get().loadVersion();
 			const update = await check();
 			if (update) {
+				const fallbackNotes = update.body ? extractReleaseNotesBody(update.body) : undefined;
 				const info: AppUpdateInfo = {
 					version: update.version,
 					currentVersion: update.currentVersion,
 					date: update.date,
-					notes: update.body,
+					notes: fallbackNotes,
 				};
 				set({
 					updateInfo: info,
 					updateHandle: update,
 					readyToRestart: false,
+				});
+				void fetchRemoteChangelogRange(update.currentVersion, update.version).then((combined) => {
+					if (!combined) return;
+					set((prev) =>
+						prev.updateInfo?.version === update.version
+							? { updateInfo: { ...prev.updateInfo, notes: combined } }
+							: prev,
+					);
 				});
 				if (!silent) {
 					toast.info(tNow("settingsSections.about.appUpdateAvailable", { version: update.version }));
@@ -209,6 +344,16 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 					});
 				}
 			});
+			const info = get().updateInfo;
+			const fromVersion = info?.currentVersion ?? get().appVersion;
+			if (typeof localStorage !== "undefined" && fromVersion && info?.version) {
+				const pending: PendingUpdateRecord = {
+					fromVersion,
+					toVersion: info.version,
+					...(info.notes ? { notes: info.notes } : {}),
+				};
+				localStorage.setItem(APP_UPDATE_PENDING_KEY, JSON.stringify(pending));
+			}
 			set({ readyToRestart: true, downloading: false });
 			toast.success(tNow("settingsSections.about.appReadyToRestart"));
 		} catch (e) {

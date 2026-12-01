@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
+import { useAppUpdate } from "../../stores/appUpdate";
 import { tNow } from "../../stores/language";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
@@ -134,6 +135,8 @@ describe("SessionSidebar compact topbar", () => {
 		cleanup();
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
+		vi.useRealTimers();
+		useAppUpdate.setState({ updateInfo: null, lastSeenVersion: null });
 	});
 
 	it("only queries projects in the visible mode, including after focus refresh changes the list", async () => {
@@ -231,5 +234,33 @@ describe("SessionSidebar compact topbar", () => {
 		expect(within(rows[1]).queryByRole("button", { name: searchLabel })).toBeNull();
 		expect(screen.getAllByRole("button", { name: inboxLabel })).toHaveLength(1);
 		expect(screen.getAllByRole("button", { name: searchLabel })).toHaveLength(1);
+	});
+
+	it("shows update info on hover over the download button without rendering an InfoTip circle", () => {
+		vi.useFakeTimers();
+		useAppUpdate.setState({
+			updateInfo: { version: "0.3.2", currentVersion: "0.3.1" },
+			lastSeenVersion: null,
+		});
+		render(<SessionSidebar />);
+		const tip = tNow("sidebar.updateAvailableTooltip", { version: "0.3.2" });
+		const buttons = screen.getAllByRole("button", { name: tip });
+		expect(buttons).toHaveLength(1);
+		const downloadBtn = buttons[0]!;
+		expect(downloadBtn.getAttribute("title")).toBeNull();
+		expect(screen.queryByRole("tooltip")).toBeNull();
+
+		fireEvent.mouseEnter(downloadBtn);
+		act(() => {
+			vi.advanceTimersByTime(300);
+		});
+		const tooltip = screen.getByRole("tooltip");
+		expect(tooltip.textContent).toContain(tip);
+
+		fireEvent.mouseLeave(downloadBtn);
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(screen.queryByRole("tooltip")).toBeNull();
 	});
 });

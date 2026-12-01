@@ -29,6 +29,7 @@ import type {
 	ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
+import { isComposing } from "../../../lib/hooks";
 import { useIsDark } from "../../../lib/theme";
 import { useT } from "../../../stores/language";
 import { createSketchEditor, TEXT_FONT_FAMILY } from "./sketchState";
@@ -2249,7 +2250,7 @@ function TextEditor(props: {
 					if (e.key === "Escape" || e.key === "Enter") {
 						e.stopPropagation();
 					}
-					if (composingRef.current || e.nativeEvent.isComposing) return;
+					if (composingRef.current || isComposing(e)) return;
 					if (
 						e.key === "Escape" ||
 						(e.key === "Enter" && (e.metaKey || e.ctrlKey))

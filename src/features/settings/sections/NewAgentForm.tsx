@@ -14,6 +14,7 @@ import { parseSelection } from "../../../components/modelSelectLogic";
 import { NativeSelect } from "../../../components/NativeSelect";
 import { createSession } from "../../../lib/createSession";
 import { errMsg } from "../../../lib/dialogs";
+import { isComposing } from "../../../lib/hooks";
 import { ompAgentWrite } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { useComposer } from "../../../stores/composer";
@@ -274,7 +275,7 @@ export function NewAgentForm({
 					placeholder="docs-writer"
 					onChange={(e) => edit(setName)(e.target.value)}
 					onKeyDown={(e) => {
-						if (e.key === "Escape") {
+						if (!isComposing(e) && e.key === "Escape") {
 							e.preventDefault();
 							e.stopPropagation();
 							onCancel();

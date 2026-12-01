@@ -10,6 +10,7 @@ import { useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { InfoTip } from "../../components/InfoTip";
 import { Modal } from "../../components/Modal";
 import { Segmented } from "../../components/Segmented";
+import { isComposing } from "../../lib/hooks";
 import type { McpKv, McpScope, McpServerPatch, McpServerView } from "../../lib/contracts";
 import { McpScopePicker, type PickerProject } from "./McpScopePicker";
 import {
@@ -244,7 +245,7 @@ export function McpServerEditor({
 			<div
 				className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
 				onKeyDown={(e) => {
-					if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+					if (!isComposing(e) && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
 						e.preventDefault();
 						void save();
 					}

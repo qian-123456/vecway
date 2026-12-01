@@ -8,7 +8,8 @@ import { timeAgo } from "../../../lib/format";
 import { sessionDisplayName } from "../../../lib/sessionName";
 import { toast } from "../../../lib/toast";
 import { ompVersionLabel, useOmpUpdate } from "../../../stores/ompUpdate";
-import { useAppUpdate } from "../../../stores/appUpdate";
+import { formatChangelogEntries, selectChangelogRange } from "../../../lib/changelog";
+import { BUNDLED_CHANGELOG_ENTRIES, useAppUpdate } from "../../../stores/appUpdate";
 import { useOmpInstall } from "../../../stores/ompInstall";
 import { switchPendingNow, syncStaleness, useOmpUpdateSessions } from "../../../stores/ompUpdateSessions";
 import { useSessions } from "../../../stores/sessions";
@@ -41,6 +42,7 @@ export function AboutSection() {
 	const {
 		appVersion: desktopAppVersion,
 		updateInfo: appUpdateInfo,
+		lastUpdate: appLastUpdate,
 		checking: appChecking,
 		downloading: appDownloading,
 		downloadProgress: appProgress,
@@ -59,6 +61,8 @@ export function AboutSection() {
 		markUpdateSeen,
 	} = useAppUpdate();
 	const [detailsOpen, setDetailsOpen] = useState(false);
+	const [lastChangelogOpen, setLastChangelogOpen] = useState(true);
+	const [allChangelogOpen, setAllChangelogOpen] = useState(false);
 	const [switching, setSwitching] = useState(false);
 	const { settings, save } = useAppSettings();
 	const pendingIds = useOmpUpdateSessions((s) => s.pendingSessionIds);
@@ -249,9 +253,13 @@ export function AboutSection() {
 					}
 				>
 					{appUpdateInfo?.notes ? (
-						<div className="mt-2 rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
+						<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
 							<div className="mb-1 font-semibold text-[var(--text-normal)]">
-								{t("settingsSections.about.appReleaseNotes")} (v{appUpdateInfo.version}):
+								{t("settingsSections.about.appReleaseNotes")} (
+								{appUpdateInfo.currentVersion && appUpdateInfo.currentVersion !== appUpdateInfo.version
+									? `v${appUpdateInfo.currentVersion} → v${appUpdateInfo.version}`
+									: `v${appUpdateInfo.version}`}
+								):
 							</div>
 							<Markdown text={appUpdateInfo.notes} remote />
 						</div>
@@ -293,6 +301,86 @@ export function AboutSection() {
 						</div>
 					}
 				/>
+				{(() => {
+					const rangeEntries = appLastUpdate
+						? selectChangelogRange(BUNDLED_CHANGELOG_ENTRIES, appLastUpdate.fromVersion, appLastUpdate.toVersion)
+						: [];
+					const rangeMarkdown =
+						rangeEntries.length > 0
+							? formatChangelogEntries(rangeEntries)
+							: (appLastUpdate?.notes ?? "");
+					const allMarkdown = formatChangelogEntries(BUNDLED_CHANGELOG_ENTRIES);
+					const showingAll = !appLastUpdate || allChangelogOpen;
+					const open = appLastUpdate ? lastChangelogOpen : allChangelogOpen;
+					const activeMarkdown = showingAll ? allMarkdown : rangeMarkdown;
+					if (!appLastUpdate && BUNDLED_CHANGELOG_ENTRIES.length === 0) return null;
+					return (
+						<SettingRow
+							label={appLastUpdate ? t("settingsSections.about.lastUpdateChanges") : t("settingsSections.about.allChangelog")}
+							description={
+								appLastUpdate ? (
+									<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-dim)]">
+										<span className="font-mono">
+											{t("settingsSections.about.lastUpdateRange", {
+												from: appLastUpdate.fromVersion,
+												to: appLastUpdate.toVersion,
+											})}
+										</span>
+										{rangeEntries.length > 1 ? (
+											<span>{t("settingsSections.about.lastUpdateVersions", { count: String(rangeEntries.length) })}</span>
+										) : null}
+										<span>{timeAgo(appLastUpdate.updatedAt)}</span>
+									</div>
+								) : (
+									t("settingsSections.about.allChangelogDesc")
+								)
+							}
+							control={
+								<div className="flex items-center gap-2">
+									{appLastUpdate && BUNDLED_CHANGELOG_ENTRIES.length > 0 ? (
+										<Button
+											size="sm"
+											variant="ghost"
+											className="whitespace-nowrap"
+											onClick={() => {
+												if (!lastChangelogOpen) setLastChangelogOpen(true);
+												setAllChangelogOpen((v) => !v);
+											}}
+										>
+											{allChangelogOpen
+												? t("settingsSections.about.viewLastUpdateOnly")
+												: t("settingsSections.about.viewAllVersions")}
+										</Button>
+									) : null}
+									<Button
+										size="sm"
+										variant="ghost"
+										className="whitespace-nowrap"
+										icon={open ? ChevronDown : ChevronRight}
+										onClick={() => {
+											if (appLastUpdate) setLastChangelogOpen((v) => !v);
+											else setAllChangelogOpen((v) => !v);
+										}}
+									>
+										{open
+											? t("settingsSections.about.hideChangelog")
+											: t("settingsSections.about.showChangelog")}
+									</Button>
+								</div>
+							}
+						>
+							{open ? (
+								<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
+									{activeMarkdown ? (
+										<Markdown text={activeMarkdown} remote />
+									) : (
+										<span>{t("settingsSections.about.changelogEmpty")}</span>
+									)}
+								</div>
+							) : null}
+						</SettingRow>
+					);
+				})()}
 			</SettingsCard>
 
 			{/* 2. omp 命令行 */}

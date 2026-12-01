@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { InfoTip } from "../../components/InfoTip";
+import { isComposing } from "../../lib/hooks";
 import { useT } from "../../stores/language";
 import { MODELS_YML_PATH } from "./keyState";
 import type { KeyInputMode as Mode, KeyInputProblem } from "./keyInput";
@@ -98,7 +99,7 @@ export function KeyInputMode({
 							value={envName}
 							onChange={(e) => onEnvNameChange(e.target.value.trim())}
 							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit?.();
+								if (e.key === "Enter" && !isComposing(e)) onSubmit?.();
 							}}
 							spellCheck={false}
 							autoCapitalize="characters"

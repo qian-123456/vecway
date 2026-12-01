@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "react";
 import { useT } from "../../../stores/language";
 import { useLive } from "../../../stores/live";
 import { useUi } from "../../../stores/ui";
+import { isComposing } from "../../../lib/hooks";
 import { listShareableIds } from "./shareEntries";
 import { useShareSelection } from "./shareStore";
 
@@ -27,7 +28,7 @@ export function ShareSelectionBar({ sessionId }: { sessionId: string }) {
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.isComposing) return;
+			if (e.key !== "Escape" || isComposing(e)) return;
 			if (useUi.getState().modal) return;
 			e.stopPropagation();
 			cancel();

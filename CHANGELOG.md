@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to Vecway are documented in this file.
+
+Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
+
+## [v0.3.1] - 2026-12-01
+
+### 新特性 / Features
+- **工具输出图片预览与粘贴识别 / Tool Image Preview & Paste Sniffing**：支持在对话工具卡片中直接预览执行返回的图片，并在粘贴或无扩展名图片时自动识别类型。 / Added inline preview for images returned by tool executions, plus image kind preservation on paste and extensionless image sniffing.
+- **Plan 执行与工作流反馈加固 / Plan Execution & Workflow Hardening**：强化 Plan 执行状态流转、Git 状态反馈以及灵感（Ideas）编辑输入保留与派发追踪。 / Hardened plan execution and workflow feedback, and preserved Ideas editor input with dispatched work tracking.
+
+### 修复与性能 / Fixes & Performance
+- **对话可靠性与模型恢复 / Chat Reliability & Model Restoration**：修复未送达与已提交提示词对账、回复断层、模型回退恢复与显式思考强度保持，以及空批注提示换行问题。 / Reconciled undelivered and committed prompts, closed reply gaps, honored explicit effort on model restoration, and kept empty annotation prompts on one line.
+- **桌面与移动端体验对齐 / Desktop & Mobile UX Alignment**：根据确认的设计意图对齐桌面端与移动端交互细节，并更新文档与站点资源。 / Aligned desktop and mobile UX with confirmed design intent and refreshed docs and site assets.
+
+## [v0.3.0] - 2026-11-25
+
+### 新特性 / Features
+- **移动端与局域网配对 / Mobile Companion & LAN Pairing**：新增 iOS / Android 移动端支持，支持桌面端局域网 TLS 加密与二维码配对、工作区抽屉、Plan 视图及侧边对话同步。 / Added iOS & Android companion support with pinned LAN TLS & QR pairing, workspace drawer, Plan sheet, and side-chat sync.
+- **自动化草稿与定时任务 / Automation Drafts & Schedules**：新增自动化任务草稿箱、定时调度管理与相关设置。 / Added automation drafts, schedule management, and settings.
+- **思考强度快速模式与交互优化 / Thinking Fast Mode & UX Polish**：思考强度选择器新增一键快速模式开关、空白侧边对话关闭支持多草稿撤销，并全面打磨桌面端与移动端交互细节。 / Added one-click fast-mode toggle in the thinking level picker, per-tab multi-draft undo for blank side-chat close, and desktop/mobile UI polish.
+
+### 修复与性能 / Fixes & Performance
+- **内存与稳定性优化 / Memory & Reliability**：限制空闲会话转录缓存并精简后台轮询；修复恢复子代理归属展示、外部模型上下文窗口解析及工作树归属校验等问题。 / Bounded idle transcript caches and trimmed background polling; fixed resumed subagent visibility, external model context windows, and worktree ownership checks.
+
+## [v0.2.2] - 2026-11-21
+
+### 修复与优化 / Fixes
+- **修复 macOS 应用内更新重启后提示“已损坏” / Fix macOS "App is damaged" after in-app update relaunch**：修复重启辅助脚本在正式版安装包内错误创建空 `dev.icns` 文件导致 Apple 代码签名校验失败的问题（`v0.2.0` / `v0.2.1` 自动升级到本版本时旧进程仍会执行最后一次旧重启脚本，如遇提示请重新从 `.dmg` 拖入覆盖安装，后续版本即可正常无缝重启）。 / Prevented the relaunch helper from creating an empty `dev.icns` inside signed release bundles, which invalidated the sealed code signature.
+
+## [v0.2.1] - 2026-11-21
+
+### 新特性 / Features
+- **macOS 权限引导弹窗 / macOS Permissions Guide**：在「设置 → 通用」新增辅助功能、屏幕录制与完全磁盘访问权限状态检查及系统设置直达引导。 / Added status probes and System Settings deep links for Accessibility, Screen Recording, and Full Disk Access in General Settings.
+- **文件浏览、预览与搜索体验增强 / Explorer, Preview & Search**：文件树合并为紧凑单行工具栏，支持隐藏点文件/构建目录、自动刷新与定位预览文件；支持右侧面板临时最大化、目录链接直接定位，以及全局 `/` 快捷键快速搜索。 / Consolidated the file explorer header into a compact toolbar with dotfile/build filtering, auto-refresh, active-file reveal, right-panel maximize, directory link navigation, and scoped `/` search shortcuts.
+- **定时自动化草稿与交互升级 / Automations & Chat Interactions**：新增定时任务草稿面板、统一表单/问答确认面板，并优化供应商模型搜索与记忆开关设置。 / Added the automation drafts panel, unified ask-form step navigation, provider model search/batch actions, and explicit memory enablement toggle.
+
+### 修复与优化 / Fixes & Performance
+- **性能与内存大幅瘦身 / Frontend & Mobile Performance**：精简前端与移动端包体积、按需懒加载弹窗、批处理 RPC 事件帧并优化流式渲染与手绘草图热路径。 / Trimmed bundle sizes, gated lazy overlays, batched RPC frames, and optimized streaming and sketch rendering hot paths.
+- **后端安全与并发加固 / Backend Security & Concurrency**：改为按会话独立加锁、有界子代理与缓存读取、SQLite/磁盘扫描隔离、更稳健的进程超时与资源上限控制。 / Switched to per-session startup locks, bounded caches/process limits, offloaded SQLite/catalog scans, and hardened provider/mobile authorization.
+- **桌面端细节修复 / Desktop Polish**：优化待审阅计划自动弹出、子代理分段计时与多处布局/主题对比度细节。 / Refined plan panel auto-open lifecycle, multi-segment subagent run timing, and layout/theme contrast details.
+
+## [v0.2.0] - 2026-11-19
+
+### 新特性 / Features
+- **供应商与模型体验升级 / Provider & Model Experience**：全新供应商配置界面与模型自动发现，支持记录最近使用的模型选择历史。 / Reworked provider setup dialog and model discovery with catalog refresh and recent picker history.
+- **定时自动化工作流重做 / Scheduled Automations Overhaul**：全新任务创建与切换体验，支持指定多个工作目录并行执行。 / Streamlined creation and switching flow with multi-worktree targeting.
+- **对话与会话交互增强 / Chat & Session Interactions**：新增内联引用来源标签与多源预览弹窗、对话中直接交互式确认、请求统计可点击查看、复制结果提示，以及侧边栏会话悬停预览与筛选。 / Added inline citation chips with multi-source preview popovers, interactive prompts, clickable request stats, copy feedback pill, session hover cards, and sidebar filters.
+
+### 修复与优化 / Fixes & Improvements
+- **会话与布局优化 / Session & Layout Improvements**：优化会话目录识别、多工作树角色配置继承，以及启动页与侧边栏的排版间距。 / Improved session catalog identity resolution, worktree role inheritance, and start/sidebar layout spacing.

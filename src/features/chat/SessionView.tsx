@@ -41,6 +41,7 @@ import { SelectionToolbar } from "./SelectionToolbar";
 import { ShareSelectionBar } from "./share/ShareSelectionBar";
 import { useShareSelection } from "./share/shareStore";
 import { useComposer } from "../../stores/composer";
+import { isComposing } from "../../lib/hooks";
 import { claimEscape, isEscapeClaimed } from "../../lib/escapeClaim";
 import { ThreadFindBar } from "./find/ThreadFindBar";
 import { useFindHighlights } from "./find/useFindHighlights";
@@ -260,7 +261,7 @@ export function SessionView({
 	useEffect(() => {
 		if (!streaming || compact) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.isComposing || isEscapeClaimed(e)) return;
+			if (e.key !== "Escape" || isComposing(e) || isEscapeClaimed(e)) return;
 			if (document.querySelector(MODAL_SELECTOR)) return;
 			const el = e.target instanceof Element ? e.target : null;
 			if (el?.closest('input, [contenteditable="true"]')) return;

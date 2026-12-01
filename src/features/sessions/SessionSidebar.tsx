@@ -55,7 +55,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import type { Anchor } from "../../components/FloatingLayer";
 import { FloatingLayer } from "../../components/FloatingLayer";
-import { InfoTip } from "../../components/InfoTip";
+import { TooltipLayer, useHoverTooltip } from "../../components/InfoTip";
 import { openSettingsTarget } from "../settings/settingsTargets";
 import { HoverScrollText } from "../../components/HoverScrollText";
 import type {
@@ -360,6 +360,35 @@ function MenuContainer({
 		>
 			{children}
 		</div>
+	);
+}
+
+function AppUpdateButton({
+	tooltipText,
+	onClick,
+}: {
+	tooltipText: string;
+	onClick: () => void;
+}) {
+	const btnRef = useRef<HTMLButtonElement>(null);
+	const tooltip = useHoverTooltip(false);
+	return (
+		<>
+			<button
+				ref={btnRef}
+				type="button"
+				onClick={onClick}
+				onMouseEnter={tooltip.handleMouseEnter}
+				onMouseLeave={tooltip.scheduleClose}
+				onFocus={tooltip.handleFocus}
+				onBlur={tooltip.handleBlur}
+				aria-label={tooltipText}
+				className="press-scale flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
+			>
+				<ArrowDownToLine size={11} strokeWidth={2} className="shrink-0" />
+			</button>
+			<TooltipLayer text={tooltipText} anchorRef={btnRef} tooltip={tooltip} />
+		</>
 	);
 }
 
@@ -2597,31 +2626,17 @@ export function SessionSidebar() {
 					<span className="truncate">{t("common.settings")}</span>
 				</button>
 
-				{/* Fixed-width update icon button + InfoTip (no hover width reflow) */}
+				{/* Fixed-width update icon button with hover tooltip (no info circle, no width reflow) */}
 				{hasUnreadAppUpdate && (
-					<div className="flex shrink-0 items-center gap-0.5">
-						<button
-							type="button"
-							onClick={() => {
-								markUpdateSeen();
-								openSettingsTarget("about");
-							}}
-							aria-label={t("sidebar.updateAvailableTooltip", {
-								version: appUpdateInfo?.version ?? "",
-							})}
-							title={t("sidebar.updateAvailableTooltip", {
-								version: appUpdateInfo?.version ?? "",
-							})}
-							className="press-scale flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
-						>
-							<ArrowDownToLine size={11} strokeWidth={2} className="shrink-0" />
-						</button>
-						<InfoTip
-							text={t("sidebar.updateAvailableTooltip", {
-								version: appUpdateInfo?.version ?? "",
-							})}
-						/>
-					</div>
+					<AppUpdateButton
+						tooltipText={t("sidebar.updateAvailableTooltip", {
+							version: appUpdateInfo?.version ?? "",
+						})}
+						onClick={() => {
+							markUpdateSeen();
+							openSettingsTarget("about");
+						}}
+					/>
 				)}
 
 				<button

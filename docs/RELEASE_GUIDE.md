@@ -69,7 +69,7 @@
 
 ---
 
-## 3. 版本号管理与发版流程
+## 3. 版本号管理、Changelog 与发版流程
 
 ### 3.1 版本号对齐规范
 每次发版必须同时更新以下三个文件中的版本号，确保三者完全一致：
@@ -77,14 +77,21 @@
 2. `src-tauri/tauri.conf.json` 中的 `"version": "x.y.z"`
 3. `src-tauri/Cargo.toml` 中的 `version = "x.y.z"`
 
-### 3.2 发版标准步骤
-1. 完成代码修改并通过全量测试与构建校验（`pnpm tsc --noEmit`、`pnpm vitest run`、`cargo check`）；核对 [设计意图](DESIGN_INTENT.md) 与 [自动更新配置](AUTO_UPDATE.md)；
-2. 更新上述三个文件的版本号；
-3. 提交变更：`git commit -m "chore(release): bump to vx.y.z"`；
-4. 打标签：`git tag -a vx.y.z -m "Vecway vx.y.z"`；
-5. 推送代码与标签：`git push origin main && git push origin vx.y.z`；
-6. GitHub Actions (`.github/workflows/release.yml`) 自动开始构建并发布 Release。
+### 3.2 `CHANGELOG.md` 维护规范（唯一事实源）
+- 仓库根目录的 `CHANGELOG.md` 同时服务于**应用内更新后跨版本变更展示**（含跳过中间版本升级时的累计变更）以及 **GitHub Release 正文生成**。
+- 每次发版前在 `CHANGELOG.md` 顶部新增一节，标题必须严格采用：
+  `## [vx.y.z] - YYYY-MM-DD`
+- 版本节内部使用三级标题分类（如 `### 新特性 / Features`、`### 修复与性能 / Fixes & Performance`、`### 重大改动 / Breaking Changes`），不要在版本节内使用 `## ` 二级标题，也不要把 DMG 下载说明或支持链接写进 `CHANGELOG.md`。
+- CI 在打包发布时会运行 `node scripts/release-notes.mjs --tag vx.y.z --verify-versions` 校验三处版本号与 `CHANGELOG.md` 对应条目，并自动拼接标准下载指引与支持链接生成 Release 正文；平时发版无需再手动修改 `.github/workflows/release.yml`。
 
+### 3.3 发版标准步骤
+1. 完成代码修改并通过全量测试与构建校验（`pnpm tsc --noEmit`、`pnpm vitest run`、`cargo check`）；核对 [设计意图](DESIGN_INTENT.md) 与 [自动更新配置](AUTO_UPDATE.md)；
+2. 更新上述三个文件的版本号，并在 `CHANGELOG.md` 顶部补充对应 `## [vx.y.z] - YYYY-MM-DD` 更新条目；
+3. 发版前本地自检：`node scripts/release-notes.mjs --tag vx.y.z --check --verify-versions`；
+4. 提交变更：`git commit -m "chore(release): bump to vx.y.z"`；
+5. 打标签：`git tag -a vx.y.z -m "Vecway vx.y.z"`；
+6. 推送代码与标签：`git push origin main && git push origin vx.y.z`；
+7. GitHub Actions (`.github/workflows/release.yml`) 自动校验、提取 `CHANGELOG.md` 条目、构建并发布 Release。
 ## 4. macOS 应用身份与 Dock 验收
 
 ### 4.1 正式版与开发版分离

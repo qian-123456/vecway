@@ -1,9 +1,11 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useAppUpdate } from "./appUpdate";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 
+const mockGetVersion = vi.fn().mockResolvedValue("0.1.0");
 vi.mock("@tauri-apps/api/app", () => ({
-	getVersion: vi.fn().mockResolvedValue("0.1.0"),
+	getVersion: () => mockGetVersion(),
 }));
 
 const mockCheck = vi.fn();
@@ -20,6 +22,8 @@ vi.mock("../lib/ipc", () => ({
 describe("useAppUpdate store", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockGetVersion.mockResolvedValue("0.1.0");
+		localStorage.clear();
 		useAppUpdate.setState({
 			appVersion: null,
 			updateInfo: null,
@@ -30,6 +34,7 @@ describe("useAppUpdate store", () => {
 			restarting: false,
 			error: null,
 			updateHandle: null,
+			lastUpdate: null,
 		});
 	});
 
@@ -218,5 +223,62 @@ describe("useAppUpdate store", () => {
 		});
 		useAppUpdate.getState().markUpdateSeen();
 		expect(useAppUpdate.getState().lastSeenVersion).toBe("0.2.0");
+	});
+
+	it("records cumulative version transition on upgrade and preserves it across restarts", async () => {
+		mockGetVersion.mockResolvedValueOnce("0.2.0");
+		await useAppUpdate.getState().loadVersion();
+		expect(useAppUpdate.getState().lastUpdate).toBeNull();
+
+		// User jumps from 0.2.0 directly to 0.3.1 (skipping 0.2.1, 0.2.2, 0.3.0)
+		mockGetVersion.mockResolvedValueOnce("0.3.1");
+		await useAppUpdate.getState().loadVersion();
+		expect(useAppUpdate.getState().lastUpdate?.fromVersion).toBe("0.2.0");
+		expect(useAppUpdate.getState().lastUpdate?.toVersion).toBe("0.3.1");
+
+		// Subsequent relaunch on 0.3.1 keeps the last-update record intact
+		mockGetVersion.mockResolvedValueOnce("0.3.1");
+		await useAppUpdate.getState().loadVersion();
+		expect(useAppUpdate.getState().lastUpdate?.fromVersion).toBe("0.2.0");
+		expect(useAppUpdate.getState().lastUpdate?.toVersion).toBe("0.3.1");
+	});
+
+	it("enriches pre-update notes with remote CHANGELOG range when available", async () => {
+		const remoteMd = [
+			"## [v0.3.2] - 2026-12-05",
+			"- Change in 0.3.2",
+			"",
+			"## [v0.3.1] - 2026-12-01",
+			"- Change in 0.3.1",
+			"",
+			"## [v0.3.0] - 2026-11-25",
+			"- Baseline 0.3.0",
+		].join("\n");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue({
+				ok: true,
+				text: async () => remoteMd,
+			}),
+		);
+		mockGetVersion.mockResolvedValue("0.3.0");
+		mockCheck.mockResolvedValueOnce({
+			version: "0.3.2",
+			currentVersion: "0.3.0",
+			date: "2026-12-05",
+			body: "Single release note",
+			downloadAndInstall: vi.fn(),
+			close: vi.fn(),
+		});
+
+		await useAppUpdate.getState().check(true);
+		// Let async remote CHANGELOG enrichment settle
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const notes = useAppUpdate.getState().updateInfo?.notes ?? "";
+		expect(notes).toContain("v0.3.2");
+		expect(notes).toContain("v0.3.1");
+		expect(notes).not.toContain("v0.3.0");
 	});
 });

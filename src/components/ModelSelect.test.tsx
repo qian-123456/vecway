@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelOption } from "../lib/models";
+import { resetLastCompositionEndForTest } from "../lib/hooks";
 import * as settingsTargets from "../features/settings/settingsTargets";
 import { useOmpConfigStore } from "../features/settings/ompConfigStore";
 import { useModelCatalog, useModelOptions } from "../stores/modelCatalog";
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	resetLastCompositionEndForTest();
 	vi.unstubAllGlobals();
 });
 
@@ -500,5 +502,35 @@ describe("ModelSelect thinking pill and level separation", () => {
 		expect(screen.queryByText("high")).toBeNull();
 		fireEvent.click(low);
 		expect(onSelect).not.toHaveBeenCalled();
+	});
+});
+
+describe("ModelMenuContent IME composition", () => {
+	it("does not select on IME commit Enter (including post-compositionend WKWebView ordering or keyCode 229)", () => {
+		const onSelect = vi.fn();
+		render(<ModelMenuContent models={MODELS} allowCustom onSelect={onSelect} />);
+		const search = screen.getByRole("textbox");
+		fireEvent.change(search, { target: { value: "h'v" } });
+
+		// 1. Direct isComposing: true or keyCode: 229
+		fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+		fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+		expect(onSelect).not.toHaveBeenCalled();
+
+		// 2. WKWebView: compositionend fires right before Enter keydown (isComposing: false)
+		const start = new Event("compositionstart", { bubbles: true });
+		Object.defineProperty(start, "timeStamp", { value: 100 });
+		search.dispatchEvent(start);
+		const end = new Event("compositionend", { bubbles: true });
+		Object.defineProperty(end, "timeStamp", { value: 110 });
+		search.dispatchEvent(end);
+		const commitEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+		Object.defineProperty(commitEnter, "timeStamp", { value: 112 });
+		search.dispatchEvent(commitEnter);
+		expect(onSelect).not.toHaveBeenCalled();
+
+		// 3. Subsequent deliberate Enter selects the matching/custom entry
+		fireEvent.keyDown(search, { key: "Enter" });
+		expect(onSelect).toHaveBeenCalledWith("h'v");
 	});
 });
