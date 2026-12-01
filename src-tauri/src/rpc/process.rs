@@ -801,10 +801,13 @@ async fn augmented_path() -> String {
             let mut parts: Vec<String> = vec![
                 home.join(".local/bin").to_string_lossy().to_string(),
                 home.join(".bun/bin").to_string_lossy().to_string(),
+                home.join(".cargo/bin").to_string_lossy().to_string(),
+                home.join(".local/share/pnpm").to_string_lossy().to_string(),
                 "/opt/homebrew/bin".to_string(),
                 "/usr/local/bin".to_string(),
+                "/snap/bin".to_string(),
             ];
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+            let shell = crate::terminal::env::default_shell();
             let login_path = tokio::time::timeout(Duration::from_secs(3), async {
                 tokio::process::Command::new(shell)
                     .args(["-lc", "echo $PATH"])

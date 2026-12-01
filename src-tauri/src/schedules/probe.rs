@@ -186,7 +186,7 @@ pub async fn execute_probe(
 
     #[cfg(unix)]
     let mut cmd = {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let shell = crate::terminal::env::default_shell();
         let mut c = tokio::process::Command::new(shell);
         c.args(["-c", command]);
         c.process_group(0);

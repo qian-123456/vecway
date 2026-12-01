@@ -1,3 +1,4 @@
+import { IS_LINUX } from "../platform";
 import type { MessageTree, NamespaceMessages } from "./define";
 import { DEFAULT_LOCALE, type Locale } from "./types";
 
@@ -60,5 +61,8 @@ export function t(
 	locale: Locale = DEFAULT_LOCALE,
 ): string {
 	const pattern = FLAT_DICTS[locale]?.get(key) ?? FLAT_DICTS[DEFAULT_LOCALE].get(key);
-	return pattern === undefined ? key : interpolate(pattern, params);
+	if (pattern === undefined) return key;
+	const text = interpolate(pattern, params);
+	if (!IS_LINUX) return text;
+	return text.replace(/访达/g, "文件管理器").replace(/\bFinder\b/g, "File Manager");
 }

@@ -23,7 +23,7 @@ fn bashrc_path() -> PathBuf {
 }
 
 /// Single-quote a path for POSIX shells (`zsh` and `bash`).
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for ch in s.chars() {
@@ -234,7 +234,7 @@ pub fn drawer_spawn(command: &[String], session_file: Option<&str>) -> Option<Dr
     if let Err(e) = ensure_shell_init_files() {
         tracing::warn!("write terminal init files: {e}");
     }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::terminal::env::default_shell();
     let name = Path::new(&shell)
         .file_name()
         .and_then(|s| s.to_str())

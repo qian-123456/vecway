@@ -6,6 +6,7 @@
  * still matches what the draft was based on.
  */
 
+import { IS_MAC } from "../../lib/platform";
 import { useT } from "../../stores/language";
 import { markdown } from "@codemirror/lang-markdown";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -371,7 +372,7 @@ export function FileEditor({
 									onClick={() => void save()}
 									disabled={!dirty || saving || loading}
 									loading={saving}
-									title={`${t("settingsCore.fileEditor.saveButton")} (⌘S)`}
+									title={`${t("settingsCore.fileEditor.saveButton")} (${IS_MAC ? "⌘" : "Ctrl+"}S)`}
 								>
 									{saving ? t("settingsCore.fileEditor.savingButton") : t("settingsCore.fileEditor.saveButton")}
 								</Button>

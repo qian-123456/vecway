@@ -62,7 +62,46 @@ async fn clipboard_file_paths_impl() -> Result<Vec<String>, String> {
     Ok(parse_clipboard_paths(&stdout))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+async fn clipboard_file_paths_impl() -> Result<Vec<String>, String> {
+    use std::time::Duration;
+    let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let candidates: &[(&str, &[&str])] = if is_wayland {
+        &[
+            ("wl-paste", &["--no-newline", "--type", "text/uri-list"]),
+            (
+                "xclip",
+                &["-selection", "clipboard", "-o", "-t", "text/uri-list"],
+            ),
+        ]
+    } else {
+        &[
+            (
+                "xclip",
+                &["-selection", "clipboard", "-o", "-t", "text/uri-list"],
+            ),
+            ("wl-paste", &["--no-newline", "--type", "text/uri-list"]),
+        ]
+    };
+
+    for (cmd, args) in candidates {
+        let Ok(Ok(out)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new(cmd).args(*args).output(),
+        )
+        .await
+        else {
+            continue;
+        };
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            return Ok(parse_uri_list(&stdout));
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn clipboard_file_paths_impl() -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
@@ -111,7 +150,109 @@ async fn clipboard_write_message_impl(text: String, paths: Vec<String>) -> Resul
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn guess_image_mime(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/png",
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn write_linux_clipboard_bytes(mime: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let cmds: Vec<(&str, Vec<String>)> = if is_wayland {
+        vec![
+            ("wl-copy", vec!["--type".into(), mime.into()]),
+            (
+                "xclip",
+                vec![
+                    "-selection".into(),
+                    "clipboard".into(),
+                    "-t".into(),
+                    mime.into(),
+                    "-i".into(),
+                ],
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "xclip",
+                vec![
+                    "-selection".into(),
+                    "clipboard".into(),
+                    "-t".into(),
+                    mime.into(),
+                    "-i".into(),
+                ],
+            ),
+            ("wl-copy", vec!["--type".into(), mime.into()]),
+        ]
+    };
+
+    for (cmd, args) in cmds {
+        let Ok(mut child) = tokio::process::Command::new(cmd)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(bytes).await;
+            let _ = stdin.shutdown().await;
+        }
+        // wl-copy / xclip stay alive in background to serve clipboard requests;
+        // wait briefly to catch immediate exit failures.
+        match tokio::time::timeout(Duration::from_millis(400), child.wait()).await {
+            Ok(Ok(status)) if status.success() => return Ok(()),
+            Ok(Ok(_)) => continue,
+            Ok(Err(_)) => continue,
+            Err(_) => return Ok(()),
+        }
+    }
+    Err(if is_wayland {
+        "写入剪贴板失败：请先安装 wl-clipboard（wl-copy）".to_string()
+    } else {
+        "写入剪贴板失败：请先安装 xclip".to_string()
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn clipboard_write_message_impl(text: String, paths: Vec<String>) -> Result<(), String> {
+    let existing: Vec<std::path::PathBuf> = paths
+        .iter()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file())
+        .collect();
+    if let Some(first) = existing.first() {
+        let bytes = tokio::fs::read(first)
+            .await
+            .map_err(|e| format!("读取图片失败: {e}"))?;
+        let mime = guess_image_mime(first);
+        return write_linux_clipboard_bytes(mime, &bytes).await;
+    }
+    if !text.is_empty() {
+        return write_linux_clipboard_bytes("text/plain;charset=utf-8", text.as_bytes()).await;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn clipboard_write_message_impl(_text: String, _paths: Vec<String>) -> Result<(), String> {
     Err("当前系统不支持复制图片".to_string())
 }
@@ -166,6 +307,46 @@ async fn clipboard_text_beside_files_impl() -> Result<String, String> {
 #[cfg(not(target_os = "macos"))]
 async fn clipboard_text_beside_files_impl() -> Result<String, String> {
     Ok(String::new())
+}
+
+/// Percent-decode a `file://` URI path into UTF-8 bytes.
+#[cfg(any(target_os = "linux", test))]
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse an RFC 2483 `text/uri-list` payload into existing absolute POSIX paths.
+#[cfg(any(target_os = "linux", test))]
+fn parse_uri_list(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let rest = line
+                .strip_prefix("file://localhost/")
+                .map(|r| format!("/{r}"))
+                .or_else(|| line.strip_prefix("file:///").map(|r| format!("/{r}")))?;
+            let decoded = percent_decode_path(&rest);
+            (decoded.starts_with('/') && std::path::Path::new(&decoded).exists()).then_some(decoded)
+        })
+        .collect()
 }
 
 /// Parse the JXA JSON output into absolute, existing paths.
@@ -329,6 +510,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read(&p2).unwrap(), b"hello");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parse_uri_list_decodes_utf8_and_filters_missing() {
+        let dir = std::env::temp_dir().join(format!("ompws-uri-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("中文 file.txt");
+        std::fs::write(&file, b"ok").unwrap();
+        let encoded = format!(
+            "# comment\nfile://{}/%E4%B8%AD%E6%96%87%20file.txt\nhttps://example.com/a\nfile:///definitely/missing-vecway-xyz\n",
+            dir.to_string_lossy()
+        );
+        let parsed = parse_uri_list(&encoded);
+        assert_eq!(parsed, vec![file.to_string_lossy().into_owned()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

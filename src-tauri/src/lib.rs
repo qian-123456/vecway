@@ -36,9 +36,12 @@ mod visualize;
 
 use contracts::{AppPaths, Settings};
 use state::AppState;
-use tauri::{Emitter as _, Manager as _};
+#[cfg(target_os = "macos")]
+use tauri::Emitter as _;
+use tauri::Manager as _;
 
 /// Menu id of the custom Cmd+W item; the webview decides what it closes (src/lib/nativeShortcuts.ts).
+#[cfg(target_os = "macos")]
 const CLOSE_TAB_MENU_ID: &str = "close-tab";
 
 /// Cached git worktree identity for the process cwd so menu construction,
@@ -86,6 +89,7 @@ fn apply_startup_window_title(state: &AppState) {
 /// Default app menu with every native "Close Window" item (Cmd+W → `performClose:`,
 /// which closes the only window and quits the app) swapped for a custom item that
 /// just notifies the webview. The Window submenu copy is dropped to avoid a duplicate accelerator.
+#[cfg(target_os = "macos")]
 fn build_app_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuItem, MenuItemKind};
     let menu = tauri::menu::Menu::default(handle)?;
@@ -525,6 +529,18 @@ fn fatal_startup(what: &str, err: &dyn std::fmt::Display) -> ! {
             .args(["-e", &script])
             .status();
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let shown = std::process::Command::new("zenity")
+            .args(["--error", "--title=Vecway 启动失败", "--text", &msg])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !shown {
+            let _ = std::process::Command::new("kdialog")
+                .args(["--title", "Vecway 启动失败", "--error", &msg])
+                .status();
+        }
+    }
     std::process::exit(1)
 }
 
@@ -542,6 +558,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(build_app_menu).on_menu_event(|app, event| {
+        if event.id() == CLOSE_TAB_MENU_ID {
+            let _ = app.emit("native:close-tab", ());
+        }
+    });
     builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -549,12 +571,6 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .menu(build_app_menu)
-        .on_menu_event(|app, event| {
-            if event.id() == CLOSE_TAB_MENU_ID {
-                let _ = app.emit("native:close-tab", ());
-            }
-        })
         .setup(move |app| {
             diagnostics::start_health_task();
             // Isolated instances (`OMPWS_DATA_DIR`) keep images outside the static

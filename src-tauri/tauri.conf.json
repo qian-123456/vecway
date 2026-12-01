@@ -39,7 +39,7 @@
 		"copyright": "Copyright © 2026 Hairui Qian",
 		"category": "DeveloperTool",
 		"shortDescription": "Native desktop workbench and intelligent router for oh-my-pi (omp)",
-		"longDescription": "Vecway is a native macOS desktop workbench for oh-my-pi (omp) agent sessions, featuring live session sync, Git worktree isolation, inline diff review, built-in terminal, token breakdown, and mobile remote access.",
+		"longDescription": "Vecway is a native desktop workbench for oh-my-pi (omp) agent sessions on macOS and Linux, featuring live session sync, Git worktree isolation, inline diff review, built-in terminal, token breakdown, and mobile remote access.",
 		"macOS": {
 			"entitlements": "Entitlements.plist",
 			"hardenedRuntime": true,

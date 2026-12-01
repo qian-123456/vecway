@@ -576,8 +576,8 @@ pub(crate) fn system_memory() -> (Option<u64>, Option<u64>) {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
         return (None, None);
     };
-    let mut total_kb = None;
-    let mut avail_kb = None;
+    let mut total_kb: Option<u64> = None;
+    let mut avail_kb: Option<u64> = None;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
             total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok());
