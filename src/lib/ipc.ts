@@ -743,12 +743,14 @@ export const providerFetchModels = (
 	api: ProviderApi,
 	apiKey?: string | null,
 	id?: string | null,
+	envVar?: string | null,
 ) =>
 	invoke<DiscoveredModel[]>("provider_fetch_models", {
 		baseUrl,
 		api,
 		apiKey: apiKey ?? null,
 		id: id ?? null,
+		envVar: envVar ?? null,
 	});
 
 /** Plaintext .env text (clipboard only — never persisted by the app). */

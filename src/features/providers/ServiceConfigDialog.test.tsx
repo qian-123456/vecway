@@ -28,11 +28,15 @@ describe("service configuration", () => {
 		mocks.key.mockResolvedValue({ key: { kind: "envVar", envVar: "BRAVE_API_KEY", envSet: false } });
 		render(<ServiceConfigDialog capability={serviceCapability(model)} selector={model.selector} onClose={vi.fn()} onAdvanced={vi.fn()} />);
 		fireEvent.click(screen.getByLabelText(/providers\.keyInputModeEnv/));
-		fireEvent.change(screen.getByLabelText("providers.envNameLabel"), { target: { value: "my-key" } });
+		const envName = screen.getByLabelText<HTMLInputElement>("providers.envNameLabel");
+		fireEvent.change(envName, { target: { value: "my-key" } });
+		expect(envName.value).toBe("MY_KEY");
+		expect(screen.queryByRole("alert")).toBeNull();
+		fireEvent.change(envName, { target: { value: "1-bad" } });
 		fireEvent.click(screen.getByText("common.save"));
 		expect(mocks.key).not.toHaveBeenCalled();
 		expect((await screen.findByRole("alert")).textContent).toContain("providers.envNameInvalid");
-		fireEvent.change(screen.getByLabelText("providers.envNameLabel"), { target: { value: "BRAVE_API_KEY" } });
+		fireEvent.change(envName, { target: { value: "BRAVE_API_KEY" } });
 		fireEvent.click(screen.getByText("common.save"));
 		await waitFor(() => expect(mocks.key).toHaveBeenCalledWith("brave", "BRAVE_API_KEY"));
 	});

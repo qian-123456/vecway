@@ -3,7 +3,7 @@ import { InfoTip } from "../../components/InfoTip";
 import { isComposing } from "../../lib/hooks";
 import { useT } from "../../stores/language";
 import { MODELS_YML_PATH } from "./keyState";
-import type { KeyInputMode as Mode, KeyInputProblem } from "./keyInput";
+import { type KeyInputMode as Mode, type KeyInputProblem, normalizeEnvNameInput } from "./keyInput";
 
 /** 密钥怎么提供: plain text in models.yml, or a reference to an environment variable. Shared by the add/edit form, 设置密钥 and service config. */
 export function KeyInputMode({
@@ -97,7 +97,7 @@ export function KeyInputMode({
 							id={`${name}-env-name`}
 							type="text"
 							value={envName}
-							onChange={(e) => onEnvNameChange(e.target.value.trim())}
+							onChange={(e) => onEnvNameChange(normalizeEnvNameInput(e.target.value))}
 							onKeyDown={(e) => {
 								if (e.key === "Enter" && !isComposing(e)) onSubmit?.();
 							}}

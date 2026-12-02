@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderRow } from "../../lib/contracts";
-import { initialEnvName, initialKeyInputMode, isEnvName, keyInputProblem, keyToSend } from "./keyInput";
+import { initialEnvName, initialKeyInputMode, isEnvName, keyInputProblem, keyToSend, normalizeEnvNameInput } from "./keyInput";
 
 const envRow = { key: { kind: "envVar", envVar: "FOO_KEY", envSet: false } } as Pick<ProviderRow, "key">;
 const plainRow = { key: { kind: "plaintext", envVar: null, envSet: null } } as Pick<ProviderRow, "key">;
@@ -8,6 +8,11 @@ const plainRow = { key: { kind: "plaintext", envVar: null, envSet: null } } as P
 describe("env variable name rules", () => {
 	it.each(["OPENAI_API_KEY", "_X", "A1"])("accepts %s", (name) => expect(isEnvName(name)).toBe(true));
 	it.each(["", "1ABC", "my-key", "sk-abc", "lower", "A B"])("rejects %j", (name) => expect(isEnvName(name)).toBe(false));
+	it("normalizes input without filtering out invalid characters", () => {
+		expect(normalizeEnvNameInput("  my-api-key  ")).toBe("MY_API_KEY");
+		expect(isEnvName(normalizeEnvNameInput("1-bad"))).toBe(false);
+		expect(isEnvName(normalizeEnvNameInput("bad-$"))).toBe(false);
+	});
 });
 
 describe("mode and name preselection", () => {

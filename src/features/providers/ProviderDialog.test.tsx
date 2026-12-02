@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderRow } from "../../lib/contracts";
+import { confirmDialog } from "../../lib/dialogs";
+import { providerFetchModels } from "../../lib/ipc";
 import { tNow } from "../../stores/language";
 
-const upsert = vi.hoisted(() => vi.fn(async (_config: unknown, _key: unknown) => ({})));
+const upsert = vi.hoisted(() => vi.fn(async (_config: unknown, _key: unknown) => makeProvider()));
 const saveBuiltin = vi.hoisted(() => vi.fn(async () => ({})));
 const runModelTest = vi.hoisted(() => vi.fn(async (_providerId: string, _modelId: string) => {}));
 const ompModelsSetContextWindows = vi.hoisted(() => vi.fn(async () => {}));
+let rows: ProviderRow[] = [];
 
 vi.mock("./store", () => ({
 	useProviders: (select: (state: unknown) => unknown) =>
 		select({
-			rows: [],
+			rows,
 			upsert,
 			saveBuiltin,
 			runModelTest,
@@ -27,7 +30,9 @@ vi.mock("../../lib/ipc", () => ({
 	ompModelsSetContextWindows,
 }));
 vi.mock("../../stores/modelCatalog", () => ({
-	useModelCatalog: { getState: () => ({ refresh: vi.fn(async () => {}) }) },
+	useModelCatalog: Object.assign((select: (state: { models: [] }) => unknown) => select({ models: [] }), {
+		getState: () => ({ refresh: vi.fn(async () => {}) }),
+	}),
 }));
 vi.mock("../../lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("../../lib/dialogs", () => ({ confirmDialog: vi.fn(async () => true), errMsg: String }));
@@ -50,6 +55,7 @@ vi.stubGlobal(
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	rows = [];
 	localStorage.clear();
 });
 
@@ -71,6 +77,116 @@ function makeProvider(overrides: Partial<ProviderRow> = {}): ProviderRow {
 		...overrides,
 	} as unknown as ProviderRow;
 }
+
+function enterCustomProvider() {
+	fireEvent.change(screen.getByLabelText(tNow("providers.nameLabel")), { target: { value: "custom-gw" } });
+	fireEvent.change(screen.getByLabelText(tNow("providers.urlLabel")), { target: { value: "https://api.example.com/v1" } });
+	fireEvent.change(screen.getByLabelText(tNow("providers.newModelInputAria")), { target: { value: "gpt-4o" } });
+}
+
+describe("ProviderDialog credentials and saving", () => {
+	it.each(["plain", "env"] as const)("does not save when Enter is pressed in the %s credential input", async (mode) => {
+		const onClose = vi.fn();
+		render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
+		enterCustomProvider();
+		if (mode === "env") fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+		const input = screen.getByLabelText(tNow(mode === "env" ? "providers.envNameLabel" : "providers.apiKeyLabel"));
+		fireEvent.change(input, { target: { value: mode === "env" ? "GW_KEY" : "sk-example" } });
+		await act(async () => {
+			fireEvent.keyDown(input, { key: "Enter" });
+		});
+		expect(upsert).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(upsert).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not flag the committed row as a duplicate during save or after a follow-up failure", async () => {
+		const row = makeProvider({ models: ["gpt-4o"] });
+		let finishUpsert!: (row: ProviderRow) => void;
+		upsert.mockImplementationOnce(() => new Promise((resolve) => { finishUpsert = resolve; }));
+		ompModelsSetContextWindows.mockRejectedValueOnce(new Error("context window write failed"));
+		const onClose = vi.fn();
+		const { rerender } = render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
+		enterCustomProvider();
+		fireEvent.change(screen.getByLabelText(tNow("providers.colContextWindow")), { target: { value: "128000" } });
+		const save = screen.getByRole<HTMLButtonElement>("button", { name: tNow("common.save") });
+		fireEvent.click(save);
+		await waitFor(() => expect(upsert).toHaveBeenCalledTimes(1));
+		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ originalId: null, id: row.id }), null);
+
+		// The store publishes the saved row before returning from upsert.
+		rows = [row];
+		rerender(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
+		const duplicate = tNow("providers.duplicateIdError", { id: row.id });
+		expect(save.disabled).toBe(true);
+		expect(screen.queryByText(duplicate)).toBeNull();
+
+		finishUpsert(row);
+		expect(await screen.findByText(/context window write failed/)).toBeTruthy();
+		expect(onClose).not.toHaveBeenCalled();
+		expect(screen.queryByText(duplicate)).toBeNull();
+
+		upsert.mockResolvedValueOnce(row);
+		fireEvent.click(save);
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(upsert).toHaveBeenLastCalledWith(expect.objectContaining({ originalId: row.id, id: row.id }), null);
+	});
+
+	it("fetches models using the normalized env name and optional temporary key, but saves only the env name", async () => {
+		vi.mocked(providerFetchModels).mockResolvedValue([]);
+		const onClose = vi.fn();
+		render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
+		enterCustomProvider();
+		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+		const env = screen.getByLabelText<HTMLInputElement>(tNow("providers.envNameLabel"));
+		fireEvent.change(env, { target: { value: "custom-gw-key" } });
+		expect(env.value).toBe("CUSTOM_GW_KEY");
+
+		const fetchKey = screen.getByLabelText<HTMLInputElement>(tNow("providers.fetchKeyLabel"));
+		expect(fetchKey.type).toBe("password");
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.showKey") }));
+		expect(fetchKey.type).toBe("text");
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.hideKey") }));
+		expect(fetchKey.type).toBe("password");
+		const fetchModels = screen.getByRole("button", { name: tNow("providers.fetchModelsBtn") });
+		const closePicker = async () => {
+			const picker = await screen.findByRole("dialog", { name: tNow("providers.pickerTitle", { count: 0 }) });
+			fireEvent.click(within(picker).getByRole("button", { name: tNow("common.cancel") }));
+		};
+		fireEvent.click(fetchModels);
+		await closePicker();
+		expect(providerFetchModels).toHaveBeenLastCalledWith("https://api.example.com/v1", "openai-completions", null, null, "CUSTOM_GW_KEY");
+
+		fireEvent.change(fetchKey, { target: { value: " sk-fetch-only " } });
+		fireEvent.click(fetchModels);
+		await closePicker();
+		expect(providerFetchModels).toHaveBeenLastCalledWith("https://api.example.com/v1", "openai-completions", "sk-fetch-only", null, "CUSTOM_GW_KEY");
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: "custom-gw" }), "CUSTOM_GW_KEY");
+	});
+
+	it("does not prompt for discarded changes when only a temporary fetch key was entered", () => {
+		const row = makeProvider({ key: { kind: "envVar", envVar: "GW_KEY", envSet: true } });
+		const onClose = vi.fn();
+		render(<ProviderDialog target={{ mode: "edit", row }} onClose={onClose} />);
+		fireEvent.change(screen.getByLabelText(tNow("providers.fetchKeyLabel")), { target: { value: "sk-fetch-only" } });
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.cancel") }));
+		expect(onClose).toHaveBeenCalled();
+		expect(confirmDialog).not.toHaveBeenCalled();
+	});
+
+	it("does not carry a temporary key into the direct key field", () => {
+		render(<ProviderDialog target={{ mode: "add" }} onClose={vi.fn()} />);
+		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+		fireEvent.change(screen.getByLabelText(tNow("providers.fetchKeyLabel")), { target: { value: "sk-fetch-only" } });
+		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeDirectShort") }));
+		expect(screen.getByLabelText<HTMLInputElement>(tNow("providers.apiKeyLabel")).value).toBe("");
+	});
+});
 
 describe("ProviderDialog model search and scoped batch actions", () => {
 	it("filters models in real time, updates matched/total pill, and supports empty-filter recovery", () => {

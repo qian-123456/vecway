@@ -206,7 +206,11 @@ describe("key column", () => {
 		expect(screen.queryByRole("alert")).toBeNull();
 		// Env mode: invalid names show an inline error and are not sent.
 		fireEvent.click(screen.getByLabelText(/使用环境变量/));
-		fireEvent.change(screen.getByLabelText("环境变量名"), { target: { value: "my-key" } });
+		const envName = screen.getByLabelText<HTMLInputElement>("环境变量名");
+		fireEvent.change(envName, { target: { value: "my-key" } });
+		expect(envName.value).toBe("MY_KEY");
+		expect(screen.queryByRole("alert")).toBeNull();
+		fireEvent.change(envName, { target: { value: "1-bad" } });
 		expect((await screen.findByRole("alert")).textContent).toContain("大写字母");
 		fireEvent.click(screen.getByRole("button", { name: "保存" }));
 		expect(ipc.providerSetKey).not.toHaveBeenCalled();

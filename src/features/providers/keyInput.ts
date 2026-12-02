@@ -13,6 +13,8 @@ export type KeyInputProblem = "envEmpty" | "envInvalid" | "plainLooksLikeName" |
 
 export const isEnvName = (value: string): boolean => ENV_NAME_RE.test(value.trim());
 
+export const normalizeEnvNameInput = (value: string): string => value.trim().replace(/-/g, "_").toUpperCase();
+
 /** `envVar` rows open in env mode; everything else is plain text. */
 export function initialKeyInputMode(row?: Pick<ProviderRow, "key"> | null): KeyInputMode {
 	return row?.key.kind === "envVar" ? "env" : "plain";

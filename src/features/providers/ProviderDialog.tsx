@@ -19,7 +19,7 @@ import { useModelCatalog } from "../../stores/modelCatalog";
 import { applyContextWindowsOnSave } from "./contextWindowOnSave";
 import { planEnvImport } from "./envImport";
 import { maskKey } from "./envparse";
-import { initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, type KeyInputProblem, keyInputProblem, keyToSend, toastKeySaved } from "./keyInput";
+import { initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, type KeyInputProblem, keyInputProblem, keyToSend, normalizeEnvNameInput, toastKeySaved } from "./keyInput";
 import { MODELS_YML_PATH } from "./keyState";
 import { insecureHttpWarning } from "./httpWarning";
 import { isProbeFailed } from "./modelClass";
@@ -92,6 +92,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	const [presetOpen, setPresetOpen] = useState(false);
 	const presetBtnRef = useRef<HTMLButtonElement>(null);
 	const [id, setId] = useState(editing?.id ?? "");
+	const [committedId, setCommittedId] = useState<string | null>(null);
+	const effectiveEditingId = editing?.id ?? committedId;
 	const [baseUrl, setBaseUrl] = useState(
 		isBuiltin && editing?.baseUrl === defaultBaseUrl ? "" : (editing?.baseUrl ?? ""),
 	);
@@ -189,6 +191,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 
 	useEffect(() => {
 		clearModelSearch();
+		setCommittedId(null);
 	}, [target.mode, editing?.id, clearModelSearch]);
 	const api = isBuiltin ? (editing?.api ?? "") : apiChoice === OTHER_API ? apiOther.trim() : apiChoice;
 
@@ -203,7 +206,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 				baseUrl !== (isBuiltin && editing.baseUrl === defaultBaseUrl ? "" : (editing.baseUrl ?? "")) ||
 				api !== (editing.api ?? "") ||
 				authNone !== editing.authNone ||
-				apiKey.length > 0 ||
+				(keyMode === "plain" && apiKey.length > 0) ||
 				(!authNone && (keyMode !== initialMode || (keyMode === "env" && envName !== initialEnv))) ||
 				(!isBuiltin && !serviceMode && autoDiscover !== hasInitialDiscovery) ||
 				JSON.stringify(entries) !== JSON.stringify(initialModels)
@@ -215,7 +218,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			newModelInput.trim().length > 0 ||
 			id.length > 0 ||
 			baseUrl.length > 0 ||
-			apiKey.length > 0 ||
+			(keyMode === "plain" && apiKey.length > 0) ||
 			(keyMode === "env" && envName.length > 0) ||
 			api !== (serviceMode ? "" : "openai-completions") ||
 			(!serviceMode && autoDiscover) ||
@@ -290,6 +293,10 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		setSelectedPresetId(presetId);
 		setEnvName(p.envVar);
 		setAuthNone(Boolean(p.noKey));
+		if (keyMode === "env") {
+			setApiKey("");
+			setShowKey(false);
+		}
 		setKeyMode("plain");
 		setId(p.id === "custom" ? "" : uniqueId(p.id));
 		setBaseUrl(p.baseUrl);
@@ -434,8 +441,9 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			const models = await providerFetchModels(
 				trimmedUrl,
 				api,
-				authNone || keyMode === "env" ? null : apiKey.trim() || null,
-				editing?.id ?? null,
+				authNone ? null : apiKey.trim() || null,
+				effectiveEditingId,
+				!authNone && keyMode === "env" ? envName.trim() || null : null,
 			);
 			setDiscoveredModels(models);
 		} catch (err) {
@@ -508,6 +516,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	};
 
 	const handleSave = async () => {
+		if (saving) return;
 		setSubmitAttempted(true);
 		setFormError(null);
 		const effectiveModelRows = newModelInput.trim() ? buildAppendedRows(modelRows, newModelInput) : modelRows;
@@ -597,7 +606,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			setFormError(t("providers.missingFieldsError", { fields: missing.join(t("providers.fieldListSeparator")) }));
 			return;
 		}
-		if (rows.some((r) => r.id === newId && r.id !== editing?.id)) {
+		if (rows.some((r) => r.id === newId && r.id !== effectiveEditingId)) {
 			setFormError(t("providers.duplicateIdError", { id: newId }));
 			return;
 		}
@@ -614,7 +623,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			);
 			const savedRow = await upsert(
 				{
-					originalId: editing?.id ?? null,
+					originalId: effectiveEditingId,
 					id: newId,
 					displayName: editing?.displayName ?? null,
 					baseUrl: url,
@@ -625,6 +634,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 				},
 				key || null,
 			);
+			setCommittedId(savedRow.id);
 			if (!serviceMode && providerWindowChanged && providerWindow && config.models.length > 0) {
 				await ompModelsSetContextWindows(config.models.map((model) => ({
 					providerId: newId,
@@ -766,7 +776,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		!isBuiltin && (touchedFields.id || submitAttempted)
 			? !trimmedId
 				? t("providers.missingFieldsError", { fields: t("providers.fieldName") })
-				: rows.some((r) => r.id === trimmedId && r.id !== editing?.id)
+				: !saving && rows.some((r) => r.id === trimmedId && r.id !== effectiveEditingId)
 					? t("providers.duplicateIdError", { id: trimmedId })
 					: null
 			: null;
@@ -1216,6 +1226,10 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 																setAuthNone(true);
 															} else {
 																setAuthNone(false);
+																if (opt.value !== keyMode) {
+																	setApiKey("");
+																	setShowKey(false);
+																}
 																setKeyMode(opt.value);
 															}
 														}}
@@ -1232,52 +1246,14 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 										</div>
 									</div>
 
-									{activeAuthSeg === "plain" && (
-										<div className="mt-1.5">
-											<div className="relative">
-												<input
-													id="provider-key"
-													type={showKey ? "text" : "password"}
-													value={apiKey}
-													onChange={(e) => setApiKey(e.target.value)}
-													onBlur={() => touchField("key")}
-													onKeyDown={(e) => {
-														if (isComposing(e)) return;
-														if (e.key === "Enter" && !saving) void handleSave();
-													}}
-													autoComplete="new-password"
-													aria-invalid={showKeyProblem}
-													className={`${inputCls} pr-9 font-mono`}
-													placeholder={
-														editing && editing.key.kind !== "missing" && editing.key.kind !== "none"
-															? t("providers.keepUnchangedPlaceholder")
-															: "sk-xxx"
-													}
-												/>
-												<button
-													type="button"
-													onClick={() => setShowKey((value) => !value)}
-													title={showKey ? t("providers.hideKey") : t("providers.showKey")}
-													aria-label={showKey ? t("providers.hideKey") : t("providers.showKey")}
-													className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-neutral-500 transition-all hover:text-neutral-200 active:scale-95"
-												>
-													{showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-												</button>
-											</div>
-										</div>
-									)}
-
 									{activeAuthSeg === "env" && (
 										<div className="mt-1.5 space-y-1.5">
 											<input
 												id="provider-env-name"
 												type="text"
 												value={envName}
-												onChange={(e) => setEnvName(e.target.value.trim())}
+												onChange={(e) => setEnvName(normalizeEnvNameInput(e.target.value))}
 												onBlur={() => touchField("key")}
-												onKeyDown={(e) => {
-													if (e.key === "Enter" && !isComposing(e)) void handleSave();
-												}}
 												spellCheck={false}
 												autoCapitalize="characters"
 												autoComplete="off"
@@ -1297,6 +1273,44 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 													<span>{t("providers.envHint")}</span>
 												)}
 												<InfoTip text={`${t("providers.envExplainWhere")}\n${t("providers.envExplainFix")}`} label={t("providers.envHowShow")} />
+											</div>
+										</div>
+									)}
+
+									{activeAuthSeg !== "none" && (
+										<div className="mt-1.5">
+											{activeAuthSeg === "env" && (
+												<label htmlFor="provider-fetch-key" className="mb-1 block text-[11px] text-neutral-400">
+													{t("providers.fetchKeyLabel")}
+												</label>
+											)}
+											<div className="relative">
+												<input
+													id={activeAuthSeg === "env" ? "provider-fetch-key" : "provider-key"}
+													type={showKey ? "text" : "password"}
+													value={apiKey}
+													onChange={(e) => setApiKey(e.target.value)}
+													onBlur={activeAuthSeg === "plain" ? () => touchField("key") : undefined}
+													autoComplete="new-password"
+													aria-invalid={activeAuthSeg === "plain" ? showKeyProblem : undefined}
+													className={`${inputCls} pr-9 font-mono`}
+													placeholder={
+														activeAuthSeg === "env"
+															? t("providers.fetchKeyPlaceholder")
+															: editing && editing.key.kind !== "missing" && editing.key.kind !== "none"
+																? t("providers.keepUnchangedPlaceholder")
+																: "sk-xxx"
+													}
+												/>
+												<button
+													type="button"
+													onClick={() => setShowKey((value) => !value)}
+													title={showKey ? t("providers.hideKey") : t("providers.showKey")}
+													aria-label={showKey ? t("providers.hideKey") : t("providers.showKey")}
+													className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-neutral-500 transition-all hover:text-neutral-200 active:scale-95"
+												>
+													{showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+												</button>
 											</div>
 										</div>
 									)}

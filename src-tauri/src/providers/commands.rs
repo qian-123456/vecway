@@ -326,14 +326,39 @@ fn resolve_stored_fetch_key(
     }
 }
 
+fn resolve_fetch_key(
+    base_url: &str,
+    api_key: Option<&str>,
+    env_var: Option<&str>,
+    id: Option<&str>,
+    env_lookup: impl FnOnce(&str) -> Option<String>,
+    stored_lookup: impl FnOnce(&str) -> Option<Target>,
+) -> Option<String> {
+    api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            env_var
+                .map(str::trim)
+                .filter(|name| rows::is_env_name(name))
+                .and_then(env_lookup)
+        })
+        .or_else(|| {
+            let target = id.and_then(stored_lookup)?;
+            resolve_stored_fetch_key(base_url, &target.base_url, target.key)
+        })
+}
+
 /// Fetches available models directly from the provider's API endpoint (without CORS restrictions).
-/// Without `api_key` the key of provider `id` is used.
+/// Uses an explicit key, then the named environment variable, then the stored key for a matching Base URL.
 #[tauri::command]
 pub async fn provider_fetch_models(
     base_url: String,
     api: String,
     api_key: Option<String>,
     id: Option<String>,
+    env_var: Option<String>,
 ) -> Result<Vec<DiscoveredModel>, String> {
     let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -341,16 +366,14 @@ pub async fn provider_fetch_models(
     }
     let api = map_provider_api(&api).ok_or_else(|| "该协议暂不支持获取模型列表".to_string())?;
 
-    let mut key = api_key
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty());
-    if key.is_none() {
-        if let Some(id) = id.as_deref() {
-            if let Ok(Ok(target)) = probe_target(id) {
-                key = resolve_stored_fetch_key(base, &target.base_url, target.key);
-            }
-        }
-    }
+    let key = resolve_fetch_key(
+        base,
+        api_key.as_deref(),
+        env_var.as_deref(),
+        id.as_deref(),
+        process_env,
+        |id| probe_target(id).ok()?.ok(),
+    );
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -1437,15 +1460,77 @@ mod tests {
     }
 
     #[test]
-    fn stored_fetch_key_is_never_sent_to_a_different_base_url() {
+    fn explicit_fetch_key_takes_precedence_over_environment_and_storage() {
         assert_eq!(
-            resolve_stored_fetch_key(
-                "https://api.example.com/v1/",
-                "https://API.EXAMPLE.COM:443/v1",
-                Some("sk-secret".to_string()),
+            resolve_fetch_key(
+                "https://api.example.com/v1",
+                Some("  fetch-only-key \n"),
+                Some("PROVIDER_API_KEY"),
+                Some("provider"),
+                |_| panic!("environment lookup should not run"),
+                |_| panic!("stored lookup should not run"),
             )
             .as_deref(),
-            Some("sk-secret")
+            Some("fetch-only-key")
+        );
+    }
+
+    #[test]
+    fn fetch_key_uses_the_named_environment_variable_when_no_explicit_key_is_given() {
+        for api_key in [None, Some(" \n")] {
+            assert_eq!(
+                resolve_fetch_key(
+                    "https://api.example.com/v1",
+                    api_key,
+                    Some("  PROVIDER_API_KEY \n"),
+                    Some("provider"),
+                    |name| (name == "PROVIDER_API_KEY").then(|| "env-key".to_owned()),
+                    |_| panic!("stored lookup should not run"),
+                )
+                .as_deref(),
+                Some("env-key")
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_fetch_env_names_are_not_looked_up() {
+        for name in [" ", "provider_api_key", "PROVIDER-API-KEY", "1_API_KEY"] {
+            assert_eq!(
+                resolve_fetch_key(
+                    "https://api.example.com/v1",
+                    None,
+                    Some(name),
+                    None,
+                    |_| panic!("invalid environment name: {name:?}"),
+                    |_| panic!("no stored provider ID was given"),
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn stored_fetch_key_is_never_sent_to_a_different_base_url() {
+        let resolve = |base_url| {
+            resolve_fetch_key(
+                base_url,
+                None,
+                Some("UNSET_PROVIDER_API_KEY"),
+                Some("provider"),
+                |_| None,
+                |id| {
+                    (id == "provider").then(|| Target {
+                        base_url: "https://API.EXAMPLE.COM:443/v1".to_owned(),
+                        api: ProviderApi::OpenaiCompletions,
+                        key: Some("stored-key".to_owned()),
+                    })
+                },
+            )
+        };
+        assert_eq!(
+            resolve("https://api.example.com/v1/").as_deref(),
+            Some("stored-key")
         );
         for other in [
             "https://evil.example.com/v1",
@@ -1453,15 +1538,7 @@ mod tests {
             "https://api.example.com:8443/v1",
             "https://api.example.com/v2",
         ] {
-            assert_eq!(
-                resolve_stored_fetch_key(
-                    other,
-                    "https://api.example.com/v1",
-                    Some("sk-secret".to_string()),
-                ),
-                None,
-                "{other}"
-            );
+            assert_eq!(resolve(other), None, "{other}");
         }
     }
 }
