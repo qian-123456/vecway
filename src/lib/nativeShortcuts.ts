@@ -14,6 +14,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CENTER_WITHOUT_RIGHT_PANEL } from "../components/CenterHeader";
+import { IS_MAC } from "./platform";
 import { useFilePreview } from "../stores/filePreview";
 import { resolveActiveTab, useSideChatView } from "../features/sidechat/viewStore";
 import { useUi } from "../stores/ui";
@@ -84,7 +85,7 @@ function closeActive(): void {
 		} else {
 			closeRightTab(rightTab);
 		}
-	} else {
+	} else if (IS_MAC) {
 		void getCurrentWindow().hide();
 	}
 }
@@ -97,14 +98,27 @@ function onHardReloadKeydown(e: KeyboardEvent): void {
 	}
 }
 
-/** Mount once: Esc guard + Cmd+W (native menu event) + Cmd+Shift+R reload. Returns a cleanup. */
+function onCloseTabKeydown(e: KeyboardEvent): void {
+	if (IS_MAC) return;
+	if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "w" || e.key === "W")) {
+		// Keep Ctrl+W working as backward-kill-word inside the built-in terminal on Linux.
+		const target = e.target instanceof Element ? e.target : null;
+		if (target?.closest(".xterm")) return;
+		e.preventDefault();
+		closeActive();
+	}
+}
+
+/** Mount once: Esc guard + Cmd/Ctrl+W + Cmd/Ctrl+Shift+R reload. Returns a cleanup. */
 export function installNativeShortcuts(): () => void {
 	const uninstallEsc = installEscapeGuard();
 	const unlisten = listen("native:close-tab", closeActive);
 	window.addEventListener("keydown", onHardReloadKeydown, true);
+	window.addEventListener("keydown", onCloseTabKeydown, true);
 	return () => {
 		uninstallEsc();
 		window.removeEventListener("keydown", onHardReloadKeydown, true);
+		window.removeEventListener("keydown", onCloseTabKeydown, true);
 		void unlisten.then((f) => f());
 	};
 }

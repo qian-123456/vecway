@@ -7,12 +7,35 @@ fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Resolve the user's preferred interactive shell (`$SHELL`, falling back to
+/// `/bin/zsh` on macOS and `/bin/bash` → `/bin/sh` on Linux/other Unix).
+pub fn default_shell() -> String {
+    if let Ok(shell) = std::env::var("SHELL") {
+        let trimmed = shell.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "/bin/zsh".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if Path::new("/bin/bash").is_file() {
+            "/bin/bash".to_string()
+        } else {
+            "/bin/sh".to_string()
+        }
+    }
+}
+
 /// The user's login-shell PATH, computed once (`$SHELL -lc 'echo $PATH'`).
 fn login_shell_path() -> Option<String> {
     static CACHE: OnceLock<Option<String>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+            let shell = default_shell();
             let out = std::process::Command::new(shell)
                 .args(["-lc", "echo $PATH"])
                 .stdin(std::process::Stdio::null())
@@ -46,8 +69,11 @@ pub fn augmented_path() -> String {
     let extra = [
         h.join(".local/bin"),
         h.join(".bun/bin"),
+        h.join(".cargo/bin"),
+        h.join(".local/share/pnpm"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/snap/bin"),
     ]
     .iter()
     .map(|p| p.to_string_lossy().to_string())

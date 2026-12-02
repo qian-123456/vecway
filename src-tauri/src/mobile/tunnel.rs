@@ -41,8 +41,14 @@ fn publish(gen: u64, public: &str) -> bool {
     true
 }
 
+#[cfg(target_os = "macos")]
 pub const MISSING_MSG: &str =
     "未找到 cloudflared。请先安装：brew install cloudflared（安装后重试）";
+#[cfg(target_os = "linux")]
+pub const MISSING_MSG: &str =
+    "未找到 cloudflared。请先通过包管理器（apt/dnf/pacman）或 Cloudflare 官方指南安装 cloudflared 后重试";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub const MISSING_MSG: &str = "未找到 cloudflared。请先安装 cloudflared 并确保其在 PATH 中后重试";
 
 pub fn installed() -> bool {
     env::which("cloudflared").is_some()

@@ -29,7 +29,7 @@ fn expand(dir: &str) -> String {
 static CELL: OnceLock<String> = OnceLock::new();
 
 fn query_login_path_blocking() -> String {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let shell = crate::terminal::env::default_shell();
     let mut cmd = std::process::Command::new(shell);
     cmd.args(["-lc", "echo $PATH"])
         .stdin(Stdio::null())

@@ -317,8 +317,10 @@ pub fn augmented_path() -> String {
         home.join(".bun/bin"),
         home.join(".cargo/bin"),
         home.join("Library/pnpm"),
+        home.join(".local/share/pnpm"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/snap/bin"),
     ]
     .iter()
     .map(|p| p.to_string_lossy().into_owned())
@@ -425,10 +427,12 @@ pub fn run(repo: &Path, sha: &str, command: Option<&str>, sink: LogSink) -> Resu
         insert_run(id, run);
         return Ok(snap);
     };
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let shell = crate::terminal::env::default_shell();
+    let wt_quoted = crate::terminal::shell_init::shell_quote(&wt.to_string_lossy());
+    let script = format!("cd {wt_quoted} || exit $?\n{full}");
     let mut cmd = Command::new(shell);
     cmd.arg("-lc")
-        .arg(&full)
+        .arg(&script)
         .current_dir(&wt)
         .env("PATH", augmented_path())
         .env("BROWSER", "none")

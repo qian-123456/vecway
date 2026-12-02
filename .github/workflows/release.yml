@@ -22,12 +22,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: 'aarch64-apple-darwin'
+          - platform: 'macos-latest'
+            target: 'aarch64-apple-darwin'
             args: '--target aarch64-apple-darwin'
-          - target: 'x86_64-apple-darwin'
+          - platform: 'macos-latest'
+            target: 'x86_64-apple-darwin'
             args: '--target x86_64-apple-darwin'
+          - platform: 'ubuntu-22.04'
+            target: 'x86_64-unknown-linux-gnu'
+            args: '--target x86_64-unknown-linux-gnu'
 
-    runs-on: macos-latest
+    runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,10 +59,23 @@ jobs:
           node-version: 22
           cache: 'pnpm'
 
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            rpm
+
       - name: Install dependencies
         run: pnpm install
 
       - name: Prepare Apple notarization API key
+        if: runner.os == 'macOS'
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -87,13 +105,16 @@ jobs:
           releaseName: 'Vecway ${{ github.event.inputs.tag_name || github.ref_name }}'
           releaseBody: |
             ### 下载与安装 / Download
-            - **Apple Silicon (M1–M5)**: 下载 `*aarch64.dmg`（推荐） / Download `*aarch64.dmg` (Recommended)
-            - **Intel Mac**: 下载 `*x64.dmg`
-            - 打开 `.dmg` 后将 `Vecway.app` 拖入「应用程序」即可使用（`.app.tar.gz` 与 `.sig` 供应用内自动更新使用）。
-            - Drag `Vecway.app` into **Applications** to install (`.app.tar.gz` and `.sig` are for the built-in updater).
+            - **macOS (Apple Silicon M1–M5)**: 下载 `*aarch64.dmg`（推荐） / Download `*aarch64.dmg` (Recommended)
+            - **macOS (Intel)**: 下载 `*x64.dmg`
+            - **Linux (x86_64)**:
+              - Ubuntu / Debian: 下载 `*.deb`
+              - Fedora / RHEL / openSUSE: 下载 `*.rpm`
+              - 通用 / 支持应用内自动更新 (Universal + Auto-update): 下载 `*.AppImage`（Ubuntu 22.04+ 如双击无反应请先安装 `libfuse2`）
+            - macOS 打开 `.dmg` 后将 `Vecway.app` 拖入「应用程序」即可使用（`.app.tar.gz`、`.AppImage` 与 `.sig` 供应用内自动更新使用）。
 
-            > **系统与引擎**：macOS 12.0+；首次启动将自动安装底层 [`omp`](https://github.com/can1357/oh-my-pi) CLI 引擎。  
-            > **Requirements**: macOS 12.0+; installs the [`omp`](https://github.com/can1357/oh-my-pi) CLI automatically on first launch if missing.
+            > **系统与引擎**：macOS 12.0+ 或 Linux (x86_64)；首次启动将自动安装底层 [`omp`](https://github.com/can1357/oh-my-pi) CLI 引擎。  
+            > **Requirements**: macOS 12.0+ or Linux (x86_64); installs the [`omp`](https://github.com/can1357/oh-my-pi) CLI automatically on first launch if missing.
 
             ---
 

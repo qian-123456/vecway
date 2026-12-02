@@ -85,7 +85,7 @@ pub fn open(
         None => {
             #[cfg(unix)]
             {
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+                let shell = crate::terminal::env::default_shell();
                 let mut c = CommandBuilder::new(shell);
                 c.arg("-l");
                 c

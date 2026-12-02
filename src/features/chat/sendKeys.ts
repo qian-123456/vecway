@@ -1,4 +1,5 @@
 /** [B] Composer send-key and follow-up decisions. Pure: no React, no stores. */
+import { IS_LINUX } from "../../lib/platform";
 import { tNow } from "../../stores/language";
 
 /** `enter`: Enter sends, Shift+Enter newline. `mod-enter`: ⌘/Ctrl+Enter sends, Enter newline. */
@@ -79,6 +80,7 @@ export const FOLLOW_UP_LABEL: Record<FollowUpAction, string> = {
 };
 
 /** Shortcut that triggers the alternate follow-up, for hint text. */
-export function alternateShortcutHint(shortcut: SendShortcut): string {
+export function alternateShortcutHint(shortcut: SendShortcut, mac = !IS_LINUX): string {
+	if (!mac) return shortcut === "mod-enter" ? "Alt+Ctrl+Enter" : "Alt+Enter";
 	return shortcut === "mod-enter" ? "⌥⌘Enter" : "⌥Enter";
 }

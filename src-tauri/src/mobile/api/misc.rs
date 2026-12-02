@@ -845,7 +845,8 @@ mod tests {
                 // `echo o''k` echoes the typed text, so look for the output line.
                 let b = entry.backlog.lock();
                 let text: Vec<u8> = b.buf.iter().copied().collect();
-                if String::from_utf8_lossy(&text).contains("\nok") {
+                let out = String::from_utf8_lossy(&text);
+                if out.contains("\nok") || out.contains("$ ok") {
                     return true;
                 }
             }

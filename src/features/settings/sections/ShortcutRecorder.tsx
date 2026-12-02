@@ -3,6 +3,7 @@
  * Produces Tauri global-shortcut accelerator strings (e.g. "CommandOrControl+Shift+Space"),
  * the format `settings::validate` parses via `Shortcut::from_str`. Esc cancels; "" = disabled.
  */
+import { nonMacSuperLabel } from "../../../lib/platform";
 import clsx from "clsx";
 import { Keyboard, RotateCcw, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -150,7 +151,7 @@ export function formatAccelerator(acc: string, mac = IS_MAC): string {
 	if (mac) {
 		return `${ctrl ? "⌃" : ""}${alt ? "⌥" : ""}${shift ? "⇧" : ""}${cmd ? "⌘" : ""}${keys.join("")}`;
 	}
-	return [ctrl && "Ctrl", sup && "Win", alt && "Alt", shift && "Shift", ...keys].filter(Boolean).join("+");
+	return [ctrl && "Ctrl", sup && nonMacSuperLabel(), alt && "Alt", shift && "Shift", ...keys].filter(Boolean).join("+");
 }
 
 export function ShortcutRecorder({
@@ -181,7 +182,7 @@ export function ShortcutRecorder({
 				// Echo held modifiers so the user sees the combo forming.
 				const held = IS_MAC
 					? `${e.ctrlKey ? "⌃" : ""}${e.altKey ? "⌥" : ""}${e.shiftKey ? "⇧" : ""}${e.metaKey ? "⌘" : ""}`
-					: [e.ctrlKey && "Ctrl", e.metaKey && "Win", e.altKey && "Alt", e.shiftKey && "Shift"]
+					: [e.ctrlKey && "Ctrl", e.metaKey && nonMacSuperLabel(), e.altKey && "Alt", e.shiftKey && "Shift"]
 							.filter(Boolean)
 							.join("+");
 				setHint(held ? t("shortcutsSettings.recorder.pressAnotherKey", { held }) : null);

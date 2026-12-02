@@ -31,6 +31,7 @@ use crate::schedules::probe::{self, ProbeOutcome};
 use crate::schedules::{runner, store};
 use crate::todos::store::NewTodo;
 
+#[cfg(any(target_os = "macos", test))]
 pub const LAUNCH_AGENT_LABEL: &str = "ai.omp.workspace.automation";
 pub const DAEMON_FLAG: &str = "--ompws-automation-daemon";
 
@@ -82,6 +83,7 @@ pub fn is_gui_running_at(data_dir: &Path) -> bool {
     try_lock_exclusive(&lock_path).is_none()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -90,6 +92,7 @@ fn xml_escape(raw: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn build_launch_agent_plist(exe_path: &Path, log_path: &Path) -> String {
     let exe = xml_escape(&exe_path.to_string_lossy());
     let log = xml_escape(&log_path.to_string_lossy());
@@ -127,6 +130,7 @@ fn launchctl_uid_target() -> String {
     format!("gui/{uid}")
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn invoke_launchctl_bootout(plist_path: &Path) {
     #[cfg(target_os = "macos")]
     {
@@ -143,6 +147,7 @@ fn invoke_launchctl_bootout(plist_path: &Path) {
     let _ = plist_path;
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn invoke_launchctl_bootstrap(plist_path: &Path) {
     #[cfg(target_os = "macos")]
     {
@@ -171,6 +176,7 @@ fn invoke_launchctl_bootstrap(plist_path: &Path) {
 
 /// Install, update, or remove the dedicated Vecway LaunchAgent plist under `launch_agents_dir`.
 /// Returns `Ok(true)` when disk state changed.
+#[cfg(any(target_os = "macos", test))]
 pub fn sync_launch_agent_in(
     launch_agents_dir: &Path,
     exe_path: &Path,
@@ -212,20 +218,159 @@ pub fn sync_launch_agent_in(
 
 static LAUNCH_AGENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Synchronously sync `~/Library/LaunchAgents/ai.omp.workspace.automation.plist`
-/// on macOS production instances under an OS-level serialization lock.
+#[cfg(any(target_os = "linux", test))]
+pub const SYSTEMD_UNIT_NAME: &str = "vecway-automation";
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_quote_arg(raw: &str) -> String {
+    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn build_systemd_service(exe_path: &Path, log_path: &Path) -> String {
+    let exe = systemd_quote_arg(&exe_path.to_string_lossy());
+    let log = log_path.to_string_lossy();
+    format!(
+        r#"[Unit]
+Description=Vecway Headless Automation Daemon
+
+[Service]
+Type=oneshot
+ExecStart={exe} {DAEMON_FLAG}
+StandardOutput=append:{log}
+StandardError=append:{log}
+"#
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub fn build_systemd_timer() -> String {
+    format!(
+        r#"[Unit]
+Description=Run Vecway Automation Daemon every minute
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+Unit={SYSTEMD_UNIT_NAME}.service
+
+[Install]
+WantedBy=timers.target
+"#
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn invoke_systemctl_user(args: &[&str]) {
+    let _ = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(all(not(target_os = "linux"), test))]
+fn invoke_systemctl_user(_args: &[&str]) {}
+
+/// Install, update, or remove `vecway-automation.{service,timer}` under `systemd_user_dir`.
+/// Returns `Ok(true)` when disk state changed.
+#[cfg(any(target_os = "linux", test))]
+pub fn sync_systemd_user_in(
+    systemd_user_dir: &Path,
+    exe_path: &Path,
+    log_path: &Path,
+    enabled: bool,
+    invoke_systemctl: bool,
+) -> Result<bool, String> {
+    let service_path = systemd_user_dir.join(format!("{SYSTEMD_UNIT_NAME}.service"));
+    let timer_path = systemd_user_dir.join(format!("{SYSTEMD_UNIT_NAME}.timer"));
+    let timer_unit = format!("{SYSTEMD_UNIT_NAME}.timer");
+
+    if !enabled {
+        let mut changed = false;
+        if service_path.exists() || timer_path.exists() {
+            if invoke_systemctl {
+                invoke_systemctl_user(&["disable", "--now", &timer_unit]);
+            }
+            if timer_path.exists() {
+                std::fs::remove_file(&timer_path).map_err(|e| e.to_string())?;
+                changed = true;
+            }
+            if service_path.exists() {
+                std::fs::remove_file(&service_path).map_err(|e| e.to_string())?;
+                changed = true;
+            }
+            if changed && invoke_systemctl {
+                invoke_systemctl_user(&["daemon-reload"]);
+            }
+        }
+        return Ok(changed);
+    }
+
+    std::fs::create_dir_all(systemd_user_dir).map_err(|e| e.to_string())?;
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    let service_content = build_systemd_service(exe_path, log_path);
+    let timer_content = build_systemd_timer();
+    let same_service = std::fs::read_to_string(&service_path).is_ok_and(|c| c == service_content);
+    let same_timer = std::fs::read_to_string(&timer_path).is_ok_and(|c| c == timer_content);
+    if same_service && same_timer {
+        return Ok(false);
+    }
+
+    let tmp_svc = service_path.with_extension(format!("service.{}.tmp", std::process::id()));
+    std::fs::write(&tmp_svc, &service_content).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp_svc, &service_path).map_err(|e| e.to_string())?;
+
+    let tmp_tmr = timer_path.with_extension(format!("timer.{}.tmp", std::process::id()));
+    std::fs::write(&tmp_tmr, &timer_content).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp_tmr, &timer_path).map_err(|e| e.to_string())?;
+
+    if invoke_systemctl {
+        invoke_systemctl_user(&["daemon-reload"]);
+        invoke_systemctl_user(&["enable", "--now", &timer_unit]);
+    }
+    Ok(true)
+}
+
+/// Synchronously sync the OS background scheduler (macOS LaunchAgent or Linux systemd user timer)
+/// on production instances under an OS-level serialization lock.
 pub fn sync_launch_agent_blocking(enabled: bool) -> Result<bool, String> {
     let _guard = LAUNCH_AGENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if !cfg!(target_os = "macos") || !crate::paths::is_default_data_dir() {
+    if !crate::paths::is_default_data_dir() {
         return Ok(false);
     }
     let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
-    let Some(home) = dirs::home_dir() else {
-        return Ok(false);
-    };
-    let agents_dir = home.join("Library").join("LaunchAgents");
     let log_path = crate::paths::logs_dir().join("automation-daemon.log");
-    sync_launch_agent_in(&agents_dir, &exe_path, &log_path, enabled, true)
+
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = dirs::home_dir() else {
+            return Ok(false);
+        };
+        let agents_dir = home.join("Library").join("LaunchAgents");
+        sync_launch_agent_in(&agents_dir, &exe_path, &log_path, enabled, true)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let Some(config_dir) = dirs::config_dir() else {
+            return Ok(false);
+        };
+        let systemd_dir = config_dir.join("systemd").join("user");
+        sync_systemd_user_in(&systemd_dir, &exe_path, &log_path, enabled, true)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (exe_path, log_path, enabled);
+        Ok(false)
+    }
 }
 
 fn should_notify_os(
@@ -259,7 +404,18 @@ async fn send_os_notification(settings: &Settings, title: &str, body: &str) {
         // The LaunchAgent captures stderr; this process does not install the GUI tracing subscriber.
         eprintln!("automation notification failed: {error:?}");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        let _ = tokio::process::Command::new("notify-send")
+            .args(["-a", "Vecway", title, body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (settings, title, body);
 }
 
@@ -1220,6 +1376,31 @@ mod tests {
 
         drop(guard);
         assert!(!is_gui_running_at(&tmp));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sync_systemd_user_in_writes_is_idempotent_and_removes_on_disable() {
+        let tmp = std::env::temp_dir().join(format!("ompws-sd-{}", uuid::Uuid::new_v4()));
+        let systemd_dir = tmp.join("systemd/user");
+        let log = tmp.join("logs/daemon.log");
+        let exe = PathBuf::from("/usr/bin/vecway");
+
+        assert!(sync_systemd_user_in(&systemd_dir, &exe, &log, true, false).unwrap());
+        assert!(!sync_systemd_user_in(&systemd_dir, &exe, &log, true, false).unwrap());
+        let svc = systemd_dir.join(format!("{SYSTEMD_UNIT_NAME}.service"));
+        let tmr = systemd_dir.join(format!("{SYSTEMD_UNIT_NAME}.timer"));
+        assert!(svc.is_file());
+        assert!(tmr.is_file());
+        let svc_text = std::fs::read_to_string(&svc).unwrap();
+        assert!(svc_text.contains(DAEMON_FLAG));
+        assert!(svc_text.contains("/usr/bin/vecway"));
+
+        assert!(sync_systemd_user_in(&systemd_dir, &exe, &log, false, false).unwrap());
+        assert!(!svc.exists());
+        assert!(!tmr.exists());
+        assert!(!sync_systemd_user_in(&systemd_dir, &exe, &log, false, false).unwrap());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
