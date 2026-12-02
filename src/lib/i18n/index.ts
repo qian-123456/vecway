@@ -62,7 +62,8 @@ export function t(
 ): string {
 	const pattern = FLAT_DICTS[locale]?.get(key) ?? FLAT_DICTS[DEFAULT_LOCALE].get(key);
 	if (pattern === undefined) return key;
-	const text = interpolate(pattern, params);
-	if (!IS_LINUX) return text;
-	return text.replace(/访达/g, "文件管理器").replace(/\bFinder\b/g, "File Manager");
+	const localized = IS_LINUX
+		? pattern.replace(/访达/g, "文件管理器").replace(/\bFinder\b/g, "File Manager")
+		: pattern;
+	return interpolate(localized, params);
 }

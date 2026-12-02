@@ -101,6 +101,9 @@ function onHardReloadKeydown(e: KeyboardEvent): void {
 function onCloseTabKeydown(e: KeyboardEvent): void {
 	if (IS_MAC) return;
 	if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "w" || e.key === "W")) {
+		// Keep Ctrl+W working as backward-kill-word inside the built-in terminal on Linux.
+		const target = e.target instanceof Element ? e.target : null;
+		if (target?.closest(".xterm")) return;
 		e.preventDefault();
 		closeActive();
 	}

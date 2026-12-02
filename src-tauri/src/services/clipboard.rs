@@ -207,7 +207,7 @@ async fn write_linux_clipboard_bytes(mime: &str, bytes: &[u8]) -> Result<(), Str
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
         else {
             continue;

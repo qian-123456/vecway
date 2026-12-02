@@ -31,6 +31,7 @@ use crate::schedules::probe::{self, ProbeOutcome};
 use crate::schedules::{runner, store};
 use crate::todos::store::NewTodo;
 
+#[cfg(any(target_os = "macos", test))]
 pub const LAUNCH_AGENT_LABEL: &str = "ai.omp.workspace.automation";
 pub const DAEMON_FLAG: &str = "--ompws-automation-daemon";
 
@@ -82,6 +83,7 @@ pub fn is_gui_running_at(data_dir: &Path) -> bool {
     try_lock_exclusive(&lock_path).is_none()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -90,6 +92,7 @@ fn xml_escape(raw: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn build_launch_agent_plist(exe_path: &Path, log_path: &Path) -> String {
     let exe = xml_escape(&exe_path.to_string_lossy());
     let log = xml_escape(&log_path.to_string_lossy());
@@ -127,6 +130,7 @@ fn launchctl_uid_target() -> String {
     format!("gui/{uid}")
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn invoke_launchctl_bootout(plist_path: &Path) {
     #[cfg(target_os = "macos")]
     {
@@ -143,6 +147,7 @@ fn invoke_launchctl_bootout(plist_path: &Path) {
     let _ = plist_path;
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn invoke_launchctl_bootstrap(plist_path: &Path) {
     #[cfg(target_os = "macos")]
     {
@@ -171,6 +176,7 @@ fn invoke_launchctl_bootstrap(plist_path: &Path) {
 
 /// Install, update, or remove the dedicated Vecway LaunchAgent plist under `launch_agents_dir`.
 /// Returns `Ok(true)` when disk state changed.
+#[cfg(any(target_os = "macos", test))]
 pub fn sync_launch_agent_in(
     launch_agents_dir: &Path,
     exe_path: &Path,
@@ -212,13 +218,16 @@ pub fn sync_launch_agent_in(
 
 static LAUNCH_AGENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(any(target_os = "linux", test))]
 pub const SYSTEMD_UNIT_NAME: &str = "vecway-automation";
 
+#[cfg(any(target_os = "linux", test))]
 fn systemd_quote_arg(raw: &str) -> String {
     let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn build_systemd_service(exe_path: &Path, log_path: &Path) -> String {
     let exe = systemd_quote_arg(&exe_path.to_string_lossy());
     let log = log_path.to_string_lossy();
@@ -235,6 +244,7 @@ StandardError=append:{log}
     )
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn build_systemd_timer() -> String {
     format!(
         r#"[Unit]
@@ -262,11 +272,12 @@ fn invoke_systemctl_user(args: &[&str]) {
         .status();
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), test))]
 fn invoke_systemctl_user(_args: &[&str]) {}
 
 /// Install, update, or remove `vecway-automation.{service,timer}` under `systemd_user_dir`.
 /// Returns `Ok(true)` when disk state changed.
+#[cfg(any(target_os = "linux", test))]
 pub fn sync_systemd_user_in(
     systemd_user_dir: &Path,
     exe_path: &Path,
