@@ -59,6 +59,8 @@ The project Tauri launchers do this automatically; never export alternate wrappe
 **Live UI:** small copy/spacing/style changes: targeted tests + `pnpm tsc --noEmit`; visually spot-check an existing preview when convenient.
 Multi-step interactions, floating layers, native shell changes or final sign-off: verify the live target window; use `vecway-native-ui-acceptance` for full native checks or white screens. Reuse the same idle verifier for follow-up; stop and report inaccessible UI rather than guessing coordinates. Avoid concurrent edits to mutually imported files while watching.
 
+**Bundled macOS acceptance (TCC permissions, notifications, Finder reveal, LaunchServices/icon, packaged relaunch):** unpackaged `tauri dev` inherits host-app TCC identity and does not prove release behavior. Verify these in an isolated temporary `.app` bundle with a distinct test bundle ID, temporary `OMPWS_DATA_DIR`, and post-run cleanup (`tccutil reset All <test-bundle-id>`) per `vecway-native-ui-acceptance` — never reuse `ai.omp.workspace` or touch `/Applications/Vecway.app` / `~/.vecway`.
+
 ## Git worktrees
 
 - **「打开 X 工作树」/「打开 Main」/「打开 XX 分支」= 启动该工作树的开发版窗口**（不是应用内会话/面板，也不是 Finder/VS Code）：

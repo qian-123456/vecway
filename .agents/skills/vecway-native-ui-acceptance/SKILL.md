@@ -18,6 +18,20 @@ Before a scenario or recovery action:
 - Freeze the build/revision and relevant fixture, configuration, and runtime dependencies for acceptance. Let edits settle first. Preserve completed evidence; rerun only scenarios whose relevant dependencies changed, recording the reason. Do not rebuild or restart between scenarios without a bounded need and the required authorization.
 - Check for macOS screen lock before interpreting black frames or failed foreground activation (locked sessions expose `loginwindow` in front and `IOConsoleLocked=Yes`); once the user reports unlocking, resume directly on the target window without re-questioning.
 
+# Isolated bundled .app acceptance (macOS)
+
+Unpackaged `tauri dev` binaries inherit TCC permissions from their launching host app (e.g., Terminal or an IDE), resolve `Reveal in Finder` to the debug binary, and take a different restart path than a packaged `.app`. Never treat dev-mode checks as proof of release behavior for macOS bundle-dependent features: TCC permissions (Accessibility, Screen Recording, Full Disk Access, EventKit/Contacts/Microphone prompts), macOS notifications (`UNUserNotificationCenter`), LaunchServices/bundle icon sync, Finder app reveal, or packaged relaunch.
+
+When verifying those features in a real `.app` bundle, enforce all three isolation layers so the installed `/Applications/Vecway.app`, its `~/.vecway` data, and its TCC grants remain untouched:
+
+1. **Distinct bundle identity**: Build with a temporary, uncommitted Tauri config override that sets a dedicated test `productName` and `identifier` (e.g., `Vecway PermTest` / `ai.omp.workspace.permtest.<slug>`). Never build, register, or grant TCC permissions to a test `.app` sharing `ai.omp.workspace` — macOS TCC keys records by bundle ID and code signature, so reusing the production ID overwrites the installed app's permissions and collides on LaunchServices / `open`.
+2. **Isolated data directory and relaunch guard**: Launch with a temporary `OMPWS_DATA_DIR` (e.g., `/tmp/vecway-acceptance-<slug>`). Isolated data directories keep databases, logs, caches, and locks separate and prevent writes to `~/Library/LaunchAgents` and global privacy files. Because packaged macOS relaunch invokes `/usr/bin/open "$app"` (without `-n`), shell-injected environment variables are not guaranteed to survive relaunch — do not trigger in-app Relaunch on a test `.app` unless `OMPWS_DATA_DIR` preservation across relaunch is guaranteed, or the relaunched instance will fall back to `~/.vecway`.
+3. **Temporary install location**: Run the test `.app` from its build output or `/tmp`; never install or copy it into `/Applications`.
+
+Local ad-hoc signed `.app` builds accurately cover packaged UI gating, Finder `.app` reveal, first-run system permission prompts, System Settings toggle + live polling, and restart-to-apply, but their ad-hoc signature changes on every rebuild — treat each build as single-use acceptance.
+
+After graceful close, delete the temporary `.app` bundle and its temporary `OMPWS_DATA_DIR`, and clear only the test identity's TCC rows (`tccutil reset All <test-bundle-id>`). Never run `tccutil` against `ai.omp.workspace`.
+
 # Actions and evidence
 
 - Default to silent semantic actions without foreground activation. Prefer documented semantic value-setting over keyboard entry. Verify each action with fresh state and, where needed, a matching exact-window screenshot. Inspect documented delivery/retry status before retrying; uncertain delivery requires observation, not blind repetition.
