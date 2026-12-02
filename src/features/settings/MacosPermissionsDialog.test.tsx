@@ -105,7 +105,11 @@ describe("MacosPermissionsDialog", () => {
 
 	it("invokes macosOpenPermissionPane and refreshes after Request Access", async () => {
 		const statusSpy = vi.spyOn(ipc, "macosPermissionsStatus").mockResolvedValue(makeStatus());
-		const openSpy = vi.spyOn(ipc, "macosOpenPermissionPane").mockResolvedValue(undefined);
+		const openSpy = vi.spyOn(ipc, "macosOpenPermissionPane").mockResolvedValue({
+			prompted: true,
+			granted: true,
+			openedSettings: false,
+		});
 
 		render(<MacosPermissionsDialog onClose={() => {}} />);
 		await waitFor(() => expect(screen.getByText("/Applications/Vecway.app")).toBeDefined());
@@ -117,13 +121,44 @@ describe("MacosPermissionsDialog", () => {
 
 		fireEvent.click(within(accRow).getByRole("button", { name: /打开设置/ }));
 		await waitFor(() => expect(openSpy).toHaveBeenCalledWith("accessibility"));
+		expect(screen.getByRole("status").textContent).toContain("已打开系统设置中的「辅助功能」");
 
 		fireEvent.click(within(remRow).getByRole("button", { name: "请求授权" }));
 		await waitFor(() => expect(openSpy).toHaveBeenCalledWith("reminders", true));
 		await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+		expect(screen.getByRole("status").textContent).toContain("已授予「提醒事项」权限");
+
+		openSpy.mockResolvedValueOnce({
+			prompted: true,
+			granted: false,
+			openedSettings: false,
+		});
+		fireEvent.click(within(remRow).getByRole("button", { name: "请求授权" }));
+		await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(3));
+		expect(screen.getByRole("status").textContent).toContain("未授予「提醒事项」权限");
 
 		fireEvent.click(within(autoRow).getByRole("button", { name: /打开设置/ }));
 		await waitFor(() => expect(openSpy).toHaveBeenCalledWith("automation"));
+	});
+
+	it("shows restart hint when opening Screen Recording settings", async () => {
+		vi.spyOn(ipc, "macosPermissionsStatus").mockResolvedValue(makeStatus());
+		vi.spyOn(ipc, "macosOpenPermissionPane").mockResolvedValue({
+			prompted: false,
+			granted: null,
+			openedSettings: true,
+		});
+
+		render(<MacosPermissionsDialog onClose={() => {}} />);
+		await waitFor(() => expect(screen.getByText("/Applications/Vecway.app")).toBeDefined());
+
+		const dialog = screen.getByRole("dialog", { name: "macOS 系统权限" });
+		const srRow = dialog.querySelector('[data-permission-id="screenRecording"]') as HTMLElement;
+		fireEvent.click(within(srRow).getByRole("button", { name: /打开设置/ }));
+
+		await waitFor(() =>
+			expect(screen.getByRole("status").textContent).toContain("勾选后需重启 Vecway 才会生效"),
+		);
 	});
 
 	it("invokes macosRevealCurrentApp when clicking Reveal in Finder", async () => {

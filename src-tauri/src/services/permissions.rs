@@ -30,6 +30,14 @@ pub struct MacosPermissionsStatus {
     pub permissions: Vec<MacosPermissionEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacosPermissionActionResult {
+    pub prompted: bool,
+    pub granted: Option<bool>,
+    pub opened_settings: bool,
+}
+
 const DEFAULT_APP_NAME: &str = "Vecway";
 
 /// Resolve the enclosing `.app` bundle directory from `exe_path`, falling back
@@ -122,6 +130,55 @@ fn classify_tcc_auth_status(status: isize) -> MacosPermissionState {
         3 => MacosPermissionState::Granted,
         _ => MacosPermissionState::Unknown,
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_effective_state_with_set(
+    id: &str,
+    raw_state: MacosPermissionState,
+    session_granted: &std::collections::HashSet<String>,
+) -> MacosPermissionState {
+    // EventKit may cache `NotDetermined` in-process even after TCC grants access.
+    if raw_state == MacosPermissionState::NotDetermined && session_granted.contains(id) {
+        MacosPermissionState::Granted
+    } else {
+        raw_state
+    }
+}
+
+#[cfg(target_os = "macos")]
+static SESSION_GRANTED_PERMISSIONS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<String>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn session_granted_set() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    SESSION_GRANTED_PERMISSIONS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+#[cfg(target_os = "macos")]
+fn record_session_grant(id: &str, granted: Option<bool>) {
+    let Ok(mut set) = session_granted_set().lock() else {
+        return;
+    };
+    match granted {
+        Some(true) => {
+            set.insert(id.to_string());
+        }
+        Some(false) => {
+            set.remove(id);
+        }
+        None => {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_effective_state(id: &str, raw_state: MacosPermissionState) -> MacosPermissionState {
+    let Ok(set) = session_granted_set().lock() else {
+        return raw_state;
+    };
+    resolve_effective_state_with_set(id, raw_state, &set)
 }
 
 #[cfg(target_os = "macos")]
@@ -313,9 +370,17 @@ mod macos {
         classify_tcc_auth_status(status)
     }
 
-    /// On-demand EventKit authorization prompt. Returns `true` if a native prompt was requested.
+    fn send_prompt_result(tx: &Mutex<Option<mpsc::SyncSender<bool>>>, granted: Bool) {
+        if let Ok(mut guard) = tx.lock() {
+            if let Some(sender) = guard.take() {
+                let _ = sender.send(granted.as_bool());
+            }
+        }
+    }
+
+    /// On-demand EventKit authorization prompt. Returns `(prompted, granted)`.
     /// Guarded by `NotDetermined` + Info.plist key presence so unpackaged dev builds never abort.
-    fn prompt_eventkit(is_reminders: bool) -> bool {
+    fn prompt_eventkit(is_reminders: bool) -> (bool, Option<bool>) {
         let (entity_type, current_state, has_plist_key) = if is_reminders {
             (
                 EK_ENTITY_TYPE_REMINDER,
@@ -330,25 +395,21 @@ mod macos {
             )
         };
         if current_state != MacosPermissionState::NotDetermined || !has_plist_key {
-            return false;
+            return (false, None);
         }
         let Some(cls) = AnyClass::get(c"EKEventStore") else {
-            return false;
+            return (false, None);
         };
         // SAFETY: `+[EKEventStore new]` returns a retained instance (or nil).
         let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
         let Some(store) = store else {
-            return false;
+            return (false, None);
         };
 
         let (tx, rx) = mpsc::sync_channel::<bool>(1);
         let tx = Mutex::new(Some(tx));
         let block = RcBlock::new(move |granted: Bool, _err: *mut AnyObject| {
-            if let Ok(mut guard) = tx.lock() {
-                if let Some(sender) = guard.take() {
-                    let _ = sender.send(granted.as_bool());
-                }
-            }
+            send_prompt_result(&tx, granted);
         });
 
         let use_full_access = eventkit_supports_full_access(is_reminders);
@@ -370,42 +431,37 @@ mod macos {
                 ];
             }
         }
-        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
-        true
+        (true, rx.recv_timeout(PROMPT_WAIT_TIMEOUT).ok())
     }
 
-    pub fn prompt_reminders() -> bool {
+    pub fn prompt_reminders() -> (bool, Option<bool>) {
         prompt_eventkit(true)
     }
 
-    pub fn prompt_calendars() -> bool {
+    pub fn prompt_calendars() -> (bool, Option<bool>) {
         prompt_eventkit(false)
     }
 
     /// On-demand Contacts authorization prompt. Guarded against missing Info.plist key.
-    pub fn prompt_contacts() -> bool {
+    pub fn prompt_contacts() -> (bool, Option<bool>) {
         if contacts_state() != MacosPermissionState::NotDetermined
             || !has_contacts_usage_description()
         {
-            return false;
+            return (false, None);
         }
         let Some(cls) = AnyClass::get(c"CNContactStore") else {
-            return false;
+            return (false, None);
         };
         // SAFETY: `+[CNContactStore new]` returns a retained instance (or nil).
         let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
         let Some(store) = store else {
-            return false;
+            return (false, None);
         };
 
         let (tx, rx) = mpsc::sync_channel::<bool>(1);
         let tx = Mutex::new(Some(tx));
         let block = RcBlock::new(move |granted: Bool, _err: *mut AnyObject| {
-            if let Ok(mut guard) = tx.lock() {
-                if let Some(sender) = guard.take() {
-                    let _ = sender.send(granted.as_bool());
-                }
-            }
+            send_prompt_result(&tx, granted);
         });
 
         // SAFETY: Selector matches `void (^)(BOOL, NSError *)` completion handler signature.
@@ -416,29 +472,24 @@ mod macos {
                 completionHandler: &*block
             ];
         }
-        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
-        true
+        (true, rx.recv_timeout(PROMPT_WAIT_TIMEOUT).ok())
     }
 
     /// On-demand Microphone authorization prompt. Guarded against missing Info.plist key.
-    pub fn prompt_microphone() -> bool {
+    pub fn prompt_microphone() -> (bool, Option<bool>) {
         if microphone_state() != MacosPermissionState::NotDetermined
             || !has_microphone_usage_description()
         {
-            return false;
+            return (false, None);
         }
         let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
-            return false;
+            return (false, None);
         };
         let media_type = NSString::from_str("soun");
         let (tx, rx) = mpsc::sync_channel::<bool>(1);
         let tx = Mutex::new(Some(tx));
         let block = RcBlock::new(move |granted: Bool| {
-            if let Ok(mut guard) = tx.lock() {
-                if let Some(sender) = guard.take() {
-                    let _ = sender.send(granted.as_bool());
-                }
-            }
+            send_prompt_result(&tx, granted);
         });
 
         // SAFETY: Selector matches `void (^)(BOOL)` completion handler signature.
@@ -449,8 +500,7 @@ mod macos {
                 completionHandler: &*block
             ];
         }
-        let _ = rx.recv_timeout(PROMPT_WAIT_TIMEOUT);
-        true
+        (true, rx.recv_timeout(PROMPT_WAIT_TIMEOUT).ok())
     }
 }
 
@@ -476,10 +526,10 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             Err(_) => (None, DEFAULT_APP_NAME.to_string()),
         };
 
-        let reminders_state = macos::reminders_state();
-        let calendars_state = macos::calendars_state();
-        let contacts_state = macos::contacts_state();
-        let microphone_state = macos::microphone_state();
+        let reminders_state = resolve_effective_state("reminders", macos::reminders_state());
+        let calendars_state = resolve_effective_state("calendars", macos::calendars_state());
+        let contacts_state = resolve_effective_state("contacts", macos::contacts_state());
+        let microphone_state = resolve_effective_state("microphone", macos::microphone_state());
 
         let permissions = vec![
             MacosPermissionEntry {
@@ -556,7 +606,7 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
 pub async fn macos_open_permission_pane(
     permission_id: String,
     prompt: Option<bool>,
-) -> Result<(), String> {
+) -> Result<MacosPermissionActionResult, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (permission_id, prompt);
@@ -566,23 +616,40 @@ pub async fn macos_open_permission_pane(
     #[cfg(target_os = "macos")]
     {
         let url = permission_pane_url(&permission_id)?;
+        let mut prompted = false;
+        let mut granted = None;
+
         if prompt == Some(true) {
             match permission_id.as_str() {
-                "accessibility" => macos::prompt_accessibility(),
-                "screenRecording" => macos::prompt_screen_recording(),
+                "accessibility" => {
+                    prompted = true;
+                    macos::prompt_accessibility();
+                }
+                "screenRecording" => {
+                    prompted = true;
+                    macos::prompt_screen_recording();
+                }
                 "reminders" | "calendars" | "contacts" | "microphone" => {
                     let id = permission_id.clone();
-                    let prompted = tokio::task::spawn_blocking(move || match id.as_str() {
-                        "reminders" => macos::prompt_reminders(),
-                        "calendars" => macos::prompt_calendars(),
-                        "contacts" => macos::prompt_contacts(),
-                        "microphone" => macos::prompt_microphone(),
-                        _ => false,
-                    })
-                    .await
-                    .map_err(|e| format!("permission prompt task failed: {e}"))?;
-                    if prompted {
-                        return Ok(());
+                    let (did_prompt, did_grant) =
+                        tokio::task::spawn_blocking(move || match id.as_str() {
+                            "reminders" => macos::prompt_reminders(),
+                            "calendars" => macos::prompt_calendars(),
+                            "contacts" => macos::prompt_contacts(),
+                            "microphone" => macos::prompt_microphone(),
+                            _ => (false, None),
+                        })
+                        .await
+                        .map_err(|e| format!("permission prompt task failed: {e}"))?;
+                    prompted = did_prompt;
+                    granted = did_grant;
+                    record_session_grant(&permission_id, did_grant);
+                    if did_prompt {
+                        return Ok(MacosPermissionActionResult {
+                            prompted: true,
+                            granted: did_grant,
+                            opened_settings: false,
+                        });
                     }
                 }
                 _ => {}
@@ -595,7 +662,11 @@ pub async fn macos_open_permission_pane(
         if !status.success() {
             return Err(format!("open exited with status {status}"));
         }
-        Ok(())
+        Ok(MacosPermissionActionResult {
+            prompted,
+            granted,
+            opened_settings: true,
+        })
     }
 }
 
@@ -797,6 +868,34 @@ mod tests {
         assert!(
             !entitlements.contains("com.apple.security.app-sandbox"),
             "Entitlements.plist must not enable App Sandbox for a terminal/agent host"
+        );
+    }
+
+    #[test]
+    fn test_resolve_effective_state_overrides_cached_not_determined() {
+        let mut granted = std::collections::HashSet::new();
+        granted.insert("reminders".to_string());
+
+        assert_eq!(
+            resolve_effective_state_with_set(
+                "reminders",
+                MacosPermissionState::NotDetermined,
+                &granted
+            ),
+            MacosPermissionState::Granted
+        );
+        // Real system Denied/Granted still takes precedence over session cache.
+        assert_eq!(
+            resolve_effective_state_with_set("reminders", MacosPermissionState::Denied, &granted),
+            MacosPermissionState::Denied
+        );
+        assert_eq!(
+            resolve_effective_state_with_set(
+                "calendars",
+                MacosPermissionState::NotDetermined,
+                &granted
+            ),
+            MacosPermissionState::NotDetermined
         );
     }
 

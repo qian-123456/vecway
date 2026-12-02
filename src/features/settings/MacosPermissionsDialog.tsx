@@ -17,6 +17,7 @@ import {
 	macosOpenPermissionPane,
 	macosPermissionsStatus,
 	macosRevealCurrentApp,
+	type MacosPermissionActionResult,
 	type MacosPermissionEntry,
 	type MacosPermissionId,
 	type MacosPermissionState,
@@ -104,6 +105,60 @@ function statusBadgeProps(
 	}
 }
 
+function buildActionNotice(
+	id: MacosPermissionId,
+	prompt: boolean,
+	result: MacosPermissionActionResult | undefined,
+	title: string,
+	appName: string,
+	t: (key: string, params?: Record<string, string>) => string,
+): { tone: "success" | "info"; text: string } | null {
+	if (!prompt) {
+		return {
+			tone: "info",
+			text:
+				id === "screenRecording"
+					? t("settingsSections.general.permissionsDialog.feedbackScreenRecordingRestart", {
+							title,
+							appName,
+						})
+					: t("settingsSections.general.permissionsDialog.feedbackOpenedSettings", { title }),
+		};
+	}
+	if (!result) return null;
+	if (result.granted === true) {
+		return {
+			tone: "success",
+			text: t("settingsSections.general.permissionsDialog.feedbackGranted", { title }),
+		};
+	}
+	if (result.granted === false) {
+		return {
+			tone: "info",
+			text: t("settingsSections.general.permissionsDialog.feedbackDenied", { title }),
+		};
+	}
+	if (result.openedSettings) {
+		return {
+			tone: "info",
+			text:
+				id === "screenRecording"
+					? t("settingsSections.general.permissionsDialog.feedbackScreenRecordingRestart", {
+							title,
+							appName,
+						})
+					: t("settingsSections.general.permissionsDialog.feedbackOpenedSettings", { title }),
+		};
+	}
+	if (result.prompted) {
+		return {
+			tone: "info",
+			text: t("settingsSections.general.permissionsDialog.feedbackPromptTimedOut", { title }),
+		};
+	}
+	return null;
+}
+
 export function MacosPermissionsDialog({
 	onClose,
 	initialStatus = null,
@@ -115,6 +170,7 @@ export function MacosPermissionsDialog({
 	const [revealing, setRevealing] = useState(false);
 	const [openingId, setOpeningId] = useState<MacosPermissionId | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [notice, setNotice] = useState<{ tone: "success" | "info"; text: string } | null>(null);
 
 	const reqSeq = useRef(0);
 	const mountedRef = useRef(true);
@@ -175,15 +231,18 @@ export function MacosPermissionsDialog({
 	const handleOpenPane = async (id: MacosPermissionId, prompt = false) => {
 		setOpeningId(id);
 		setError(null);
+		setNotice(null);
+		const title = t(`settingsSections.general.permissionsDialog.items.${id}.title`);
 		try {
+			const result = prompt
+				? await macosOpenPermissionPane(id, true)
+				: await macosOpenPermissionPane(id);
+			if (!mountedRef.current) return;
 			if (prompt) {
-				await macosOpenPermissionPane(id, true);
-				if (mountedRef.current) {
-					void refresh();
-				}
-			} else {
-				await macosOpenPermissionPane(id);
+				await refresh();
+				if (!mountedRef.current) return;
 			}
+			setNotice(buildActionNotice(id, prompt, result, title, status?.appName || "Vecway", t));
 		} catch (err) {
 			if (mountedRef.current) {
 				setError(t("settingsSections.general.permissionsDialog.openFailed", { error: errMsg(err) }));
@@ -263,6 +322,19 @@ export function MacosPermissionsDialog({
 						className="rounded-lg border border-[color-mix(in_srgb,var(--status-error)_35%,transparent)] bg-[color-mix(in_srgb,var(--status-error)_10%,transparent)] px-3 py-2 text-xs text-[var(--status-error)]"
 					>
 						{error}
+					</div>
+				)}
+
+				{notice && !error && (
+					<div
+						role="status"
+						className={
+							notice.tone === "success"
+								? "rounded-lg border border-[color-mix(in_srgb,var(--status-success)_35%,transparent)] bg-[color-mix(in_srgb,var(--status-success)_10%,transparent)] px-3 py-2 text-xs text-[var(--status-success)]"
+								: "rounded-lg hairline bg-[var(--well-bg)] px-3 py-2 text-xs text-[var(--text-80)]"
+						}
+					>
+						{notice.text}
 					</div>
 				)}
 

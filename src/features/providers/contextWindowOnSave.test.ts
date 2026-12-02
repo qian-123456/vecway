@@ -23,6 +23,7 @@ it("offers only upstream declarable service protocols and detects incompatible p
  expect(serviceApiSupportsKind("image", "openai-speech")).toBe(false);
  expect(serviceApiSupportsKind("image", "openai-images")).toBe(true);
  expect(serviceApiSupportsKind("image", "openai-responses")).toBe(true);
+ expect(serviceApiSupportsKind("image", "antigravity-acp")).toBeNull();
  expect(SERVICE_PURPOSES.every((p) => p.apis.length > 0)).toBe(true);
  expect(serviceApiSupportsKind("unknown", "custom-api")).toBeNull();
 });
