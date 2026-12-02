@@ -8,6 +8,7 @@ Tauri 2 + React 19 + TS + Vite + Tailwind v4 desktop workbench for OMP agent ses
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | Types (§4), events (§5), DB (§6), commands (§7), module APIs (§9) |
 | [Design intent](docs/DESIGN_INTENT.md) | User-confirmed UX, visual, copy, and product decisions |
+| [Testing](docs/TESTING.md) | Tiered acceptance criteria, isolated `.app` sandbox (`scripts/test-bundle.mjs`), and visual evidence |
 | [Mobile design](docs/MOBILE_DESIGN.md) · [Mobile PRD](docs/MOBILE_PRD.md) | Phone UI and acceptance · capabilities |
 | [Layers](docs/LAYERS.md) · [Desktop OMP settings](docs/OMP_SETTINGS_DESKTOP.md) | Floating UI · settings placement |
 | [Auto-update](docs/AUTO_UPDATE.md) · [Release guide](docs/RELEASE_GUIDE.md) | Signing and update behavior · release workflow |
@@ -56,10 +57,7 @@ Use official Cargo from `~/.cargo/bin` with the user-configured Kache 2.0.0 shar
 Before direct Cargo calls: `unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`.
 The project Tauri launchers do this automatically; never export alternate wrappers.
 
-**Live UI:** small copy/spacing/style changes: targeted tests + `pnpm tsc --noEmit`; visually spot-check an existing preview when convenient.
-Multi-step interactions, floating layers, native shell changes or final sign-off: verify the live target window; use `vecway-native-ui-acceptance` for full native checks or white screens. Reuse the same idle verifier for follow-up; stop and report inaccessible UI rather than guessing coordinates. Avoid concurrent edits to mutually imported files while watching.
-
-**Bundled macOS acceptance (TCC permissions, notifications, Finder reveal, LaunchServices/icon, packaged relaunch):** unpackaged `tauri dev` inherits host-app TCC identity and does not prove release behavior. Verify these in an isolated temporary `.app` bundle with a distinct test bundle ID, temporary `OMPWS_DATA_DIR`, and post-run cleanup (`tccutil reset All <test-bundle-id>`) per `vecway-native-ui-acceptance` — never reuse `ai.omp.workspace` or touch `/Applications/Vecway.app` / `~/.vecway`.
+**Verification & acceptance:** Follow the dependency-based tiers and screenshot-evidence rules in `docs/TESTING.md`. Use `scripts/open-worktree.mjs` for isolated dev windows, `scripts/test-bundle.mjs` for isolated macOS `.app` bundle verification (TCC permissions, notifications, Finder reveal, LaunchServices/icon, packaged relaunch), and `vecway-native-ui-acceptance` when driving native GUI checks or recovering white screens. Reuse the same idle verifier for follow-up; stop and report inaccessible UI rather than guessing coordinates. Avoid concurrent edits to mutually imported files while watching.
 
 ## Git worktrees
 

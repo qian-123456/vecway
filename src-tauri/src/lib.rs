@@ -207,10 +207,21 @@ if [ -x "$LSREGISTER" ]; then
   "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true
 fi
 sleep 0.2
+open_app() {{
+  if [ -n "${{OMPWS_DATA_DIR:-}}" ] && [ -n "${{PI_CODING_AGENT_DIR:-}}" ]; then
+    exec /usr/bin/open --env "OMPWS_DATA_DIR=$OMPWS_DATA_DIR" --env "PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR" "$@"
+  elif [ -n "${{OMPWS_DATA_DIR:-}}" ]; then
+    exec /usr/bin/open --env "OMPWS_DATA_DIR=$OMPWS_DATA_DIR" "$@"
+  elif [ -n "${{PI_CODING_AGENT_DIR:-}}" ]; then
+    exec /usr/bin/open --env "PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR" "$@"
+  else
+    exec /usr/bin/open "$@"
+  fi
+}}
 if [ "$#" -gt 0 ]; then
-  exec /usr/bin/open "$app" --args "$@"
+  open_app "$app" --args "$@"
 else
-  exec /usr/bin/open "$app"
+  open_app "$app"
 fi"#
     )
 }
@@ -1001,6 +1012,13 @@ tools:
         let lsreg_pos = script.find("lsregister").unwrap();
         let open_pos = script.find("/usr/bin/open").unwrap();
         assert!(touch_pos < lsreg_pos && lsreg_pos < open_pos);
+    }
+
+    #[test]
+    fn test_macos_relaunch_script_preserves_isolated_data_dirs() {
+        let script = macos_relaunch_script();
+        assert!(script.contains("--env \"OMPWS_DATA_DIR=$OMPWS_DATA_DIR\""));
+        assert!(script.contains("--env \"PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR\""));
     }
 
     #[cfg(target_os = "macos")]
