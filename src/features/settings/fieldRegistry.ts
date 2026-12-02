@@ -29,6 +29,11 @@ export const FIELD_REGISTRY: FieldDefinition[] = [
 		keywords: ["binary", "omp", "path", "可执行", "路径", "命令行", "版本", "version"],
 	},
 	{
+		id: "useLocalAgy",
+		sectionId: "advanced",
+		keywords: ["agy", "antigravity", "local", "本机", "路径", "版本", "跳过下载", "PI_AGY_PATH"],
+	},
+	{
 		id: "ompConfigFiles",
 		sectionId: "advanced",
 		keywords: ["config.yml", "配置文件", "agent", "目录", "重新读取", "刷新", "reload"],

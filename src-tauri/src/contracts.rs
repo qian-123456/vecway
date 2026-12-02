@@ -1067,6 +1067,9 @@ pub struct Settings {
     pub default_approval_mode: String,
     /// Default "omp".
     pub omp_binary: String,
+    /// Default false: follow OMP's own agy resolution unless user opts into reusing local `agy`.
+    #[serde(default)]
+    pub use_local_agy: bool,
     /// Defaults: turn_end/approval/exit true, sound false.
     pub notify_turn_end: bool,
     pub notify_approval: bool,
@@ -1259,6 +1262,7 @@ impl Default for Settings {
             idle_suspend_minutes: 10,
             default_approval_mode: "yolo".to_string(),
             omp_binary: "omp".to_string(),
+            use_local_agy: false,
             notify_turn_end: true,
             notify_approval: true,
             notify_exit: true,

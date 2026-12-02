@@ -2063,6 +2063,136 @@ pub(crate) async fn probe_omp_info(exe: std::path::PathBuf, path: &str) -> Resul
     })
 }
 
+/// Return value of `agy_info`: full transparency into Antigravity CLI (`agy`) resolution.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyInfo {
+    pub use_local_agy: bool,
+    /// `"env"` | `"local"` | `"managed"`
+    pub effective_source: String,
+    pub effective_path: Option<String>,
+    pub effective_version: Option<String>,
+    pub env_override: Option<String>,
+    pub env_override_exists: bool,
+    pub env_override_version: Option<String>,
+    pub local_path: Option<String>,
+    pub local_version: Option<String>,
+    pub managed_dir: String,
+    pub managed_path: Option<String>,
+    pub managed_version: Option<String>,
+    pub gemini_dir: String,
+    pub gemini_dir_exists: bool,
+}
+
+async fn probe_agy_version(exe: &std::path::Path, path_env: &str) -> Option<String> {
+    if !exe.is_file() {
+        return None;
+    }
+    let cwd = neutral_cwd().ok()?;
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.current_dir(cwd)
+        .arg("--version")
+        .env("PATH", path_env)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd.spawn().ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
+/// `agy_info`: probes `PI_AGY_PATH`, local `agy`, and OMP's managed `agy` copy.
+#[tauri::command]
+pub async fn agy_info(state: tauri::State<'_, AppState>) -> Result<AgyInfo, String> {
+    let use_local_agy = state.settings.read().use_local_agy;
+    let path_env = crate::terminal::env::augmented_path();
+    let env_override = std::env::var("PI_AGY_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let env_override_exists = env_override
+        .as_deref()
+        .is_some_and(|p| std::path::Path::new(p).is_file());
+
+    let local_path = crate::terminal::env::find_agy_on_system(&path_env);
+    let agy_root = crate::paths::omp_root_dir().join("antigravity-cli");
+    let managed_dir = agy_root.join("bin");
+    let managed_path = crate::terminal::env::find_managed_agy_binary(&managed_dir);
+    let gemini_dir = agy_root.join("gemini");
+    let gemini_dir_exists = gemini_dir.is_dir();
+
+    let (env_override_version, local_version, managed_version) = tokio::join!(
+        async {
+            match env_override.as_deref() {
+                Some(p) if env_override_exists => {
+                    probe_agy_version(std::path::Path::new(p), &path_env).await
+                }
+                _ => None,
+            }
+        },
+        async {
+            match local_path.as_deref() {
+                Some(p) => probe_agy_version(std::path::Path::new(p), &path_env).await,
+                None => None,
+            }
+        },
+        async {
+            match managed_path.as_deref() {
+                Some(p) => probe_agy_version(std::path::Path::new(p), &path_env).await,
+                None => None,
+            }
+        },
+    );
+
+    let (effective_source, effective_path, effective_version) = if let Some(p) = &env_override {
+        (
+            "env".to_string(),
+            Some(p.clone()),
+            env_override_version.clone(),
+        )
+    } else if use_local_agy && local_path.is_some() {
+        (
+            "local".to_string(),
+            local_path.clone(),
+            local_version.clone(),
+        )
+    } else {
+        (
+            "managed".to_string(),
+            managed_path.clone(),
+            managed_version.clone(),
+        )
+    };
+
+    Ok(AgyInfo {
+        use_local_agy,
+        effective_source,
+        effective_path,
+        effective_version,
+        env_override,
+        env_override_exists,
+        env_override_version,
+        local_path,
+        local_version,
+        managed_dir: managed_dir.to_string_lossy().to_string(),
+        managed_path,
+        managed_version,
+        gemini_dir: gemini_dir.to_string_lossy().to_string(),
+        gemini_dir_exists,
+    })
+}
+
 const OMP_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// `omp update` downloads the ~200 MB standalone binary; at ~0.6 MB/s (typical
 /// without a fast GitHub route) that already takes ~5 min, so keep generous headroom.

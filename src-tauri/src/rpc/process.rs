@@ -3,22 +3,22 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tauri::Emitter;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
-use tracing::instrument::WithSubscriber;
 use tracing::Instrument;
+use tracing::instrument::WithSubscriber;
 
 use crate::contracts::{LiveSessionInfo, PendingUiRequest, Settings, StartOpts};
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::rpc::frame::{ChunkReassembler, MAX_REASSEMBLED_CEILING};
-use crate::rpc::frame_batch::{slim_rpc_frame, FrameBatcher, DEFAULT_BATCH_WINDOW};
+use crate::rpc::frame_batch::{DEFAULT_BATCH_WINDOW, FrameBatcher, slim_rpc_frame};
 use crate::state::{AppEvent, AppState};
 use crate::{paths, rpc};
 
@@ -847,13 +847,8 @@ fn transcript_cache_key(file: &str, fall_back_to_id: bool) -> Option<String> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        return field("providerPromptCacheKey").or_else(|| {
-            if fall_back_to_id {
-                field("id")
-            } else {
-                None
-            }
-        });
+        return field("providerPromptCacheKey")
+            .or_else(|| if fall_back_to_id { field("id") } else { None });
     }
     None
 }
@@ -968,11 +963,7 @@ fn build_command(opts: &StartOpts, settings: &Settings) -> Result<tokio::process
             return None;
         }
         let m = settings.new_session_model.as_deref()?.trim();
-        if m.is_empty() {
-            None
-        } else {
-            Some(m)
-        }
+        if m.is_empty() { None } else { Some(m) }
     });
     if let Some(model) = effective_model {
         cmd.arg("--model")
@@ -1465,7 +1456,7 @@ pub async fn spawn_with_sink(
         let mut cmd = build_command(opts, settings)?;
         let path = augmented_path().await;
         cmd.env("PATH", &path);
-        crate::terminal::env::apply_agy_env(&mut cmd, &path);
+        crate::terminal::env::apply_agy_env(&mut cmd, &path, settings.use_local_agy);
         // Same resolution std uses for the child (program looked up in the child's PATH).
         let omp_fingerprint = omp_fingerprint(&settings.omp_binary, &path);
         let mut native_hash = String::new();

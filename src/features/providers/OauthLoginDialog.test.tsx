@@ -3,7 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OauthUiEvent } from "../../lib/contracts";
 
-const { onProvidersOauth, oauthLoginProviders, oauthLoginStart, oauthLoginCancel, oauthLoginOpenUrl, oauthLoginStatus, reloadProviders, confirmDialog } = vi.hoisted(() => ({
+const { agyInfo, patchSettings, onProvidersOauth, oauthLoginProviders, oauthLoginStart, oauthLoginCancel, oauthLoginOpenUrl, oauthLoginStatus, reloadProviders, confirmDialog } = vi.hoisted(() => ({
+	agyInfo: vi.fn(),
+	patchSettings: vi.fn(),
 	onProvidersOauth: vi.fn(),
 	oauthLoginProviders: vi.fn(),
 	oauthLoginStart: vi.fn(),
@@ -17,6 +19,8 @@ const { onProvidersOauth, oauthLoginProviders, oauthLoginStart, oauthLoginCancel
 vi.mock("../../lib/events", () => ({ onProvidersOauth }));
 vi.mock("../../lib/dialogs", () => ({ confirmDialog, errMsg: (e: unknown) => String(e) }));
 vi.mock("../../lib/ipc", () => ({
+	agyInfo,
+	patchSettings,
 	oauthLoginCancel,
 	oauthLoginOpenUrl,
 	oauthLoginProviders,
@@ -34,6 +38,8 @@ afterEach(cleanup);
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	agyInfo.mockResolvedValue(null);
+	patchSettings.mockResolvedValue(undefined);
 	onProvidersOauth.mockResolvedValue(vi.fn());
 	oauthLoginProviders.mockResolvedValue([{ id: "p1", name: "Provider One", available: true }]);
 	oauthLoginStart.mockResolvedValue(undefined);
@@ -118,6 +124,49 @@ describe("OauthLoginDialog supplier search", () => {
 		expect(screen.queryByText("Second Supplier")).toBeNull();
 		expect(oauthLoginCancel).toHaveBeenCalledTimes(1);
 		expect(oauthLoginStart).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("OauthLoginDialog Antigravity runtime", () => {
+	it("shows managed runtime details and switches to local before restarting login", async () => {
+		const patch = deferred<void>();
+		const cancel = deferred<void>();
+		agyInfo.mockResolvedValue({
+			useLocalAgy: false,
+			effectiveSource: "managed",
+			effectivePath: null,
+			effectiveVersion: null,
+			envOverride: null,
+			envOverrideExists: false,
+			envOverrideVersion: null,
+			localPath: "/usr/local/bin/agy",
+			localVersion: "1.5.20",
+			managedDir: "/home/u/.omp/antigravity-cli/bin",
+			managedPath: null,
+			managedVersion: null,
+			geminiDir: "/home/u/.omp/antigravity-cli/gemini",
+			geminiDirExists: false,
+		});
+		oauthLoginProviders.mockResolvedValue([{ id: "antigravity-cli", name: "Antigravity", available: true }]);
+		patchSettings.mockReturnValue(patch.promise);
+		oauthLoginCancel.mockReturnValue(cancel.promise);
+		render(<OauthLoginDialog onClose={() => {}} initialProviderId="antigravity-cli" />);
+
+		await waitFor(() => expect(oauthLoginStart).toHaveBeenCalledWith("antigravity-cli"));
+		expect(await screen.findByText(tNow("providers.oauthAgySourceLine", { source: tNow("providers.oauthAgySourceManaged") }))).toBeTruthy();
+		expect(screen.getByText("/home/u/.omp/antigravity-cli/bin")).toBeTruthy();
+		expect(screen.getByText(tNow("providers.oauthAgyDirLine", { dir: "/home/u/.omp/antigravity-cli/gemini" }))).toBeTruthy();
+		expect(screen.getByText(tNow("providers.oauthAgyPreparingNote"))).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.oauthAgySwitchLocalBtn", { version: "1.5.20" }) }));
+		expect(patchSettings).toHaveBeenCalledWith({ useLocalAgy: true });
+		expect(oauthLoginCancel).not.toHaveBeenCalled();
+		await act(async () => { patch.resolve(); });
+		await waitFor(() => expect(oauthLoginCancel).toHaveBeenCalledTimes(1));
+		expect(oauthLoginStart).toHaveBeenCalledTimes(1);
+		await act(async () => { cancel.resolve(); });
+		await waitFor(() => expect(oauthLoginStart).toHaveBeenCalledTimes(2));
+		expect(oauthLoginStart).toHaveBeenLastCalledWith("antigravity-cli");
 	});
 });
 

@@ -5,8 +5,8 @@ import { CheckCircle2, Download, FileDown, FileText, FileUp, FolderOpen, Loader2
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../../../stores/language";
 import { confirmDialog, errMsg } from "../../../lib/dialogs";
-import type { OmpInfo } from "../../../lib/contracts";
-import { appPaths, installStatusExtensionGlobally, ompInfo, readTextFile, writeTextFile } from "../../../lib/ipc";
+import type { AgyInfo, OmpInfo } from "../../../lib/contracts";
+import { agyInfo, appPaths, installStatusExtensionGlobally, ompInfo, readTextFile, writeTextFile } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { useOmpConfigStore } from "../ompConfigStore";
 import { DEFAULT_SETTINGS } from "../store";
@@ -15,7 +15,7 @@ import { validateSettingsShape } from "../validation";
 import { OmpSections } from "../OmpSettingsList";
 import { Notice } from "../../../components/Notice";
 import { SectionJumpBar } from "../SectionJumpBar";
-import { Button, Chip, CommitInput, SectionHeader, SettingRow, SettingsCard } from "../ui";
+import { Button, Chip, CommitInput, SectionHeader, SettingRow, SettingsCard, Switch } from "../ui";
 
 export function AdvancedSection() {
 	const { t } = useT();
@@ -28,27 +28,44 @@ export function AdvancedSection() {
 	const loadOmp = useOmpConfigStore((s) => s.load);
 
 	const [info, setInfo] = useState<OmpInfo | null>(null);
+	const [agy, setAgy] = useState<AgyInfo | null>(null);
 	const [infoLoading, setInfoLoading] = useState(false);
+
+	const refreshAgy = useCallback(async () => {
+		if (typeof agyInfo !== "function") return;
+		try {
+			setAgy(await agyInfo());
+		} catch {
+			// Non-fatal: ompInfo remains primary.
+		}
+	}, []);
 
 	const refreshInfo = useCallback(async () => {
 		setInfoLoading(true);
 		try {
-			setInfo(await ompInfo());
-		} catch (e) {
-			toast.error(t("settingsSections.advanced.detectFailed", { error: errMsg(e) }));
+			const [ompRes] = await Promise.allSettled([ompInfo(), refreshAgy()]);
+			if (ompRes.status === "fulfilled") {
+				setInfo(ompRes.value);
+			} else {
+				toast.error(t("settingsSections.advanced.detectFailed", { error: errMsg(ompRes.reason) }));
+			}
 		} finally {
 			setInfoLoading(false);
 		}
-	}, []);
+	}, [refreshAgy]);
 
 	useEffect(() => {
 		void loadOmp();
 	}, [loadOmp]);
 
 	const ompBinary = settings?.ompBinary;
+	const useLocalAgy = settings?.useLocalAgy;
 	useEffect(() => {
 		if (ompBinary !== undefined) void refreshInfo();
 	}, [ompBinary, refreshInfo]);
+	useEffect(() => {
+		if (useLocalAgy !== undefined) void refreshAgy();
+	}, [useLocalAgy, refreshAgy]);
 
 	const reveal = async (path: string, what: string) => {
 		try {
@@ -222,6 +239,77 @@ export function AdvancedSection() {
 						</div>
 					}
 				/>
+				<SettingRow
+					fieldId="useLocalAgy"
+					stacked
+					label={t("settingsSections.advanced.useLocalAgyLabel")}
+					description={t("settingsSections.advanced.useLocalAgyDesc")}
+					control={
+						<Switch
+							checked={Boolean(settings?.useLocalAgy)}
+							onChange={(checked) => void save({ useLocalAgy: checked })}
+							ariaLabel={t("settingsSections.advanced.useLocalAgyLabel")}
+						/>
+					}
+				>
+					{agy && (
+						<div className="rounded-lg bg-[var(--well-bg)] hairline p-2.5 text-[11px] leading-relaxed space-y-1 text-[var(--text-muted)]">
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+								<span className="font-medium text-[var(--text)]">{t("settingsSections.advanced.agyEffectiveSource")}:</span>
+								<Chip tone={agy.effectiveSource === "local" ? "accent" : agy.effectiveSource === "env" ? "warning" : "neutral"}>
+									{agy.effectiveSource === "env"
+										? t("settingsSections.advanced.agySourceEnv")
+										: agy.effectiveSource === "local"
+											? t("settingsSections.advanced.agySourceLocal")
+											: t("settingsSections.advanced.agySourceManaged")}
+									{agy.effectiveVersion ? ` · ${agy.effectiveVersion}` : ""}
+								</Chip>
+								{agy.effectivePath && <span className="font-mono break-all">{agy.effectivePath}</span>}
+							</div>
+							{agy.envOverride && (
+								<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+									<span>{t("settingsSections.advanced.agyEnvOverride")}:</span>
+									<span className="font-mono break-all">{agy.envOverride}</span>
+									<span>
+										({agy.envOverrideExists
+											? agy.envOverrideVersion ?? t("settingsSections.advanced.agyVersionUnknown")
+											: t("settingsSections.advanced.agyMissingOnDisk")})
+									</span>
+								</div>
+							)}
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+								<span>{t("settingsSections.advanced.agyLocalBinary")}:</span>
+								{agy.localPath ? (
+									<>
+										<span>{agy.localVersion ?? t("settingsSections.advanced.agyVersionUnknown")}</span>
+										<span className="font-mono break-all">{agy.localPath}</span>
+									</>
+								) : (
+									<span>{t("settingsSections.advanced.agyNotDetected")}</span>
+								)}
+							</div>
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+								<span>{t("settingsSections.advanced.agyManagedBinary")}:</span>
+								{agy.managedPath ? (
+									<>
+										<span>{agy.managedVersion ?? t("settingsSections.advanced.agyVersionUnknown")}</span>
+										<span className="font-mono break-all">{agy.managedPath}</span>
+									</>
+								) : (
+									<>
+										<span>{t("settingsSections.advanced.agyNotDownloaded")}</span>
+										<span className="font-mono break-all">{agy.managedDir}</span>
+									</>
+								)}
+							</div>
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+								<span>{t("settingsSections.advanced.agyIsolatedDir")}:</span>
+								<span className="font-mono break-all">{agy.geminiDir}</span>
+								<span>({agy.geminiDirExists ? t("settingsSections.advanced.agyCreated") : t("settingsSections.advanced.agyNotCreated")})</span>
+							</div>
+						</div>
+					)}
+				</SettingRow>
 			</SettingsCard>
 			<SettingsCard jump={t("settingsSections.advanced.jumpExtension")} title={t("settingsSections.advanced.titleExtension")}>
 				<SettingRow

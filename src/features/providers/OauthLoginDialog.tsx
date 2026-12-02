@@ -10,19 +10,21 @@ import {
 	Terminal,
 	X,
 } from "lucide-react";
-import type { OauthLoginProvider, OauthUiEvent } from "../../lib/contracts";
+import type { AgyInfo, OauthLoginProvider, OauthUiEvent } from "../../lib/contracts";
 import { confirmDialog, errMsg } from "../../lib/dialogs";
 import { onProvidersOauth } from "../../lib/events";
 import { EmptyState } from "../../components/EmptyState";
 import { Modal } from "../../components/Modal";
 import { SearchInput } from "../../components/SearchInput";
 import {
+	agyInfo,
 	oauthLoginCancel,
 	oauthLoginOpenUrl,
 	oauthLoginProviders,
 	oauthLoginRespond,
 	oauthLoginStart,
 	oauthLoginStatus,
+	patchSettings,
 } from "../../lib/ipc";
 import { useProviders } from "./store";
 import { useT } from "../../stores/language";
@@ -76,6 +78,8 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 	const [listError, setListError] = useState<string | null>(null);
 
 	const [flowState, setFlowState] = useState<FlowState | null>(null);
+	const [agyRuntime, setAgyRuntime] = useState<AgyInfo | null>(null);
+	const [switchingLocalAgy, setSwitchingLocalAgy] = useState(false);
 	const listBodyRef = useRef<HTMLDivElement>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	useSlashSearch(() => focusAndSelect(searchInputRef.current), {
@@ -222,6 +226,11 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 		if (unlistenRef.current) {
 			unlistenRef.current();
 			unlistenRef.current = null;
+		}
+		if (provider.id.startsWith("antigravity-") && typeof agyInfo === "function") {
+			void agyInfo().then(setAgyRuntime).catch(() => setAgyRuntime(null));
+		} else {
+			setAgyRuntime(null);
 		}
 
 		try {
@@ -589,6 +598,60 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 												{msg}
 											</div>
 										))}
+									</div>
+								)}
+								{!flowState.completed && flowState.provider.id.startsWith("antigravity-") && agyRuntime && (
+									<div className="rounded-xl hairline bg-[var(--well-bg)] p-3 text-[11px] leading-relaxed space-y-1.5 text-neutral-400">
+										<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-neutral-200">
+											<span>
+												{t("providers.oauthAgySourceLine", {
+													source: agyRuntime.effectiveSource === "env"
+														? t("providers.oauthAgySourceEnv")
+														: agyRuntime.effectiveSource === "local"
+															? t("providers.oauthAgySourceLocal")
+															: t("providers.oauthAgySourceManaged"),
+												})}
+											</span>
+											{agyRuntime.effectiveVersion && (
+												<span className="font-mono text-neutral-300">{agyRuntime.effectiveVersion}</span>
+											)}
+										</div>
+										<div className="font-mono break-all text-neutral-500">
+											{agyRuntime.effectivePath ?? agyRuntime.managedDir}
+										</div>
+										<div className="font-mono break-all text-neutral-500">
+											{t("providers.oauthAgyDirLine", { dir: agyRuntime.geminiDir })}
+										</div>
+										{agyRuntime.effectiveSource === "managed" && !agyRuntime.managedPath && (
+											<p className="text-neutral-300">
+												{t("providers.oauthAgyPreparingNote")}
+											</p>
+										)}
+										{agyRuntime.effectiveSource === "managed" && !agyRuntime.managedPath && agyRuntime.localPath && !flowState.url && (
+											<button
+												type="button"
+												disabled={switchingLocalAgy}
+												onClick={async () => {
+													if (typeof patchSettings !== "function") return;
+													setSwitchingLocalAgy(true);
+													try {
+														await patchSettings({ useLocalAgy: true });
+														await cancelFlow();
+														await startFlow(flowState.provider);
+													} finally {
+														setSwitchingLocalAgy(false);
+													}
+												}}
+												className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/30 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-950/50 disabled:opacity-50"
+											>
+												{switchingLocalAgy && <Loader2 className="h-3 w-3 animate-spin" />}
+												<span>
+													{t("providers.oauthAgySwitchLocalBtn", {
+														version: agyRuntime.localVersion ?? "local",
+													})}
+												</span>
+											</button>
+										)}
 									</div>
 								)}
 

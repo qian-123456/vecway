@@ -765,6 +765,7 @@ pub fn run() {
             prompt_composition::prompt_composition_probe,
             prompt_composition::session_prompt_composition,
             settings::omp_info,
+            settings::agy_info,
             settings::omp_update_check,
             settings::omp_update_run,
             omp_install::omp_install_run,

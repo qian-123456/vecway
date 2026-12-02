@@ -1077,6 +1077,8 @@ export const extensionEnableFile = (path: string, cwd?: string | null) =>
 
 /** Resolve the configured omp binary, probe `omp --version`, and report agent-dir paths. */
 export const ompInfo = () => invoke<import("./contracts").OmpInfo>("omp_info");
+/** Probe `PI_AGY_PATH`, local `agy`, and OMP's managed `agy` copy. */
+export const agyInfo = () => invoke<import("./contracts").AgyInfo>("agy_info");
 /** Run `omp update --check` (30s timeout) and parse current/latest versions. */
 export const ompUpdateCheck = () =>
 	invoke<import("./contracts").OmpUpdateStatus>("omp_update_check");
@@ -1162,11 +1164,17 @@ export interface MacosPermissionsStatus {
 	permissions: MacosPermissionEntry[];
 }
 
+export interface MacosPermissionActionResult {
+	prompted: boolean;
+	granted: boolean | null;
+	openedSettings: boolean;
+}
+
 export const macosPermissionsStatus = () =>
 	invoke<MacosPermissionsStatus>("macos_permissions_status");
 
 export const macosOpenPermissionPane = (permissionId: MacosPermissionId, prompt?: boolean) =>
-	invoke<void>("macos_open_permission_pane", {
+	invoke<MacosPermissionActionResult>("macos_open_permission_pane", {
 		permissionId,
 		prompt: prompt ?? null,
 	});

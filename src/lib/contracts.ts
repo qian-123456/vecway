@@ -721,6 +721,8 @@ export interface Settings {
 	idleSuspendMinutes: number;
 	defaultApprovalMode: string;
 	ompBinary: string;
+	/** Default false: follow OMP's own agy resolution unless user opts into reusing local `agy`. */
+	useLocalAgy?: boolean;
 	notifyTurnEnd: boolean;
 	notifyApproval: boolean;
 	notifyExit: boolean;
@@ -1951,6 +1953,24 @@ export interface OmpInfo {
 	/** `<agentDir>/config.yml` */
 	configPath: string;
 	configExists: boolean;
+}
+
+/** Return value of `agy_info`: full transparency into Antigravity CLI (`agy`) resolution. */
+export interface AgyInfo {
+	useLocalAgy: boolean;
+	effectiveSource: "env" | "local" | "managed";
+	effectivePath: string | null;
+	effectiveVersion: string | null;
+	envOverride: string | null;
+	envOverrideExists: boolean;
+	envOverrideVersion: string | null;
+	localPath: string | null;
+	localVersion: string | null;
+	managedDir: string;
+	managedPath: string | null;
+	managedVersion: string | null;
+	geminiDir: string;
+	geminiDirExists: boolean;
 }
 
 /** Return value of `omp_update_check`: parsed `omp update --check`. */

@@ -332,7 +332,10 @@ async fn classify_route(
     question: &str,
 ) -> Option<String> {
     let model = crate::todos::omp::normalize_model_selector("smol");
-    let binary = state.settings.read().omp_binary.clone();
+    let (binary, use_local_agy) = {
+        let s = state.settings.read();
+        (s.omp_binary.clone(), s.use_local_agy)
+    };
     let mut vars: HashMap<&str, String> = HashMap::new();
     vars.insert("selection", selection.clone().unwrap_or_default());
     vars.insert("question", question.to_string());
@@ -342,7 +345,7 @@ async fn classify_route(
         let mut cmd = tokio::process::Command::new(binary);
         let path = crate::terminal::env::augmented_path();
         cmd.env("PATH", &path);
-        crate::terminal::env::apply_agy_env(&mut cmd, &path);
+        crate::terminal::env::apply_agy_env(&mut cmd, &path, use_local_agy);
         cmd.kill_on_drop(true);
         cmd.args([
             "-p",
@@ -489,9 +492,11 @@ mod tests {
             .decode(cmd["images"][0]["data"].as_str().unwrap())
             .unwrap();
         assert_eq!(sent, bytes);
-        assert!(rpc::prompt_command("x", Vec::new(), None)
-            .get("images")
-            .is_none());
+        assert!(
+            rpc::prompt_command("x", Vec::new(), None)
+                .get("images")
+                .is_none()
+        );
         assert_eq!(
             rpc::prompt_command("x", Vec::new(), None)["streamingBehavior"],
             "followUp"

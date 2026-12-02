@@ -69,6 +69,7 @@ export default defineMessages({
 		},
 		field: {
 			ompBinary: { label: "omp 程序位置", description: "本应用启动 AI 会话所用的 omp 命令或完整路径，并显示是否找到及版本" },
+			useLocalAgy: { label: "优先复用本机 agy", description: "启用 Antigravity CLI 时优先使用本机已安装的 agy，跳过 OMP 自动下载；关闭则跟随 OMP 默认托管版本" },
 			ompConfigFiles: { label: "omp 配置文件", description: "在访达中显示 ~/.omp/agent/config.yml 与 omp 数据目录，重新读取 OMP 配置" },
 			newSessionModel: { label: "全局默认模型", description: "新对话与常规问答默认使用的主力模型（对应 OMP 全局角色 default）" },
 			sideChatModel: { label: "辅助对话专用模型", description: "开启后新建辅助对话使用专用模型；关闭则继承主对话的模型与 thinking level" },
@@ -460,6 +461,7 @@ export default defineMessages({
 		},
 		field: {
 			ompBinary: { label: "OMP Binary Path", description: "Path to the omp CLI executable used to launch AI sessions" },
+			useLocalAgy: { label: "Reuse Local agy", description: "Prefer system-installed agy for Antigravity CLI to skip OMP's download; off follows OMP's managed binary" },
 			ompConfigFiles: { label: "OMP Config Files", description: "Reveal config.yml and OMP data directory, or reload OMP configuration" },
 			newSessionModel: { label: "Global Default Model", description: "Default primary model used for new chats and general Q&A" },
 			sideChatModel: { label: "Side Chat Dedicated Model", description: "Dedicated model for new side chats; inherits main chat model when disabled" },

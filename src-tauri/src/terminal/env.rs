@@ -65,15 +65,20 @@ pub fn augmented_path() -> String {
     ])
 }
 
+/// Discover a system-installed `agy` binary on `path_env` or `~/.local/bin`.
+pub fn find_agy_on_system(path_env: &str) -> Option<String> {
+    find_agy_binary(
+        path_env,
+        dirs::home_dir().map(|home| home.join(".local/bin")),
+    )
+}
+
 /// Prefer an installed agy without replacing the user's OMP override.
 pub fn resolve_agy_binary(path_env: &str) -> Option<String> {
     if std::env::var_os("PI_AGY_PATH").is_some_and(|value| !value.is_empty()) {
         return None;
     }
-    find_agy_binary(
-        path_env,
-        dirs::home_dir().map(|home| home.join(".local/bin")),
-    )
+    find_agy_on_system(path_env)
 }
 
 fn find_agy_binary(path_env: &str, fallback_dir: Option<PathBuf>) -> Option<String> {
@@ -100,10 +105,53 @@ fn find_agy_binary(path_env: &str, fallback_dir: Option<PathBuf>) -> Option<Stri
         })
 }
 
-pub fn apply_agy_env(cmd: &mut tokio::process::Command, path_env: &str) {
+pub fn apply_agy_env(cmd: &mut tokio::process::Command, path_env: &str, use_local_agy: bool) {
+    if !use_local_agy {
+        return;
+    }
     if let Some(path) = resolve_agy_binary(path_env) {
         cmd.env("PI_AGY_PATH", path);
     }
+}
+
+/// Locate OMP's managed `agy` binary under `<omp_root>/antigravity-cli/bin`.
+pub fn find_managed_agy_binary(managed_dir: &Path) -> Option<String> {
+    let install_json = managed_dir.join("install.json");
+    if let Ok(raw) = std::fs::read_to_string(&install_json) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(ver) = val.get("version").and_then(|v| v.as_str()) {
+                let candidate = managed_dir.join(ver).join(AGY_BINARY_NAME);
+                if is_executable_file(&candidate) {
+                    return candidate.into_os_string().into_string().ok();
+                }
+            }
+        }
+    }
+    let entries = std::fs::read_dir(managed_dir).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join(AGY_BINARY_NAME);
+        if is_executable_file(&candidate) {
+            return candidate.into_os_string().into_string().ok();
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Resolve a binary name against the augmented PATH (absolute paths pass through).
@@ -125,6 +173,58 @@ mod tests {
     #[test]
     fn merge_dedupes_and_keeps_order() {
         assert_eq!(merge_paths(["/a:/b", "/b::/c", "/a:/d"]), "/a:/b:/c:/d");
+    }
+
+    #[test]
+    fn apply_agy_env_only_sets_path_when_local_agy_is_enabled() {
+        const CHILD: &str = "VECWAY_TEST_APPLY_AGY_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "terminal::env::tests::apply_agy_env_only_sets_path_when_local_agy_is_enabled",
+                ])
+                .env(CHILD, "1")
+                .env_remove("PI_AGY_PATH")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "child test failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!("vecway-agy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let binary = root.join(AGY_BINARY_NAME);
+        std::fs::write(&binary, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let mut disabled = tokio::process::Command::new("unused");
+        let mut enabled = tokio::process::Command::new("unused");
+        apply_agy_env(&mut disabled, root.to_str().unwrap(), false);
+        apply_agy_env(&mut enabled, root.to_str().unwrap(), true);
+        let disabled_path = disabled
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == "PI_AGY_PATH");
+        let enabled_path = enabled
+            .as_std()
+            .get_envs()
+            .find(|(key, _)| *key == "PI_AGY_PATH");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(disabled_path, None);
+        assert_eq!(
+            enabled_path.and_then(|(_, value)| value),
+            Some(binary.as_os_str())
+        );
     }
 
     #[test]
@@ -178,5 +278,34 @@ mod tests {
         assert!(p.contains(".local/bin"));
         assert!(which("sh").is_some());
         assert!(which("definitely-not-a-binary-xyz").is_none());
+    }
+
+    #[test]
+    fn find_managed_agy_binary_reads_install_json_and_falls_back_to_subdir() {
+        let root =
+            std::env::temp_dir().join(format!("vecway-managed-agy-{}", uuid::Uuid::new_v4()));
+        let v1_dir = root.join("1.5.20");
+        std::fs::create_dir_all(&v1_dir).unwrap();
+        let v1_bin = v1_dir.join(AGY_BINARY_NAME);
+        std::fs::write(&v1_bin, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&v1_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(find_managed_agy_binary(&root).as_deref(), v1_bin.to_str());
+
+        let v2_dir = root.join("1.5.21");
+        std::fs::create_dir_all(&v2_dir).unwrap();
+        let v2_bin = v2_dir.join(AGY_BINARY_NAME);
+        std::fs::write(&v2_bin, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&v2_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(root.join("install.json"), "{\"version\":\"1.5.21\"}").unwrap();
+        assert_eq!(find_managed_agy_binary(&root).as_deref(), v2_bin.to_str());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

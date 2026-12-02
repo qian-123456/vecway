@@ -43,6 +43,7 @@ export function validateSettingsShape(input: unknown): ValidationResult {
 		"diagnosticsEnabled",
 		"systemDetection",
 		"smartContextRouting",
+		"useLocalAgy",
 		"notifyTurnEnd",
 		"notifyApproval",
 		"notifyExit",

@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { validateSettingsShape } from "./validation";
 
 describe("validateSettingsShape", () => {
+	it("accepts only a boolean for useLocalAgy", () => {
+		expect(validateSettingsShape({ useLocalAgy: true })).toEqual({ ok: true, value: { useLocalAgy: true } });
+		expect(validateSettingsShape({ useLocalAgy: "yes" }).ok).toBe(false);
+	});
+
 	it.each(["skip", "coalesce", "queue", "parallel"])("imports the global %s overlap policy", (automationOverlapPolicy) => {
 		expect(validateSettingsShape({ automationOverlapPolicy })).toEqual({ ok: true, value: { automationOverlapPolicy } });
 	});

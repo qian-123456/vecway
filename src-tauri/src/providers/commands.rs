@@ -797,8 +797,11 @@ pub async fn provider_export_env_text(ids: Option<Vec<String>>) -> Result<String
 pub async fn oauth_login_providers(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let binary = state.settings.read().omp_binary.clone();
-    super::oauth::oauth_login_providers(&binary).await
+    let (binary, use_local_agy) = {
+        let s = state.settings.read();
+        (s.omp_binary.clone(), s.use_local_agy)
+    };
+    super::oauth::oauth_login_providers(&binary, use_local_agy).await
 }
 
 /// Start an OAuth / account login flow for a provider.
@@ -808,8 +811,11 @@ pub async fn oauth_login_start(
     state: tauri::State<'_, crate::state::AppState>,
     provider_id: String,
 ) -> Result<(), String> {
-    let binary = state.settings.read().omp_binary.clone();
-    super::oauth::oauth_login_start(app, provider_id, &binary).await
+    let (binary, use_local_agy) = {
+        let s = state.settings.read();
+        (s.omp_binary.clone(), s.use_local_agy)
+    };
+    super::oauth::oauth_login_start(app, provider_id, &binary, use_local_agy).await
 }
 
 /// Respond to an active OAuth/RPC prompt.
@@ -1228,11 +1234,11 @@ mod tests {
 
     #[tokio::test]
     async fn probe_does_not_follow_redirects_with_credentials() {
-        use axum::{response::Redirect, routing::get, Router};
+        use axum::{Router, response::Redirect, routing::get};
         use std::future::IntoFuture;
         use std::sync::{
-            atomic::{AtomicUsize, Ordering},
             Arc,
+            atomic::{AtomicUsize, Ordering},
         };
         let hits = Arc::new(AtomicUsize::new(0));
         let target_hits = hits.clone();

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{Mutex, oneshot};
 
 use crate::contracts::OauthUiEvent;
 
@@ -234,7 +234,7 @@ async fn query_login_providers(
     Err("omp 探测进程在返回登录提供方前已退出".to_string())
 }
 
-fn oauth_rpc_command(binary: &str) -> tokio::process::Command {
+fn oauth_rpc_command(binary: &str, use_local_agy: bool) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(if binary.trim().is_empty() {
         "omp"
     } else {
@@ -253,18 +253,21 @@ fn oauth_rpc_command(binary: &str) -> tokio::process::Command {
     cmd.current_dir(std::env::temp_dir());
     let aug_path = crate::terminal::env::augmented_path();
     cmd.env("PATH", &aug_path);
-    crate::terminal::env::apply_agy_env(&mut cmd, &aug_path);
+    crate::terminal::env::apply_agy_env(&mut cmd, &aug_path, use_local_agy);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
     cmd
 }
 
 /// Query actual kernel metadata without requiring a configured/credentialed LLM.
-pub async fn oauth_login_providers(binary: &str) -> Result<Vec<serde_json::Value>, String> {
+pub async fn oauth_login_providers(
+    binary: &str,
+    use_local_agy: bool,
+) -> Result<Vec<serde_json::Value>, String> {
     // The official role resolver tries available models, then the full catalog.
     // @tiny uses the kernel's own small-chat defaults without inventing credentials
     // or coupling this metadata request to a concrete provider/model ID.
-    let mut cmd = oauth_rpc_command(binary);
+    let mut cmd = oauth_rpc_command(binary, use_local_agy);
     cmd.args(["--model", "@tiny"]);
     cmd.stderr(std::process::Stdio::null());
     let mut child = cmd
@@ -288,13 +291,14 @@ pub async fn oauth_login_start(
     app: tauri::AppHandle,
     provider_id: String,
     binary: &str,
+    use_local_agy: bool,
 ) -> Result<(), String> {
     let mut active_guard = ACTIVE.lock().await;
     if active_guard.is_some() {
         return Err("已有登录流程进行中".to_string());
     }
 
-    let mut cmd = oauth_rpc_command(binary);
+    let mut cmd = oauth_rpc_command(binary, use_local_agy);
     cmd.stderr(std::process::Stdio::piped());
 
     let mut child = cmd
@@ -750,11 +754,19 @@ mod tests {
     async fn metadata_response_errors_and_eof_are_not_timeouts() {
         for (frame, expected) in [
             ("", "已退出"),
-            ("{\"type\":\"response\",\"id\":\"lp\",\"command\":\"get_login_providers\",\"success\":false,\"error\":\"synthetic rejection\"}\n", "synthetic rejection"),
-            ("{\"type\":\"response\",\"id\":\"lp\",\"command\":\"get_login_providers\",\"success\":true,\"data\":{}}\n", "格式无效"),
+            (
+                "{\"type\":\"response\",\"id\":\"lp\",\"command\":\"get_login_providers\",\"success\":false,\"error\":\"synthetic rejection\"}\n",
+                "synthetic rejection",
+            ),
+            (
+                "{\"type\":\"response\",\"id\":\"lp\",\"command\":\"get_login_providers\",\"success\":true,\"data\":{}}\n",
+                "格式无效",
+            ),
         ] {
             let mut stdin = tokio::io::sink();
-            let error = query_login_providers(&mut stdin, frame.as_bytes()).await.unwrap_err();
+            let error = query_login_providers(&mut stdin, frame.as_bytes())
+                .await
+                .unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
     }
@@ -876,14 +888,10 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(logout_credentials_conn(
-            &mut conn,
-            "devin",
-            Some("u@x.com"),
-            Some("user-1"),
-            false
-        )
-        .is_err());
+        assert!(
+            logout_credentials_conn(&mut conn, "devin", Some("u@x.com"), Some("user-1"), false)
+                .is_err()
+        );
         assert_eq!(active(&conn), 4);
         assert_eq!(
             logout_credentials_conn(&mut conn, "devin", None, None, true),

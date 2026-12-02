@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	idleSuspendMinutes: 10,
 	defaultApprovalMode: "yolo",
 	ompBinary: "omp",
+	useLocalAgy: false,
 	notifyTurnEnd: true,
 	notifyApproval: true,
 	notifyExit: true,
