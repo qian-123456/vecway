@@ -5,7 +5,7 @@ import { supplierStatus } from "./supplierStatus";
 const capability = { supplier: "openai", method: "key" } as const;
 const row = (kind: ProviderKeyKind, overrides: Partial<ProviderRow> = {}): ProviderRow => ({ id: "openai", displayName: null, slug: "openai", origin: "builtin", sources: [], baseUrl: null, api: null, models: [], key: { kind, envVar: null, envSet: null }, enabled: true, testable: false, defaultBaseUrl: null, extraModels: [], authNone: false, ...overrides });
 describe("supplier credential evidence", () => {
-	it.each(["google-antigravity", "openai-codex", "google-gemini-cli"])("requires account login for missing %s credentials", (supplier) => {
+	it.each(["google-antigravity", "antigravity-cli", "antigravity-next", "openai-codex", "google-gemini-cli"])("requires account login for missing %s credentials", (supplier) => {
 		const service = serviceCapability({ selector: `${supplier}/image`, provider: supplier, kind: "image" });
 		expect(supplierStatus(service, undefined, true, null)).toMatchObject({ label: "supplierNotLoggedIn", action: "account", actionLabel: "supplierLogin" });
 		expect(supplierStatus(service, row("oauth", { id: supplier }), true, null)).toMatchObject({ label: "supplierLoggedIn", action: "account", actionLabel: "supplierManageAccount" });

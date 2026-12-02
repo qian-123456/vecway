@@ -47,9 +47,19 @@ pub fn read_disabled() -> HashSet<String> {
     })
 }
 
-fn flow_line(items: &[String]) -> String {
-    let body: Vec<String> = items.iter().map(|s| yaml_scalar(s)).collect();
-    format!("{KEY}: [{}]\n", body.join(", "))
+fn sequence_text(items: &[Value]) -> Result<String, String> {
+    if items.iter().all(Value::is_string) {
+        let body: Vec<_> = items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(yaml_scalar)
+            .collect();
+        return Ok(format!("{KEY}: [{}]\n", body.join(", ")));
+    }
+    // Render mixed values as a block sequence without coercing any of their types.
+    let body = serde_yaml_ng::to_string(items)
+        .map_err(|_| format!("config.yml 中 `{KEY}` 无法安全编辑"))?;
+    Ok(format!("{KEY}:\n{body}"))
 }
 
 /// Pure transform: add (`disabled = true`) or remove the global string item `id`.
@@ -81,29 +91,24 @@ pub fn set_disabled_text(text: &str, id: &str, disabled: bool) -> Result<String,
         // Inline value: `[a, b]`, a single string or null.
         let value: Value = serde_yaml_ng::from_str(rest.trim())
             .map_err(|_| format!("config.yml 中 `{KEY}` 无法安全编辑"))?;
-        let mut items: Vec<String> = match value {
-            Value::Sequence(seq) => seq
-                .into_iter()
-                .map(|v| match v {
-                    Value::String(s) => Ok(s),
-                    _ => Err(format!("config.yml 中 `{KEY}` 含复杂条目，无法安全编辑")),
-                })
-                .collect::<Result<_, _>>()?,
-            Value::String(s) => vec![s],
+        let mut items = match value {
+            Value::Sequence(seq) => seq,
+            Value::String(_) => vec![value],
             Value::Null => Vec::new(),
             _ => return Err(format!("config.yml 中 `{KEY}` 无法安全编辑")),
         };
-        let present = items.iter().any(|s| s == id);
+        let matches_id = |v: &Value| v.as_str() == Some(id);
+        let present = items.iter().any(matches_id);
         if disabled == present {
             return Ok(text.to_string());
         }
         if disabled {
-            items.push(id.to_string());
+            items.push(Value::String(id.to_string()));
         } else {
-            items.retain(|s| s != id);
+            items.retain(|v| !matches_id(v));
         }
         let eol_crlf = out[at].ends_with("\r\n");
-        let mut line = flow_line(&items);
+        let mut line = sequence_text(&items)?;
         if eol_crlf {
             line = line.replace('\n', "\r\n");
         }
@@ -256,13 +261,32 @@ mod tests {
             set_disabled_text(&out, "a", false).unwrap(),
             "disabledProviders: [b, c]\nx: 1\n"
         );
-        let t = "disabledProviders: [{path: p, values: [q]}]\n";
-        assert!(set_disabled_text(t, "c", true).is_err());
         let t = "disabledProviders:\n- a\n- b\nx: 1\n";
         assert_eq!(
             set_disabled_text(t, "c", true).unwrap(),
             "disabledProviders:\n- a\n- b\n- c\nx: 1\n"
         );
+    }
+
+    #[test]
+    fn flow_edits_preserve_mixed_entries() {
+        let text = "disabledProviders: [a, {path: p, values: [q]}, true, null, 42]\nx: 1\n";
+        assert_eq!(ids(text), ["a"]);
+        let original: Value = serde_yaml_ng::from_str(text).unwrap();
+
+        let added = set_disabled_text(text, "q", true).unwrap();
+        assert_eq!(ids(&added), ["a", "q"]);
+        let expected = &original[KEY].as_sequence().unwrap()[1..];
+        for removed in [
+            set_disabled_text(text, "a", false).unwrap(),
+            set_disabled_text(&added, "a", false).unwrap(),
+        ] {
+            let removed: Value = serde_yaml_ng::from_str(&removed).unwrap();
+            let items = removed[KEY].as_sequence().unwrap();
+            assert_eq!(&items[..expected.len()], expected);
+            assert_eq!(removed["x"], original["x"]);
+        }
+        assert_eq!(ids(&set_disabled_text(&added, "a", false).unwrap()), ["q"]);
     }
 
     #[test]

@@ -1465,6 +1465,7 @@ pub async fn spawn_with_sink(
         let mut cmd = build_command(opts, settings)?;
         let path = augmented_path().await;
         cmd.env("PATH", &path);
+        crate::terminal::env::apply_agy_env(&mut cmd, &path);
         // Same resolution std uses for the child (program looked up in the child's PATH).
         let omp_fingerprint = omp_fingerprint(&settings.omp_binary, &path);
         let mut native_hash = String::new();

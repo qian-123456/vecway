@@ -7,10 +7,11 @@
 //! - Writing to child stdin is serialized and never holds locks during I/O.
 //! - Frame bodies carrying secrets are never logged; only event kinds and provider IDs.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Mutex};
 
 use crate::contracts::OauthUiEvent;
@@ -233,12 +234,7 @@ async fn query_login_providers(
     Err("omp 探测进程在返回登录提供方前已退出".to_string())
 }
 
-/// Query actual kernel metadata without requiring a configured/credentialed LLM.
-pub async fn oauth_login_providers(binary: &str) -> Result<Vec<serde_json::Value>, String> {
-    // The official role resolver tries available models, then the full catalog.
-    // @tiny uses the kernel's own small-chat defaults without inventing credentials
-    // or coupling this metadata request to a concrete provider/model ID.
-    let model = "@tiny";
+fn oauth_rpc_command(binary: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(if binary.trim().is_empty() {
         "omp"
     } else {
@@ -253,13 +249,23 @@ pub async fn oauth_login_providers(binary: &str) -> Result<Vec<serde_json::Value
         "--no-extensions",
         "--no-skills",
         "--no-rules",
-        "--model",
-        model,
     ]);
     cmd.current_dir(std::env::temp_dir());
-    cmd.env("PATH", crate::terminal::env::augmented_path());
+    let aug_path = crate::terminal::env::augmented_path();
+    cmd.env("PATH", &aug_path);
+    crate::terminal::env::apply_agy_env(&mut cmd, &aug_path);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
+    cmd
+}
+
+/// Query actual kernel metadata without requiring a configured/credentialed LLM.
+pub async fn oauth_login_providers(binary: &str) -> Result<Vec<serde_json::Value>, String> {
+    // The official role resolver tries available models, then the full catalog.
+    // @tiny uses the kernel's own small-chat defaults without inventing credentials
+    // or coupling this metadata request to a concrete provider/model ID.
+    let mut cmd = oauth_rpc_command(binary);
+    cmd.args(["--model", "@tiny"]);
     cmd.stderr(std::process::Stdio::null());
     let mut child = cmd
         .spawn()
@@ -278,33 +284,25 @@ pub async fn oauth_login_providers(binary: &str) -> Result<Vec<serde_json::Value
 }
 
 /// Start an OAuth / account login flow for a provider.
-pub async fn oauth_login_start(app: tauri::AppHandle, provider_id: String) -> Result<(), String> {
+pub async fn oauth_login_start(
+    app: tauri::AppHandle,
+    provider_id: String,
+    binary: &str,
+) -> Result<(), String> {
     let mut active_guard = ACTIVE.lock().await;
     if active_guard.is_some() {
         return Err("已有登录流程进行中".to_string());
     }
 
-    let mut cmd = tokio::process::Command::new("omp");
-    cmd.args([
-        "--mode",
-        "rpc",
-        "--no-session",
-        "--no-tools",
-        "--no-extensions",
-        "--no-skills",
-        "--no-rules",
-    ]);
-    cmd.current_dir(std::env::temp_dir());
-    cmd.env("PATH", crate::terminal::env::augmented_path());
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::null());
+    let mut cmd = oauth_rpc_command(binary);
+    cmd.stderr(std::process::Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 omp 登录进程失败: {e}"))?;
     let stdin = child.stdin.take().ok_or("无法打开子进程标准输入")?;
     let stdout = child.stdout.take().ok_or("无法打开子进程标准输出")?;
+    let stderr = child.stderr.take().ok_or("无法打开子进程标准错误")?;
 
     let started_ev = OauthUiEvent {
         kind: "started".to_string(),
@@ -322,7 +320,7 @@ pub async fn oauth_login_start(app: tauri::AppHandle, provider_id: String) -> Re
     let reader_stdin = Arc::clone(&stdin_arc);
     let pid_clone = provider_id.clone();
     let reader = tokio::spawn(async move {
-        reader_task(app, pid_clone, stdout, reader_stdin, cancel_rx).await;
+        reader_task(app, pid_clone, stdout, stderr, reader_stdin, cancel_rx).await;
     });
 
     *active_guard = Some(LoginProc {
@@ -341,14 +339,72 @@ async fn reader_task(
     app: tauri::AppHandle,
     provider_id: String,
     stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+    stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    cancel_rx: oneshot::Receiver<()>,
+) {
+    let mut tail = VecDeque::new();
+    let result = {
+        let login = run_login(&app, &provider_id, stdout, stdin, cancel_rx);
+        let capture = capture_stderr_tail(stderr, &mut tail);
+        tokio::pin!(login, capture);
+        tokio::select! {
+            result = &mut login => {
+                if result.is_err() {
+                    // Stdout may reach EOF first. Give stderr time to drain,
+                    // but don't wait indefinitely if a descendant inherited it.
+                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut capture).await;
+                }
+                result
+            }
+            _ = &mut capture => login.await,
+        }
+    };
+    if let Err(error) = result {
+        let stderr = String::from_utf8_lossy(tail.make_contiguous());
+        let stderr = stderr.trim();
+        let ev = OauthUiEvent {
+            kind: "completed".to_string(),
+            provider_id: provider_id.clone(),
+            ok: Some(false),
+            error: Some(if stderr.is_empty() {
+                error.to_string()
+            } else {
+                format!("{error}\n{stderr}")
+            }),
+            ..Default::default()
+        };
+        *LAST.lock().await = Some(ev.clone());
+        let _ = app.emit("providers:oauth", &ev);
+    }
+    cleanup_active(&provider_id).await;
+}
+
+const STDERR_TAIL_BYTES: usize = 4096;
+
+async fn capture_stderr_tail(mut stderr: impl AsyncRead + Unpin, tail: &mut VecDeque<u8>) {
+    let mut chunk = [0; 1024];
+    while let Ok(n) = stderr.read(&mut chunk).await {
+        if n == 0 {
+            break;
+        }
+        let discard = (tail.len() + n).saturating_sub(STDERR_TAIL_BYTES);
+        tail.drain(..discard);
+        tail.extend(&chunk[..n]);
+    }
+}
+
+async fn run_login(
+    app: &tauri::AppHandle,
+    provider_id: &str,
+    stdout: tokio::process::ChildStdout,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     mut cancel_rx: oneshot::Receiver<()>,
-) {
+) -> Result<(), &'static str> {
     let mut lines = tokio::io::BufReader::new(stdout).lines();
 
     // Step A: Wait for ready frame
-    let mut ready = false;
-    let ready_timeout = tokio::time::timeout(Duration::from_secs(15), async {
+    let ready = tokio::time::timeout(Duration::from_secs(15), async {
         while let Ok(Some(line)) = lines.next_line().await {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
                 if val.get("type").and_then(|v| v.as_str()) == Some("ready") {
@@ -357,24 +413,12 @@ async fn reader_task(
             }
         }
         false
-    });
-
-    if let Ok(true) = ready_timeout.await {
-        ready = true;
-    }
-
-    if !ready {
-        let ev = OauthUiEvent {
-            kind: "completed".to_string(),
-            provider_id: provider_id.clone(),
-            ok: Some(false),
-            error: Some("omp 登录服务就绪超时".to_string()),
-            ..Default::default()
-        };
-        *LAST.lock().await = Some(ev.clone());
-        let _ = app.emit("providers:oauth", &ev);
-        cleanup_active(&provider_id).await;
-        return;
+    })
+    .await;
+    match ready {
+        Ok(true) => {}
+        Ok(false) => return Err("omp 登录进程就绪前已退出"),
+        Err(_) => return Err("omp 登录服务就绪超时"),
     }
 
     // Step B: Send login command
@@ -391,34 +435,20 @@ async fn reader_task(
     drop(stdin_guard);
 
     if write_res.is_err() || flush_res.is_err() {
-        let ev = OauthUiEvent {
-            kind: "completed".to_string(),
-            provider_id: provider_id.clone(),
-            ok: Some(false),
-            error: Some("发送登录请求失败".to_string()),
-            ..Default::default()
-        };
-        *LAST.lock().await = Some(ev.clone());
-        let _ = app.emit("providers:oauth", &ev);
-        cleanup_active(&provider_id).await;
-        return;
+        return Err("发送登录请求失败");
     }
 
     // Step C: Frame loop
-    let mut completed_emitted = false;
     loop {
         tokio::select! {
-            _ = &mut cancel_rx => {
-                completed_emitted = true;
-                break;
-            }
+            _ = &mut cancel_rx => return Ok(()),
             line_res = lines.next_line() => {
                 match line_res {
                     Ok(Some(line)) => {
                         let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
                             continue;
                         };
-                        if let Some(ev) = map_rpc_frame(&val, &provider_id) {
+                        if let Some(ev) = map_rpc_frame(&val, provider_id) {
                             if ev.kind == "openUrl" {
                                 if let Some(target) = ev.launch_url.as_deref().or(ev.url.as_deref()) {
                                     let _ = open_browser_url(target);
@@ -428,36 +458,15 @@ async fn reader_task(
                             *LAST.lock().await = Some(ev.clone());
                             let _ = app.emit("providers:oauth", &ev);
                             if is_completed {
-                                completed_emitted = true;
-                                break;
+                                return Ok(());
                             }
                         }
                     }
-                    Ok(None) => {
-                        // EOF
-                        break;
-                    }
-                    Err(_) => {
-                        break;
-                    }
+                    Ok(None) | Err(_) => return Err("登录进程已退出"),
                 }
             }
         }
     }
-
-    if !completed_emitted {
-        let ev = OauthUiEvent {
-            kind: "completed".to_string(),
-            provider_id: provider_id.clone(),
-            ok: Some(false),
-            error: Some("登录进程已退出".to_string()),
-            ..Default::default()
-        };
-        *LAST.lock().await = Some(ev.clone());
-        let _ = app.emit("providers:oauth", &ev);
-    }
-
-    cleanup_active(&provider_id).await;
 }
 
 /// Respond to an active OAuth/RPC prompt.
@@ -691,6 +700,18 @@ pub async fn oauth_logout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stderr_tail_keeps_recent_diagnostics_from_oversized_output() {
+        let mut stderr = vec![b'x'; STDERR_TAIL_BYTES * 2];
+        let diagnostic = b"\nagy: failed to start\n";
+        stderr.extend_from_slice(diagnostic);
+        let mut tail = VecDeque::new();
+        capture_stderr_tail(stderr.as_slice(), &mut tail).await;
+        let tail = tail.make_contiguous();
+        assert_eq!(tail.len(), STDERR_TAIL_BYTES);
+        assert!(tail.ends_with(diagnostic));
+    }
 
     #[tokio::test]
     async fn metadata_request_precedes_ready_and_preserves_kernel_flags() {

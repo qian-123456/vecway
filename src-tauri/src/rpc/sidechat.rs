@@ -340,6 +340,10 @@ async fn classify_route(
 
     let output = tokio::time::timeout(Duration::from_secs(60), async {
         let mut cmd = tokio::process::Command::new(binary);
+        let path = crate::terminal::env::augmented_path();
+        cmd.env("PATH", &path);
+        crate::terminal::env::apply_agy_env(&mut cmd, &path);
+        cmd.kill_on_drop(true);
         cmd.args([
             "-p",
             &prompt,

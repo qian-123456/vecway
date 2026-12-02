@@ -187,8 +187,14 @@ describe("recommendedRoles", () => {
 		expect(recommendedRoles(roles, "anthropic", MODELS)).toEqual(["default"]);
 	});
 
-	it("recommends nothing for an unmapped usage slug", () => {
-		expect(recommendedRoles({ default: "anthropic/claude-opus-4-5" }, "mystery-plan", MODELS)).toEqual([]);
+	it.each(["google-antigravity", "antigravity-cli", "antigravity-next"])("recommends mapped Google roles for %s quota", (slug) => {
+		const roles = { default: "google/gemini", task: `${slug}/gemini`, smol: "anthropic/claude" };
+		expect(recommendedRoles(roles, slug, MODELS)).toEqual(["default", "task"]);
+	});
+
+	it("matches only the exact provider for an unmapped usage slug", () => {
+		const roles = { default: "anthropic/claude-opus-4-5", task: "mystery-plan/model", smol: "mystery/model" };
+		expect(recommendedRoles(roles, "mystery-plan", MODELS)).toEqual(["task"]);
 		expect(recommendedRoles({}, "anthropic", MODELS)).toEqual([]);
 	});
 });

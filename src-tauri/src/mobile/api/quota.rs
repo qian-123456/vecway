@@ -217,7 +217,7 @@ fn provider_display_name(slug: &str) -> String {
     match slug.to_ascii_lowercase().as_str() {
         "anthropic" => "Anthropic (Claude)".to_string(),
         "openai" | "openai-codex" => "OpenAI (ChatGPT)".to_string(),
-        "google" | "google-antigravity" => "Google (Gemini)".to_string(),
+        "google" | "google-antigravity" | "antigravity-cli" => "Google (Gemini)".to_string(),
         "moonshot" | "kimi-code" => "Moonshot (Kimi)".to_string(),
         "zai" | "zhipu-coding-plan" => "Zhipu AI (GLM)".to_string(),
         "deepseek" => "DeepSeek".to_string(),

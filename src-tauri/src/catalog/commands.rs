@@ -578,124 +578,79 @@ pub async fn delete_session(
     crate::catalog::delete(&state, &session_id).await
 }
 
-fn parse_models_value(
-    val: &serde_json::Value,
-    fallback_provider: Option<&str>,
-    seen: &mut std::collections::HashSet<String>,
-    out: &mut Vec<Model>,
-) {
-    let list = if let Some(arr) = val.as_array() {
-        arr
-    } else if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
-        arr
-    } else if let Some(arr) = val.get("data").and_then(|v| {
-        v.as_array()
-            .or_else(|| v.get("models").and_then(|m| m.as_array()))
-    }) {
-        arr
-    } else {
-        return;
-    };
+fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
+    let list = val
+        .as_array()
+        .or_else(|| val.get("models").and_then(|v| v.as_array()))
+        .or_else(|| {
+            val.get("data").and_then(|v| {
+                v.as_array()
+                    .or_else(|| v.get("models").and_then(|m| m.as_array()))
+            })
+        })
+        .ok_or_else(|| "MODEL_CATALOG_INVALID_SHAPE".to_string())?;
 
-    for item in list {
-        let id = item
-            .get("id")
-            .or_else(|| item.get("modelId"))
-            .or_else(|| item.get("model"))
-            .and_then(|v| v.as_str());
-        let provider = item
-            .get("provider")
-            .or_else(|| item.get("providerId"))
-            .and_then(|v| v.as_str())
-            .or(fallback_provider);
-        if let (Some(id), Some(provider)) = (id, provider) {
-            let id = id.trim();
-            let provider = provider.trim();
-            if id.is_empty() || provider.is_empty() {
-                continue;
-            }
-            let key = format!("{provider}/{id}");
-            if seen.insert(key.clone()) {
-                let name = item
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&key);
-                // `thinking` is a flat array in `omp models --json`, but an object
-                // {mode, efforts:[…], defaultLevel, …} in models.db model_cache and
-                // get_state snapshots. Accept both.
-                let thinking = item
-                    .get("thinking")
-                    .map(|v| {
-                        let arr = v
-                            .as_array()
-                            .or_else(|| v.get("efforts").and_then(|e| e.as_array()));
-                        arr.map(|a| {
-                            a.iter()
-                                .filter_map(|e| e.as_str().map(|s| s.to_string()))
-                                .collect::<Vec<String>>()
-                        })
-                        .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                let context_window = item
-                    .get("contextWindow")
-                    .and_then(|v| v.as_u64())
-                    .filter(|w| *w > 0);
-                let reasoning = item.get("reasoning").and_then(|v| v.as_bool());
-                out.push(Model {
-                    provider: provider.to_string(),
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    thinking,
-                    context_window,
-                    reasoning,
-                });
-            }
+    let mut seen = std::collections::HashSet::new();
+    let mut models = Vec::new();
+    for (index, item) in list.iter().enumerate() {
+        let field = |key: &str| {
+            item.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let id = field("id")
+            .or_else(|| field("modelId"))
+            .or_else(|| field("model"));
+        let provider = field("provider").or_else(|| field("providerId"));
+        let (Some(id), Some(provider)) = (id, provider) else {
+            eprintln!(
+                "Warning: skipping OMP model catalog row {index}: missing or invalid id/provider"
+            );
+            continue;
+        };
+        let key = format!("{provider}/{id}");
+        if !seen.insert(key.clone()) {
+            continue;
         }
+        let name = field("name").unwrap_or(&key);
+        // `thinking` is a flat array in `omp models --json`, but an object
+        // {mode, efforts:[…], defaultLevel, …} in models.db model_cache and
+        // get_state snapshots. Accept both.
+        let thinking = item
+            .get("thinking")
+            .and_then(|v| {
+                v.as_array()
+                    .or_else(|| v.get("efforts").and_then(|e| e.as_array()))
+            })
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| e.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let context_window = item
+            .get("contextWindow")
+            .and_then(|v| v.as_u64())
+            .filter(|w| *w > 0);
+        let reasoning = item.get("reasoning").and_then(|v| v.as_bool());
+        models.push(Model {
+            provider: provider.to_string(),
+            id: id.to_string(),
+            name: name.to_string(),
+            thinking,
+            context_window,
+            reasoning,
+        });
     }
+    Ok(models)
 }
 
 fn decode_model_catalog(stdout: &[u8]) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
     let value: serde_json::Value =
         serde_json::from_slice(stdout).map_err(|_| "MODEL_CATALOG_INVALID_JSON".to_string())?;
-    let list = value
-        .as_array()
-        .or_else(|| value.get("models").and_then(serde_json::Value::as_array))
-        .or_else(|| {
-            value.get("data").and_then(|v| {
-                v.as_array()
-                    .or_else(|| v.get("models").and_then(serde_json::Value::as_array))
-            })
-        })
-        .ok_or_else(|| "MODEL_CATALOG_INVALID_SHAPE".to_string())?;
-    // Malformed rows must not silently produce a successful subset.
-    for item in list {
-        let id = item
-            .get("id")
-            .or_else(|| item.get("modelId"))
-            .or_else(|| item.get("model"));
-        let provider = item.get("provider").or_else(|| item.get("providerId"));
-        if !id
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-            || !provider
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-        {
-            return Err("MODEL_CATALOG_INVALID_ROW".to_string());
-        }
-    }
-    let mut models = Vec::new();
-    parse_models_value(
-        &value,
-        None,
-        &mut std::collections::HashSet::new(),
-        &mut models,
-    );
     Ok(crate::contracts::ModelCatalogSnapshot {
-        models,
+        models: parse_models_value(&value)?,
         source: "cli",
         completeness: "unverified",
         warnings: Vec::new(),
@@ -1002,9 +957,7 @@ mod tests {
                 { "provider": "openai", "id": "gpt-4o" }
             ]
         });
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        parse_models_value(&val, None, &mut seen, &mut out);
+        let out = parse_models_value(&val).unwrap();
 
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].provider, "anthropic");
@@ -1021,9 +974,7 @@ mod tests {
             { "provider": "anthropic", "id": "claude-3-7-sonnet", "name": "Claude 3.7 Sonnet" },
             { "provider": "anthropic", "id": "claude-3-7-sonnet", "name": "Duplicate" }
         ]);
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        parse_models_value(&val, None, &mut seen, &mut out);
+        let out = parse_models_value(&val).unwrap();
 
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "Claude 3.7 Sonnet");
@@ -1045,9 +996,7 @@ mod tests {
             { "provider": "anthropic", "id": "claude", "thinking": ["low", "high"] },
             { "provider": "x", "id": "no-thinking" }
         ]);
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        parse_models_value(&val, None, &mut seen, &mut out);
+        let out = parse_models_value(&val).unwrap();
 
         assert_eq!(out[0].thinking, vec!["medium", "high", "max"]);
         assert_eq!(out[1].thinking, vec!["low", "high"]);
@@ -1055,19 +1004,30 @@ mod tests {
     }
 
     #[test]
-    fn model_catalog_requires_valid_shape_and_every_row() {
-        for invalid in [
-            b"oops".as_slice(),
-            b"{}".as_slice(),
-            br#"[{"provider":"p","id":"ok"},{"id":"bad"}]"#.as_slice(),
-        ] {
+    fn model_catalog_rejects_invalid_payloads_but_skips_invalid_rows() {
+        for invalid in [b"oops".as_slice(), b"{}".as_slice(), br#"{"models":null}"#] {
             assert!(decode_model_catalog(invalid).is_err());
         }
         let empty = decode_model_catalog(b"[]").unwrap();
         assert!(empty.models.is_empty());
         assert_eq!(empty.completeness, "unverified");
-        let partial = decode_model_catalog(br#"[{"provider":"only-one","id":"m"}]"#).unwrap();
-        assert_eq!(partial.models.len(), 1);
+        let partial = decode_model_catalog(
+            br#"{"models":[
+                {"provider":"p","id":"first"},
+                {"id":"missing-provider"},
+                {"provider":"p"},
+                null,
+                {"provider":" ","id":"blank-provider"},
+                {"providerId":"q","modelId":"last"}
+            ]}"#,
+        )
+        .unwrap();
+        let models: Vec<_> = partial
+            .models
+            .iter()
+            .map(|m| (m.provider.as_str(), m.id.as_str()))
+            .collect();
+        assert_eq!(models, [("p", "first"), ("q", "last")]);
         assert_eq!(partial.completeness, "unverified");
     }
 
@@ -1098,11 +1058,13 @@ mod tests {
             "MODEL_CATALOG_SPAWN_FAILED"
         );
         std::fs::write(&exe, "#!/bin/sh\nprintf '[]'\n").unwrap();
-        assert!(read_model_catalog(&exe, "", false)
-            .await
-            .unwrap()
-            .models
-            .is_empty());
+        assert!(
+            read_model_catalog(&exe, "", false)
+                .await
+                .unwrap()
+                .models
+                .is_empty()
+        );
         std::fs::remove_file(&exe).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

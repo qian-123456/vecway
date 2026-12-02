@@ -18,7 +18,12 @@ export interface ProviderPreset {
 /** Dedicated account protocols cannot be configured by substituting an ordinary API key. */
 export const OAUTH_ONLY_SUPPLIERS: Readonly<Record<string, true>> = {
 	"google-antigravity": true, "google-gemini-cli": true, "openai-codex": true,
+	"antigravity-cli": true,
 };
+
+export function isOauthOnlySupplier(supplier: string): boolean {
+	return OAUTH_ONLY_SUPPLIERS[supplier] === true || supplier.startsWith("antigravity-");
+}
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
 	{
@@ -204,6 +209,7 @@ export const SERVICE_API_LABELS: Record<string, string> = {
 	"openai-images": "OpenAI Images", "openrouter-images": "OpenRouter Images",
 	"openai-responses": "OpenAI Responses", "openai-codex-responses": "OpenAI Codex Responses",
 	"google-generative-ai": "Google Gemini", "google-gemini-cli": "Google Gemini CLI",
+	"antigravity-acp": "Antigravity ACP",
 	"factory-droid-agent": "Factory Droid", "openai-transcriptions": "OpenAI Transcriptions",
 	"openai-speech": "OpenAI Speech", "xai-tts": "xAI Speech", "openai-embeddings": "OpenAI Embeddings",
 	"openrouter-rerank": "OpenRouter Rerank", "openrouter-video": "OpenRouter Video",
@@ -221,11 +227,13 @@ export function isExplicitServiceModel(model: { kind?: string | null; api?: stri
 /** Unknown upstream extensions are retained, not guessed from model names. */
 export function serviceApiSupportsKind(kind: string, api: string): boolean | null {
 	if (["web-search", "local-inference", "factory-droid-agent"].includes(api)) return false;
+	const explicitService = isExplicitServiceModel({ api });
+	if ((kind === "chat" || kind === "tiny") && explicitService) return false;
 	const purpose = SERVICE_PURPOSES.find((p) => p.kind === kind);
+	if (!purpose) return null;
 	// These upstream protocols support the kind but need dedicated authentication/configuration.
-	if (kind === "image" && ["openai-codex-responses", "google-gemini-cli"].includes(api)) return true;
-	if (kind === "judge" && api === "workers-ai-systemone") return true;
-	if ((kind === "chat" || kind === "tiny") && isExplicitServiceModel({ api })) return false;
-	if (!purpose || (!Object.prototype.hasOwnProperty.call(SERVICE_API_LABELS, api) && !KNOWN_APIS.some((entry) => entry.value === api))) return null;
-	return purpose.apis.some((value) => value === api);
+	if (api === "openai-codex-responses" || api === "google-gemini-cli") return kind === "image";
+	if (api === "workers-ai-systemone") return kind === "judge";
+	if (!explicitService && !KNOWN_APIS.some((entry) => entry.value === api)) return null;
+	return purpose.apis.includes(api);
 }

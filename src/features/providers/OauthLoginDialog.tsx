@@ -144,6 +144,9 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 
 			setFlowState((prev) => {
 				if (!prev) return prev;
+				if (event.kind === "notify") {
+					return event.message ? { ...prev, notifications: [event.message, ...prev.notifications] } : prev;
+				}
 				const next: FlowState = { ...prev };
 
 				switch (event.kind) {
@@ -155,11 +158,6 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 						if (event.url) next.url = event.url;
 						if (event.launchUrl) next.launchUrl = event.launchUrl;
 						if (event.instructions) next.instructions = event.instructions;
-						break;
-					case "notify":
-						if (event.message) {
-							next.notifications = [...next.notifications, event.message];
-						}
 						break;
 					case "needsInput":
 						next.pendingPrompt = {
@@ -257,7 +255,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 			const status = await oauthLoginStatus().catch((err: unknown) => {
 				// A failed snapshot read does not mean the started process exited.
 				if (flowIdRef.current === flowId) {
-					setFlowState((prev) => prev ? { ...prev, notifications: [...prev.notifications, errMsg(err)] } : prev);
+					setFlowState((prev) => prev ? { ...prev, notifications: [errMsg(err), ...prev.notifications] } : prev);
 				}
 				return null;
 			});
@@ -340,8 +338,8 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 					? {
 							...prev,
 							notifications: [
-								...prev.notifications,
 								t("providers.oauthRespondFailed", { error: errMsg(err) }),
+								...prev.notifications,
 							],
 						}
 					: prev,
@@ -364,7 +362,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 			try {
 				await cancelFlow();
 			} catch (err) {
-				setFlowState((prev) => prev ? { ...prev, notifications: [...prev.notifications, errMsg(err)] } : prev);
+				setFlowState((prev) => prev ? { ...prev, notifications: [errMsg(err), ...prev.notifications] } : prev);
 				return;
 			}
 		}
@@ -384,7 +382,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 		try {
 			await cancelFlow();
 		} catch (err) {
-			setFlowState((prev) => prev ? { ...prev, notifications: [...prev.notifications, errMsg(err)] } : prev);
+			setFlowState((prev) => prev ? { ...prev, notifications: [errMsg(err), ...prev.notifications] } : prev);
 			return;
 		}
 		if (isClosingRef.current) return;
@@ -579,6 +577,21 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 									</div>
 								)}
 
+								{/* Notifications, most recent first */}
+								{!flowState.completed && flowState.notifications.length > 0 && (
+									<div className="max-h-32 space-y-1 overflow-y-auto rounded-xl hairline bg-[var(--well-bg)] p-3">
+										{flowState.notifications.map((msg, i) => (
+											<div
+												key={i}
+												role={i === 0 ? "status" : undefined}
+												className={i === 0 ? "whitespace-pre-wrap break-words text-xs leading-relaxed text-neutral-200" : "whitespace-pre-wrap break-words text-[11px] text-neutral-400"}
+											>
+												{msg}
+											</div>
+										))}
+									</div>
+								)}
+
 								{/* Open URL section */}
 								{flowState.url && !flowState.completed && (
 									<div className="rounded-xl hairline bg-[var(--well-bg)] p-3 space-y-2">
@@ -589,8 +602,8 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 											<button
 												type="button"
 												onClick={() => {
-													if (flowState.url)
-														void oauthLoginOpenUrl(flowState.url);
+													const target = flowState.launchUrl ?? flowState.url;
+													if (target) void oauthLoginOpenUrl(target);
 												}}
 												className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
 											>
@@ -609,18 +622,6 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 												{flowState.instructions}
 											</div>
 										)}
-									</div>
-								)}
-
-								{/* Notifications log */}
-								{flowState.notifications.length > 0 && !flowState.completed && (
-									<div className="rounded-xl hairline bg-[var(--well-bg)] p-3 space-y-1 max-h-32 overflow-y-auto font-mono text-[11px]">
-										{flowState.notifications.map((msg, i) => (
-											<div key={i} className="text-neutral-400 break-words">
-												<span className="text-neutral-600 mr-1.5">&gt;</span>
-												{msg}
-											</div>
-										))}
 									</div>
 								)}
 
@@ -779,7 +780,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 				)}
 
 				{/* Dialog Footer */}
-				<div className="flex items-center justify-end gap-2 border-t border-[var(--border-divider)] px-4 py-3">
+				<div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-divider)] px-4 py-3">
 					{phase === "list" ? (
 						<button
 							type="button"

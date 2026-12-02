@@ -28,6 +28,8 @@ const LOGO_ALIASES: Record<string, string> = {
 
 	// Google / Antigravity / Vertex AI
 	"google-antigravity": "antigravity",
+	"antigravity-cli": "antigravity",
+	"antigravity-acp": "antigravity",
 	"antigravity": "antigravity",
 	"antigravity-oauth": "antigravity",
 	"google": "google",
@@ -279,7 +281,7 @@ const LOGO_ALIASES: Record<string, string> = {
 
 export function resolveLogoId(providerId: string): string {
 	const normalized = (providerId || "").trim().toLowerCase().replace(/[\s_]+/g, "-");
-	return LOGO_ALIASES[normalized] ?? normalized;
+	return LOGO_ALIASES[normalized] ?? (normalized.startsWith("antigravity-") ? "antigravity" : normalized);
 }
 
 export function ProviderBrandLogo({

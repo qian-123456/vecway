@@ -770,8 +770,8 @@ pub struct OmpConfigEntry {
     pub tab: String,
 }
 
-/// Result of `omp config list --json`; `found: false` means the omp binary
-/// was missing or the command failed (`error` carries the reason).
+/// Result of `omp config list --json`; `found: false` means the binary was missing,
+/// the command failed, or its JSON output was invalid (`error` carries the reason).
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OmpConfigListResult {
@@ -794,17 +794,26 @@ struct RawOmpConfigEntry {
 }
 
 /// Parses `omp config list --json` output: `{ key: { value, type, description, redacted } }`.
-/// Skips entries that are not objects; missing fields fall back to sensible defaults.
+/// Skips malformed entries; missing fields fall back to sensible defaults.
 /// `tabs` maps a key to its official settings tab (from `parse_omp_config_tabs`).
 fn parse_omp_config_list(
     json: &str,
     tabs: &std::collections::HashMap<String, String>,
-) -> Vec<OmpConfigEntry> {
-    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json) else {
-        return Vec::new();
-    };
+) -> Result<Vec<OmpConfigEntry>, String> {
+    let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json).map_err(
+        |err| {
+            format!(
+                "无法解析 OMP 配置列表（JSON 第 {} 行，第 {} 列）",
+                err.line(),
+                err.column()
+            )
+        },
+    )?;
     let mut entries = Vec::new();
     for (key, raw) in map {
+        if !raw.is_object() {
+            continue;
+        }
         let Ok(entry) = serde_json::from_value::<RawOmpConfigEntry>(raw) else {
             continue;
         };
@@ -824,7 +833,7 @@ fn parse_omp_config_list(
         });
     }
     entries.sort_by(|a, b| a.key.cmp(&b.key));
-    entries
+    Ok(entries)
 }
 
 /// Parses `omp config list` (human) output into a key → tab map.
@@ -970,17 +979,18 @@ pub async fn omp_config_list(
         run_omp_config(&exe, &path, &["list", "--json"]),
         run_omp_config(&exe, &path, &["list"]),
     );
-    match json_res {
-        Ok(stdout) => {
-            let tabs = human_res
-                .map(|human| parse_omp_config_tabs(&human))
-                .unwrap_or_default();
-            Ok(OmpConfigListResult {
-                found: true,
-                entries: parse_omp_config_list(&stdout, &tabs),
-                error: None,
-            })
-        }
+    let entries = json_res.and_then(|stdout| {
+        let tabs = human_res
+            .map(|human| parse_omp_config_tabs(&human))
+            .unwrap_or_default();
+        parse_omp_config_list(&stdout, &tabs)
+    });
+    match entries {
+        Ok(entries) => Ok(OmpConfigListResult {
+            found: true,
+            entries,
+            error: None,
+        }),
         Err(e) => Ok(OmpConfigListResult {
             found: false,
             entries: Vec::new(),
@@ -1329,14 +1339,18 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("OMP 可执行文件路径不能为空"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("OMP 可执行文件路径不能为空")
+        );
 
         settings.omp_binary = "   ".to_string();
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("OMP 可执行文件路径不能为空"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("OMP 可执行文件路径不能为空")
+        );
         settings.omp_binary = "omp".to_string();
     }
 
@@ -1347,30 +1361,40 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("不能包含空字符 (NUL) 或换行符"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("不能包含空字符 (NUL) 或换行符")
+        );
 
         settings.omp_binary = "omp\narg".to_string();
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("不能包含空字符 (NUL) 或换行符"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("不能包含空字符 (NUL) 或换行符")
+        );
 
         settings.omp_binary = "omp\rarg".to_string();
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("不能包含空字符 (NUL) 或换行符"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("不能包含空字符 (NUL) 或换行符")
+        );
         settings.omp_binary = "omp".to_string();
 
         settings.tunnel_name = Some("my\0tunnel".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("不能包含空字符 (NUL) 或换行符"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("不能包含空字符 (NUL) 或换行符")
+        );
 
         settings.tunnel_name = Some("my\ntunnel".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("不能包含空字符 (NUL) 或换行符"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("不能包含空字符 (NUL) 或换行符")
+        );
 
         settings.tunnel_name = Some("-option-flag".to_string());
         assert!(validate(&settings).unwrap_err().contains("不能以 '-' 开头"));
@@ -1386,22 +1410,28 @@ mod tests {
         // Missing both
         settings.tunnel_name = None;
         settings.tunnel_hostname = None;
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("必须配置隧道名称"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("必须配置隧道名称")
+        );
 
         // Name only
         settings.tunnel_name = Some("my-tunnel".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("必须配置公网域名"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("必须配置公网域名")
+        );
 
         // Blank name
         settings.tunnel_name = Some("  ".to_string());
         settings.tunnel_hostname = Some("tunnel.example.com".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("必须配置隧道名称"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("必须配置隧道名称")
+        );
 
         // Valid named tunnel
         settings.tunnel_name = Some("my-tunnel".to_string());
@@ -1512,33 +1542,43 @@ mod tests {
 
         // Both None is fine, but only one set is rejected.
         settings.notify_quiet_to = None;
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("同时设置开始与结束时间"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("同时设置开始与结束时间")
+        );
 
         settings.notify_quiet_to = Some("7:30".to_string());
         settings.notify_quiet_from = None;
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("同时设置开始与结束时间"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("同时设置开始与结束时间")
+        );
 
         // Format errors
         settings.notify_quiet_from = Some("24:00".to_string());
         settings.notify_quiet_to = Some("07:30".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("免打扰开始时间无效"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("免打扰开始时间无效")
+        );
 
         settings.notify_quiet_from = Some("ab:cd".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("免打扰开始时间无效"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("免打扰开始时间无效")
+        );
 
         settings.notify_quiet_from = Some("23:00".to_string());
         settings.notify_quiet_to = Some("07:60".to_string());
-        assert!(validate(&settings)
-            .unwrap_err()
-            .contains("免打扰结束时间无效"));
+        assert!(
+            validate(&settings)
+                .unwrap_err()
+                .contains("免打扰结束时间无效")
+        );
     }
 
     #[test]
@@ -1572,11 +1612,13 @@ mod tests {
             "auth.broker.token": { "type": "string", "description": "", "redacted": true },
             "modelRoles": { "value": { "smol": "m1" }, "type": "record", "description": "" },
             "broken": "not-an-object",
+            "brokenArray": [],
+            "brokenType": { "type": [] },
             "untyped": { "value": "x" }
         }"#;
         let mut tabs = std::collections::HashMap::new();
         tabs.insert("power.sleepPrevention".to_string(), "internal".to_string());
-        let entries = parse_omp_config_list(fixture, &tabs);
+        let entries = parse_omp_config_list(fixture, &tabs).unwrap();
         assert_eq!(entries.len(), 8);
         let get = |k: &str| entries.iter().find(|e| e.key == k).unwrap();
 
@@ -1599,10 +1641,10 @@ mod tests {
         assert!(token.redacted);
         assert!(token.value.is_none());
 
-        // Missing/blank type falls back to "string"; non-object entries skipped.
+        // Missing/blank type falls back to "string"; malformed entries are skipped.
         assert_eq!(get("untyped").value_type, "string");
         assert!(get("modelRoles").value.is_some());
-        assert!(entries.iter().all(|e| e.key != "broken"));
+        assert!(entries.iter().all(|e| !e.key.starts_with("broken")));
 
         // Sorted output.
         let sorted = entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>();
@@ -1614,9 +1656,10 @@ mod tests {
     #[test]
     fn test_parse_omp_config_list_garbage() {
         let no_tabs = std::collections::HashMap::new();
-        assert!(parse_omp_config_list("", &no_tabs).is_empty());
-        assert!(parse_omp_config_list("not json at all", &no_tabs).is_empty());
-        assert!(parse_omp_config_list("[]", &no_tabs).is_empty());
+        for invalid in ["", "not json at all", "[]", "null"] {
+            assert!(parse_omp_config_list(invalid, &no_tabs).is_err());
+        }
+        assert!(parse_omp_config_list("{}", &no_tabs).unwrap().is_empty());
     }
 
     #[test]
@@ -1802,8 +1845,8 @@ mod tests {
     }
     #[tokio::test]
     async fn reconcile_launch_agent_serializes_rapid_enable_then_disable() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let dir = project_test_dir("reconcile-launch-agent");
         let agents = dir.join("LaunchAgents");

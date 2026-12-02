@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+const AGY_BINARY_NAME: &str = if cfg!(windows) { "agy.exe" } else { "agy" };
+
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -63,6 +65,47 @@ pub fn augmented_path() -> String {
     ])
 }
 
+/// Prefer an installed agy without replacing the user's OMP override.
+pub fn resolve_agy_binary(path_env: &str) -> Option<String> {
+    if std::env::var_os("PI_AGY_PATH").is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    find_agy_binary(
+        path_env,
+        dirs::home_dir().map(|home| home.join(".local/bin")),
+    )
+}
+
+fn find_agy_binary(path_env: &str, fallback_dir: Option<PathBuf>) -> Option<String> {
+    std::env::split_paths(path_env)
+        .chain(fallback_dir)
+        .find_map(|dir| {
+            let path = dir.join(AGY_BINARY_NAME);
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return None;
+                }
+            }
+            std::path::absolute(path)
+                .ok()?
+                .into_os_string()
+                .into_string()
+                .ok()
+        })
+}
+
+pub fn apply_agy_env(cmd: &mut tokio::process::Command, path_env: &str) {
+    if let Some(path) = resolve_agy_binary(path_env) {
+        cmd.env("PI_AGY_PATH", path);
+    }
+}
+
 /// Resolve a binary name against the augmented PATH (absolute paths pass through).
 pub fn which(bin: &str) -> Option<PathBuf> {
     if bin.contains('/') {
@@ -82,6 +125,50 @@ mod tests {
     #[test]
     fn merge_dedupes_and_keeps_order() {
         assert_eq!(merge_paths(["/a:/b", "/b::/c", "/a:/d"]), "/a:/b:/c:/d");
+    }
+
+    #[test]
+    fn resolve_agy_binary_prefers_executable_on_path_over_home_fallback() {
+        let root = std::env::temp_dir().join(format!("vecway-agy-{}", uuid::Uuid::new_v4()));
+        let directory_candidate = root.join("directory");
+        let non_executable = root.join("non-executable");
+        let path_bin = root.join("bin");
+        let home_bin = root.join(".local/bin");
+        std::fs::create_dir_all(directory_candidate.join(AGY_BINARY_NAME)).unwrap();
+        for dir in [&non_executable, &path_bin, &home_bin] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(AGY_BINARY_NAME), "").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in [&path_bin, &home_bin] {
+                std::fs::set_permissions(
+                    dir.join(AGY_BINARY_NAME),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            }
+            std::fs::set_permissions(
+                non_executable.join(AGY_BINARY_NAME),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
+        let mut dirs = vec![directory_candidate];
+        #[cfg(unix)]
+        dirs.push(non_executable);
+        let missing_path = std::env::join_paths(&dirs).unwrap();
+        dirs.push(path_bin.clone());
+        let path = std::env::join_paths(&dirs).unwrap();
+        let preferred = find_agy_binary(path.to_str().unwrap(), Some(home_bin.clone()));
+        let fallback = find_agy_binary(missing_path.to_str().unwrap(), Some(home_bin.clone()));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            preferred.as_deref(),
+            path_bin.join(AGY_BINARY_NAME).to_str()
+        );
+        assert_eq!(fallback.as_deref(), home_bin.join(AGY_BINARY_NAME).to_str());
     }
 
     #[test]

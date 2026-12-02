@@ -88,6 +88,7 @@ const USAGE_MODEL_PROVIDER: Record<string, string> = {
 	"openai-codex": "openai",
 	google: "google",
 	"google-antigravity": "google",
+	"antigravity-cli": "google",
 	"kimi-code": "moonshot",
 	zai: "zai",
 	"zai-coding-plan": "zai",
@@ -186,15 +187,13 @@ function selectorProvider(selector: string, providerById: ReadonlyMap<string, st
 /**
  * Roles whose current selector belongs to the mapped model provider of `usageSlug`
  * (mirrors the backend `provider_matches`: mapped equality or raw equality).
- * An unmapped usage slug recommends nothing (never guess).
  */
 export function recommendedRoles(
 	roles: Record<string, string | null>,
 	usageSlug: string,
 	models: ModelOption[],
 ): string[] {
-	const target = USAGE_MODEL_PROVIDER[usageSlug];
-	if (!target) return [];
+	const target = USAGE_MODEL_PROVIDER[usageSlug] ?? (usageSlug.startsWith("antigravity-") ? "google" : usageSlug);
 	const providerById = new Map<string, string>();
 	for (const model of models) {
 		if (!providerById.has(model.id)) providerById.set(model.id, model.provider);
@@ -203,7 +202,7 @@ export function recommendedRoles(
 	for (const [role, value] of Object.entries(roles)) {
 		if (!value) continue;
 		const provider = selectorProvider(splitRoleValue(value).selector, providerById);
-		if (provider && (provider === target || provider === usageSlug)) out.push(role);
+		if (provider === target || provider === usageSlug) out.push(role);
 	}
 	return out;
 }

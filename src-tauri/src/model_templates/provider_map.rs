@@ -16,6 +16,7 @@ pub(crate) fn model_provider_for_usage(usage_slug: &str) -> Option<&'static str>
         "openai-codex" => "openai",
         "google" => "google",
         "google-antigravity" => "google",
+        slug if slug.starts_with("antigravity-") => "google",
         "kimi-code" => "moonshot",
         "zai" => "zai",
         "zai-coding-plan" => "zai",
@@ -55,6 +56,8 @@ mod tests {
             model_provider_for_usage("google-antigravity"),
             Some("google")
         );
+        assert_eq!(model_provider_for_usage("antigravity-cli"), Some("google"));
+        assert_eq!(model_provider_for_usage("antigravity-acp"), Some("google"));
         assert_eq!(model_provider_for_usage("kimi-code"), Some("moonshot"));
         assert_eq!(model_provider_for_usage("zhipu-coding-plan"), Some("zai"));
         assert_eq!(model_provider_for_usage("anthropic"), Some("anthropic"));

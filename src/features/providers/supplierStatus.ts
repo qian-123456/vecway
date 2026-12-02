@@ -1,6 +1,6 @@
 import type { ProviderRow } from "../../lib/contracts";
 import type { ServiceCapability } from "./serviceCapabilities";
-import { OAUTH_ONLY_SUPPLIERS } from "./presets";
+import { isOauthOnlySupplier } from "./presets";
 
 export type SupplierAction = "account" | "key" | "settings" | "advanced" | null;
 export interface SupplierStatus {
@@ -16,7 +16,7 @@ export function supplierStatus(capability: ServiceCapability, row: ProviderRow |
 	if (!loaded && !row) return { label: "supplierLoading", action: null };
 	const settings = capability.method === "settings" || capability.method === "local";
 	const keyless = capability.method === "keyless" || capability.method === "local" || capability.supplier === "local" || row?.authNone;
-	const oauthRequired = Boolean(OAUTH_ONLY_SUPPLIERS[capability.supplier]) || (capability.supplier === "kimi" && capability.method === "advanced");
+	const oauthRequired = isOauthOnlySupplier(capability.supplier) || (capability.supplier === "kimi" && capability.method === "advanced");
 	let status: SupplierStatus;
 	if (row?.key.kind === "oauth") status = { label: "supplierLoggedIn", action: "account", actionLabel: "supplierManageAccount", reuse: "account" };
 	else if (oauthRequired) status = { label: "supplierNotLoggedIn", warning: true, action: "account", actionLabel: "supplierLogin" };

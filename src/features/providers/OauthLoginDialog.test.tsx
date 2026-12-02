@@ -3,11 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OauthUiEvent } from "../../lib/contracts";
 
-const { onProvidersOauth, oauthLoginProviders, oauthLoginStart, oauthLoginCancel, oauthLoginStatus, reloadProviders, confirmDialog } = vi.hoisted(() => ({
+const { onProvidersOauth, oauthLoginProviders, oauthLoginStart, oauthLoginCancel, oauthLoginOpenUrl, oauthLoginStatus, reloadProviders, confirmDialog } = vi.hoisted(() => ({
 	onProvidersOauth: vi.fn(),
 	oauthLoginProviders: vi.fn(),
 	oauthLoginStart: vi.fn(),
 	oauthLoginCancel: vi.fn(),
+	oauthLoginOpenUrl: vi.fn(),
 	oauthLoginStatus: vi.fn(async () => null),
 	reloadProviders: vi.fn(),
 	confirmDialog: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock("../../lib/events", () => ({ onProvidersOauth }));
 vi.mock("../../lib/dialogs", () => ({ confirmDialog, errMsg: (e: unknown) => String(e) }));
 vi.mock("../../lib/ipc", () => ({
 	oauthLoginCancel,
-	oauthLoginOpenUrl: vi.fn(),
+	oauthLoginOpenUrl,
 	oauthLoginProviders,
 	oauthLoginRespond: vi.fn(),
 	oauthLoginStart,
@@ -139,6 +140,34 @@ describe("OauthLoginDialog listener registration", () => {
 		expect(unlisten).toHaveBeenCalledTimes(1);
 		expect(oauthLoginStart).not.toHaveBeenCalled();
 		expect(screen.queryByText("上一步")).toBeNull();
+	});
+});
+
+describe("OauthLoginDialog notifications", () => {
+	it("shows preparation and preserves the browser action and pending input across updates", async () => {
+		let listener!: (event: OauthUiEvent) => void;
+		onProvidersOauth.mockImplementation(async (handler) => { listener = handler; return vi.fn(); });
+		render(<OauthLoginDialog onClose={() => {}} initialProviderId="p1" />);
+		await waitFor(() => expect(oauthLoginStart).toHaveBeenCalledTimes(1));
+
+		act(() => listener({ kind: "notify", providerId: "p1", message: "Preparing the Antigravity CLI..." }));
+		expect(screen.getByRole("status").textContent).toBe("Preparing the Antigravity CLI...");
+		expect(screen.getByRole<HTMLButtonElement>("button", { name: tNow("common.cancel") }).disabled).toBe(false);
+
+		const url = "https://example.test/authorization";
+		const launchUrl = "https://example.test/launch";
+		act(() => {
+			listener({ kind: "openUrl", providerId: "p1", url, launchUrl });
+			listener({ kind: "needsInput", providerId: "p1", requestId: "code", title: "Paste authorization code" });
+		});
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: "code in progress" } });
+		act(() => listener({ kind: "notify", providerId: "p1", message: "Waiting for the authorization code" }));
+
+		expect(screen.getByRole("status").textContent).toBe("Waiting for the authorization code");
+		expect(screen.getByText(url)).toBeTruthy();
+		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("code in progress");
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.oauthOpenInBrowser") }));
+		expect(oauthLoginOpenUrl).toHaveBeenCalledWith(launchUrl);
 	});
 });
 

@@ -803,8 +803,13 @@ pub async fn oauth_login_providers(
 
 /// Start an OAuth / account login flow for a provider.
 #[tauri::command]
-pub async fn oauth_login_start(app: tauri::AppHandle, provider_id: String) -> Result<(), String> {
-    super::oauth::oauth_login_start(app, provider_id).await
+pub async fn oauth_login_start(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    provider_id: String,
+) -> Result<(), String> {
+    let binary = state.settings.read().omp_binary.clone();
+    super::oauth::oauth_login_start(app, provider_id, &binary).await
 }
 
 /// Respond to an active OAuth/RPC prompt.

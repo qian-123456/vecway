@@ -34,6 +34,11 @@ export interface ProviderBrandStyle {
 	badge: string;
 }
 
+const ANTIGRAVITY_BRAND: ProviderBrandStyle = {
+	name: "Google Antigravity",
+	badge: "Gemini / Claude / GPT",
+};
+
 export const KNOWN_BRANDS: Record<string, ProviderBrandStyle> = {
 	anthropic: {
 		name: "Anthropic Claude",
@@ -47,10 +52,8 @@ export const KNOWN_BRANDS: Record<string, ProviderBrandStyle> = {
 		name: "OpenAI / ChatGPT",
 		badge: "ChatGPT Plus/Pro",
 	},
-	"google-antigravity": {
-		name: "Google Antigravity",
-		badge: "Gemini / Claude / GPT",
-	},
+	"google-antigravity": ANTIGRAVITY_BRAND,
+	"antigravity-cli": ANTIGRAVITY_BRAND,
 	google: {
 		name: "Google Gemini",
 		badge: "Gemini Code Assist",
@@ -92,6 +95,7 @@ export const KNOWN_BRANDS: Record<string, ProviderBrandStyle> = {
 export function resolveBrand(id: string, name?: string): ProviderBrandStyle {
 	const lower = id.toLowerCase();
 	if (KNOWN_BRANDS[lower]) return KNOWN_BRANDS[lower];
+	if (lower.startsWith("antigravity-")) return ANTIGRAVITY_BRAND;
 	for (const [key, b] of Object.entries(KNOWN_BRANDS)) {
 		if (lower.includes(key)) return b;
 	}

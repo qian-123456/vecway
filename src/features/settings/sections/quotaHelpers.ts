@@ -15,6 +15,17 @@ export interface ProviderBrandConfig {
 	iconType: string;
 }
 
+const ANTIGRAVITY_BRAND: ProviderBrandConfig = {
+	name: "Google Antigravity",
+	badge: "Gemini / Claude / GPT",
+	color: "#3B82F6",
+	borderLClass: "border-l-[#3B82F6]",
+	badgeClass: "bg-[#3186FF]/10 text-[#3186FF] border border-[#3186FF]/30",
+	headerBgClass: "bg-[#3186FF]/[0.06] border-b border-[#3186FF]/15",
+	progressColor: "#3186FF",
+	iconType: "antigravity",
+};
+
 export const KNOWN_BRAND_CONFIGS: Record<string, ProviderBrandConfig> = {
 	anthropic: {
 		name: "Anthropic Claude",
@@ -86,16 +97,8 @@ export const KNOWN_BRAND_CONFIGS: Record<string, ProviderBrandConfig> = {
 		progressColor: "#0D9488",
 		iconType: "codegeex",
 	},
-	"google-antigravity": {
-		name: "Google Antigravity",
-		badge: "Gemini / Claude / GPT",
-		color: "#3B82F6",
-		borderLClass: "border-l-[#3B82F6]",
-		badgeClass: "bg-[#3186FF]/10 text-[#3186FF] border border-[#3186FF]/30",
-		headerBgClass: "bg-[#3186FF]/[0.06] border-b border-[#3186FF]/15",
-		progressColor: "#3186FF",
-		iconType: "antigravity",
-	},
+	"google-antigravity": ANTIGRAVITY_BRAND,
+	"antigravity-cli": ANTIGRAVITY_BRAND,
 	google: {
 		name: "Google Gemini",
 		badge: "Gemini Code Assist",
@@ -212,6 +215,7 @@ export function resolveBrandConfig(providerId: string): ProviderBrandConfig {
 	if (KNOWN_BRAND_CONFIGS[providerId]) {
 		return KNOWN_BRAND_CONFIGS[providerId];
 	}
+	if (providerId.startsWith("antigravity-")) return ANTIGRAVITY_BRAND;
 	const clean = providerId
 		.replace(/[-_]/g, " ")
 		.replace(/\b\w/g, (c) => c.toUpperCase());

@@ -19,13 +19,16 @@ describe("quotaHelpers", () => {
 				name: "Anthropic Claude",
 				badge: "Claude Pro/Max",
 			});
-			expect(resolveProviderMeta("google-antigravity")).toEqual({
-				name: "Google Antigravity",
-				badge: "Gemini / Claude / GPT",
-			});
 			expect(resolveProviderMeta("devin")).toEqual({
 				name: "Devin AI",
 				badge: "Cognition Devin",
+			});
+		});
+
+		it.each(["google-antigravity", "antigravity-cli", "antigravity-next"])("uses Antigravity quota metadata for %s", (id) => {
+			expect(resolveProviderMeta(id)).toEqual({
+				name: "Google Antigravity",
+				badge: "Gemini / Claude / GPT",
 			});
 		});
 
