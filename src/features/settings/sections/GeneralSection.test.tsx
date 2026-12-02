@@ -95,6 +95,6 @@ describe("GeneralSection macOS permissions summary", () => {
 		});
 
 		render(<GeneralSection />);
-		await waitFor(() => expect(screen.getByText("关键可检测项均已授权")).toBeDefined());
+		await waitFor(() => expect(screen.getByText("核心权限已就绪")).toBeDefined());
 	});
 });

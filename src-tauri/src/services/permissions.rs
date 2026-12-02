@@ -27,6 +27,7 @@ pub struct MacosPermissionsStatus {
     pub supported: bool,
     pub app_path: Option<String>,
     pub app_name: String,
+    pub is_bundled: bool,
     pub permissions: Vec<MacosPermissionEntry>,
 }
 
@@ -55,6 +56,11 @@ pub(crate) fn resolve_app_bundle_or_exe(exe_path: &Path) -> (PathBuf, String) {
         }
     }
     (exe_path.to_path_buf(), DEFAULT_APP_NAME.to_string())
+}
+
+/// Whether a resolved application path points to a macOS `.app` bundle.
+pub(crate) fn is_app_bundle_path(path: &Path) -> bool {
+    path.extension() == Some(OsStr::new("app"))
 }
 
 /// Strict allowlist mapping permission ids to macOS System Settings Privacy deep links.
@@ -313,14 +319,19 @@ mod macos {
 
     /// Silent Full Disk Access check via TCC-protected files/dirs (never pops a TCC prompt).
     pub fn full_disk_access_state() -> MacosPermissionState {
+        // System TCC.db exists on every macOS version and reliably returns EPERM without FDA.
+        const SYSTEM_TCC_DB: &str = "/Library/Application Support/com.apple.TCC/TCC.db";
+        if let Some(state) = classify_fda_probe(File::open(SYSTEM_TCC_DB)) {
+            return state;
+        }
         let Some(home) = dirs::home_dir() else {
             return MacosPermissionState::Unknown;
         };
-        let tcc_db = home.join("Library/Application Support/com.apple.TCC/TCC.db");
-        if let Some(state) = classify_fda_probe(File::open(&tcc_db)) {
+        let user_tcc_db = home.join("Library/Application Support/com.apple.TCC/TCC.db");
+        if let Some(state) = classify_fda_probe(File::open(&user_tcc_db)) {
             return state;
         }
-        for dir in ["Library/Mail", "Library/Safari"] {
+        for dir in ["Library/Mail", "Library/Safari", "Library/Messages"] {
             if let Some(state) = classify_fda_probe(fs::read_dir(home.join(dir))) {
                 return state;
             }
@@ -512,18 +523,20 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             supported: false,
             app_path: None,
             app_name: DEFAULT_APP_NAME.to_string(),
+            is_bundled: false,
             permissions: Vec::new(),
         })
     }
 
     #[cfg(target_os = "macos")]
     {
-        let (app_path, app_name) = match std::env::current_exe() {
+        let (app_path, app_name, is_bundled) = match std::env::current_exe() {
             Ok(exe) => {
                 let (path, name) = resolve_app_bundle_or_exe(&exe);
-                (Some(path.to_string_lossy().into_owned()), name)
+                let bundled = is_app_bundle_path(&path);
+                (Some(path.to_string_lossy().into_owned()), name, bundled)
             }
-            Err(_) => (None, DEFAULT_APP_NAME.to_string()),
+            Err(_) => (None, DEFAULT_APP_NAME.to_string(), false),
         };
 
         let reminders_state = resolve_effective_state("reminders", macos::reminders_state());
@@ -535,12 +548,12 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             MacosPermissionEntry {
                 id: "accessibility".to_string(),
                 state: macos::accessibility_state(),
-                can_prompt: true,
+                can_prompt: false,
             },
             MacosPermissionEntry {
                 id: "screenRecording".to_string(),
                 state: macos::screen_recording_state(),
-                can_prompt: true,
+                can_prompt: false,
             },
             MacosPermissionEntry {
                 id: "fullDiskAccess".to_string(),
@@ -597,6 +610,7 @@ pub async fn macos_permissions_status() -> Result<MacosPermissionsStatus, String
             supported: true,
             app_path,
             app_name,
+            is_bundled,
             permissions,
         })
     }
@@ -622,8 +636,12 @@ pub async fn macos_open_permission_pane(
         if prompt == Some(true) {
             match permission_id.as_str() {
                 "accessibility" => {
-                    prompted = true;
                     macos::prompt_accessibility();
+                    return Ok(MacosPermissionActionResult {
+                        prompted: true,
+                        granted: None,
+                        opened_settings: false,
+                    });
                 }
                 "screenRecording" => {
                     prompted = true;
@@ -760,6 +778,7 @@ mod tests {
             resolve_app_bundle_or_exe(Path::new("/Applications/Vecway.app/Contents/MacOS/vecway"));
         assert_eq!(path, PathBuf::from("/Applications/Vecway.app"));
         assert_eq!(name, "Vecway");
+        assert!(is_app_bundle_path(&path));
 
         let (custom_path, custom_name) = resolve_app_bundle_or_exe(Path::new(
             "/Users/dev/Applications/Vecway Dev.app/Contents/MacOS/vecway",
@@ -769,6 +788,7 @@ mod tests {
             PathBuf::from("/Users/dev/Applications/Vecway Dev.app")
         );
         assert_eq!(custom_name, "Vecway Dev");
+        assert!(is_app_bundle_path(&custom_path));
 
         let (dev_path, dev_name) =
             resolve_app_bundle_or_exe(Path::new("/Users/dev/Vecway/target/debug/vecway"));
@@ -777,6 +797,7 @@ mod tests {
             PathBuf::from("/Users/dev/Vecway/target/debug/vecway")
         );
         assert_eq!(dev_name, "Vecway");
+        assert!(!is_app_bundle_path(&dev_path));
     }
 
     #[test]

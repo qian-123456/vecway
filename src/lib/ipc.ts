@@ -1161,6 +1161,7 @@ export interface MacosPermissionsStatus {
 	supported: boolean;
 	appPath: string | null;
 	appName: string;
+	isBundled?: boolean;
 	permissions: MacosPermissionEntry[];
 }
 
