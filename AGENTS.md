@@ -68,7 +68,7 @@ The project Tauri launchers do this automatically; never export alternate wrappe
   工作树 → `~/.vecway-dev-<目录名>`）；脚本会等到窗口真的出现再回报窗口标题。
 - **Naming**: Use clear, task-specific path and branch names (e.g. `.worktrees/<slug>` on `omp/<slug>`), never generic names.
 - **Port & window isolation**: Run dev instances on distinct ports (e.g. `pnpm dev:preview`), and confirm the inspected window matches target worktree.
-- **Stage isolation & cleanup**: Stage only modified files for current task (`git add <paths>`, never `git add -A`). After merge, remove finished worktrees and merged task branches promptly.
+- **Stage isolation & cleanup**: Commit only your own changes for the current task (never `git add -A`). After merge, remove finished worktrees and merged task branches promptly.
 
 Use pinned dependencies (no `latest` or `*`). LLM prompt templates in `src-tauri/prompts/*.md` are loaded via `include_str!`.
 
@@ -85,16 +85,5 @@ Use pinned dependencies (no `latest` or `*`). LLM prompt templates in `src-tauri
 
 ## Agent diagnostics
 
-- Start investigation with `node scripts/diagnostics.mjs summary --instance main`
-  (or the exact worktree slug / `--data-dir <isolated-directory>`). Use
-  `node scripts/diagnostics.mjs instances` when selection is unclear.
-- Follow returned operation filters with `node scripts/diagnostics.mjs trace
-  --instance <slug> --operation <UUID>`; narrow by run/session rather than reading
-  full log files or chat transcripts first. Default output is at most 8 KiB.
-- Preserve observed/unknown and `contextOnly` distinctions. Missing completion
-  does not prove a crash; missing logs do not prove health. Legacy lifecycle files
-  are not the new writer. Never upload diagnostics automatically or touch another
-  instance; native acceptance and process-isolation rules above still apply.
-- Release and development users can disable new capture in General →
-  Troubleshooting → Local diagnostic records. Respect that persisted choice;
-  existing files remain historical evidence, not proof recording is enabled.
+- Start investigation with `node scripts/diagnostics.mjs summary` (see `node scripts/diagnostics.mjs --help` for instance/operation flags) rather than reading full log files or chat transcripts first.
+- Preserve observed/unknown and `contextOnly` distinctions (missing completion does not prove a crash; missing logs do not prove health). Never upload diagnostics automatically or touch another instance, and respect the user's persisted diagnostic-recording toggle in General → Troubleshooting.

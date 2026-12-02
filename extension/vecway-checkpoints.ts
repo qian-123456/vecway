@@ -29,7 +29,7 @@ RULE (verbatim copy of extension/autocommit-rule.md — do not edit one without 
 
 ## Auto-commit on accepted work (Vecway)
 - After this task's acceptance checks pass, commit it — never mid-task, never before verification.
-- Stage only files this task changed (`git add <paths>`), never `git add -A`: other sessions may share this worktree.
+- Commit only the changes this task made, never `git add -A`: other sessions may share this worktree.
 - Use an English Conventional Commit message (e.g. `fix(git): handle empty repo`). Never push without explicit approval.
 - The desktop app snapshots every turn so the user can undo it; do not make your own backup copies.
 */
@@ -44,7 +44,7 @@ import { join } from "node:path";
 const RULE =
 	"## Auto-commit on accepted work (Vecway)\n" +
 	"- After this task's acceptance checks pass, commit it — never mid-task, never before verification.\n" +
-	"- Stage only files this task changed (`git add <paths>`), never `git add -A`: other sessions may share this worktree.\n" +
+	"- Commit only the changes this task made, never `git add -A`: other sessions may share this worktree.\n" +
 	"- Use an English Conventional Commit message (e.g. `fix(git): handle empty repo`). Never push without explicit approval.\n" +
 	"- The desktop app snapshots every turn so the user can undo it; do not make your own backup copies.\n";
 
