@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingUiRequest } from "../../../lib/contracts";
 import { emptySessionLive, useLive } from "../../../stores/live";
+import { tNow } from "../../../stores/language";
 import { OTHER_OPTION, parseAskArgs, type AskAnswer } from "./askDriver";
 
 const rpcUiRespond = vi.fn();
@@ -416,5 +417,37 @@ describe("AskPanel", () => {
 		// Cancelling requires clicking the explicit skip button.
 		fireEvent.click(screen.getByRole("button", { name: "跳过此问题" }));
 		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("exposes a visible header collapse button and caps expanded panel and multiline textarea heights", () => {
+		const onSubmit = vi.fn();
+		const onCancel = vi.fn();
+		render(
+			<AskPanel
+				spec={{
+					toolCallId: "t-collapse",
+					questions: [
+						{ id: "notes", question: "Provide details", kind: "text", multi: false, multiline: true, options: [] },
+					],
+				}}
+				startIndex={0}
+				busy={false}
+				onSubmit={onSubmit}
+				onCancel={onCancel}
+			/>,
+		);
+
+		const textarea = screen.getByRole("textbox");
+		expect(textarea.className).toContain("max-h-[180px]");
+		const panel = textarea.closest("[tabindex]") as HTMLElement;
+		expect(panel.className).toContain("max-h-[min(45vh,380px)]");
+		expect(panel.className).toContain("overflow-y-auto");
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.ask.collapse") }));
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(screen.getByRole("button", { name: tNow("ask.expandToAnswer") })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("ask.expandToAnswer") }));
+		expect(screen.getByRole("textbox")).toBeTruthy();
 	});
 });

@@ -6,16 +6,16 @@ use chrono::{
 use rusqlite::{params, Connection};
 
 use crate::contracts::{
-    Schedule, ScheduleAgentTrigger, ScheduleCadence, ScheduleDraft, ScheduleLifecycle,
-    ScheduleNotify, ScheduleRunMode, ScheduleRunPhase, ScheduleRunStatus,
+    AttachedIdeaItem, BacklogKind, Schedule, ScheduleAgentTrigger, ScheduleCadence, ScheduleDraft,
+    ScheduleLifecycle, ScheduleNotify, ScheduleRunMode, ScheduleRunPhase, ScheduleRunStatus,
 };
 use crate::schedules::probe::{classify_probe, execute_probe, ProbeOutcome};
 use crate::schedules::runner::should_create_inbox_todo;
 use crate::schedules::store::{
-    advance_after_run, claim_run, create_run, delete, derive_lifecycle, from_local_result, get,
-    has_active_run, last_run_session_file, list, list_runs, next_run, next_run_bounded,
-    now_rfc3339, record_run_start, recover_stale_runs, set_enabled, update_run,
-    update_run_with_phase, upsert,
+    advance_after_run, build_schedule_execution_prompt, claim_run, create_run, delete,
+    derive_lifecycle, from_local_result, get, has_active_run, last_run_session_file, list,
+    list_runs, next_run, next_run_bounded, now_rfc3339, record_run_start, recover_stale_runs,
+    set_enabled, take_attached_ideas, update_run, update_run_with_phase, upsert,
 };
 
 fn make_local(year: i32, month: u32, day: u32, hour: u32, min: u32) -> DateTime<Local> {
@@ -236,6 +236,7 @@ fn setup_test_db() -> Connection {
            id TEXT PRIMARY KEY,
            name TEXT NOT NULL,
            prompt TEXT NOT NULL,
+           attached_ideas TEXT NOT NULL DEFAULT '[]',
            cwd TEXT NOT NULL,
            run_mode TEXT NOT NULL DEFAULT 'local',
            mode TEXT NOT NULL DEFAULT 'code',
@@ -302,6 +303,7 @@ fn test_store_crud() {
         id: None,
         name: "每日代码总结".to_string(),
         prompt: "总结今日代码提交".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Work,
         run_mode: ScheduleRunMode::Local,
@@ -346,6 +348,7 @@ fn test_store_crud() {
         id: Some(created.id.clone()),
         name: "工作日代码总结 (已更新)".to_string(),
         prompt: "更新后的提示词".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Work,
         run_mode: ScheduleRunMode::Worktree,
@@ -431,6 +434,7 @@ fn recover_stale_runs_settles_leftover_running_rows() {
         id: None,
         name: "清理遗留运行".to_string(),
         prompt: "p".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -490,6 +494,7 @@ fn once_draft(at: &str, enabled: bool) -> ScheduleDraft {
         id: None,
         name: "一次性".to_string(),
         prompt: "run".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -515,6 +520,7 @@ fn daily_draft(end_at: Option<String>, enabled: bool) -> ScheduleDraft {
         id: None,
         name: "每日".to_string(),
         prompt: "run".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -538,6 +544,80 @@ fn daily_draft(end_at: Option<String>, enabled: bool) -> ScheduleDraft {
         result_mode: crate::contracts::ScheduleResultMode::Structured,
         invokes_external_model: false,
     }
+}
+
+fn attached_idea(id: &str, kind: BacklogKind, text: &str, images: &[&str]) -> AttachedIdeaItem {
+    AttachedIdeaItem {
+        id: id.to_owned(),
+        kind,
+        text: text.to_owned(),
+        images: images.iter().map(|p| (*p).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn migration_and_single_use_idea_queue_preserve_edits() {
+    let conn = setup_test_db();
+    let mut draft = daily_draft(None, true);
+    let old = upsert(&conn, &draft).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE schedules DROP COLUMN attached_ideas; PRAGMA user_version = 32;",
+    )
+    .unwrap();
+    crate::db::migrate(&conn).unwrap();
+    assert!(get(&conn, &old.id)
+        .unwrap()
+        .unwrap()
+        .attached_ideas
+        .is_empty());
+
+    draft.prompt.clear();
+    assert!(upsert(&conn, &draft).is_err());
+    draft.attached_ideas = vec![attached_idea("i", BacklogKind::Idea, "initial", &["a.png"])];
+    let new = upsert(&conn, &draft).unwrap();
+    assert_eq!(new.attached_ideas, draft.attached_ideas);
+    draft.id = Some(new.id.clone());
+    draft.attached_ideas[0].text = "edited 🖼️ #1".into();
+    upsert(&conn, &draft).unwrap();
+    conn.pragma_update(None, "user_version", 32).unwrap();
+    crate::db::migrate(&conn).unwrap();
+    assert_eq!(
+        take_attached_ideas(&conn, &new.id).unwrap(),
+        draft.attached_ideas
+    );
+    assert!(take_attached_ideas(&conn, &new.id).unwrap().is_empty());
+    assert!(get(&conn, &new.id)
+        .unwrap()
+        .unwrap()
+        .attached_ideas
+        .is_empty());
+}
+
+#[test]
+fn execution_prompt_numbers_images_across_items_and_appends_unreferenced_images() {
+    let items = [
+        attached_idea(
+            "bug",
+            BacklogKind::Bug,
+            "见 🖼️ #2 和 [图片: a.png]",
+            &["a.png", "b.png"],
+        ),
+        attached_idea(
+            "idea",
+            BacklogKind::Idea,
+            "🖼️#1 / [Image #9: b.png]",
+            &["a.png", "c.png"],
+        ),
+    ];
+    let (prompt, images, ids) =
+        build_schedule_execution_prompt("  处理  ", Some("  变化  "), &items);
+    assert_eq!(images, ["b.png", "a.png", "c.png"]);
+    assert_eq!(ids, ["bug", "idea"]);
+    assert_eq!(prompt, "<automation_check_output>\n变化\n</automation_check_output>\n\n处理\n\n[缺陷] 见 [Image #1: b.png] 和 [Image #2: a.png]\n\n[想法] [Image #2: a.png] / [Image #1: b.png]\n[Image #3: c.png]");
+    assert_eq!(
+        build_schedule_execution_prompt(" ", Some("\n"), &[]).0,
+        "请根据自动化触发上下文执行检查并汇报结果。"
+    );
 }
 
 #[test]
@@ -633,6 +713,7 @@ fn test_derive_lifecycle_states() {
         id: "s".to_string(),
         name: "n".to_string(),
         prompt: "p".to_string(),
+        attached_ideas: vec![],
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -719,6 +800,7 @@ fn test_draft_deserialize_defaults() {
         "cadence": { "kind": "interval", "minutes": 60 },
     });
     let draft: ScheduleDraft = serde_json::from_value(json).unwrap();
+    assert!(draft.attached_ideas.is_empty());
     assert_eq!(draft.mode, crate::contracts::SpaceMode::Code);
     assert_eq!(draft.notify, ScheduleNotify::All);
     assert!(draft.new_chat_each_run);
@@ -1563,21 +1645,20 @@ fn test_probe_fields_validation_and_roundtrip() {
         "请填写本地脚本或命令"
     );
 
-    // OnSignal requires both probe_command and prompt
+    // OnSignal requires a probe even when a prompt was supplied.
     let mut bad_sig = daily_draft(None, true);
     bad_sig.agent_trigger = ScheduleAgentTrigger::OnSignal;
-    assert_eq!(
-        upsert(&conn, &bad_sig).unwrap_err(),
-        "请填写前置脚本与唤醒后的处理指令"
-    );
+    assert_eq!(upsert(&conn, &bad_sig).unwrap_err(), "请填写本地脚本或命令");
 
     // Valid OnSignal round-trip + update_run_with_phase
     let mut d = daily_draft(None, true);
     d.agent_trigger = ScheduleAgentTrigger::OnSignal;
+    d.prompt.clear();
     d.probe_command = Some("  echo diff  ".to_string());
     d.probe_description = Some("  检查改动  ".to_string());
     let saved = upsert(&conn, &d).unwrap();
     assert_eq!(saved.agent_trigger, ScheduleAgentTrigger::OnSignal);
+    assert!(saved.prompt.is_empty());
     assert_eq!(saved.probe_command.as_deref(), Some("echo diff"));
     assert_eq!(saved.probe_description.as_deref(), Some("检查改动"));
 

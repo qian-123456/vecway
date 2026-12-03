@@ -17,6 +17,15 @@ use crate::todos::store::NewTodo;
 const RUN_TIMEOUT: Duration = Duration::from_secs(3600);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(300);
 
+fn finish_attached_prompt(state: &AppState, run_id: &str, success: bool) {
+    let result = crate::backlog::store::finish_prompt(&state.db.lock(), run_id, success);
+    match result {
+        Ok(true) => crate::backlog::notify_changed(state),
+        Ok(false) => {}
+        Err(e) => tracing::error!("schedule run {run_id}: cannot settle attached ideas: {e}"),
+    }
+}
+
 fn truncate_summary(text: &str) -> String {
     if text.chars().count() > 500 {
         format!("{}…", text.chars().take(500).collect::<String>())
@@ -847,19 +856,35 @@ async fn execute_run_with_existing_run(
     }
     crate::state::emit_schedules_changed(&state);
 
-    let effective_prompt = match probe_context
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(ctx) => format!(
-            "<automation_check_output>\n{ctx}\n</automation_check_output>\n\n{}",
-            schedule.prompt
-        ),
-        None => schedule.prompt.clone(),
-    };
-
-    if let Err(e) = crate::rpc::send_prompt(&state, &session_id, &effective_prompt).await {
+    let send = async {
+        let attached = store::take_attached_ideas(&state.db.lock(), &schedule.id)
+            .map_err(|e| e.to_string())?;
+        if !attached.is_empty() {
+            crate::state::emit_schedules_changed(&state);
+        }
+        let (prompt, image_paths, idea_ids) = store::build_schedule_execution_prompt(
+            &schedule.prompt,
+            probe_context.as_deref(),
+            &attached,
+        );
+        let images = crate::rpc::image_blocks_from_paths(&image_paths)?;
+        if !idea_ids.is_empty() {
+            let changed = crate::backlog::store::begin_prompt(
+                &state.db.lock(),
+                &idea_ids,
+                &session_id,
+                &run_id,
+            )
+            .map_err(|e| e.to_string())?;
+            if changed {
+                crate::backlog::notify_changed(&state);
+            }
+        }
+        crate::rpc::send_prompt_with_images(&state, &session_id, &prompt, &images).await
+    }
+    .await;
+    if let Err(e) = send {
+        finish_attached_prompt(&state, &run_id, false);
         stop_session_process(&session_id).await;
         finish_with_error_phase(
             &state,
@@ -964,6 +989,7 @@ async fn execute_run_with_existing_run(
     tokio::time::sleep(Duration::from_millis(150)).await;
     // The run is over (ok, error, timeout, or paused awaiting human confirmation): don't leave its omp process behind.
     stop_session_process(&session_id).await;
+    finish_attached_prompt(&state, &run_id, ok && !paused_awaiting);
 
     if paused_awaiting {
         let now = store::now_rfc3339();

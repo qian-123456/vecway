@@ -3,12 +3,13 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, TimeZone, Weekday};
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use crate::contracts::{
-    AutomationOverlapPolicy, Schedule, ScheduleAgentTrigger, ScheduleCadence, ScheduleDraft,
-    ScheduleLifecycle, ScheduleNotify, ScheduleRun, ScheduleRunMode, ScheduleRunPhase,
-    ScheduleRunStatus,
+    AttachedIdeaItem, AutomationOverlapPolicy, BacklogKind, Schedule, ScheduleAgentTrigger,
+    ScheduleCadence, ScheduleDraft, ScheduleLifecycle, ScheduleNotify, ScheduleRun,
+    ScheduleRunMode, ScheduleRunPhase, ScheduleRunStatus,
 };
 
 pub fn parse_time(s: &str) -> Option<(u32, u32)> {
@@ -243,21 +244,13 @@ fn validate_draft(draft: &ScheduleDraft, prev: Option<&Schedule>) -> Result<(), 
         .is_some_and(|s| !s.is_empty());
     let has_prompt = !draft.prompt.trim().is_empty();
     match draft.agent_trigger {
-        ScheduleAgentTrigger::Never => {
-            if !has_probe {
-                return Err("请填写本地脚本或命令".to_string());
-            }
+        ScheduleAgentTrigger::Never | ScheduleAgentTrigger::OnSignal if !has_probe => {
+            return Err("请填写本地脚本或命令".to_string());
         }
-        ScheduleAgentTrigger::OnSignal => {
-            if !has_probe || !has_prompt {
-                return Err("请填写前置脚本与唤醒后的处理指令".to_string());
-            }
+        ScheduleAgentTrigger::Always if !has_prompt && draft.attached_ideas.is_empty() => {
+            return Err("请填写自动化指令".to_string());
         }
-        ScheduleAgentTrigger::Always => {
-            if !has_prompt {
-                return Err("请填写自动化指令".to_string());
-            }
-        }
+        _ => {}
     }
     let now = Local::now();
     match &draft.cadence {
@@ -432,6 +425,7 @@ fn row_to_schedule(r: &Row) -> rusqlite::Result<Schedule> {
         last_run_session_id: r.get(25)?,
         result_mode: parse_result_mode(&r.get::<_, String>(26)?),
         invokes_external_model: r.get::<_, i32>(27)? != 0,
+        attached_ideas: read_attached_ideas(r, 28)?,
     };
     let lifecycle = derive_lifecycle(&schedule, false, Local::now());
     Ok(Schedule {
@@ -475,7 +469,7 @@ const SCHEDULE_SELECT: &str = "\
            s.enabled, s.next_run_at, s.last_run_at, s.created_at, s.updated_at, s.end_at, \
            lr.status, s.notify, s.new_chat_each_run, s.max_runs, s.runs_done, s.mode, \
            s.probe_command, s.probe_description, s.agent_trigger, \
-           lr.phase, lr.session_id, s.result_mode, s.invokes_external_model \
+           lr.phase, lr.session_id, s.result_mode, s.invokes_external_model, s.attached_ideas \
     FROM schedules s \
     LEFT JOIN schedule_runs lr ON lr.id = (\
         SELECT r.id FROM schedule_runs r WHERE r.schedule_id = s.id ORDER BY r.started_at DESC LIMIT 1\
@@ -548,6 +542,110 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<Schedule>, rusqlite::Er
         row_to_schedule,
     )
     .optional()
+}
+
+fn read_attached_ideas(row: &Row<'_>, column: usize) -> rusqlite::Result<Vec<AttachedIdeaItem>> {
+    let raw = row.get_ref(column)?.as_str()?;
+    serde_json::from_str(raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+/// Only the first waking run consumes the current queue, including overlapping daemon runs.
+pub fn take_attached_ideas(
+    conn: &Connection,
+    schedule_id: &str,
+) -> rusqlite::Result<Vec<AttachedIdeaItem>> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let items = tx.query_row(
+        "SELECT attached_ideas FROM schedules WHERE id = ?1",
+        [schedule_id],
+        |row| read_attached_ideas(row, 0),
+    )?;
+    if !items.is_empty() {
+        tx.execute(
+            "UPDATE schedules SET attached_ideas = '[]', updated_at = ?2 WHERE id = ?1",
+            params![schedule_id, now_rfc3339()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(items)
+}
+
+pub fn build_schedule_execution_prompt(
+    prompt: &str,
+    probe_context: Option<&str>,
+    attached: &[AttachedIdeaItem],
+) -> (String, Vec<String>, Vec<String>) {
+    static IMAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"🖼\u{FE0F}?[ \t]*#([0-9]+)|\[(?:图片:[ \t]*|Image #[0-9]+:[ \t]*)([^\]\r\n]+)\]",
+        )
+        .expect("valid attached image marker")
+    });
+    let mut parts = Vec::new();
+    if let Some(context) = probe_context.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!(
+            "<automation_check_output>\n{context}\n</automation_check_output>"
+        ));
+    }
+    if !prompt.trim().is_empty() {
+        parts.push(prompt.trim().to_owned());
+    }
+    let mut images = Vec::new();
+    let mut numbers = HashMap::new();
+    let mut label = |path: &str| {
+        let number = *numbers.entry(path.to_owned()).or_insert_with(|| {
+            images.push(path.to_owned());
+            images.len()
+        });
+        format!("[Image #{number}: {path}]")
+    };
+    let mut ids = Vec::with_capacity(attached.len());
+    for item in attached {
+        let tag = match item.kind {
+            BacklogKind::Bug => "[缺陷]",
+            BacklogKind::Idea => "[想法]",
+        };
+        ids.push(item.id.clone());
+        let mut referenced = HashSet::new();
+        let body = IMAGE.replace_all(item.text.trim(), |c: &regex::Captures<'_>| {
+            let path = match c.get(1) {
+                Some(n) => n
+                    .as_str()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| item.images.get(i))
+                    .map(|s| s.trim()),
+                None => c.get(2).map(|m| m.as_str().trim()),
+            };
+            match path.filter(|s| !s.is_empty()) {
+                Some(path) => {
+                    referenced.insert(path.to_owned());
+                    label(path)
+                }
+                None => c[0].to_owned(),
+            }
+        });
+        let mut part = format!("{tag} {body}").trim_end().to_owned();
+        for path in item
+            .images
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if referenced.insert(path.to_owned()) {
+                part.push('\n');
+                part.push_str(&label(path));
+            }
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        parts.push("请根据自动化触发上下文执行检查并汇报结果。".to_owned());
+    }
+    (parts.join("\n\n"), images, ids)
 }
 
 /// Normalize a draft cadence for storage: `every` > 1 needs an `anchor` (a
@@ -668,8 +766,8 @@ fn insert_schedule_row(
     let enabled = (draft.enabled && next_run_at.is_some()) as i32;
 
     conn.execute(
-        "INSERT INTO schedules(id, name, prompt, cwd, run_mode, cadence, model, thinking, approval_mode, enabled, next_run_at, last_run_at, end_at, notify, new_chat_each_run, max_runs, created_at, updated_at, mode, probe_command, probe_description, agent_trigger, result_mode, invokes_external_model)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        "INSERT INTO schedules(id, name, prompt, cwd, run_mode, cadence, model, thinking, approval_mode, enabled, next_run_at, last_run_at, end_at, notify, new_chat_each_run, max_runs, created_at, updated_at, mode, probe_command, probe_description, agent_trigger, result_mode, invokes_external_model, attached_ideas)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             id,
             draft.name,
@@ -693,6 +791,7 @@ fn insert_schedule_row(
             fields.agent_trigger_str,
             fields.result_mode_str,
             fields.invokes_external_model_int,
+            serde_json::to_string(&draft.attached_ideas).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(|e| match &e {
@@ -804,7 +903,7 @@ fn update_existing_schedule(
              notify = ?14, new_chat_each_run = ?15, max_runs = ?16,
              last_run_at = CASE WHEN ?17 THEN NULL ELSE last_run_at END, mode = ?18,
              probe_command = ?19, probe_description = ?20, agent_trigger = ?21,
-             result_mode = ?22, invokes_external_model = ?23
+             result_mode = ?22, invokes_external_model = ?23, attached_ideas = ?24
          WHERE id = ?1",
         params![
             id,
@@ -830,6 +929,7 @@ fn update_existing_schedule(
             fields.agent_trigger_str,
             fields.result_mode_str,
             fields.invokes_external_model_int,
+            serde_json::to_string(&draft.attached_ideas).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(|e| e.to_string())?;

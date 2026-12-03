@@ -26,6 +26,7 @@ const idea = (id: string, projectDir: string | null, text = id, patch: Partial<B
 const globalWorkspace = { id: "global", path: "/global", kind: "global", mode: "chat", name: "Global", sort: 0 } as Workspace;
 const composerMethods = {
 	setDraft: useComposer.getState().setDraft,
+	addAttachedIdeas: useComposer.getState().addAttachedIdeas,
 	focusComposer: useComposer.getState().focusComposer,
 };
 
@@ -33,8 +34,8 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	ipc.listWorkspaces.mockReset().mockResolvedValue([globalWorkspace]);
 	localStorage.clear();
-	useComposer.setState({ ...composerMethods, drafts: {}, draftIdeas: {}, images: {}, files: {}, annotations: {}, focusNonce: {}, history: [] });
 	usePendingSession.setState({ drafts: {}, selectedId: null });
+	useComposer.setState({ ...composerMethods, drafts: {}, draftIdeas: {}, attachedIdeas: {}, images: {}, files: {}, annotations: {}, collapsed: {}, focusNonce: {}, history: [] });
 	useSessions.setState({ sessions: {}, workspaces: [] });
 	useUi.setState({ selectedSessionId: "source", selectedIds: new Set(["source"]), centerView: "session" });
 	useSidebarStore.setState({ activeMode: "code" });
@@ -66,7 +67,11 @@ describe("openIdeasInDrafts", () => {
 		expect(result.draftIds).toHaveLength(1);
 		const [id] = result.draftIds;
 		expect(usePendingSession.getState().drafts[id]).toMatchObject({ cwd: "/alpha", mode: "code", groupId: null });
-		expect(useComposer.getState().drafts[id]).toBe("以下是 2 个待处理问题（缺陷/想法），请逐条处理：\n\n1. 【想法】Improve search\n2. 【缺陷】Fix focus");
+		expect(useComposer.getState().drafts[id]).toBeUndefined();
+		expect(useComposer.getState().attachedIdeas[id]).toEqual([
+			{ id: "first", kind: "idea", text: "Improve search", images: [] },
+			{ id: "second", kind: "bug", text: "Fix focus", images: [] },
+		]);
 		expect(usePendingSession.getState().selectedId).toBe(id);
 		expect(useUi.getState()).toMatchObject({ selectedSessionId: null, centerView: "session", highlightId: id });
 		expect(useUi.getState().selectedIds).toEqual(new Set([id]));
@@ -86,12 +91,15 @@ describe("openIdeasInDrafts", () => {
 		expect(result.draftIds).toHaveLength(2);
 		const [beta, alpha] = result.draftIds;
 		expect(result.draftIds.map((id) => usePendingSession.getState().drafts[id].cwd)).toEqual(["/beta", "/alpha"]);
-		expect(useComposer.getState().drafts[beta]).toContain("1. 【想法】Beta 🖼️#1");
-		expect(useComposer.getState().drafts[beta]).toContain("2. 【想法】More beta");
-		expect(useComposer.getState().drafts[beta]).not.toContain("Alpha");
-		expect(useComposer.getState().drafts[alpha]).toBe("Alpha 🖼️#1");
-		expect(useComposer.getState().images[beta].map((image) => image.path)).toEqual(["/beta.png"]);
-		expect(useComposer.getState().images[alpha].map((image) => image.path)).toEqual(["/alpha.png"]);
+		expect(useComposer.getState().attachedIdeas[beta]).toEqual([
+			{ id: "b1", kind: "idea", text: "Beta 🖼️ #1", images: ["/beta.png"] },
+			{ id: "b2", kind: "idea", text: "More beta", images: [] },
+		]);
+		expect(useComposer.getState().attachedIdeas[alpha]).toEqual([
+			{ id: "a1", kind: "idea", text: "Alpha 🖼️ #1", images: ["/alpha.png"] },
+		]);
+		expect(useComposer.getState().images[beta]).toBeUndefined();
+		expect(useComposer.getState().images[alpha]).toBeUndefined();
 		expect(usePendingSession.getState().selectedId).toBe(beta);
 		expect(focus).toHaveBeenLastCalledWith(beta);
 	});
@@ -113,8 +121,10 @@ describe("openIdeasInDrafts", () => {
 		expect(useComposer.getState().drafts[old]).toBe("Unsent local text");
 		expect(useComposer.getState().images[old].map((image) => image.path)).toEqual(["/old.png"]);
 		expect(useComposer.getState().files[attachmentOnly].map((file) => file.path)).toEqual(["/notes.txt"]);
-		expect(useComposer.getState().drafts[id]).toBe("New 🖼️#1");
-		expect(useComposer.getState().images[id].map((image) => image.path)).toEqual(["/new.png"]);
+		expect(useComposer.getState().attachedIdeas[id]).toEqual([
+			{ id: "new", kind: "idea", text: "New 🖼️ #1", images: ["/new.png"] },
+		]);
+		expect(useComposer.getState().images[id]).toBeUndefined();
 	});
 
 	it("reuses image slots for repeated inline/ref images without expanding non-image references", async () => {
@@ -126,8 +136,10 @@ describe("openIdeasInDrafts", () => {
 		})], null);
 		const [id] = result.draftIds;
 		expect(result.error).toBeNull();
-		expect(useComposer.getState().drafts[id]).toBe("Review 🖼️#1 🖼️#1");
-		expect(useComposer.getState().images[id].map((image) => image.path)).toEqual(["/same.png"]);
+		expect(useComposer.getState().attachedIdeas[id]).toEqual([
+			{ id: "one", kind: "idea", text: "Review 🖼️ #1 🖼️ #1", images: ["/same.png"] },
+		]);
+		expect(useComposer.getState().images[id]).toBeUndefined();
 		expect(useComposer.getState().files[id]).toBeUndefined();
 	});
 
@@ -145,8 +157,10 @@ describe("openIdeasInDrafts", () => {
 		const blank = usePendingSession.getState().open({ cwd: "/alpha", mode: "code" });
 		const result = await openIdeasInDrafts([idea("one", "/alpha")], null);
 		expect(result).toEqual({ draftIds: [blank], error: null });
-		expect(useComposer.getState().drafts[blank]).toBe("one");
-		expect(useComposer.getState().drafts[differentMode]).toBeUndefined();
+		expect(useComposer.getState().attachedIdeas[blank]).toEqual([
+			{ id: "one", kind: "idea", text: "one", images: [] },
+		]);
+		expect(useComposer.getState().attachedIdeas[differentMode]).toBeUndefined();
 	});
 
 	it("resolves current/global directories once in chat mode and uses code for project directories", async () => {
@@ -194,19 +208,21 @@ describe("openIdeasInDrafts", () => {
 		useUi.setState({ selectedSessionId: null, highlightId: previous });
 		const items = [idea("a", "/alpha"), idea("b", "/beta"), idea("c", "/gamma")];
 		useBacklog.setState({ items });
-		const original = useComposer.getState().setDraft;
-		const setDraft = vi.spyOn(useComposer.getState(), "setDraft").mockImplementation((id, text) => {
-			original(id, text);
-			if (text === "b") throw new Error("Prefill failed\nfull detail");
+		const original = useComposer.getState().addAttachedIdeas;
+		const addAttachedIdeas = vi.spyOn(useComposer.getState(), "addAttachedIdeas").mockImplementation((id, attached) => {
+			original(id, attached);
+			if (attached.some((it) => it.text === "b")) throw new Error("Prefill failed\nfull detail");
 		});
 		const result = await openIdeasInDrafts(items, null);
 		expect(result.draftIds).toHaveLength(1);
-		expect(useComposer.getState().drafts[result.draftIds[0]]).toBe("a");
+		expect(useComposer.getState().attachedIdeas[result.draftIds[0]]).toEqual([
+			{ id: "a", kind: "idea", text: "a", images: [] },
+		]);
 		expect(Object.values(usePendingSession.getState().drafts).map((draft) => draft.cwd)).toEqual(["/source", "/alpha", "/beta"]);
-		expect(Object.values(useComposer.getState().drafts)).toContain("b");
+		expect(Object.values(useComposer.getState().attachedIdeas).flat().map((it) => it.text)).toContain("b");
 		expect(result.error).toContain("1");
 		expect(result.error).toContain("Prefill failed\nfull detail");
-		expect(setDraft).toHaveBeenCalledTimes(2);
+		expect(addAttachedIdeas).toHaveBeenCalledTimes(2);
 		expect(usePendingSession.getState().selectedId).toBe(previous);
 		expect(useUi.getState().highlightId).toBe(previous);
 		expect(useComposer.getState().drafts[previous]).toBe("Keep source input");

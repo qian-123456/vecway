@@ -202,4 +202,21 @@ describe("modern ask RPC fallback", () => {
 		expect(view.container.querySelector("script")).toBeNull();
 		expect(textbox().placeholder).toBe("Custom answer");
 	});
+
+	it("collapses to a single compact title bar while preserving draft state and bounds expanded height", () => {
+		render(<PendingUiCard sessionId="session" req={request({ method: "editor", title: "Long editor request", prefill: "Initial" })} />);
+		const ta = textbox();
+		expect(ta.className).toContain("max-h-[180px]");
+		const card = ta.closest(".rounded-2xl") as HTMLElement;
+		expect(card.className).toContain("max-h-[min(42vh,340px)]");
+		expect(card.className).toContain("overflow-y-auto");
+
+		fireEvent.change(ta, { target: { value: "Keep this draft" } });
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.pendingUi.collapse") }));
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(screen.getByText("Long editor request")).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.pendingUi.expand") }));
+		expect(textbox().value).toBe("Keep this draft");
+	});
 });

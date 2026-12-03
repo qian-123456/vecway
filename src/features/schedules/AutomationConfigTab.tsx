@@ -29,6 +29,7 @@ import type { ReactNode } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { InfoTip } from "../../components/InfoTip";
 import type {
+	AttachedIdeaItem,
 	BacklogItem,
 	ProbeTestResult,
 	Schedule,
@@ -42,6 +43,11 @@ import { basename, trimTrailingSlash } from "../../lib/paths";
 import { useT } from "../../stores/language";
 import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { useSessions } from "../../stores/sessions";
+import { AttachedIdeasList } from "../backlog/AttachedIdeasList";
+import {
+	backlogItemToAttachedIdea,
+	mergeAttachedIdeas,
+} from "../backlog/attachedIdeaUtils";
 import { PromptComposer } from "../chat/PromptComposer";
 import { WorkspacePickerPopover } from "../chat/ContextPillBar";
 import { useSidebarStore } from "../sessions/sidebarStore";
@@ -50,7 +56,6 @@ import {
 	fixAutomationProbeWithAi,
 	openAutomationAiAssistChat,
 } from "./automationAttention";
-import { appendIdeasToPrompt } from "./promptImages";
 import {
 	CADENCE_UNITS,
 	MONTH_DAYS,
@@ -194,6 +199,10 @@ export const AutomationConfigTab = forwardRef<
 	const [probeTestResult, setProbeTestResult] =
 		useState<ProbeTestResult | null>(null);
 	const [probeTestError, setProbeTestError] = useState<string | null>(null);
+	const [removedIdea, setRemovedIdea] = useState<{
+		item: AttachedIdeaItem;
+		index: number;
+	} | null>(null);
 
 	const promptComposerId = `automation-config:${editingSchedule?.id ?? template?.id ?? baseId}`;
 	const workspaceBtnRef = useRef<HTMLButtonElement>(null);
@@ -218,8 +227,15 @@ export const AutomationConfigTab = forwardRef<
 		const target = {
 			cwd: promptCwd,
 			fill: hasAgentPrompt
-				? (items: readonly BacklogItem[]) =>
-						setForm((f) => ({ ...f, prompt: appendIdeasToPrompt(f.prompt, items) }))
+				? (items: readonly BacklogItem[]) => {
+						if (items.length === 0) return;
+						const incoming = items.map(backlogItemToAttachedIdea);
+						setRemovedIdea(null);
+						setForm((f) => ({
+							...f,
+							attachedIdeas: mergeAttachedIdeas(f.attachedIdeas, incoming),
+						}));
+					}
 				: null,
 		};
 		useSchedulePromptFill.setState({ target });
@@ -229,6 +245,47 @@ export const AutomationConfigTab = forwardRef<
 			}
 		};
 	}, [hasAgentPrompt, promptCwd]);
+
+	const handleUpdateAttachedIdea = useCallback(
+		(id: string, next: AttachedIdeaItem) => {
+			setForm((f) => ({
+				...f,
+				attachedIdeas: f.attachedIdeas.map((item) =>
+					item.id === id ? { ...item, ...next, id: item.id } : item,
+				),
+			}));
+		},
+		[],
+	);
+
+	const handleRemoveAttachedIdea = useCallback(
+		(id: string) => {
+			const targetIdx = form.attachedIdeas.findIndex((item) => item.id === id);
+			if (targetIdx < 0) return;
+			const removed = form.attachedIdeas[targetIdx];
+			setRemovedIdea({ item: removed, index: targetIdx });
+			setForm((f) => ({
+				...f,
+				attachedIdeas: f.attachedIdeas.filter((item) => item.id !== id),
+			}));
+		},
+		[form.attachedIdeas],
+	);
+
+	const handleUndoRemoveAttachedIdea = useCallback(() => {
+		if (!removedIdea) return;
+		const { item, index } = removedIdea;
+		setForm((f) => {
+			if (f.attachedIdeas.some((existing) => existing.id === item.id)) {
+				return f;
+			}
+			const next = [...f.attachedIdeas];
+			const insertAt = Math.min(Math.max(index, 0), next.length);
+			next.splice(insertAt, 0, item);
+			return { ...f, attachedIdeas: next };
+		});
+		setRemovedIdea(null);
+	}, [removedIdea]);
 
 	useEffect(() => {
 		const defaultCwd =
@@ -250,6 +307,7 @@ export const AutomationConfigTab = forwardRef<
 		setSubmitAttempted(false);
 		setProbeTestResult(null);
 		setProbeTestError(null);
+		setRemovedIdea(null);
 	}, [editingSchedule, template, modeWorkspaces]);
 
 	useEffect(() => {
@@ -1123,16 +1181,50 @@ export const AutomationConfigTab = forwardRef<
 				</div>
 			)}
 
-			{/* Section 4 (Step 2): Wake Agent (shared PromptComposer building block) */}
+			{/* Section 4 (Step 2): Next-run attached ideas + Wake Agent (shared PromptComposer) */}
 			{hasAgentPrompt && (
-				<div className="space-y-1.5">
-					<PromptComposer
-						id={promptComposerId}
-						placeholder={t("schedules.promptPlaceholder")}
-						cwd={form.cwd}
-						repoRoot={repoRoot}
-						onChangeCwd={(cwd) => set("cwd", cwd)}
-						workspaceMode={targetMode}
+				<div className="space-y-3">
+					{(form.attachedIdeas.length > 0 || removedIdea !== null) && (
+						<div className="rounded-xl border border-[var(--border-divider)] bg-[var(--bg-panel)] px-3.5 py-2.5">
+							<AttachedIdeasList
+								items={form.attachedIdeas}
+								title={t("schedules.attachedIdeasTitle")}
+								subtitle={t("schedules.attachedIdeasHint")}
+								defaultVisibleCount={5}
+								removedNotice={
+									removedIdea
+										? t("schedules.attachedIdeaRemovedNotice")
+										: null
+								}
+								onUndoRemove={handleUndoRemoveAttachedIdea}
+								onDismissUndo={() => setRemovedIdea(null)}
+								onUpdate={handleUpdateAttachedIdea}
+								onRemove={handleRemoveAttachedIdea}
+								compact
+							/>
+						</div>
+					)}
+					<div className="space-y-1.5">
+						<div className="flex items-center justify-between px-1">
+							<span className="text-[11.5px] font-medium text-[var(--text-60)]">
+								{form.agentTrigger === "on_signal" ||
+								form.attachedIdeas.length > 0
+									? t("schedules.promptOptionalLabel")
+									: t("schedules.promptRequiredLabel")}
+							</span>
+						</div>
+						<PromptComposer
+							id={promptComposerId}
+							placeholder={
+								form.agentTrigger === "on_signal" ||
+								form.attachedIdeas.length > 0
+									? t("schedules.promptOptionalPlaceholder")
+									: t("schedules.promptPlaceholder")
+							}
+							cwd={form.cwd}
+							repoRoot={repoRoot}
+							onChangeCwd={(cwd) => set("cwd", cwd)}
+							workspaceMode={targetMode}
 						runMode={form.runMode}
 						isGitRepo={isGitRepo}
 						onChangeRunMode={(mode) =>
@@ -1222,12 +1314,13 @@ export const AutomationConfigTab = forwardRef<
 							</div>
 						}
 					/>
-					{(cwdErr || promptErr) && (
-						<div className="space-y-1 px-1">
-							{cwdErr && <ErrorLine id={cwdErrId} message={cwdErr} />}
-							{promptErr && <ErrorLine id={promptErrId} message={promptErr} />}
-						</div>
-					)}
+						{(cwdErr || promptErr) && (
+							<div className="space-y-1 px-1">
+								{cwdErr && <ErrorLine id={cwdErrId} message={cwdErr} />}
+								{promptErr && <ErrorLine id={promptErrId} message={promptErr} />}
+							</div>
+						)}
+					</div>
 				</div>
 			)}
 

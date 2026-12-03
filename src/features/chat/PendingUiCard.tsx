@@ -1,6 +1,6 @@
 /** [B] Inline pending-UI dialog cards (approval select/confirm/input/editor). */
 
-import { Circle, CircleDot, Loader2, Square, SquareCheck } from "lucide-react";
+import { ChevronDown, ChevronUp, Circle, CircleDot, Loader2, Square, SquareCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { PendingUiRequest } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
@@ -75,6 +75,7 @@ function PendingUiDialog({
 	const [busy, setBusy] = useState(false);
 	const [hasPermanent, setHasPermanent] = useState(false);
 	const [validationError, setValidationError] = useState<string | null>(null);
+	const [collapsed, setCollapsed] = useState(false);
 	const prevActiveElement = useRef<HTMLElement | null>(null);
 	const primaryApprovalBtnRef = useRef<HTMLButtonElement | null>(null);
 	const initialOptionRef = useRef<HTMLButtonElement | null>(null);
@@ -199,16 +200,53 @@ function PendingUiDialog({
 	// ghost with a --line hairline. Codex quiet-panel palette, no hues.
 	const btnPrimary = `${btn} bg-[var(--text)] text-[var(--bg)] hover:opacity-90`;
 	const btnGhost = `${btn} border border-[var(--line)] text-[var(--text-60)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]`;
+	if (collapsed) {
+		return (
+			<div
+				onKeyDown={onCardKeyDown}
+				className="my-2 flex items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]"
+			>
+				<div className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text)]">
+					{title || message || t("chat.pendingUi.collapsedFallback")}
+				</div>
+				<button
+					type="button"
+					onClick={() => setCollapsed(false)}
+					aria-label={t("chat.pendingUi.expand")}
+					title={t("chat.pendingUi.expand")}
+					className={btnGhost}
+				>
+					<ChevronUp size={12} />
+					{t("chat.pendingUi.expand")}
+				</button>
+			</div>
+		);
+	}
+
 	return (
 		<div
 			onKeyDown={onCardKeyDown}
-			className="my-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-[var(--text)]"
+			className="my-2 max-h-[min(42vh,340px)] overflow-y-auto rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-[var(--text)]"
 		>
-			{title && (
-				<div className="whitespace-pre-wrap text-[13px] font-medium text-[var(--text)]">
-					{title}
-				</div>
-			)}
+			<div className="flex items-start justify-between gap-2">
+				{title ? (
+					<div className="min-w-0 flex-1 whitespace-pre-wrap text-[13px] font-medium text-[var(--text)]">
+						{title}
+					</div>
+				) : (
+					<div className="min-w-0 flex-1" />
+				)}
+				<button
+					type="button"
+					onClick={() => setCollapsed(true)}
+					aria-label={t("chat.pendingUi.collapse")}
+					title={t("chat.pendingUi.collapse")}
+					className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+				>
+					<ChevronDown size={12} />
+					{t("chat.pendingUi.collapse")}
+				</button>
+			</div>
 			{message && (
 				<div className="mt-1 whitespace-pre-wrap text-[12px] text-[var(--text-40)]">
 					{message}
@@ -380,7 +418,7 @@ function PendingUiDialog({
 										: t("chatView.pendingUi.placeholderOptional")
 						}
 						rows={method === "editor" ? 8 : 2}
-						className="w-full rounded-md border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[12px] text-[var(--text)] outline-none focus:border-[var(--text-30)]"
+						className="max-h-[180px] w-full rounded-md border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[12px] text-[var(--text)] outline-none focus:border-[var(--text-30)]"
 					/>
 					{validationError && (
 						<div className="text-[11px] text-[var(--status-error)]">

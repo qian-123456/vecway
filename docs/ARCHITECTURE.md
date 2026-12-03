@@ -379,6 +379,7 @@ pub struct Todo {
 pub struct TodoCounts { pub open: u32, pub total: u32 }
 
 pub enum BacklogKind { Idea, Bug }
+pub struct AttachedIdeaItem { pub id: String, pub kind: BacklogKind, pub text: String, pub images: Vec<String> /* absent = [] */ }
 pub enum BacklogStatus { Inbox, Dispatched, Done, Closed }
 pub struct BacklogRef { pub kind: String /* "session" | "file" | "annotation" */, pub session_id: Option<String>, pub path: Option<String>, pub text: Option<String>, pub lines: Option<String> }
 pub struct BacklogItem { pub id: String, pub text: String, pub kind: BacklogKind, pub refs: Vec<BacklogRef>, pub status: BacklogStatus, pub target_session_id: Option<String>, pub run_in_progress: bool, pub run_completed_at: Option<String>, pub project_dir: Option<String> /* cwd at capture; current-project-first sort */, pub created_at: String, pub updated_at: String, pub deleted_at: Option<String> /* Some = in the trash (soft-deleted), purged after 7 days */ }
@@ -483,6 +484,7 @@ pub enum ScheduleNotify { All, Important, None }        // lowercase; inbox poli
                                                       //   runs that hit AwaitingApproval/AwaitingAnswer; none = never
 pub struct Schedule {
   pub id: String, pub name: String, pub prompt: String, pub cwd: String,
+  pub attached_ideas: Vec<AttachedIdeaItem>, // attachedIdeas on the wire; consumed only when waking an agent
   pub mode: SpaceMode,                 // serde default serializes as "code"; distinct from run_mode
   pub run_mode: ScheduleRunMode, pub cadence: ScheduleCadence,
   pub model: Option<String>, pub thinking: Option<String>, pub approval_mode: Option<String>,
@@ -506,6 +508,7 @@ pub struct Schedule {
 }
 pub struct ScheduleDraft {
   pub id: Option<String>, pub name: String, pub prompt: String, pub cwd: String,
+  pub attached_ideas: Vec<AttachedIdeaItem>, // absent = []; Always needs a prompt or an attached idea, OnSignal needs only a probe
   pub mode: SpaceMode,                 // absent legacy drafts default to serialized "code"
   pub run_mode: ScheduleRunMode, pub cadence: ScheduleCadence,
   pub model: Option<String>, pub thinking: Option<String>, pub approval_mode: Option<String>,
@@ -652,7 +655,7 @@ Frontend events (`app.emit`), names are exact:
 
 An unexpected `rpc:process` exit during an active turn preserves unfinished output, records a system-disconnection warning without inventing a cause, enables manual Continue, and pauses queued auto-send; it never automatically retries. Deliberate stop/restart intent is not presented as an unknown disconnection.
 
-## 6. SQLite schema (`db.rs`, migrations v1 → … → v32)
+## 6. SQLite schema (`db.rs`, migrations v1 → … → v33)
 
 ```sql
 CREATE TABLE workspaces(id TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'code', dir_dev INTEGER, dir_ino INTEGER, created_at TEXT NOT NULL, UNIQUE(path, mode));  -- v10 rebuilt: uniqueness moved from path to (path, mode); v29 adds dir_dev/dir_ino for Layer 2 relocation tracking
@@ -690,6 +693,7 @@ CREATE TABLE schedules(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, cwd TEXT NOT NULL,
   mode TEXT NOT NULL DEFAULT 'code',         -- v23: ordinary sidebar space; independent of run_mode
   run_mode TEXT NOT NULL DEFAULT 'local', cadence TEXT NOT NULL,
+  attached_ideas TEXT NOT NULL DEFAULT '[]', -- v33: JSON array of editable idea snapshots; also retains queued image files
   model TEXT, thinking TEXT, approval_mode TEXT,
   enabled INTEGER NOT NULL DEFAULT 1, next_run_at TEXT, last_run_at TEXT,
   end_at TEXT,                              -- v7: recurring stop instant (RFC3339); NULL = never
@@ -744,7 +748,7 @@ CREATE TABLE model_switch_log(id TEXT PRIMARY KEY, created_at TEXT NOT NULL, rul
   edits TEXT NOT NULL, previous_template_id TEXT, session_results TEXT NOT NULL DEFAULT '[]', undone_at TEXT);
 -- v18: each of the three tables above gained `scope TEXT NOT NULL DEFAULT 'global'` ('global' or an absolute project directory)
 ```
-Use a `user_version` pragma for migrations (current: v32; v12 deletes legacy `suggestion`/`supervisor` todo rows; v13 adds `model_replace_log`; v14 adds `session_meta.kind`; v15 adds `local_rows`; v17 adds the three `model_*` template/rule/log tables; v18 adds their `scope` column, added only when missing so a rewound `user_version` re-migrates cleanly; v19 adds `backlog.deleted_at` and converts `backlog.kind = 'todo'` rows to `idea`; v20 adds `idx_session_meta_parent` on `session_meta(parent_session_id)` for side-chat child lookups; v22 adds nullable `backlog.restored_at`, preserving explicit restoration across startup and age-based archiving; v23 adds `schedules.mode TEXT NOT NULL DEFAULT 'code'`, without inferring old task modes from cwd; v25 idempotently adds `schedules.{probe_command,probe_description,agent_trigger}` and `schedule_runs.{phase,probe_output}`; v26 adds the historical task overlap policy, durable pending occurrences and run owner; v27 removes the task policy column in favor of global Settings without altering accepted pending work; v31 idempotently adds `schedule_runs.{worktree_repo_root,worktree_path,worktree_branch}`; v32 records ownership and completion of idea-linked prompts). `db.rs` also provides `load_settings`/`save_settings` and
+Use a `user_version` pragma for migrations (current: v33; v12 deletes legacy `suggestion`/`supervisor` todo rows; v13 adds `model_replace_log`; v14 adds `session_meta.kind`; v15 adds `local_rows`; v17 adds the three `model_*` template/rule/log tables; v18 adds their `scope` column, added only when missing so a rewound `user_version` re-migrates cleanly; v19 adds `backlog.deleted_at` and converts `backlog.kind = 'todo'` rows to `idea`; v20 adds `idx_session_meta_parent` on `session_meta(parent_session_id)` for side-chat child lookups; v22 adds nullable `backlog.restored_at`, preserving explicit restoration across startup and age-based archiving; v23 adds `schedules.mode TEXT NOT NULL DEFAULT 'code'`, without inferring old task modes from cwd; v25 idempotently adds `schedules.{probe_command,probe_description,agent_trigger}` and `schedule_runs.{phase,probe_output}`; v26 adds the historical task overlap policy, durable pending occurrences and run owner; v27 removes the task policy column in favor of global Settings without altering accepted pending work; v31 idempotently adds `schedule_runs.{worktree_repo_root,worktree_path,worktree_branch}`; v32 records ownership and completion of idea-linked prompts; v33 idempotently adds `schedules.attached_ideas`, defaulting existing schedules to an empty queue). `db.rs` also provides `load_settings`/`save_settings` and
 `ensure_global_workspace(conn)` (creates the single global workspace row `global`/`~/.vecway/global`, owned by
 the `chat` space). v11 moves the global row and every session group (and grouped sessions) to `chat` and drops the
 v10 per-mode `global:<mode>` rows (their dirs stay on disk).

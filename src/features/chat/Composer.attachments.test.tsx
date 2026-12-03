@@ -22,9 +22,11 @@ import { rejectResume, RESUME_MISSING_MODEL_MODAL } from "../../lib/ensureLive";
 import { useUi } from "../../stores/ui";
 import { Composer } from "./Composer";
 import * as slashExecutors from "./slash/executors";
-import type { BacklogItem } from "../../lib/contracts";
+import type { AttachedIdeaItem, BacklogItem } from "../../lib/contracts";
+import { tNow } from "../../stores/language";
 import { fillIdeasIntoComposer } from "../backlog/fillComposer";
 import { docToStored, reconcileDoc, storedToDoc } from "../backlog/ideaTokens";
+import { useSettings } from "../settings/store";
 import { usePendingSession } from "../sessions/pendingSession";
 import { transferDraft } from "../sessions/draftSession";
 
@@ -107,7 +109,7 @@ beforeEach(() => {
 	);
 	h.listWorkspaceFiles.mockReset();
 	h.listWorkspaceFiles.mockResolvedValue([]);
-	useComposer.setState({ drafts: {}, draftIdeas: {}, annotations: {}, images: {}, files: {}, history: [] });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, annotations: {}, images: {}, files: {}, attachedIdeas: {}, collapsed: {}, history: [] });
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useLive.setState({
 		sessions: { [SESSION]: { ...emptySessionLive(), alive: true, state: {}, commands: [] } },
@@ -357,11 +359,11 @@ describe("stored backlog image delivery", () => {
 					fillIdeasIntoComposer(SESSION, ideas);
 				}
 			});
-			expect(draft()).toContain("🖼️#1说明 1");
-			expect(draft()).toContain("🖼️#2说明 2");
-			expect(useComposer.getState().images[SESSION].map((image) => image.path)).toEqual(fixtures.map((fixture) => fixture.path));
-			nativeTextEdit(draft().length, draft().length, "\n请分别分析");
-			expect(useComposer.getState().images[SESSION]).toHaveLength(2);
+			expect(useComposer.getState().attachedIdeas[SESSION].map((i) => i.id)).toEqual(ideas.map((i) => i.id));
+			expect(useComposer.getState().attachedIdeas[SESSION].map((i) => i.images)).toEqual(fixtures.map((f) => [f.path]));
+			expect(draft()).toBe("");
+			nativeTextEdit(0, 0, "请分别分析");
+			expect(useComposer.getState().images[SESSION] ?? []).toHaveLength(0);
 			expect(prompts()).toHaveLength(0);
 			fireEvent.keyDown(ta(), { key: "Enter" });
 			await waitFor(() => expect(prompts()).toHaveLength(1));
@@ -1114,5 +1116,100 @@ describe("@ file menu", () => {
 		// A fresh @ elsewhere reopens it.
 		type("@s x @");
 		await waitFor(() => expect(screen.getByText("src/alpha.ts")).toBeTruthy());
+	});
+});
+
+describe("discrete attachedIdeas and whole-composer collapse", () => {
+	const sampleIdea = (id: string, text: string, images: string[] = []): AttachedIdeaItem => ({
+		id,
+		kind: "idea",
+		text,
+		images,
+	});
+
+	it("sends discrete attachedIdeas alone with empty textarea, consumes them, and restores on failure", async () => {
+		const idea = sampleIdea("idea-solo", "Fix sidebar scroll", ["/solo.png"]);
+		act(() => {
+			useComposer.getState().addAttachedIdeas(SESSION, [idea]);
+		});
+		expect(screen.getByText("Fix sidebar scroll")).toBeTruthy();
+
+		const sendBtn = screen.getByRole("button", { name: tNow("composer.send") }) as HTMLButtonElement;
+		expect(sendBtn.disabled).toBe(false);
+
+		h.rpcSend.mockRejectedValueOnce(new Error("network fail"));
+		fireEvent.click(sendBtn);
+		await waitFor(() => expect(h.rpcSend).toHaveBeenCalled());
+		// Restored after failed send
+		await waitFor(() => expect(useComposer.getState().attachedIdeas[SESSION]).toEqual([idea]));
+
+		h.rpcSend.mockResolvedValueOnce({});
+		fireEvent.click(screen.getByRole("button", { name: tNow("composer.send") }));
+		await waitFor(() => expect(useComposer.getState().attachedIdeas[SESSION]).toBeUndefined());
+		const promptCalls = h.rpcSend.mock.calls.filter(([, cmd]) => cmd && typeof cmd === "object" && "type" in cmd && cmd.type === "prompt");
+		const promptCall = promptCalls[promptCalls.length - 1];
+		expect(promptCall?.[2]).toEqual(["idea-solo"]);
+		expect(promptCall?.[1]).toMatchObject({
+			type: "prompt",
+			message: expect.stringContaining("Fix sidebar scroll"),
+		});
+	});
+
+	it("queues attachedIdeas while streaming and withdraws them back as discrete editable rows", async () => {
+		const idea = sampleIdea("idea-q", "Audit dark contrast", ["/dark.png"]);
+		const prevSettings = useSettings.getState().settings;
+		act(() => {
+			useSettings.setState({ settings: { ...(prevSettings ?? {}), followUpBehavior: "queue" } as never });
+			useLive.setState({
+				sessions: { [SESSION]: { ...emptySessionLive(), alive: true, streaming: true, state: {}, commands: [] } },
+			});
+			useComposer.getState().addAttachedIdeas(SESSION, [idea]);
+			useComposer.getState().setDraft(SESSION, "Please check");
+		});
+		try {
+			fireEvent.keyDown(ta(), { key: "Enter" });
+			await waitFor(() => expect(useHeldQueue.getState().queues[SESSION]).toHaveLength(1));
+			const held = useHeldQueue.getState().queues[SESSION][0];
+			expect(held.attachedIdeas).toEqual([idea]);
+			expect(held.userText).toBe("Please check");
+			expect(useComposer.getState().attachedIdeas[SESSION]).toBeUndefined();
+			expect(draft()).toBe("");
+
+			act(() => restoreQueuedMessageToComposer(SESSION, held));
+			expect(useComposer.getState().attachedIdeas[SESSION]).toEqual([idea]);
+			expect(draft()).toBe("Please check");
+			expect(useComposer.getState().images[SESSION] ?? []).toEqual([]);
+		} finally {
+			useSettings.setState({ settings: prevSettings });
+		}
+	});
+
+	it("collapses the composer into one compact bar with live summary counts and expands on click or focusComposer", () => {
+		act(() => {
+			const store = useComposer.getState();
+			store.setDraft(SESSION, "Hello world");
+			store.setImages(SESSION, [img("i1", "/a.png")]);
+			store.addAttachedIdeas(SESSION, [sampleIdea("a1", "Idea A")]);
+			store.addAnnotation(SESSION, { source: "message", text: "quoted" });
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).toBeNull();
+		expect(screen.getByText(tNow("chat.composer.collapsedLabel"))).toBeTruthy();
+		expect(screen.getByText(/11/)).toBeTruthy();
+		expect(screen.getByText(new RegExp(tNow("chat.composer.summaryIdeas", { count: 1 })))).toBeTruthy();
+		expect(screen.getByRole("button", { name: tNow("composer.send") })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.expand") }));
+		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).not.toBeNull();
+		expect(document.activeElement).toBe(ta());
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		expect(useComposer.getState().collapsed[SESSION]).toBe(true);
+		act(() => {
+			useComposer.getState().addAnnotation(SESSION, { source: "message", text: "second quote" });
+		});
+		expect(useComposer.getState().collapsed[SESSION]).toBe(false);
+		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).not.toBeNull();
 	});
 });

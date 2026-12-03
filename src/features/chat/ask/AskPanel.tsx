@@ -3,7 +3,7 @@
  * hook matches those to the ask tool-call arguments and replays the user's
  * answer as the RPC response sequence (see askDriver.ts). */
 
-import { Check, Loader2 } from "lucide-react";
+import { Check, ChevronDown, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { PendingUiRequest } from "../../../lib/contracts";
 import { errMsg } from "../../../lib/dialogs";
@@ -576,7 +576,7 @@ export function AskPanel({
 			ref={panelRef}
 			tabIndex={-1}
 			onKeyDown={onKeyDown}
-			className="my-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-[var(--text)] outline-none"
+			className="my-2 max-h-[min(45vh,380px)] overflow-y-auto rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-[var(--text)] outline-none"
 		>
 			<div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-40)]">
 				{question.header && question.header !== question.question && (
@@ -595,36 +595,47 @@ export function AskPanel({
 						{t("ask.required")}
 					</span>
 				)}
-				{total > 1 && (
-					<span className="ml-auto flex items-center gap-1">
-						{spec.questions.map((q, i) => {
-							const a = answers[i];
-							const done = i < startIndex || (a !== undefined && isAnswerSubmittable(q, a));
-							return (
-								<button
-									key={`${q.id}-${i}`}
-									type="button"
-									disabled={busy || i < startIndex}
-									aria-label={t("ask.questionAria", { index: i + 1 })}
-									title={t("ask.questionAria", { index: i + 1 })}
-									onClick={() => goTo(i)}
-									className="flex h-3 w-4 shrink-0 items-center justify-center"
-								>
-									<span
-										style={{ transform: i === current ? "scaleX(1)" : "scaleX(0.375)" }}
-										className={`block h-1.5 w-4 origin-center rounded-full transition-[transform,opacity,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
-											i === current
-												? "bg-[var(--text)] opacity-100"
-												: done
-													? "bg-[var(--text-60)] opacity-85"
-													: "bg-[var(--line)] opacity-60"
-										}`}
-									/>
-								</button>
-							);
-						})}
-					</span>
-				)}
+				<div className="ml-auto flex items-center gap-1">
+					{total > 1 && (
+						<span className="flex items-center gap-1">
+							{spec.questions.map((q, i) => {
+								const a = answers[i];
+								const done = i < startIndex || (a !== undefined && isAnswerSubmittable(q, a));
+								return (
+									<button
+										key={`${q.id}-${i}`}
+										type="button"
+										disabled={busy || i < startIndex}
+										aria-label={t("ask.questionAria", { index: i + 1 })}
+										title={t("ask.questionAria", { index: i + 1 })}
+										onClick={() => goTo(i)}
+										className="flex h-3 w-4 shrink-0 items-center justify-center"
+									>
+										<span
+											style={{ transform: i === current ? "scaleX(1)" : "scaleX(0.375)" }}
+											className={`block h-1.5 w-4 origin-center rounded-full transition-[transform,opacity,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
+												i === current
+													? "bg-[var(--text)] opacity-100"
+													: done
+														? "bg-[var(--text-60)] opacity-85"
+														: "bg-[var(--line)] opacity-60"
+											}`}
+										/>
+									</button>
+								);
+							})}
+						</span>
+					)}
+					<button
+						type="button"
+						onClick={() => setCollapsed(true)}
+						aria-label={t("chat.ask.collapse")}
+						title={t("chat.ask.collapse")}
+						className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+					>
+						<ChevronDown size={14} />
+					</button>
+				</div>
 			</div>
 			<div className="mt-1.5 whitespace-pre-wrap text-[13px] font-medium">
 				{question.question}
@@ -643,7 +654,7 @@ export function AskPanel({
 						disabled={busy}
 						placeholder={question.placeholder ?? t("ask.textPlaceholder")}
 						onChange={(e) => update({ text: e.target.value })}
-						className="mt-2 w-full resize-y rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-2 text-[13px] text-[var(--text)] outline-none transition-colors focus:border-[var(--text-40)] placeholder:text-[var(--text-40)]"
+						className="mt-2 max-h-[180px] w-full resize-y rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-2 text-[13px] text-[var(--text)] outline-none transition-colors focus:border-[var(--text-40)] placeholder:text-[var(--text-40)]"
 					/>
 				) : (
 					<input

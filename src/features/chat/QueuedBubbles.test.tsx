@@ -52,7 +52,7 @@ beforeEach(() => {
 	h.toastError.mockReset();
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	useQueuedBusy.setState({ busy: {} });
-	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, focusNonce: {} });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, attachedIdeas: {}, collapsed: {}, focusNonce: {} });
 	usePrivacy.setState({ loaded: true });
 	useSessions.setState({ sessions: {} });
 	useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
@@ -251,5 +251,58 @@ describe("QueuedBubbles withdrawal", () => {
 		expect(useComposer.getState().draftIdeas[SID]).toEqual([
 			{ id: "first", start: 0, end: 4 }, { id: "second", start: 6, end: 10 },
 		]);
+	});
+
+	it.each(["held", "OMP"] as const)("restores discrete attachedIdeas and only extra userText/images on %s withdraw without dumping serialized idea blocks", async (source) => {
+		const idea = { id: "idea-1", kind: "idea" as const, text: "Check layout 🖼️ #1", images: ["/idea.png"] };
+		const userImg = { id: "user-1", path: "/user.png", marker: "[Image #1]" };
+		const ideaImg = { id: "ideaimg-1", path: "/idea.png", marker: "[Image #2]" };
+		const userText = "Extra note [Image #1: /user.png]";
+		const fullText = `${userText}\n\n[想法] Check layout [Image #2: /idea.png]`;
+		if (source === "held") {
+			useHeldQueue.getState().push(SID, fullText, [userImg, ideaImg], undefined, [idea], userText);
+			const itemId = heldQueueItems(SID)[0].id;
+			act(() => restoreHeldItemToComposer(SID, itemId));
+		} else {
+			const echo = {
+				...makeUserEcho(fullText, [userImg, ideaImg]),
+				held: true,
+				queueLane: "followUp" as const,
+				ideaIds: [idea.id],
+				attachedIdeas: [idea],
+				userText,
+				promptRequestId: "attached-req",
+			};
+			useLive.setState({ sessions: { [SID]: {
+				...emptySessionLive(),
+				ompQueue: { steering: [], followUp: [fullText] },
+				pendingUserEchoes: [echo],
+			} } });
+			h.rpcSend.mockResolvedValueOnce({ data: { removed: true } });
+			await act(async () => { await removeOmpQueued(SID, echo, "followUp"); });
+			expect(h.rpcSend).toHaveBeenCalledWith(SID, {
+				type: "remove_queued_message",
+				message: fullText,
+				queue: "followUp",
+				withdrawnIdeaPrompt: "attached-req",
+			});
+		}
+		const store = useComposer.getState();
+		expect(store.attachedIdeas[SID]).toEqual([idea]);
+		expect(store.drafts[SID]).toBe("Extra note 🖼️#1");
+		expect(store.images[SID].map((img) => img.path)).toEqual(["/user.png"]);
+	});
+
+	it("restores ideas-only queued item cleanly with empty textarea and no stray composer images", () => {
+		const idea = { id: "idea-only", kind: "bug" as const, text: "Crash 🖼️ #1", images: ["/crash.png"] };
+		const ideaImg = { id: "ideaimg-1", path: "/crash.png", marker: "[Image #1]" };
+		useHeldQueue.getState().push(SID, "[缺陷] Crash [Image #1: /crash.png]", [ideaImg], undefined, [idea], "");
+		const itemId = heldQueueItems(SID)[0].id;
+		act(() => restoreHeldItemToComposer(SID, itemId));
+		const store = useComposer.getState();
+		expect(store.attachedIdeas[SID]).toEqual([idea]);
+		expect(store.drafts[SID] ?? "").toBe("");
+		expect(store.images[SID] ?? []).toEqual([]);
+		expect(store.focusNonce[SID]).toBeGreaterThan(0);
 	});
 });

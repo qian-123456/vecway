@@ -9,7 +9,7 @@ import { queuedEchoSlots, restoreTextsToDraft, setExitIntent, useLive } from "..
 import { useUi } from "../../stores/ui";
 import { createSession } from "../../lib/createSession";
 import { errMsg } from "../../lib/dialogs";
-import type { ImageAttachment, PrivacyMarkScope, SecretEntry } from "../../lib/contracts";
+import type { AttachedIdeaItem, ImageAttachment, PrivacyMarkScope, SecretEntry } from "../../lib/contracts";
 import { resolveLinkScope } from "./privacy/composerPrivacy";
 import { isForkDraftId, sendFromForkDraft } from "../sessions/forkDraft";
 import { isLocalDraftId } from "../sessions/pendingSession";
@@ -56,13 +56,25 @@ export const useAbortState = create<AbortState>((set) => ({
 export async function sendPrompt(
 	sessionId: string,
 	text: string,
-	opts?: { steer?: boolean; images?: ImageAttachment[]; ideaIds?: readonly string[]; ideaRanges?: readonly DraftIdea[]; onEchoed?: (sessionId?: string) => void },
+	opts?: {
+		steer?: boolean;
+		images?: ImageAttachment[];
+		ideaIds?: readonly string[];
+		ideaRanges?: readonly DraftIdea[];
+		attachedIdeas?: readonly AttachedIdeaItem[];
+		userText?: string;
+		onEchoed?: (sessionId?: string) => void;
+	},
 ): Promise<void> {
 	const trimmed = text.trim();
 	if (!hasPromptPayload(trimmed)) throw new Error(tNow("chatView.pendingUi.inputCannotBeEmpty"));
 	const start = text.length - text.trimStart().length;
 	const ideaRanges = opts?.ideaRanges?.length ? copyPromptIdeas(opts.ideaRanges, start, start + trimmed.length) : undefined;
-	const ideaIds = [...new Set([...(opts?.ideaIds ?? []), ...(ideaRanges?.map((idea) => idea.id) ?? [])])];
+	const ideaIds = [...new Set([
+		...(opts?.ideaIds ?? []),
+		...(opts?.attachedIdeas?.map((idea) => idea.id) ?? []),
+		...(ideaRanges?.map((idea) => idea.id) ?? []),
+	])];
 	const trimmedOpts = ideaRanges ? { ...opts, ideaRanges } : opts;
 	const stopToken = heldAutoSendStopToken(sessionId);
 	// Local draft: no process exists yet. Spawn/join the prewarm, apply the
@@ -111,11 +123,13 @@ export async function sendPrompt(
 		opts?.steer === true &&
 		useLive.getState().sessions[sessionId]?.streaming === true;
 	const live = useLive.getState();
-	const echoId = ideaRanges?.length
-		? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds, ideaRanges)
-		: ideaIds.length
-			? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds)
-			: live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho);
+	const echoId = opts?.attachedIdeas?.length
+		? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds, ideaRanges, opts.attachedIdeas, opts.userText)
+		: ideaRanges?.length
+			? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds, ideaRanges)
+			: ideaIds.length
+				? live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho, ideaIds)
+				: live.addUserEcho(sessionId, trimmed, opts?.images, steerEcho);
 	// The message is now visible in the thread: let the caller release its input
 	// instead of holding the text until slow resume/RPC calls below finish.
 	emitPromptSend("echoed", sessionId, trimmed);

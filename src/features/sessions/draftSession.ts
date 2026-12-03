@@ -136,6 +136,7 @@ export function transferDraft(id: string, sessionId: string): void {
 	}
 	if (c.images[id]) c.setImages(sessionId, [...c.images[id]]);
 	if (c.files[id]) c.setFiles(sessionId, [...c.files[id]]);
+	if (c.attachedIdeas[id]?.length) c.addAttachedIdeas(sessionId, [...c.attachedIdeas[id]]);
 	saveChip(sessionId, loadChip(id));
 	saveChip(id, null);
 	c.pruneSessions([id]);

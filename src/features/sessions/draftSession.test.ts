@@ -13,6 +13,7 @@ import {
 	setDraftFastMode,
 	setDraftModel,
 	setDraftThinking,
+	transferDraft,
 } from "./draftSession";
 import { usePendingSession } from "./pendingSession";
 
@@ -56,7 +57,7 @@ beforeEach(() => {
 	rpcTouch.mockResolvedValue(undefined);
 	deleteSession.mockResolvedValue(undefined);
 	usePendingSession.setState({ drafts: {}, selectedId: null });
-	useComposer.setState({ drafts: {}, images: {}, files: {}, annotations: {} });
+	useComposer.setState({ drafts: {}, images: {}, files: {}, annotations: {}, attachedIdeas: {}, collapsed: {} });
 	useSessions.setState({ sessions: {} });
 	useUi.setState({ selectedSessionId: null, centerView: "session", previousCenterView: null });
 	useModelCatalog.setState({
@@ -287,5 +288,16 @@ describe("releaseBlankDraft / discardDraft", () => {
 		expect(usePendingSession.getState().drafts[id]).toBeUndefined();
 		expect(useComposer.getState().drafts[id]).toBeUndefined();
 		expect(deleteSession).toHaveBeenCalledWith("real-1");
+	});
+});
+
+describe("transferDraft attachedIdeas", () => {
+	it("transfers discrete attachedIdeas from local draft to the real session and cleans up the draft", () => {
+		const id = open();
+		const item = { id: "idea-1", kind: "idea" as const, text: "Ship it 🖼️ #1", images: ["/shot.png"] };
+		useComposer.getState().addAttachedIdeas(id, [item]);
+		transferDraft(id, "real-1");
+		expect(useComposer.getState().attachedIdeas["real-1"]).toEqual([item]);
+		expect(useComposer.getState().attachedIdeas[id]).toBeUndefined();
 	});
 });

@@ -188,7 +188,7 @@ export function IdeasPanel({
 		}
 	};
 
-	// Automation fills stay in the form. Only chat fills are tracked against a later send.
+	// Automation fills attach discrete ideas to the form; chat fills attach to the composer draft.
 	const fill = (targets: BacklogItem[]) => {
 		if (targets.length === 0) return;
 		if (promptTarget) {
@@ -199,7 +199,15 @@ export function IdeasPanel({
 			fillIdeasIntoComposer(composerId, targets);
 		}
 		setSelected((prev) => prev.filter((id) => !targets.some((t) => t.id === id)));
-		toast.success(targets.length === 1 ? t("backlog.filledSingle") : t("backlog.filledMultiple", { count: targets.length }));
+		toast.success(
+			promptTarget
+				? targets.length === 1
+					? t("backlog.filledScheduleSingle")
+					: t("backlog.filledScheduleMultiple", { count: targets.length })
+				: targets.length === 1
+					? t("backlog.filledSingle")
+					: t("backlog.filledMultiple", { count: targets.length }),
+		);
 	};
 
 	const toggleChecked = (id: string, shiftKey: boolean) => {

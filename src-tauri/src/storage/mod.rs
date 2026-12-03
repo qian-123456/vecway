@@ -214,6 +214,7 @@ fn reference_texts(conn: &rusqlite::Connection) -> Vec<String> {
         "SELECT text FROM backlog",
         "SELECT refs FROM backlog",
         "SELECT prompt FROM schedules",
+        "SELECT attached_ideas FROM schedules",
         "SELECT value FROM settings",
     ] {
         let Ok(mut stmt) = conn.prepare(sql) else {
@@ -621,17 +622,17 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE backlog(text TEXT, refs TEXT, deleted_at TEXT);
-             CREATE TABLE schedules(prompt TEXT);
+             CREATE TABLE schedules(prompt TEXT, attached_ideas TEXT);
              CREATE TABLE settings(key TEXT, value TEXT);
              INSERT INTO backlog VALUES('idea a.png', '[{\"path\":\"/x/b.png\"}]', NULL);
              INSERT INTO backlog VALUES('trashed e.png', '[]', '2026-01-01T00:00:00+00:00');
-             INSERT INTO schedules VALUES('run c.png');
+             INSERT INTO schedules VALUES('run c.png', '[{\"images\":[\"/x/attached.png\"]}]');
              INSERT INTO settings VALUES('k', 'd.png');",
         )
         .unwrap();
         let t = reference_texts(&conn).join("\n");
         // Trashed rows still count as references (their images are not cleaned).
-        for n in ["a.png", "b.png", "c.png", "d.png", "e.png"] {
+        for n in ["a.png", "b.png", "c.png", "d.png", "e.png", "attached.png"] {
             assert!(t.contains(n), "{n}");
         }
     }

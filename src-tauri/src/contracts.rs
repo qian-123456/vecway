@@ -565,6 +565,16 @@ pub enum BacklogKind {
     Bug,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachedIdeaItem {
+    pub id: String,
+    pub kind: BacklogKind,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BacklogStatus {
@@ -1799,6 +1809,8 @@ pub struct Schedule {
     pub id: String,
     pub name: String,
     pub prompt: String,
+    #[serde(default)]
+    pub attached_ideas: Vec<AttachedIdeaItem>,
     pub cwd: String,
     #[serde(default)]
     pub mode: SpaceMode,
@@ -1850,6 +1862,8 @@ pub struct ScheduleDraft {
     pub id: Option<String>,
     pub name: String,
     pub prompt: String,
+    #[serde(default)]
+    pub attached_ideas: Vec<AttachedIdeaItem>,
     pub cwd: String,
     #[serde(default)]
     pub mode: SpaceMode,

@@ -57,12 +57,13 @@ export async function drainNext(sid: string): Promise<boolean> {
 	const batch = takeReadyHeldBatch(sid);
 	if (!batch) return false;
 	setPreparing(sid, batch.items);
-	const { text, images, ideaIds, ideaRanges } = mergeHeldItems(batch.items);
+	const { text, images, ideaIds, ideaRanges, attachedIdeas, userText } = mergeHeldItems(batch.items);
 	try {
 		await sendPrompt(sid, text, {
 			...(images.length ? { images } : {}),
 			...(ideaIds?.length ? { ideaIds } : {}),
 			...(ideaRanges?.length ? { ideaRanges } : {}),
+			...(attachedIdeas?.length ? { attachedIdeas, userText } : {}),
 			onEchoed: () => setPreparing(sid, EMPTY_LIST),
 		});
 		return true;
@@ -144,6 +145,7 @@ export async function sendQueuedNow(sid: string, item: HeldItem, steer: boolean)
 			...(snapshot.images?.length ? { images: snapshot.images } : {}),
 			...(snapshot.ideaIds?.length ? { ideaIds: snapshot.ideaIds } : {}),
 			...(snapshot.ideaRanges?.length ? { ideaRanges: snapshot.ideaRanges } : {}),
+			...(snapshot.attachedIdeas?.length ? { attachedIdeas: snapshot.attachedIdeas, userText: snapshot.userText } : {}),
 		});
 		const q = useHeldQueue.getState();
 		// Edits replace the item object but retain its ID; never consume that newer version.
@@ -180,7 +182,7 @@ export async function removeOmpQueued(
 			if (!target) return;
 			const response = await rpcSend(sid, {
 				type: "remove_queued_message", message: text, queue,
-				...((target.ideaIds?.length || target.ideaRanges?.length) && target.promptRequestId
+				...((target.ideaIds?.length || target.ideaRanges?.length || target.attachedIdeas?.length) && target.promptRequestId
 					? { withdrawnIdeaPrompt: target.promptRequestId } : {}),
 			}) as { data?: { removed?: boolean } } | undefined;
 			if (response?.data?.removed === false) return;

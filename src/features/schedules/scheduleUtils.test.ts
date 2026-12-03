@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Schedule } from "../../lib/contracts";
+import type { AttachedIdeaItem, Schedule } from "../../lib/contracts";
 import {
 	buildDraft,
 	cadenceToModel,
@@ -270,13 +270,22 @@ describe("validateForm", () => {
 		expect(maxRuns).toBeNull();
 	});
 
-	it("requires prompt and cwd", () => {
+	it("requires prompt or attachedIdeas for always, and cwd", () => {
 		const { errors } = validateForm({ ...base, prompt: "  ", cwd: "" });
-		expect(errors.prompt).toBe("请填写自动化指令");
+		expect(errors.prompt).toBe("请填写自动化指令或附加待处理事项");
 		expect(errors.cwd).toBe("请选择项目目录");
+
+		const attachedOnly = validateForm({
+			...base,
+			prompt: "",
+			attachedIdeas: [
+				{ id: "idea-1", kind: "bug", text: "修复导出乱码", images: [] },
+			],
+		});
+		expect(attachedOnly.errors).toEqual({});
 	});
 
-	it("validates on_signal requires both probe and prompt, while never requires only probe", () => {
+	it("allows empty prompt for on_signal when probe is set, and never requires only probe", () => {
 		const sigEmpty = validateForm({
 			...base,
 			agentTrigger: "on_signal",
@@ -284,7 +293,15 @@ describe("validateForm", () => {
 			prompt: "",
 		});
 		expect(sigEmpty.errors.probe).toBe("请填写本地脚本或命令");
-		expect(sigEmpty.errors.prompt).toBe("请填写自动化指令");
+		expect(sigEmpty.errors.prompt).toBeUndefined();
+
+		const sigProbeOnlyOk = validateForm({
+			...base,
+			agentTrigger: "on_signal",
+			probeCommand: "git status --porcelain",
+			prompt: "",
+		});
+		expect(sigProbeOnlyOk.errors).toEqual({});
 
 		const scriptOnlyOk = validateForm({
 			...base,
@@ -302,7 +319,12 @@ describe("deriveName", () => {
 		const long = "a".repeat(40);
 		expect(deriveName(long)).toBe(`${"a".repeat(24)}…`);
 	});
-	it("falls back to probe description then the default name", () => {
+	it("falls back to first attached idea, then probe description, then the default name", () => {
+		const attached: AttachedIdeaItem[] = [
+			{ id: "i1", kind: "idea", text: "🖼️ #1 检查夜间构建失败原因\n更多细节", images: ["/a.png"] },
+		];
+		expect(deriveName("   ", "检查错误日志", attached)).toBe("检查夜间构建失败原因");
+		expect(deriveName("   ", "检查错误日志", [])).toBe("检查错误日志");
 		expect(deriveName("   ", "检查错误日志")).toBe("检查错误日志");
 		expect(deriveName("   ")).toBe("未命名自动化");
 	});
@@ -422,6 +444,44 @@ describe("buildDraft", () => {
 		expect(d.runMode).toBe("local");
 		expect(d.agentTrigger).toBe("never");
 	});
+	it("emits empty prompt with attachedIdeas and derives name from the first attached idea", () => {
+		const attachedIdeas: AttachedIdeaItem[] = [
+			{ id: "idea-1", kind: "bug", text: "修复构建脚本超时", images: ["/shot.png"] },
+		];
+		const d = buildDraft(
+			{
+				...form,
+				name: "",
+				prompt: "   ",
+				agentTrigger: "always",
+				attachedIdeas,
+			},
+			{ kind: "daily", time: "09:00", weekdays: [] },
+			null,
+		);
+		expect(d.prompt).toBe("");
+		expect(d.attachedIdeas).toEqual(attachedIdeas);
+		expect(d.name).toBe("修复构建脚本超时");
+	});
+	it("allows on_signal draft with probe command and empty prompt", () => {
+		const d = buildDraft(
+			{
+				...form,
+				name: "",
+				prompt: "",
+				probeCommand: "git diff --stat",
+				probeDescription: "检查代码改动",
+				agentTrigger: "on_signal",
+				attachedIdeas: [],
+			},
+			{ kind: "daily", time: "09:00", weekdays: [] },
+			null,
+		);
+		expect(d.prompt).toBe("");
+		expect(d.probeCommand).toBe("git diff --stat");
+		expect(d.name).toBe("检查代码改动");
+		expect(d.attachedIdeas).toEqual([]);
+	});
 });
 
 describe("formFromSchedule", () => {
@@ -514,6 +574,17 @@ describe("formFromSchedule", () => {
 		expect(d.cadence).toEqual(sched.cadence);
 		expect(d.endAt).toBe(sched.endAt);
 		expect(d.prompt).toBe("p");
+	});
+	it("round-trips attachedIdeas through formFromSchedule and draftFromSchedule, while formFromTemplate starts empty", () => {
+		const attachedIdeas: AttachedIdeaItem[] = [
+			{ id: "i-1", kind: "idea", text: "补齐边界单测", images: ["/img.png"] },
+		];
+		const withIdeas: Schedule = { ...sched, attachedIdeas };
+		const form = formFromSchedule(withIdeas);
+		expect(form.attachedIdeas).toEqual(attachedIdeas);
+		expect(draftFromSchedule(withIdeas).attachedIdeas).toEqual(attachedIdeas);
+		expect(renameDraft(withIdeas, "新名称").attachedIdeas).toEqual(attachedIdeas);
+		expect(formFromTemplate(withIdeas, "/x").attachedIdeas).toEqual([]);
 	});
 });
 

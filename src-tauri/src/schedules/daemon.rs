@@ -627,6 +627,8 @@ async fn execute_claimed_schedule(
     };
 
     let outcome = run_headless_omp_turn(
+        conn,
+        &run_id,
         settings,
         &schedule,
         &effective_cwd,
@@ -634,6 +636,11 @@ async fn execute_claimed_schedule(
         probe_context.as_deref(),
     )
     .await;
+    if let Err(e) =
+        crate::backlog::store::finish_prompt(conn, &run_id, outcome.ok && !outcome.paused_awaiting)
+    {
+        tracing::error!("schedule run {run_id}: cannot settle attached ideas: {e}");
+    }
 
     let session_id = outcome.session_id.clone();
     let session_file = outcome.session_file.clone();
@@ -775,6 +782,8 @@ struct HeadlessTurnOutcome {
 }
 
 async fn run_headless_omp_turn(
+    conn: &Connection,
+    run_id: &str,
     settings: &Settings,
     schedule: &Schedule,
     cwd: &str,
@@ -935,30 +944,43 @@ async fn run_headless_omp_turn(
         let _ = stdin.write_all(format!("{cmd_json}\n").as_bytes()).await;
     }
 
-    let effective_prompt = match probe_context.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(ctx) => format!(
-            "<automation_check_output>\n{ctx}\n</automation_check_output>\n\n{}",
-            schedule.prompt
-        ),
-        None => schedule.prompt.clone(),
+    let prepare = || -> Result<_, String> {
+        let attached = store::take_attached_ideas(conn, &schedule.id).map_err(|e| e.to_string())?;
+        let (prompt, image_paths, idea_ids) =
+            store::build_schedule_execution_prompt(&schedule.prompt, probe_context, &attached);
+        let images = crate::rpc::image_blocks_from_paths(&image_paths)?;
+        if let Some(sid) = session_id.as_deref().filter(|_| !idea_ids.is_empty()) {
+            crate::backlog::store::begin_prompt(conn, &idea_ids, sid, run_id)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut command = crate::rpc::prompt_command(&prompt, images, None);
+        command["id"] = Value::from("run");
+        Ok((command, idea_ids))
     };
-    let prompt_json = serde_json::json!({
-        "id": "run",
-        "type": "prompt",
-        "message": effective_prompt,
-    });
-    if let Err(e) = stdin.write_all(format!("{prompt_json}\n").as_bytes()).await {
-        stop_child_cleanly(&mut child, Some(stdin)).await;
-        return HeadlessTurnOutcome {
-            session_id,
-            session_file,
-            ok: false,
-            paused_awaiting: false,
-            awaiting_kind: None,
-            fatal_error: Some(format!("发送提示词失败：{e}")),
-        };
+    let send = async {
+        let (command, idea_ids) = prepare()?;
+        stdin
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        stdin.flush().await.map_err(|e| e.to_string())?;
+        Ok::<_, String>(idea_ids)
     }
-    let _ = stdin.flush().await;
+    .await;
+    let idea_ids = match send {
+        Ok(ids) => ids,
+        Err(e) => {
+            stop_child_cleanly(&mut child, Some(stdin)).await;
+            return HeadlessTurnOutcome {
+                session_id,
+                session_file,
+                ok: false,
+                paused_awaiting: false,
+                awaiting_kind: None,
+                fatal_error: Some(format!("发送提示词失败：{e}")),
+            };
+        }
+    };
 
     let mut ok = false;
     let mut paused_awaiting = false;
@@ -983,6 +1005,14 @@ async fn run_headless_omp_turn(
         let ty = frame.get("type").and_then(Value::as_str).unwrap_or("");
         if session_id.is_none() {
             if let Some(sid) = frame.get("sessionId").and_then(Value::as_str) {
+                if !idea_ids.is_empty() {
+                    if let Err(e) =
+                        crate::backlog::store::begin_prompt(conn, &idea_ids, sid, run_id)
+                    {
+                        tracing::error!("schedule run {run_id}: cannot claim attached ideas: {e}");
+                        break;
+                    }
+                }
                 session_id = Some(sid.to_string());
             }
         }

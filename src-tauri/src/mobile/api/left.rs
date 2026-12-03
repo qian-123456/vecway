@@ -1522,10 +1522,11 @@ async fn validate_draft(
         .as_deref()
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
-    if draft.agent_trigger != crate::contracts::ScheduleAgentTrigger::Never
+    if draft.agent_trigger == crate::contracts::ScheduleAgentTrigger::Always
         && draft.prompt.trim().is_empty()
+        && draft.attached_ideas.is_empty()
     {
-        return Err(bad_request("请填写提示词"));
+        return Err(bad_request("请填写提示词或添加想法"));
     }
     if draft.agent_trigger != crate::contracts::ScheduleAgentTrigger::Always && !has_probe {
         return Err(bad_request("请填写本地脚本"));
@@ -3824,6 +3825,7 @@ mod tests {
             id: Some("staged-1".into()),
             name: "Probe".into(),
             prompt: "".into(),
+            attached_ideas: vec![],
             cwd: base.to_string_lossy().into_owned(),
             mode: SpaceMode::Code,
             run_mode: crate::contracts::ScheduleRunMode::Local,

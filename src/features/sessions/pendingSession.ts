@@ -49,6 +49,7 @@ function hasComposerContent(id: string): boolean {
 	return Boolean(
 		(c.drafts[id] ?? "").trim() ||
 		(c.annotations[id]?.length ?? 0) ||
+		(c.attachedIdeas[id]?.length ?? 0) ||
 		(c.images[id]?.length ?? 0) ||
 		(c.files[id]?.length ?? 0) ||
 		loadChip(id),

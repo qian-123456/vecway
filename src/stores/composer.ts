@@ -5,7 +5,8 @@
 
 import { create } from "zustand";
 import { remapLegacyImagePath } from "../lib/paths";
-import type { ImageAttachment } from "../lib/contracts";
+import type { AttachedIdeaItem, ImageAttachment } from "../lib/contracts";
+import { mergeAttachedIdeas } from "../features/backlog/attachedIdeaUtils";
 
 export interface Annotation {
 	id: string;
@@ -98,6 +99,16 @@ export interface ComposerState {
 	setFiles(sessionId: string, files: ComposerFile[]): void;
 	removeFile(sessionId: string, idOrPath: string): void;
 	clearFiles(sessionId: string): void;
+	/** Discrete attached backlog ideas per session (editable in-place). */
+	attachedIdeas: Record<string, AttachedIdeaItem[]>;
+	addAttachedIdeas(sessionId: string, items: readonly AttachedIdeaItem[]): void;
+	updateAttachedIdea(sessionId: string, id: string, patch: { text: string; images: string[] }): void;
+	removeAttachedIdea(sessionId: string, id: string): void;
+	restoreAttachedIdea(sessionId: string, item: AttachedIdeaItem, index: number): void;
+	setAttachedIdeas(sessionId: string, items: AttachedIdeaItem[]): void;
+	/** Whole-composer collapse state per session (session-local, not persisted). */
+	collapsed: Record<string, boolean>;
+	setCollapsed(sessionId: string, collapsed: boolean): void;
 	/** Drafts per session so switching sessions does not lose typed input. */
 	drafts: Record<string, string>;
 	draftIdeas: Record<string, DraftIdea[]>;
@@ -119,6 +130,8 @@ export interface ComposerState {
 	/** Nonce to trigger composer textarea auto-focus by sessionId. */
 	focusNonce: Record<string, number>;
 	focusComposer(sessionId: string): void;
+	/** Drop every draft / annotation / attachment / attached idea of one session. */
+	clearSession(sessionId: string): void;
 	/** Drop every draft / annotation / attachment of sessions that were deleted. */
 	pruneSessions(ids: readonly string[]): void;
 }
@@ -352,6 +365,57 @@ function saveFiles(files: Record<string, ComposerFile[]>): void {
 }
 
 const initialFiles = loadFiles();
+
+const STORAGE_KEY_ATTACHED_IDEAS = "omp_composer_attached_ideas";
+
+function loadAttachedIdeas(): Record<string, AttachedIdeaItem[]> {
+	try {
+		if (typeof localStorage === "undefined") return {};
+		const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY_ATTACHED_IDEAS) ?? "{}");
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		const out: Record<string, AttachedIdeaItem[]> = {};
+		for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+			if (!Array.isArray(list)) continue;
+			const ideas = list
+				.filter(
+					(item): item is AttachedIdeaItem =>
+						!!item &&
+						typeof item === "object" &&
+						typeof (item as AttachedIdeaItem).id === "string" &&
+						((item as AttachedIdeaItem).kind === "idea" || (item as AttachedIdeaItem).kind === "bug") &&
+						typeof (item as AttachedIdeaItem).text === "string" &&
+						Array.isArray((item as AttachedIdeaItem).images),
+				)
+				.map((item) => ({
+					id: item.id,
+					kind: item.kind,
+					text: item.text,
+					images: item.images
+						.filter((p): p is string => typeof p === "string")
+						.map((p) => remapLegacyImagePath(p)),
+				}));
+			if (ideas.length > 0) out[sid] = ideas;
+		}
+		return out;
+	} catch {
+		return {};
+	}
+}
+
+function saveAttachedIdeas(attachedIdeas: Record<string, AttachedIdeaItem[]>): void {
+	try {
+		if (typeof localStorage === "undefined") return;
+		const compact: Record<string, AttachedIdeaItem[]> = {};
+		for (const [sid, list] of Object.entries(attachedIdeas)) {
+			if (list.length > 0) compact[sid] = list;
+		}
+		localStorage.setItem(STORAGE_KEY_ATTACHED_IDEAS, JSON.stringify(compact));
+	} catch {
+		// quota / private mode: attached ideas stay in memory only
+	}
+}
+
+const initialAttachedIdeas = loadAttachedIdeas();
 // Restored ids are `cimg-N` / `cfile-N`: continue numbering past them.
 let nextId =
 	1 +
@@ -376,6 +440,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 					{ ...a, id: `ann-${nextId++}` },
 				],
 			},
+			...(s.collapsed[sessionId] ? { collapsed: { ...s.collapsed, [sessionId]: false } } : {}),
 		})),
 	updateAnnotation: (sessionId, id, patch) =>
 		set((s) => {
@@ -414,6 +479,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 					[fromKey]: from.filter((a) => a.id !== id),
 					[toKey]: [...(s.annotations[toKey] ?? []), { ...moved, id: `ann-${nextId++}` }],
 				},
+				...(s.collapsed[toKey] ? { collapsed: { ...s.collapsed, [toKey]: false } } : {}),
 			};
 		}),
 	annotationTarget: loadAnnotationTarget(),
@@ -505,6 +571,72 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		set((s) => ({
 			files: { ...s.files, [sessionId]: [] },
 		})),
+	attachedIdeas: initialAttachedIdeas,
+	addAttachedIdeas: (sessionId, items) => {
+		if (items.length === 0) return;
+		set((s) => {
+			const merged = mergeAttachedIdeas(s.attachedIdeas[sessionId] ?? [], items);
+			return {
+				attachedIdeas: { ...s.attachedIdeas, [sessionId]: merged },
+				collapsed: { ...s.collapsed, [sessionId]: false },
+			};
+		});
+	},
+	updateAttachedIdea: (sessionId, id, patch) =>
+		set((s) => {
+			const list = s.attachedIdeas[sessionId];
+			if (!list?.length) return s;
+			let changed = false;
+			const next = list.map((item) => {
+				if (item.id !== id) return item;
+				changed = true;
+				return { ...item, text: patch.text, images: [...patch.images] };
+			});
+			return changed ? { attachedIdeas: { ...s.attachedIdeas, [sessionId]: next } } : s;
+		}),
+	removeAttachedIdea: (sessionId, id) =>
+		set((s) => {
+			const list = s.attachedIdeas[sessionId];
+			if (!list?.length) return s;
+			const next = list.filter((item) => item.id !== id);
+			if (next.length === list.length) return s;
+			const attachedIdeas = { ...s.attachedIdeas };
+			if (next.length > 0) attachedIdeas[sessionId] = next;
+			else delete attachedIdeas[sessionId];
+			return { attachedIdeas };
+		}),
+	restoreAttachedIdea: (sessionId, item, index) =>
+		set((s) => {
+			const list = s.attachedIdeas[sessionId] ?? [];
+			if (list.some((existing) => existing.id === item.id)) {
+				return s.collapsed[sessionId]
+					? { collapsed: { ...s.collapsed, [sessionId]: false } }
+					: s;
+			}
+			const clamped = Math.max(0, Math.min(index, list.length));
+			const next = [...list];
+			next.splice(clamped, 0, item);
+			return {
+				attachedIdeas: { ...s.attachedIdeas, [sessionId]: next },
+				collapsed: { ...s.collapsed, [sessionId]: false },
+			};
+		}),
+	setAttachedIdeas: (sessionId, items) =>
+		set((s) => {
+			const attachedIdeas = { ...s.attachedIdeas };
+			if (items.length > 0) attachedIdeas[sessionId] = items;
+			else delete attachedIdeas[sessionId];
+			return { attachedIdeas };
+		}),
+	collapsed: {},
+	setCollapsed: (sessionId, collapsed) =>
+		set((s) => {
+			if (Boolean(s.collapsed[sessionId]) === collapsed) return s;
+			const next = { ...s.collapsed };
+			if (collapsed) next[sessionId] = true;
+			else delete next[sessionId];
+			return { collapsed: next };
+		}),
 	...loadComposerDrafts(),
 	setDraft: (sessionId, text, addedIdeas, consumedPrefix = 0, edit) =>
 		set((s) => {
@@ -565,12 +697,36 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				...s.focusNonce,
 				[sessionId]: (s.focusNonce[sessionId] ?? 0) + 1,
 			},
+			collapsed: { ...s.collapsed, [sessionId]: false },
 		})),
 	prefillHints: {},
 	setPrefillHint: (sessionId, hint) =>
 		set((s) => ({
 			prefillHints: { ...s.prefillHints, [sessionId]: hint },
 		})),
+	clearSession: (sessionId) =>
+		set((s) => {
+			const stripOne = <T>(m: Record<string, T>): Record<string, T> => {
+				if (!(sessionId in m)) return m;
+				const next = { ...m };
+				delete next[sessionId];
+				return next;
+			};
+			const drafts = stripOne(s.drafts);
+			const draftIdeas = stripOne(s.draftIdeas);
+			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) saveComposerDrafts(drafts, draftIdeas);
+			return {
+				annotations: stripOne(s.annotations),
+				images: stripOne(s.images),
+				files: stripOne(s.files),
+				attachedIdeas: stripOne(s.attachedIdeas),
+				collapsed: stripOne(s.collapsed),
+				prefillHints: stripOne(s.prefillHints),
+				drafts,
+				draftIdeas,
+				focusNonce: stripOne(s.focusNonce),
+			};
+		}),
 	pruneSessions: (ids) =>
 		set((s) => {
 			// A removed session's own keys plus its staged side-chat annotations.
@@ -590,6 +746,9 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				annotations: strip(s.annotations),
 				images: strip(s.images),
 				files: strip(s.files),
+				attachedIdeas: strip(s.attachedIdeas),
+				collapsed: strip(s.collapsed),
+				prefillHints: strip(s.prefillHints),
 				drafts,
 				draftIdeas,
 				sideChatDrafts,
@@ -611,6 +770,13 @@ useComposer.subscribe((s) => {
 	if (s.files === lastSavedFiles) return;
 	lastSavedFiles = s.files;
 	saveFiles(s.files);
+});
+
+let lastSavedAttachedIdeas = useComposer.getState().attachedIdeas;
+useComposer.subscribe((s) => {
+	if (s.attachedIdeas === lastSavedAttachedIdeas) return;
+	lastSavedAttachedIdeas = s.attachedIdeas;
+	saveAttachedIdeas(s.attachedIdeas);
 });
 
 /**

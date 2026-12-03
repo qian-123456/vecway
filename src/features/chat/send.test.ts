@@ -330,4 +330,37 @@ describe("abortTurn", () => {
 		expect(useComposer.getState().drafts[SID]).toBe("steer me");
 		useAbortState.getState().setAborting(SID, false);
 	});
+	it("forwards attachedIdeas ideaIds to rpcSend and restores discrete attachedIdeas + userText on abort", async () => {
+		vi.stubGlobal("window", globalThis);
+		const idea = { id: "idea-attached", kind: "bug" as const, text: "Fix crash 🖼️ #1", images: ["/crash.png"] };
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true, streaming: true } } });
+		useComposer.setState({ drafts: {}, images: {}, attachedIdeas: {} });
+		const fullText = "Extra note\n\n[缺陷] Fix crash [Image #1: /crash.png]";
+		await sendPrompt(SID, fullText, {
+			steer: true,
+			images: [{ id: "ideaimg-1", path: "/crash.png", marker: "[Image #1]" }],
+			attachedIdeas: [idea],
+			userText: "Extra note",
+		});
+		expect(rpcSend).toHaveBeenCalledWith(
+			SID,
+			expect.objectContaining({ type: "prompt", message: fullText, streamingBehavior: "steer" }),
+			["idea-attached"],
+		);
+		expect(echoes()[0].attachedIdeas).toEqual([idea]);
+		expect(echoes()[0].userText).toBe("Extra note");
+
+		rpcSend.mockResolvedValueOnce({
+			type: "response",
+			command: "abort_and_restore_queue",
+			success: true,
+			data: { steering: [{ text: fullText }], followUp: [] },
+		});
+		await abortTurn(SID);
+		expect(echoes()).toHaveLength(0);
+		expect(useComposer.getState().attachedIdeas[SID]).toEqual([idea]);
+		expect(useComposer.getState().drafts[SID]).toBe("Extra note");
+		expect(useComposer.getState().images[SID] ?? []).toEqual([]);
+		useAbortState.getState().setAborting(SID, false);
+	});
 });

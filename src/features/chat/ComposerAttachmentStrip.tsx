@@ -34,7 +34,7 @@ export function ComposerAttachmentStrip({
 	return (
 		<>
 			{(images.length > 0 || files.length > 0) && (
-				<div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5">
+				<div className="flex max-h-[112px] flex-wrap items-center gap-1.5 overflow-y-auto px-3.5 pt-2.5">
 					{images.map((img, i) => (
 						<AttachmentThumb
 							key={img.id || `${i + 1}-${img.path}`}

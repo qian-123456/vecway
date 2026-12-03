@@ -41,7 +41,7 @@ beforeEach(() => {
 	vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 	localStorage.clear();
 	window.getSelection()?.removeAllRanges();
-	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, files: {}, annotations: {}, focusNonce: {} });
+	useComposer.setState({ drafts: {}, draftIdeas: {}, attachedIdeas: {}, images: {}, files: {}, annotations: {}, collapsed: {}, focusNonce: {} });
 	usePendingSession.setState({ drafts: {}, selectedId: null });
 	useSessions.setState({ sessions: {}, workspaces: [] });
 	useUi.setState({ selectedSessionId: null, selectedIds: new Set(), centerView: "session" });
@@ -90,7 +90,9 @@ describe("IdeasCapsule draft handoff", () => {
 		await waitFor(() => expect(screen.queryByRole("button", { name: tNow("backlog.openInNewSession") })).toBeNull());
 		const prepared = Object.values(usePendingSession.getState().drafts).filter((draft) => draft.id !== source);
 		expect(prepared).toHaveLength(1);
-		expect(useComposer.getState().drafts[prepared[0].id]).toBe("Idea one");
+		expect(useComposer.getState().attachedIdeas[prepared[0].id]).toEqual([
+			{ id: "one", kind: "idea", text: "Idea one", images: [] },
+		]);
 		expect(useComposer.getState().drafts[source]).toBe("Existing source input");
 		expect(useBacklog.getState().items.every((item) => item.status === "inbox")).toBe(true);
 		expect(latestToast()?.text).toBe(tNow("backlog.openedDraftSingle"));
@@ -114,7 +116,7 @@ describe("IdeasCapsule draft handoff", () => {
 		await waitFor(() => expect(screen.queryByRole("button", { name: tNow("backlog.openInNewSession") })).toBeNull());
 		const drafts = Object.values(usePendingSession.getState().drafts);
 		expect(drafts.map((draft) => draft.cwd)).toEqual(["/alpha", "/beta"]);
-		expect(drafts.map((draft) => useComposer.getState().drafts[draft.id])).toEqual(["Idea one", "Idea two"]);
+		expect(drafts.map((draft) => useComposer.getState().attachedIdeas[draft.id]?.map((it) => it.text))).toEqual([["Idea one"], ["Idea two"]]);
 		expect(usePendingSession.getState().selectedId).toBe(drafts[0].id);
 		expect(latestToast()?.text).toBe(tNow("backlog.openedDraftMultiple", { count: 2 }));
 		fireEvent.click(screen.getByRole("button", { name: tNow("backlog.capsuleAriaLabel") }));
@@ -134,7 +136,9 @@ describe("IdeasCapsule draft handoff", () => {
 		await waitFor(() => expect(usePendingSession.getState().selectedId).not.toBe(source));
 		const selected = usePendingSession.getState().selectedId!;
 		expect(usePendingSession.getState().drafts[selected].cwd).toBe("/local-project");
-		expect(useComposer.getState().drafts[selected]).toBe("Idea global");
+		expect(useComposer.getState().attachedIdeas[selected]).toEqual([
+			{ id: "global", kind: "idea", text: "Idea global", images: [] },
+		]);
 		expect(useComposer.getState().drafts[source]).toBe("Keep local draft");
 		expect(useComposer.getState().images[source].map((image) => image.path)).toEqual(["/existing.png"]);
 	});
@@ -168,15 +172,17 @@ describe("IdeasCapsule draft handoff", () => {
 		expect(usePendingSession.getState().drafts).toEqual({});
 	});
 
-	it("still appends selected ideas into the current draft rather than replacing or sending it", async () => {
+	it("still attaches selected ideas into the current draft rather than replacing or sending it", async () => {
 		const source = usePendingSession.getState().open({ cwd: "/alpha", mode: "code" });
 		useComposer.getState().setDraft(source, "Existing text");
 		await openPanel();
 		selectRows();
 		fireEvent.click(screen.getByRole("button", { name: tNow("backlog.fillCurrent") }));
-		expect(useComposer.getState().drafts[source]).toContain("Existing text\n以下是 2 个待处理问题");
-		expect(useComposer.getState().drafts[source]).toContain("Idea one");
-		expect(useComposer.getState().drafts[source]).toContain("Idea two");
+		expect(useComposer.getState().drafts[source]).toBe("Existing text");
+		expect(useComposer.getState().attachedIdeas[source]).toEqual([
+			{ id: "one", kind: "idea", text: "Idea one", images: [] },
+			{ id: "two", kind: "idea", text: "Idea two", images: [] },
+		]);
 		expect(Object.keys(usePendingSession.getState().drafts)).toEqual([source]);
 		expect(screen.queryByText(tNow("backlog.selectedCount", { count: 2 }))).toBeNull();
 	});

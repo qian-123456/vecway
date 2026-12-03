@@ -168,4 +168,46 @@ describe("held queue", () => {
 			images: [image, { ...nextImage, marker: "[Image #2]" }],
 		});
 	});
+
+	it("persists discrete attachedIdeas and userText across reload and merges them with dedupe", () => {
+		const a = { id: "idea-a", kind: "idea" as const, text: "First idea 🖼️ #1", images: ["/idea-a.png"] };
+		const b = { id: "bug-b", kind: "bug" as const, text: "Second bug", images: [] };
+		const q = useHeldQueue.getState();
+		q.push(
+			SID,
+			"note one [Image #1: /u1.png]\n\n[想法] First idea [Image #2: /idea-a.png]",
+			[
+				{ id: "u1", path: "/u1.png", marker: "[Image #1]" },
+				{ id: "i1", path: "/idea-a.png", marker: "[Image #2]" },
+			],
+			undefined,
+			[a],
+			"note one [Image #1: /u1.png]",
+		);
+		q.push(
+			SID,
+			"[想法] First idea [Image #1: /idea-a.png]\n[缺陷] Second bug",
+			[{ id: "i1-dup", path: "/idea-a.png", marker: "[Image #1]" }],
+			undefined,
+			[a, b],
+			"",
+		);
+		q.push(
+			SID,
+			"plain [Image #1: /u2.png]",
+			[{ id: "u2", path: "/u2.png", marker: "[Image #1]" }],
+		);
+		// Reload from localStorage
+		useHeldQueue.setState({ queues: {} });
+		const reloaded = heldQueueItems(SID);
+		expect(reloaded[0].attachedIdeas).toEqual([a]);
+		expect(reloaded[0].userText).toBe("note one [Image #1: /u1.png]");
+		expect(reloaded[1].attachedIdeas).toEqual([a, b]);
+		expect(reloaded[1].userText).toBe("");
+
+		const merged = mergeHeldItems(reloaded);
+		expect(merged.attachedIdeas).toEqual([a, b]);
+		expect(merged.ideaIds).toEqual(["idea-a", "bug-b"]);
+		expect(merged.userText).toBe("note one [Image #1: /u1.png]\n\n---\n\nplain [Image #4: /u2.png]");
+	});
 });

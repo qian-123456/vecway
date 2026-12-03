@@ -431,6 +431,15 @@ export interface BacklogPatch {
 	projectDir?: string;
 }
 
+/** A discrete attached backlog idea/bug copy held in a chat draft or automation schedule. */
+export interface AttachedIdeaItem {
+	id: string;
+	kind: BacklogKind;
+	/** Editable body using inline `🖼️ #N` placeholders aligned with `images`. */
+	text: string;
+	images: string[];
+}
+
 export interface GitFileChange {
 	path: string;
 	/** M A D R ?? */
@@ -1664,6 +1673,8 @@ export interface Schedule {
 	invokesExternalModel?: boolean;
 	lastRunPhase?: ScheduleRunPhase | null;
 	lastRunSessionId?: string | null;
+	/** Discrete ideas/bugs attached to this automation (copied at attach time). */
+	attachedIdeas?: AttachedIdeaItem[];
 }
 
 export interface ScheduleDraft {
@@ -1691,6 +1702,8 @@ export interface ScheduleDraft {
 	agentTrigger?: ScheduleAgentTrigger;
 	resultMode?: ScheduleResultMode;
 	invokesExternalModel?: boolean;
+	/** Discrete ideas/bugs attached to this automation (copied at attach time). */
+	attachedIdeas?: AttachedIdeaItem[];
 }
 
 export interface ScheduleRun {

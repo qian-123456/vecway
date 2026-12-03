@@ -153,7 +153,8 @@ function hasLocalDraftComposerInput(s: ComposerState, id: string): boolean {
 		s.drafts[id]?.trim() ||
 			(s.images[id]?.length ?? 0) > 0 ||
 			(s.files[id]?.length ?? 0) > 0 ||
-			(s.annotations[id]?.length ?? 0) > 0,
+			(s.annotations[id]?.length ?? 0) > 0 ||
+			(s.attachedIdeas[id]?.length ?? 0) > 0,
 	);
 }
 
@@ -192,6 +193,7 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 	let prevImages: ComposerState["images"] | null = null;
 	let prevFiles: ComposerState["files"] | null = null;
 	let prevAnnotations: ComposerState["annotations"] | null = null;
+	let prevAttachedIdeas: ComposerState["attachedIdeas"] | null = null;
 	let activeIds = new Set<string>();
 	let localDraftActiveIds = new Set<string>();
 	let snapshot: ActiveComposerPresence = { activeIds, localDraftActiveIds };
@@ -201,7 +203,8 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 			s.drafts === prevDrafts &&
 			s.images === prevImages &&
 			s.files === prevFiles &&
-			s.annotations === prevAnnotations
+			s.annotations === prevAnnotations &&
+			s.attachedIdeas === prevAttachedIdeas
 		) {
 			return snapshot;
 		}
@@ -209,10 +212,14 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 		prevImages = s.images;
 		prevFiles = s.files;
 		prevAnnotations = s.annotations;
-
+		prevAttachedIdeas = s.attachedIdeas;
 		let activeChanged = false;
 		for (const id of activeIds) {
-			if (!s.drafts[id]?.trim() && (s.images[id]?.length ?? 0) === 0) {
+			if (
+				!s.drafts[id]?.trim() &&
+				(s.images[id]?.length ?? 0) === 0 &&
+				(s.attachedIdeas[id]?.length ?? 0) === 0
+			) {
 				activeChanged = true;
 				break;
 			}
@@ -233,6 +240,14 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 				}
 			}
 		}
+		if (!activeChanged) {
+			for (const id in s.attachedIdeas) {
+				if (!activeIds.has(id) && (s.attachedIdeas[id]?.length ?? 0) > 0) {
+					activeChanged = true;
+					break;
+				}
+			}
+		}
 		if (activeChanged) {
 			const next = new Set<string>();
 			for (const id in s.drafts) {
@@ -240,6 +255,9 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 			}
 			for (const id in s.images) {
 				if ((s.images[id]?.length ?? 0) > 0) next.add(id);
+			}
+			for (const id in s.attachedIdeas) {
+				if ((s.attachedIdeas[id]?.length ?? 0) > 0) next.add(id);
 			}
 			activeIds = next;
 		}
@@ -256,7 +274,8 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 			(hasAddedLocalDraftId(s.drafts, localDraftActiveIds, s) ||
 				hasAddedLocalDraftId(s.images, localDraftActiveIds, s) ||
 				hasAddedLocalDraftId(s.files, localDraftActiveIds, s) ||
-				hasAddedLocalDraftId(s.annotations, localDraftActiveIds, s))
+				hasAddedLocalDraftId(s.annotations, localDraftActiveIds, s) ||
+				hasAddedLocalDraftId(s.attachedIdeas, localDraftActiveIds, s))
 		) {
 			localChanged = true;
 		}
@@ -266,6 +285,7 @@ function createActiveComposerSelector(): (s: ComposerState) => ActiveComposerPre
 			collectActiveLocalDraftIds(s.images, next, s);
 			collectActiveLocalDraftIds(s.files, next, s);
 			collectActiveLocalDraftIds(s.annotations, next, s);
+			collectActiveLocalDraftIds(s.attachedIdeas, next, s);
 			localDraftActiveIds = next;
 		}
 

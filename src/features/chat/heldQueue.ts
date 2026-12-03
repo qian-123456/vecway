@@ -3,8 +3,9 @@
 
 import { useEffect } from "react";
 import { create } from "zustand";
-import type { ImageAttachment } from "../../lib/contracts";
+import type { AttachedIdeaItem, ImageAttachment } from "../../lib/contracts";
 import type { DraftIdea } from "../../stores/composer";
+import { mergeAttachedIdeas } from "../backlog/attachedIdeaUtils";
 import { copyPromptIdeas, editPromptIdeas, replacePromptText } from "./promptIdeaRanges";
 
 export interface HeldItem {
@@ -16,6 +17,10 @@ export interface HeldItem {
 	ideaRanges?: readonly DraftIdea[];
 	/** IDs in queues saved before range tracking; cannot be restored as draft ranges. */
 	ideaIds?: string[];
+	/** Discrete attached ideas carried by this queued item (restored as editable rows on withdraw). */
+	attachedIdeas?: readonly AttachedIdeaItem[];
+	/** Non-attached-idea user text so withdraw restores only the user's extra input. */
+	userText?: string;
 }
 
 /** Delivery needs text or an existing attachment marker to correlate its transcript echo. */
@@ -79,6 +84,20 @@ const storage = {
 								...(Array.isArray(item.ideaRanges) ? { ideaRanges: item.ideaRanges.filter((idea) =>
 									idea && typeof idea.id === "string" && Number.isInteger(idea.start) && Number.isInteger(idea.end)
 									&& idea.start >= 0 && idea.start < idea.end && idea.end <= item.text.length) } : {}),
+								...(Array.isArray(item.attachedIdeas) ? (() => {
+									const valid = item.attachedIdeas.filter((idea): idea is AttachedIdeaItem =>
+										!!idea && typeof idea === "object" && typeof idea.id === "string" &&
+										(idea.kind === "idea" || idea.kind === "bug") &&
+										typeof idea.text === "string" && Array.isArray(idea.images),
+									).map((idea) => ({
+										id: idea.id,
+										kind: idea.kind,
+										text: idea.text,
+										images: idea.images.filter((p): p is string => typeof p === "string"),
+									}));
+									return valid.length > 0 ? { attachedIdeas: valid } : {};
+								})() : {}),
+								...(typeof item.userText === "string" ? { userText: item.userText } : {}),
 							},
 				);
 		} catch {
@@ -101,7 +120,7 @@ export interface HeldQueueState {
 	queues: Record<string, HeldItem[]>;
 	/** Sessions whose post-turn prompt bar is dismissed ("继续暂存"). */
 	dismissed: Record<string, boolean>;
-	push(sid: string, text: string, images?: ImageAttachment[], ideaRanges?: readonly DraftIdea[]): void;
+	push(sid: string, text: string, images?: ImageAttachment[], ideaRanges?: readonly DraftIdea[], attachedIdeas?: readonly AttachedIdeaItem[], userText?: string): void;
 	update(sid: string, index: number, text: string): void;
 	remove(sid: string, index: number): void;
 	move(sid: string, index: number, dir: -1 | 1): void;
@@ -133,7 +152,7 @@ export const useHeldQueue = create<HeldQueueState>((set, get) => {
 	return {
 		queues: {},
 		dismissed: {},
-		push: (sid, text, images, ideaRanges) => {
+		push: (sid, text, images, ideaRanges, attachedIdeas, userText) => {
 			const t = text.trim();
 			if (!hasPromptPayload(t)) return;
 			const item: HeldItem = { id: generateHeldId(), text: t };
@@ -142,6 +161,8 @@ export const useHeldQueue = create<HeldQueueState>((set, get) => {
 				const start = text.length - text.trimStart().length;
 				item.ideaRanges = copyPromptIdeas(ideaRanges, start, start + t.length);
 			}
+			if (attachedIdeas?.length) item.attachedIdeas = attachedIdeas;
+			if (userText !== undefined) item.userText = userText;
 			write(sid, [...items(sid), item]);
 		},
 		update: (sid, index, text) => {
@@ -153,6 +174,8 @@ export const useHeldQueue = create<HeldQueueState>((set, get) => {
 				if (text !== previous.text) {
 					delete arr[index].ideaIds;
 					delete arr[index].ideaRanges;
+					delete arr[index].attachedIdeas;
+					delete arr[index].userText;
 				}
 				write(sid, arr);
 			}
@@ -269,12 +292,19 @@ export function mergeHeldItems(list: HeldItem[]): {
 	images: ImageAttachment[];
 	ideaIds?: string[];
 	ideaRanges?: DraftIdea[];
+	attachedIdeas?: AttachedIdeaItem[];
+	userText?: string;
 } {
 	const texts: string[] = [];
+	const userTexts: string[] = [];
 	const images: ImageAttachment[] = [];
 	let ideaIds: Set<string> | undefined;
 	const ideaRanges: DraftIdea[] = [];
+	let mergedAttachedIdeas: AttachedIdeaItem[] = [];
 	const separator = "\n\n---\n\n";
+	const hasAnyAttached = list.some(
+		(item) => hasPromptPayload(item.text.trim()) && (item.attachedIdeas?.length ?? 0) > 0,
+	);
 	let length = 0;
 	for (const item of list) {
 		const t = item.text.trim();
@@ -283,6 +313,11 @@ export function mergeHeldItems(list: HeldItem[]): {
 			ideaIds ??= new Set();
 			for (const id of item.ideaIds) ideaIds.add(id);
 		}
+		if (item.attachedIdeas?.length) {
+			mergedAttachedIdeas = mergeAttachedIdeas(mergedAttachedIdeas, item.attachedIdeas);
+			ideaIds ??= new Set();
+			for (const idea of item.attachedIdeas) ideaIds.add(idea.id);
+		}
 		const offset = images.length;
 		const start = item.text.length - item.text.trimStart().length;
 		let ranges = item.ideaRanges?.length ? copyPromptIdeas(item.ideaRanges, start, start + t.length) : [];
@@ -290,6 +325,16 @@ export function mergeHeldItems(list: HeldItem[]): {
 			t, /(\[(?:Image|图片)\s*#|🖼️\s*#)(\d+)/gu, ([, prefix, n]) => `${prefix}${Number(n) + offset}`,
 			ranges.length ? (left, right, size) => { ranges = editPromptIdeas(ranges, left, right, size); } : undefined,
 		);
+		if (hasAnyAttached) {
+			const rawUser = item.attachedIdeas?.length ? (item.userText ?? "") : item.text;
+			const ut = rawUser.trim();
+			if (ut) {
+				const renumberedUser = offset === 0 ? ut : replacePromptText(
+					ut, /(\[(?:Image|图片)\s*#|🖼️\s*#)(\d+)/gu, ([, prefix, n]) => `${prefix}${Number(n) + offset}`,
+				);
+				userTexts.push(renumberedUser);
+			}
+		}
 		if (texts.length) length += separator.length;
 		ideaRanges.push(...copyPromptIdeas(ranges, 0, text.length, length));
 		texts.push(text);
@@ -307,5 +352,8 @@ export function mergeHeldItems(list: HeldItem[]): {
 		text: texts.join(separator), images,
 		...(ideaIds ? { ideaIds: [...ideaIds] } : {}),
 		...(ideaRanges.length ? { ideaRanges } : {}),
+		...(mergedAttachedIdeas.length
+			? { attachedIdeas: mergedAttachedIdeas, userText: userTexts.join(separator) }
+			: {}),
 	};
 }

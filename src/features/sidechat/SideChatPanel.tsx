@@ -1,7 +1,7 @@
 /** [B] Right tab: side-chat forks of the selected session. */
 
 import clsx from "clsx";
-import { ArrowUp, ChevronDown, Loader2, MoreHorizontal, Plus } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronUp, Loader2, MoreHorizontal, Plus } from "lucide-react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { ModelMenuContent } from "../../components/ModelSelect";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
@@ -182,6 +182,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 	const [addMenuOpen, setAddMenuOpen] = useState(false);
 	const [sketchOpen, setSketchOpen] = useState(false);
 	const [cameraOwner, setCameraOwner] = useState<string | null>(null);
+	const [collapsed, setCollapsed] = useState(false);
 	const ownerKey = `${parentId}\0${tabId}`;
 	const cameraOwnerRef = useRef(ownerKey);
 	cameraOwnerRef.current = ownerKey;
@@ -220,7 +221,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 		});
 		ro.observe(ta);
 		return () => ro.disconnect();
-	}, [question]);
+	}, [question, collapsed]);
 
 	const selectionRef = useRef({ start: 0, end: 0 });
 	const nativeDropRef = useRef<(paths: string[]) => void>(() => {});
@@ -493,6 +494,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 		const nonce = stagedFocusNonce ?? 0;
 		if (!nonce || nonce === lastFocusNonceRef.current) return;
 		lastFocusNonceRef.current = nonce;
+		setCollapsed(false);
 		setTimeout(() => {
 			const input = textareaRef.current;
 			input?.focus();
@@ -501,8 +503,8 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 
 	useEffect(() => {
 		setError(null);
+		setCollapsed(false);
 	}, [tabId]);
-
 	// Opening (or switching to) a blank side chat puts the caret in its input.
 	useEffect(() => {
 		const timer = setTimeout(() => textareaRef.current?.focus(), 0);
@@ -595,7 +597,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 				)}
 			</div>
 
-			<div className="shrink-0 px-3 pb-3 pt-2">
+			<div className="max-h-[min(56vh,420px)] shrink-0 overflow-y-auto px-3 pb-3 pt-2">
 				{tooDeep ? (
 					<div className="flex flex-col items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-center">
 						<div className="text-[12px] font-medium text-[var(--text)]">
@@ -619,6 +621,49 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 							<div className="mb-2 text-[11px] text-[var(--status-error)]">{error}</div>
 						)}
 
+						{collapsed ? (
+							<div className="composer-optical-card relative flex min-h-[38px] items-center justify-between gap-2 rounded-[18px] border border-[var(--line,var(--border))] bg-[var(--bg-panel)] px-3 py-1.5 transition-colors duration-150">
+								<button
+									type="button"
+									onClick={() => {
+										setCollapsed(false);
+										setTimeout(() => textareaRef.current?.focus(), 0);
+									}}
+									aria-label={t("chat.composer.expand")}
+									title={t("chat.composer.expand")}
+									className="flex min-w-0 flex-1 items-center gap-2 text-left"
+								>
+									<ChevronUp size={14} className="shrink-0 text-[var(--text-40)]" />
+									<span className="shrink-0 text-[12px] font-medium text-[var(--text-60)]">
+										{t("chat.composer.collapsedLabel")}
+									</span>
+									{(() => {
+										const parts: string[] = [];
+										const chars = question.trim().length;
+										if (chars > 0) parts.push(t("chat.composer.summaryChars", { count: chars }));
+										if (images.length > 0) parts.push(t("chat.composer.summaryImages", { count: images.length }));
+										if (stagedAnns.length > 0) parts.push(t("chat.composer.summaryAnnotations", { count: stagedAnns.length }));
+										return parts.length > 0 ? (
+											<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-40)]">
+												{parts.join(" · ")}
+											</span>
+										) : null;
+									})()}
+								</button>
+								{canSend && (
+									<button
+										type="button"
+										disabled={!canSend}
+										onClick={() => void send()}
+										aria-label={t("sidechat.sendEnter")}
+										title={t("sidechat.sendEnter")}
+										className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg-panel)] shadow-xs transition-all duration-150 hover:opacity-90 active:scale-95"
+									>
+										<ArrowUp size={13} className="stroke-[2.5]" />
+									</button>
+								)}
+							</div>
+						) : (
 						<div
 							ref={attachmentRef}
 							onDragOver={onDragOver}
@@ -632,7 +677,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 							)}
 						>
 							{images.length > 0 && (
-								<div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5">
+								<div className="flex max-h-[112px] flex-wrap items-center gap-1.5 overflow-y-auto px-3.5 pt-2.5">
 									{images.map((image, index) => (
 										<AttachmentThumb
 											key={image.id || `${index + 1}-${image.path}`}
@@ -782,6 +827,17 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 									/>
 								</div>
 
+								{/* Collapse composer */}
+								<button
+									type="button"
+									onClick={() => setCollapsed(true)}
+									aria-label={t("chat.composer.collapse")}
+									title={t("chat.composer.collapse")}
+									className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)]"
+								>
+									<ChevronDown size={14} />
+								</button>
+
 								{/* Send Button */}
 								<button
 									type="button"
@@ -805,6 +861,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 								</button>
 							</div>
 						</div>
+						)}
 						{cameraOwner === ownerKey && (
 							<PhoneCameraDialog
 								onPhoto={(photo, isCurrent) => registerImagePath(photo.path, photo.name, false, () => cameraOwnerRef.current === cameraOwner && isCurrent())}

@@ -6,6 +6,8 @@ import { caretVisualLines } from "./caretLine";
 import { useTreeEditPending } from "./treeNav";
 import {
 	ArrowUp,
+	ChevronDown,
+	ChevronUp,
 	Clock,
 	CornerDownRight,
 	Loader2,
@@ -21,7 +23,7 @@ import { useVoiceInput } from "./useVoiceInput";
 import { clipboardFilePaths, clipboardTextBesideFiles, importImageFile, ompConfigList, ompModelRolesRead, ompModelRolesSet, readTextFile, rpcSend, saveClipboardFile, saveClipboardImage, sessionSnapshot, sessionUsage, skillsList, validatePath } from "../../lib/ipc";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { ImageAttachment, ModelRoleSnapshot, SessionSnapshot } from "../../lib/contracts";
+import type { AttachedIdeaItem, ImageAttachment, ModelRoleSnapshot, SessionSnapshot } from "../../lib/contracts";
 import { useOmpConfigStore } from "../settings/ompConfigStore";
 import { PLAN_ROLE, effectiveRoles, planRoleScope, resolvePlanChoice, savedPlanValue } from "./plan/planModelChoice";
 import { useDraftBaseContext, useDraftDefaultModel } from "./useDraftDefaultModel";
@@ -34,6 +36,8 @@ import { applyArgName, buildArgItems, type ArgCandidate } from "./slash/argCompl
 import { findArgProvider } from "./slash/argProviders";
 import { AtFileMenu, useAtFileMenu } from "./AtFileMenu";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
+import { AttachedIdeasList } from "../backlog/AttachedIdeasList";
+import { mergeAttachedIdeas, serializeAttachedIdeasForPrompt } from "../backlog/attachedIdeaUtils";
 import { ComposerFastMode, ComposerFastModeIndicator, useFastModeActive } from "./ComposerFastMode";
 import { ComposerModelControls } from "./ComposerModelControls";
 import {
@@ -193,6 +197,7 @@ const FINDER_SELECTION_SCRIPT =
 
 const EMPTY_LIST: string[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
+const EMPTY_ATTACHED_IDEAS: AttachedIdeaItem[] = [];
 
 interface TextareaEditSnapshot {
 	text: string;
@@ -463,12 +468,24 @@ export function Composer({
 	const composerFiles = useComposer(
 		(s) => s.files[sessionId] ?? EMPTY_LIST,
 	);
+	const attachedIdeas = useComposer(
+		(s) => s.attachedIdeas[sessionId] ?? EMPTY_ATTACHED_IDEAS,
+	);
+	const updateAttachedIdea = useComposer((s) => s.updateAttachedIdea);
+	const removeAttachedIdea = useComposer((s) => s.removeAttachedIdea);
+	const restoreAttachedIdea = useComposer((s) => s.restoreAttachedIdea);
+	const isCollapsed = useComposer((s) => s.collapsed[sessionId] === true);
+	const setCollapsed = useComposer((s) => s.setCollapsed);
+	const [removedIdea, setRemovedIdea] = useState<{ item: AttachedIdeaItem; index: number } | null>(null);
+	useEffect(() => {
+		setRemovedIdea(null);
+	}, [sessionId]);
 	const addImage = useComposer((s) => s.addImage);
 	const addFile = useComposer((s) => s.addFile);
 	const textAnnotations = useMemo(() => textAnnotationsOf(annotations), [annotations]);
-	// Quote annotations alone are a sendable message (formatWithAnnotations
-	// handles empty text); only a fully empty composer turns ▶ into resume.
-	const hasPayload = text.trim().length > 0 || textAnnotations.length > 0 || chip !== null;
+	// Quote annotations or attached ideas alone are a sendable message;
+	// only a fully empty composer turns ▶ into resume.
+	const hasPayload = text.trim().length > 0 || textAnnotations.length > 0 || chip !== null || attachedIdeas.length > 0;
 	const resumeMode = canResume && !hasPayload;
 	// Send shortcut + follow-up behavior (Settings ▸ General); defaults until settings load.
 	const sendShortcut = normalizeSendShortcut(useSettings((s) => s.settings?.sendShortcut));
@@ -799,7 +816,7 @@ export function Composer({
 
 	// Focus textarea whenever focusNonce increments (e.g. from SelectionToolbar)
 	useEffect(() => {
-		if (!focusNonce) return;
+		if (!focusNonce || isCollapsed) return;
 		const ta = taRef.current;
 		if (!ta) return;
 		const wasFocused = document.activeElement === ta;
@@ -807,7 +824,7 @@ export function Composer({
 		// A pre-filled draft (e.g. text typed in the new-session placeholder) must
 		// not leave the caret at position 0.
 		if (!wasFocused) ta.setSelectionRange(ta.value.length, ta.value.length);
-	}, [focusNonce]);
+	}, [focusNonce, isCollapsed]);
 	// Keys typed while nothing editable is focused go to the composer.
 	useTypeToFocus(taRef, compact, true);
 	// Keep focus in the composer (session entry, closed popovers, blank clicks).
@@ -1301,7 +1318,7 @@ export function Composer({
 			const savedScrollTop = ta.scrollTop;
 			ta.style.height = "auto";
 			const minH = 26;
-			const maxH = 220;
+			const maxH = compact ? 140 : 220;
 			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
 			const scrollable = ta.scrollHeight > maxH;
 			ta.style.height = `${nextH}px`;
@@ -1329,7 +1346,7 @@ export function Composer({
 		});
 		ro.observe(ta);
 		return () => ro.disconnect();
-	}, [text, compact, chipIndent, hasInlineTokens]);
+	}, [text, compact, chipIndent, hasInlineTokens, isCollapsed]);
 
 	// React 19 registers JSX `onWheel` as passive, so attach a native non-passive
 	// listener to block horizontal trackpad swipes from panning the textarea sideways.
@@ -1567,7 +1584,7 @@ export function Composer({
 		const raw = text;
 		const currentSessionImages = useComposer.getState().images[sessionId] ?? [];
 		const currentSessionFiles = useComposer.getState().files[sessionId] ?? [];
-		// A local draft hands its composer state to the real session before the echo.
+		const currentAttachedIdeas = useComposer.getState().attachedIdeas[sessionId] ?? [];
 		let inputOwner = sessionId;
 		if (!hasPayload || busy || useTreeEditPending.getState().entries[sessionId]) return;
 		if (isOverflow) {
@@ -1686,7 +1703,13 @@ export function Composer({
 				}
 				return draft;
 			};
-			const releaseComposer = (targetId = inputOwner, consumeImages = true, consumeFiles = true, consumeAnnotations = true) => {
+			const releaseComposer = (
+				targetId = inputOwner,
+				consumeImages = true,
+				consumeFiles = true,
+				consumeAnnotations = true,
+				consumeAttachedIdeas = true,
+			) => {
 				adoptAnnotationOwner(targetId);
 				released = true;
 				inputOwner = targetId;
@@ -1712,6 +1735,18 @@ export function Composer({
 						if (prevAnnotations.includes(a)) store.removeAnnotation(targetId, a.id);
 					}
 				}
+				if (consumeAttachedIdeas && currentAttachedIdeas.length > 0) {
+					const currentIdeas = store.attachedIdeas[targetId] ?? [];
+					const remainingAttached = currentIdeas.filter((item) => !currentAttachedIdeas.some(
+						(submitted) =>
+							submitted.id === item.id &&
+							submitted.text === item.text &&
+							submitted.images.length === item.images.length &&
+							submitted.images.every((p, idx) => p === item.images[idx]),
+					));
+					store.setAttachedIdeas(targetId, remainingAttached);
+					setRemovedIdea(null);
+				}
 			};
 			const restoreComposer = (retryRaw = raw, retryIdeas: readonly DraftIdea[] = submittedIdeas) => {
 				if (!released) return;
@@ -1733,6 +1768,12 @@ export function Composer({
 				], current.length);
 				store.setImages(inputOwner, restoredImages);
 				store.setFiles(inputOwner, restoredFiles);
+				if (currentAttachedIdeas.length > 0) {
+					store.setAttachedIdeas(
+						inputOwner,
+						mergeAttachedIdeas(currentAttachedIdeas, store.attachedIdeas[inputOwner] ?? []),
+					);
+				}
 				for (const a of prevAnnotations) {
 					if (!(store.annotations[inputOwner] ?? []).some((current) => current.id === a.id)) {
 						const { id: _id, ...value } = a;
@@ -1764,7 +1805,7 @@ export function Composer({
 						return;
 					}
 					// A failed slash has not consumed quotes: keep their identities for retry.
-					releaseComposer(inputOwner, true, true, false);
+					releaseComposer(inputOwner, true, true, false, false);
 					// Keep both commands as text if a newer chip already owns the input.
 					if (currentChip) {
 						const store = useComposer.getState();
@@ -1819,14 +1860,14 @@ export function Composer({
 							quoteBlocks ? copyPromptIdeas(slashIdeas, 0, command.trimEnd().length) : slashIdeas,
 						);
 						finishPrivacySend();
-						releaseComposer(target);
+						releaseComposer(target, true, true, true, false);
 					} else {
 						// A native command ran: nothing was sent, so attachments and
 						// quotes stay for the next real message. A registry command
 						// that forwarded a prompt (/plan, /goal, …) already carried the
 						// image paths inline, so those images are consumed.
 						finishPrivacySend();
-						releaseComposer(target, outcome === "sent", false, false);
+						releaseComposer(target, outcome === "sent", false, false, false);
 					}
 				} catch (err) {
 					restoreSlash();
@@ -1854,28 +1895,46 @@ export function Composer({
 				width: img.width,
 				height: img.height,
 			}));
+			const serializedIdeas = serializeAttachedIdeasForPrompt(currentAttachedIdeas, currentSessionImages);
+			const attachedIdeaImages: ImageAttachment[] = serializedIdeas.images.map((path, i) => ({
+				id: `ideaimg-${i + 1}-${path}`,
+				path,
+				marker: `[Image #${mainImageAttachments.length + i + 1}]`,
+			}));
+			const baseAttachments = [...mainImageAttachments, ...attachedIdeaImages];
 			// Annotation-owned images ship as real attachments (deduped by path) next to the
 			// main ones; the `[图片: path]` references are written by formatWithAnnotations.
 			const imageAttachments: ImageAttachment[] = [
-				...mainImageAttachments,
-				...annotationImageAttachments(textAnnotations, mainImageAttachments),
+				...baseAttachments,
+				...annotationImageAttachments(textAnnotations, baseAttachments),
 			];
 
 			const quoteBlocks = formatWithAnnotations("", textAnnotations);
 			const body = quoteBlocks ? outgoingRaw.trimEnd() : outgoingRaw;
 			const prefix = quoteBlocks && body ? `${quoteBlocks}\n\n` : quoteBlocks;
-			const message = prefix + body;
+			const userMessage = prefix + body;
+			const message = serializedIdeas.text
+				? (userMessage.trim() ? `${userMessage.trimEnd()}\n\n${serializedIdeas.text}` : serializedIdeas.text)
+				: userMessage;
 			ideaRanges = copyPromptIdeas(ideaRanges, 0, body.length, prefix.length);
 			let outgoingMessage = message;
 			let outgoingImages = imageAttachments;
 			let outgoingIdeaRanges: readonly DraftIdea[] | undefined = ideaRanges;
-			let outgoingIdeaIds: readonly string[] | undefined;
+			let outgoingIdeaIds: readonly string[] | undefined = serializedIdeas.ideaIds.length
+				? serializedIdeas.ideaIds
+				: undefined;
+			let outgoingAttachedIdeas: readonly AttachedIdeaItem[] | undefined = currentAttachedIdeas.length
+				? currentAttachedIdeas
+				: undefined;
+			let outgoingUserText: string | undefined = currentAttachedIdeas.length
+				? userMessage.trim()
+				: undefined;
 			let heldBatch: ReadyHeldBatch | null = null;
 			let heldRestored = false;
 			// Queue (and a plain send that raced turn-end while streaming): hold locally
 			// (ARCHITECTURE §11 B); the post-turn HeldQueueBar sends it with its image attachments.
 			if (action === "queue" || (action === "send" && streaming)) {
-				pushHeld(inputOwner, message, imageAttachments, ideaRanges);
+				pushHeld(inputOwner, message, imageAttachments, ideaRanges, outgoingAttachedIdeas, outgoingUserText);
 				pushHistory(raw.trim());
 				finishPrivacySend();
 				releaseComposer();
@@ -1896,18 +1955,27 @@ export function Composer({
 					if (heldBatch) {
 						const merged = mergeHeldItems([
 							...heldBatch.items,
-							{ id: "composer-send", text: message, images: imageAttachments, ideaRanges },
+							{
+								id: "composer-send",
+								text: message,
+								images: imageAttachments,
+								ideaRanges,
+								...(outgoingAttachedIdeas?.length ? { attachedIdeas: outgoingAttachedIdeas, userText: outgoingUserText } : {}),
+							},
 						]);
 						outgoingMessage = merged.text;
 						outgoingImages = merged.images;
 						outgoingIdeaRanges = merged.ideaRanges;
 						outgoingIdeaIds = merged.ideaIds;
+						outgoingAttachedIdeas = merged.attachedIdeas;
+						outgoingUserText = merged.userText;
 					}
 					await sendPrompt(inputOwner, outgoingMessage, {
 						steer: action === "steer",
 						images: outgoingImages,
 						...(outgoingIdeaRanges?.length ? { ideaRanges: outgoingIdeaRanges } : {}),
 						...(outgoingIdeaIds?.length ? { ideaIds: outgoingIdeaIds } : {}),
+						...(outgoingAttachedIdeas?.length ? { attachedIdeas: outgoingAttachedIdeas, userText: outgoingUserText } : {}),
 						onEchoed: releaseComposer,
 					});
 					// Cancelled takeover returns without echoing: keep the draft and queue for retry.
@@ -1919,7 +1987,7 @@ export function Composer({
 						return;
 					}
 				} else {
-					pushHeld(inputOwner, message, imageAttachments, ideaRanges);
+					pushHeld(inputOwner, message, imageAttachments, ideaRanges, outgoingAttachedIdeas, outgoingUserText);
 					toast.error(t("composer.interruptTimeout"));
 					// Same persistent banner as a stop-button timeout: the interrupt
 					// never got acknowledged either.
@@ -2757,6 +2825,134 @@ export function Composer({
 		if (historyIdx !== -1) setHistoryIdx(-1);
 	};
 
+	const handleRemoveAttachedIdea = (id: string, index: number) => {
+		const current = useComposer.getState().attachedIdeas[sessionId] ?? [];
+		const foundIndex = index >= 0 && current[index]?.id === id
+			? index
+			: current.findIndex((item) => item.id === id);
+		if (foundIndex >= 0) {
+			setRemovedIdea({ item: current[foundIndex], index: foundIndex });
+		}
+		removeAttachedIdea(sessionId, id);
+	};
+
+	if (isCollapsed) {
+		const summaryParts: string[] = [];
+		const charCount = text.trim().length;
+		if (charCount > 0) summaryParts.push(t("chat.composer.summaryChars", { count: charCount }));
+		if (composerImages.length > 0) summaryParts.push(t("chat.composer.summaryImages", { count: composerImages.length }));
+		if (composerFiles.length > 0) summaryParts.push(t("chat.composer.summaryFiles", { count: composerFiles.length }));
+		if (attachedIdeas.length > 0) summaryParts.push(t("chat.composer.summaryIdeas", { count: attachedIdeas.length }));
+		if (textAnnotations.length > 0) summaryParts.push(t("chat.composer.summaryAnnotations", { count: textAnnotations.length }));
+
+		return (
+			<div className="shrink-0 px-3 pb-3 pt-1">
+				<div className="composer-optical-card relative z-10 flex min-h-[38px] items-center justify-between gap-2 rounded-[18px] border border-[var(--composer-border,var(--border))] px-3 py-1.5 transition-colors duration-150">
+					<button
+						type="button"
+						onClick={() => useComposer.getState().focusComposer(sessionId)}
+						aria-label={t("chat.composer.expand")}
+						title={t("chat.composer.expand")}
+						className="flex min-w-0 flex-1 items-center gap-2 text-left"
+					>
+						<ChevronUp size={14} className="shrink-0 text-[var(--text-40)]" />
+						<span className="shrink-0 text-[12px] font-medium text-[var(--text-60)]">
+							{t("chat.composer.collapsedLabel")}
+						</span>
+						{summaryParts.length > 0 && (
+							<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-40)]">
+								{summaryParts.join(" · ")}
+							</span>
+						)}
+					</button>
+					<div className="flex shrink-0 items-center gap-1.5">
+						{readonly ? (
+							<button
+								type="button"
+								onClick={() => requestTakeover(sessionId)}
+								className="flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--accent-strong)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-sm transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.97]"
+							>
+								{t("composer.takeover")}
+							</button>
+						) : streaming ? (
+							<>
+								{hasPayload && (
+									<button
+										type="button"
+										onClick={() => void submit(streamingSendAction)}
+										disabled={busy}
+										aria-label={FOLLOW_UP_LABEL[streamingSendAction]}
+										title={t("chat.followUp.tooltip", {
+											action: FOLLOW_UP_LABEL[streamingSendAction],
+											hint: alternateShortcutHint(sendShortcut),
+											altAction: FOLLOW_UP_LABEL[streamingAltAction],
+										})}
+										className={clsx(
+											"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)]",
+											busy
+												? "bg-[var(--bg-active-fill)] text-[var(--text-30,var(--text-dim))] cursor-not-allowed"
+												: "bg-[var(--text)] text-[var(--bg)] hover:opacity-85 active:scale-[0.97]",
+										)}
+									>
+										<ArrowUp size={13} />
+									</button>
+								)}
+								<button
+									type="button"
+									onClick={() => void handleAbort()}
+									disabled={isAborting}
+									aria-label={t("composer.stopCurrentTurn")}
+									title={isAborting ? t("composer.stoppingCurrentTurn") : t("composer.stopCurrentTurn")}
+									className={clsx(
+										"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100",
+										hasPayload
+											? "border border-[var(--border-divider)] bg-[var(--bg-active-fill)] text-[var(--text)] hover:bg-[var(--bg-hover)]"
+											: "bg-[var(--text)] text-[var(--bg)] hover:opacity-85",
+									)}
+								>
+									{isAborting ? (
+										<Loader2 size={12} className="animate-spin" />
+									) : (
+										<Square size={10} />
+									)}
+								</button>
+							</>
+						) : hasPayload ? (
+							<button
+								type="button"
+								onClick={() => void submit("send")}
+								disabled={busy || pendingTreeEdit}
+								aria-label={t("composer.send")}
+								title={t("composer.sendShortcut", {
+									shortcut: sendShortcut === "mod-enter" ? "⌘/Ctrl+Enter" : "Enter",
+								})}
+								className={clsx(
+									"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)]",
+									!busy && !pendingTreeEdit
+										? "bg-[var(--text)] text-[var(--bg)] hover:opacity-85 active:scale-[0.97]"
+										: "bg-[var(--bg-active-fill)] text-[var(--text-30,var(--text-dim))] cursor-not-allowed",
+								)}
+							>
+								<ArrowUp size={13} />
+							</button>
+						) : canResume ? (
+							<button
+								type="button"
+								onClick={() => void resumeTurn()}
+								disabled={busy || pendingTreeEdit}
+								aria-label={t("composer.resume")}
+								title={t("composer.resume")}
+								className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg)] transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50"
+							>
+								<Play size={10} className="fill-current" />
+							</button>
+						) : null}
+					</div>
+				</div>
+			</div>
+		);
+	}
+
 	return (
 		<div className="shrink-0 px-3 pb-3 pt-1">
 			{libraryPromptArmed &&
@@ -2880,6 +3076,24 @@ export function Composer({
 					</div>
 				)}
 
+				{(attachedIdeas.length > 0 || removedIdea) && (
+					<div className="border-b border-[var(--line)] px-3 pb-2 pt-2.5">
+						<AttachedIdeasList
+							items={attachedIdeas}
+							defaultVisibleCount={compact ? 1 : 2}
+							removedNotice={removedIdea ? t("chat.composer.removedAttachedIdea") : null}
+							onUndoRemove={() => {
+								if (!removedIdea) return;
+								restoreAttachedIdea(sessionId, removedIdea.item, removedIdea.index);
+								setRemovedIdea(null);
+							}}
+							onDismissUndo={() => setRemovedIdea(null)}
+							onUpdate={(id, next) => updateAttachedIdea(sessionId, id, { text: next.text, images: next.images })}
+							onRemove={handleRemoveAttachedIdea}
+							compact={compact}
+						/>
+					</div>
+				)}
 				{/* Attached image cards + file chips (Codex style), above the input */}
 				<ComposerAttachmentStrip
 					images={composerImages}
@@ -3285,6 +3499,15 @@ export function Composer({
 
 						{/* Send / streaming controls (Codex circular button) */}
 						<div className="flex items-center gap-1.5">
+							<button
+								type="button"
+								onClick={() => setCollapsed(sessionId, true)}
+								aria-label={t("chat.composer.collapse")}
+								title={t("chat.composer.collapse")}
+								className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-40)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)] active:scale-[0.97]"
+							>
+								<ChevronDown size={14} />
+							</button>
 							{!readonly && (
 								<button
 									type="button"

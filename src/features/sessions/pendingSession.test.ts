@@ -4,7 +4,7 @@ import { isBlankLocalDraft, isLocalDraftId, usePendingSession } from "./pendingS
 
 beforeEach(() => {
 	usePendingSession.setState({ drafts: {}, selectedId: null });
-	useComposer.setState({ drafts: {}, images: {}, files: {}, annotations: {} });
+	useComposer.setState({ drafts: {}, images: {}, files: {}, annotations: {}, attachedIdeas: {} });
 });
 
 describe("usePendingSession.open", () => {
@@ -52,6 +52,11 @@ describe("isBlankLocalDraft", () => {
 		usePendingSession.getState().update(id, { thinking: null, fastMode: true });
 		expect(isBlankLocalDraft(usePendingSession.getState().drafts[id])).toBe(false);
 		usePendingSession.getState().update(id, { fastMode: null, model: "p/m" });
+		expect(isBlankLocalDraft(usePendingSession.getState().drafts[id])).toBe(false);
+	});
+	it("treats discrete attachedIdeas as non-blank input", () => {
+		const id = usePendingSession.getState().open({ cwd: "/repo" });
+		useComposer.getState().addAttachedIdeas(id, [{ id: "idea-1", kind: "bug", text: "Fix bug", images: [] }]);
 		expect(isBlankLocalDraft(usePendingSession.getState().drafts[id])).toBe(false);
 	});
 });

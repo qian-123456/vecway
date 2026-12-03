@@ -285,3 +285,82 @@ describe("file attachment persistence", () => {
 		expect(JSON.parse(mem.get("omp_composer_files") ?? "{}")["sess-p"]).toBeUndefined();
 	});
 });
+
+describe("attachedIdeas and composer collapse", () => {
+	beforeEach(() => {
+		mem.clear();
+		useComposer.setState({
+			drafts: {},
+			draftIdeas: {},
+			annotations: {},
+			images: {},
+			files: {},
+			attachedIdeas: {},
+			collapsed: {},
+			focusNonce: {},
+			prefillHints: {},
+		});
+	});
+
+	it("adds deduped attached ideas, updates, removes, restores at index, and persists to localStorage", () => {
+		const c = () => useComposer.getState();
+		const a = { id: "idea-1", kind: "idea" as const, text: "First idea", images: ["/a.png"] };
+		const b = { id: "bug-2", kind: "bug" as const, text: "Second bug", images: [] };
+
+		c().setCollapsed("s1", true);
+		c().addAttachedIdeas("s1", [a, b, { ...a, text: "Duplicate ignored" }]);
+		expect(c().attachedIdeas["s1"]).toEqual([a, b]);
+		expect(c().collapsed["s1"]).toBe(false);
+
+		const saved = JSON.parse(mem.get("omp_composer_attached_ideas") ?? "{}");
+		expect(saved["s1"]).toEqual([a, b]);
+
+		c().updateAttachedIdea("s1", "idea-1", { text: "Edited idea 🖼️ #1", images: ["/a.png", "/b.png"] });
+		expect(c().attachedIdeas["s1"][0]).toEqual({
+			id: "idea-1",
+			kind: "idea",
+			text: "Edited idea 🖼️ #1",
+			images: ["/a.png", "/b.png"],
+		});
+
+		const edited = c().attachedIdeas["s1"][0];
+		c().removeAttachedIdea("s1", "idea-1");
+		expect(c().attachedIdeas["s1"]).toEqual([b]);
+
+		c().restoreAttachedIdea("s1", edited, 0);
+		expect(c().attachedIdeas["s1"]).toEqual([edited, b]);
+
+		c().setAttachedIdeas("s1", []);
+		expect(c().attachedIdeas["s1"]).toBeUndefined();
+		expect(JSON.parse(mem.get("omp_composer_attached_ideas") ?? "{}")["s1"]).toBeUndefined();
+	});
+
+	it("auto-expands collapsed composer on focusComposer and addAnnotation, and cleans up on clearSession/pruneSessions", () => {
+		const c = () => useComposer.getState();
+		c().setCollapsed("s1", true);
+		expect(c().collapsed["s1"]).toBe(true);
+		c().focusComposer("s1");
+		expect(c().collapsed["s1"]).toBe(false);
+
+		c().setCollapsed("s1", true);
+		c().addAnnotation("s1", { source: "message", text: "quote" });
+		expect(c().collapsed["s1"]).toBe(false);
+
+		c().setCollapsed("s1", true);
+		c().addAttachedIdeas("s1", [{ id: "x", kind: "idea", text: "item", images: [] }]);
+		c().setCollapsed("s1", true);
+		c().clearSession("s1");
+		expect(c().attachedIdeas["s1"]).toBeUndefined();
+		expect(c().collapsed["s1"]).toBeUndefined();
+
+		c().addAttachedIdeas("gone", [{ id: "g", kind: "bug", text: "bug", images: [] }]);
+		c().addAttachedIdeas("keep", [{ id: "k", kind: "idea", text: "keep", images: [] }]);
+		c().setCollapsed("gone", true);
+		c().setCollapsed("keep", true);
+		c().pruneSessions(["gone"]);
+		expect(c().attachedIdeas["gone"]).toBeUndefined();
+		expect(c().collapsed["gone"]).toBeUndefined();
+		expect(c().attachedIdeas["keep"]).toHaveLength(1);
+		expect(c().collapsed["keep"]).toBe(true);
+	});
+});

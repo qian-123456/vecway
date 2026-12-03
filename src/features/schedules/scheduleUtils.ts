@@ -5,6 +5,7 @@
  * validation messages.
  */
 import type {
+	AttachedIdeaItem,
 	Schedule,
 	ScheduleAgentTrigger,
 	ScheduleCadence,
@@ -217,6 +218,8 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 export interface EditorForm {
 	name: string;
 	prompt: string;
+	/** Discrete backlog items to process on the next agent run only. */
+	attachedIdeas: AttachedIdeaItem[];
 	cwd: string;
 	runMode: ScheduleRunMode;
 	/** Which finished runs create an inbox entry. */
@@ -290,6 +293,7 @@ export function defaultForm(cwd: string): EditorForm {
 	return {
 		name: "",
 		prompt: "",
+		attachedIdeas: [],
 		cwd,
 		runMode: "local",
 		notify: "important",
@@ -359,6 +363,10 @@ export function formFromSchedule(s: Schedule): EditorForm {
 	const base = defaultForm(s.cwd);
 	base.name = s.name;
 	base.prompt = s.prompt;
+	base.attachedIdeas = (s.attachedIdeas ?? []).map((item) => ({
+		...item,
+		images: [...item.images],
+	}));
 	base.runMode = s.runMode;
 	base.modelSel = composeScheduleModelSelection(s.model ?? "", s.thinking);
 	base.approvalMode = s.approvalMode ?? "write";
@@ -381,6 +389,7 @@ export function formFromTemplate(
 	const base = defaultForm(template.cwd ?? fallbackCwd);
 	base.name = template.name ?? "";
 	base.prompt = template.prompt ?? "";
+	base.attachedIdeas = [];
 	base.runMode = template.runMode ?? "local";
 	base.modelSel = composeScheduleModelSelection(template.model ?? "", template.thinking ?? null);
 	base.approvalMode = template.approvalMode ?? "write";
@@ -429,12 +438,12 @@ export function validateForm(
 
 	const hasProbe = Boolean(form.probeCommand.trim());
 	const hasPrompt = Boolean(form.prompt.trim());
+	const hasAttachedIdeas = form.attachedIdeas.length > 0;
 	if (form.agentTrigger === "never") {
 		if (!hasProbe) errors.probe = tNow("schedules.errorProbeRequired");
 	} else if (form.agentTrigger === "on_signal") {
 		if (!hasProbe) errors.probe = tNow("schedules.errorProbeRequired");
-		if (!hasPrompt) errors.prompt = tNow("schedules.errorPromptRequired");
-	} else if (!hasPrompt) {
+	} else if (!hasPrompt && !hasAttachedIdeas) {
 		errors.prompt = tNow("schedules.errorPromptRequired");
 	}
 	if (!form.cwd.trim()) errors.cwd = tNow("schedules.errorCwdRequired");
@@ -544,18 +553,30 @@ export function validateForm(
 	return { cadence, endAt, maxRuns, errors };
 }
 
-/** Derive a display name from the first line of the instructions or fallback description. */
-export function deriveName(prompt: string, fallback = ""): string {
+/** Derive a display name from the first line of the instructions, attached ideas, or fallback description. */
+export function deriveName(
+	prompt: string,
+	fallback = "",
+	attachedIdeas?: readonly AttachedIdeaItem[],
+): string {
 	const extractFirst = (raw: string) => {
 		const first =
 			raw
 				.replace(/\[(?:Image|图片)\s*#?\d*(?:,\s*\d+x\d+)?:\s*[^\]]+\]/gu, "")
+				.replace(/🖼️\s*#?\d*/gu, "")
 				.trim()
 				.split("\n")[0]
 				?.trim() ?? "";
 		return first.length > 24 ? `${first.slice(0, 24)}…` : first;
 	};
-	return extractFirst(prompt) || extractFirst(fallback) || tNow("schedules.unnamedTask");
+	const firstIdea =
+		attachedIdeas?.map((item) => extractFirst(item.text)).find(Boolean) ?? "";
+	return (
+		extractFirst(prompt) ||
+		firstIdea ||
+		extractFirst(fallback) ||
+		tNow("schedules.unnamedTask")
+	);
 }
 
 /** Build the IPC draft; splits the combined model selector into model+thinking. */
@@ -576,12 +597,19 @@ export function buildDraft(
 		: form.probeDescription.trim() || null;
 	const runMode: ScheduleRunMode =
 		form.agentTrigger === "never" ? "local" : form.runMode;
+	const attachedIdeas =
+		form.agentTrigger === "never" ? [] : form.attachedIdeas;
 	return {
 		id,
 		name:
 			form.name.trim() ||
-			deriveName(form.prompt, (probeDescription ?? probeCommand) || ""),
+			deriveName(
+				form.prompt,
+				(probeDescription ?? probeCommand) || "",
+				attachedIdeas,
+			),
 		prompt: form.prompt.trim(),
+		attachedIdeas,
 		cwd: form.cwd.trim(),
 		runMode,
 		cadence,
@@ -605,6 +633,10 @@ export function draftFromSchedule(s: Schedule): ScheduleDraft {
 	return {
 		name: tNow("schedules.copySuffix", { name: s.name }),
 		prompt: s.prompt,
+		attachedIdeas: (s.attachedIdeas ?? []).map((item) => ({
+			...item,
+			images: [...item.images],
+		})),
 		cwd: s.cwd,
 		mode: s.mode,
 		runMode: s.runMode,

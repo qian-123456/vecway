@@ -54,6 +54,7 @@ import { tNow } from "./language";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type {
+	AttachedIdeaItem,
 	ImageAttachment,
 	PendingUiRequest,
 	ToolOutputImage,
@@ -181,6 +182,8 @@ export type UserEcho = TranscriptItem & {
 	/** Draft metadata stays on the echo while OMP can withdraw the input. */
 	ideaIds?: readonly string[];
 	ideaRanges?: readonly DraftIdea[];
+	attachedIdeas?: readonly AttachedIdeaItem[];
+	userText?: string;
 	/** The queue lane at dispatch; unlike `steer`, remains explicit for follow-ups. */
 	queueLane?: "steering" | "followUp";
 	/** Visible cold-start / send progress before the RPC prompt is accepted. */
@@ -1638,6 +1641,8 @@ export interface LiveState {
 		steer?: boolean,
 		ideaIds?: readonly string[],
 		ideaRanges?: readonly DraftIdea[],
+		attachedIdeas?: readonly AttachedIdeaItem[],
+		userText?: string,
 	): string | null;
 	/** Drop a pending echo by id (its send failed or was cancelled). */
 	removeUserEcho(sessionId: string, echoId: string): void;
@@ -1995,7 +2000,7 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		trackHiddenTranscript(sessionId);
 	},
-	addUserEcho: (sessionId, text, images, steer, ideaIds, ideaRanges) => {
+	addUserEcho: (sessionId, text, images, steer, ideaIds, ideaRanges, attachedIdeas, userText) => {
 		const trimmed = text.trim();
 		if (!trimmed) return null;
 		const echo: UserEcho = makeUserEcho(trimmed, images);
@@ -2004,6 +2009,8 @@ export const useLive = create<LiveState>((set) => ({
 			const start = text.length - text.trimStart().length;
 			echo.ideaRanges = copyPromptIdeas(ideaRanges, start, start + trimmed.length);
 		}
+		if (attachedIdeas?.length) echo.attachedIdeas = attachedIdeas;
+		if (userText !== undefined) echo.userText = userText;
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			echo.anchorId = lastItemId(live);
