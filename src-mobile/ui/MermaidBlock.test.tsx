@@ -91,4 +91,20 @@ describe("MermaidBlock interactions", () => {
 			expect(renderMock).toHaveBeenCalledTimes(2);
 		});
 	});
+
+	it("falls back to accessible error and source when the rendered SVG image fails to decode", async () => {
+		vi.spyOn(mermaidRender, "renderMermaidSvg").mockResolvedValue(
+			'<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>',
+		);
+		render(<MermaidBlock source="graph TD; A-->B;" />);
+
+		const img = await screen.findByAltText("Mermaid diagram");
+		fireEvent.error(img);
+
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("无法解码生成的 SVG 图像");
+		});
+		expect(screen.queryByAltText("Mermaid diagram")).toBeNull();
+		expect(screen.getByText("graph TD; A-->B;")).toBeDefined();
+	});
 });

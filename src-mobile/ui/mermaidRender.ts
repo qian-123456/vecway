@@ -6,6 +6,7 @@
  */
 
 import type mermaidDefault from "mermaid";
+import { serializeMermaidSvg } from "../../src/lib/mermaidSvg";
 
 type MermaidApi = typeof mermaidDefault;
 
@@ -35,7 +36,9 @@ function configure(mermaid: MermaidApi, mode: "dark" | "light"): void {
 		securityLevel: "strict",
 		suppressErrorRendering: true,
 		theme: mode === "dark" ? "dark" : "default",
+		htmlLabels: false,
 		flowchart: { htmlLabels: false },
+		class: { htmlLabels: false },
 		fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif",
 	});
 	initializedFor = mode;
@@ -60,7 +63,8 @@ export function renderMermaidSvg(source: string, mode: "dark" | "light"): Promis
 		if (cached !== undefined) return cached;
 		const mermaid = await load();
 		configure(mermaid, mode);
-		const { svg } = await mermaid.render(`ompm-mermaid-${++seq}`, source);
+		const { svg: rawSvg } = await mermaid.render(`ompm-mermaid-${++seq}`, source);
+		const svg = serializeMermaidSvg(rawSvg);
 		cache.set(key, svg);
 		if (cache.size > CACHE_LIMIT) {
 			const oldest = cache.keys().next().value;
@@ -73,11 +77,4 @@ export function renderMermaidSvg(source: string, mode: "dark" | "light"): Promis
 	return result;
 }
 
-/** Intrinsic size from the SVG viewBox, if present. */
-export function svgViewBoxSize(svg: string): { width: number; height: number } | null {
-	const m = /viewBox="\s*[-\d.e]+[ ,]+[-\d.e]+[ ,]+([\d.e]+)[ ,]+([\d.e]+)\s*"/i.exec(svg);
-	if (!m) return null;
-	const width = Number(m[1]);
-	const height = Number(m[2]);
-	return width > 0 && height > 0 ? { width, height } : null;
-}
+export { svgViewBoxSize } from "../../src/lib/mermaidSvg";

@@ -126,6 +126,7 @@ export default defineMessages({
 		"mermaid.renderFailed": "图表渲染失败：{message}",
 		"mermaid.alt": "Mermaid 图表",
 		"mermaid.rendering": "正在渲染图表",
+		"mermaid.imageLoadFailed": "无法解码生成的 SVG 图像",
 
 		"trace.runningAssistant": "助手仍在工作",
 		"trace.emptyAssistant": "暂无助手正文",
@@ -471,6 +472,7 @@ export default defineMessages({
 		"mermaid.renderFailed": "Failed to render diagram: {message}",
 		"mermaid.alt": "Mermaid diagram",
 		"mermaid.rendering": "Rendering diagram…",
+		"mermaid.imageLoadFailed": "Could not display generated SVG image",
 
 		"trace.runningAssistant": "Assistant is still working",
 		"trace.emptyAssistant": "No assistant text",

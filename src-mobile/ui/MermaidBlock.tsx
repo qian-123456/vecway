@@ -143,7 +143,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({
 
 			{state.status === "error" && (
 				<div>
-					<div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-m-sm bg-m-danger-bg py-1 pr-1 pl-3 text-m-xs text-m-danger">
+					<div role="alert" className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-m-sm bg-m-danger-bg py-1 pr-1 pl-3 text-m-xs text-m-danger">
 						<span className="flex-1 break-words">图表渲染失败：{state.message}</span>
 						<button
 							type="button"
@@ -175,6 +175,13 @@ export const MermaidBlock = React.memo(function MermaidBlock({
 							src={state.src}
 							alt="Mermaid diagram"
 							draggable={false}
+							onError={() =>
+								setState((prev) =>
+									prev.status === "ready" && prev.src === state.src
+										? { status: "error", message: "无法解码生成的 SVG 图像" }
+										: prev,
+								)
+							}
 							style={{ width: state.width ?? undefined, maxWidth: "none" }}
 							className="block h-auto select-none"
 						/>

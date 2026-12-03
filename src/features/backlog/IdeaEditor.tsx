@@ -1,7 +1,8 @@
 import { ChevronDown, Paperclip } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { exceedsLines, useLineClampOverflow } from "../../lib/useLineClamp";
+import { COMPOSER_TEXT_METRICS_STYLE } from "../chat/composerTextTokens";
 import { adjacentAttachmentToken, getImageTokenPalette } from "../chat/imageTokens";
 import { imageTokenRegex, splitTokens, storedToDoc, type TokenDoc } from "./ideaTokens";
 import { claimEscape } from "../../lib/escapeClaim";
@@ -27,8 +28,9 @@ interface ImageMark {
 
 /**
  * Auto-growing native textarea. A single plain-text mirror measures image ranges;
- * only their background and underline are painted. The native control always draws
- * the text, selection, caret and IME preedit at its own wrap positions.
+ * only per-range decorations (a clipped `#N` glyph tint + matching underline) are
+ * painted. The native control always draws the text, selection, caret and IME
+ * preedit at its own wrap positions.
  */
 export const IdeaEditor = forwardRef<
 	IdeaEditorHandle,
@@ -67,6 +69,7 @@ export const IdeaEditor = forwardRef<
 	const [scrollTop, setScrollTop] = useState(0);
 	const [preview, setPreview] = useState<number | null>(null);
 	const [marks, setMarks] = useState<ImageMark[]>([]);
+	const [tints, setTints] = useState<ImageMark[]>([]);
 	const text = preedit ?? doc.text;
 
 	const syncText = (textarea: HTMLTextAreaElement) => {
@@ -120,12 +123,14 @@ export const IdeaEditor = forwardRef<
 		const mirror = mirrorRef.current;
 		const node = mirror?.firstChild;
 		if (!mirror || !node || doc.images.length === 0) {
-			setMarks((previous) => previous.length > 0 ? [] : previous);
+			setMarks((previous) => (previous.length > 0 ? [] : previous));
+			setTints((previous) => (previous.length > 0 ? [] : previous));
 			return;
 		}
 		const matches = [...text.matchAll(imageTokenRegex())].filter((match) => doc.images[Number(match[1]) - 1]);
 		if (matches.length === 0) {
-			setMarks((previous) => previous.length > 0 ? [] : previous);
+			setMarks((previous) => (previous.length > 0 ? [] : previous));
+			setTints((previous) => (previous.length > 0 ? [] : previous));
 			return;
 		}
 		const range = document.createRange();
@@ -134,14 +139,14 @@ export const IdeaEditor = forwardRef<
 			const { left, top, width } = mirror.getBoundingClientRect();
 			// Range rectangles are in viewport pixels, while styles below use local CSS pixels.
 			const scale = width / parseFloat(getComputedStyle(mirror).width) || 1;
-			const next: ImageMark[] = [];
-			for (const match of matches) {
-				const index = Number(match[1]);
-				range.setStart(node, match.index);
-				range.setEnd(node, match.index + match[0].length);
+			const nextMarks: ImageMark[] = [];
+			const nextTints: ImageMark[] = [];
+			const collectRects = (index: number, start: number, end: number, out: ImageMark[]) => {
+				range.setStart(node, start);
+				range.setEnd(node, end);
 				for (const rect of range.getClientRects()) {
 					if (rect.width > 0 && rect.height > 0) {
-						next.push({
+						out.push({
 							index,
 							left: (rect.left - left) / scale,
 							top: (rect.top - top) / scale,
@@ -150,8 +155,17 @@ export const IdeaEditor = forwardRef<
 						});
 					}
 				}
+			};
+			for (const match of matches) {
+				const index = Number(match[1]);
+				const start = match.index;
+				const end = start + match[0].length;
+				collectRects(index, start, end, nextMarks);
+				// The suffix is always `#` followed by the captured digits. Leave the emoji in its native colors.
+				collectRects(index, end - match[1].length - 1, end, nextTints);
 			}
-			setMarks(next);
+			setMarks(nextMarks);
+			setTints(nextTints);
 			setScrollTop(taRef.current?.scrollTop ?? 0);
 		};
 		measure();
@@ -160,14 +174,14 @@ export const IdeaEditor = forwardRef<
 		return () => observer.disconnect();
 	}, [text, doc.images, textClass, boxClass]);
 
-	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} [tab-size:4] ${boxClass}`;
+	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} ${boxClass}`;
 	const slots = preview === null ? null : new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));
 	const gallery = slots ? previewImages(doc.images).filter((_, i) => slots.has(i + 1)) : [];
 	const activePreview = preview === null ? -1 : gallery.findIndex((image) => image.path === doc.images[preview]);
 
 	return (
 		<div className="relative">
-			<div ref={mirrorRef} aria-hidden data-idea-editor-layout className={`${base} invisible overflow-hidden`} style={{ minHeight, maxHeight }}>
+			<div ref={mirrorRef} aria-hidden data-idea-editor-layout className={`${base} invisible overflow-hidden`} style={{ ...COMPOSER_TEXT_METRICS_STYLE, minHeight, maxHeight }}>
 				{text.endsWith("\n") ? `${text}\u200b` : text}
 			</div>
 			<textarea
@@ -225,9 +239,21 @@ export const IdeaEditor = forwardRef<
 					if (index !== undefined) setPreview(Number(index) - 1);
 				}}
 				onFocus={onFocus}
-				className={`${base} absolute inset-0 block resize-none overflow-auto ${bgClass} text-[var(--text)] caret-[var(--text)] placeholder:text-[var(--text-dim)] [scrollbar-width:none] focus:outline-none [&::-webkit-scrollbar]:hidden`}
-				style={{ minHeight, height: minHeight === maxHeight ? minHeight : "100%" }}
+				className={`${base} absolute inset-0 block resize-none overflow-auto ${bgClass} text-[var(--text)] caret-[var(--text)] placeholder:text-[var(--text-30,var(--text-dim))] [scrollbar-width:none] focus:outline-none [&::-webkit-scrollbar]:hidden`}
+				style={{ ...COMPOSER_TEXT_METRICS_STYLE, minHeight, height: minHeight === maxHeight ? minHeight : "100%" }}
 			/>
+			{/* Blend only the number ink against the native control. Clip the layer inside the textarea border when scrolling. */}
+			{tints.length > 0 && (
+				<div aria-hidden className="pointer-events-none absolute inset-0 mix-blend-lighten [clip-path:inset(1px)] dark:mix-blend-darken">
+					{tints.map(({ index, top, ...rect }, i) => (
+						<span
+							key={i}
+							className="absolute bg-[color-mix(in_srgb,var(--idea-mark-color)_88%,black)] dark:bg-[color:var(--idea-mark-color)]"
+							style={{ ...rect, top: top - scrollTop, "--idea-mark-color": getImageTokenPalette(index).hex } as CSSProperties}
+						/>
+					))}
+				</div>
+			)}
 			<div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
 				<div ref={marksRef} style={{ transform: `translateY(${-scrollTop}px)` }}>
 					{marks.map(({ index, ...rect }, i) => {
@@ -238,8 +264,8 @@ export const IdeaEditor = forwardRef<
 							<span
 								key={i}
 								data-image-index={index}
-								className="absolute rounded-sm border-b-2"
-								style={{ ...rect, borderColor: hex, backgroundColor: `${hex}22` }}
+								className="absolute border-b-2 border-[color-mix(in_srgb,var(--idea-mark-color)_88%,black)] dark:border-[color:var(--idea-mark-color)]"
+								style={{ ...rect, "--idea-mark-color": hex } as CSSProperties}
 								title={t("backlog.clickToPreview", { path })}
 							/>
 						);

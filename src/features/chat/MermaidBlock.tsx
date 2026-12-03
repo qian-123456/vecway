@@ -67,10 +67,10 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 				<div className="flex items-center gap-1">
 					{state.status !== "error" && (
 						<>
-							<button type="button" className={tab(!showSource)} onClick={() => setShowSource(false)}>
+							<button type="button" aria-pressed={!showSource} className={tab(!showSource)} onClick={() => setShowSource(false)}>
 								{t("chat.mermaid.diagram")}
 							</button>
-							<button type="button" className={tab(showSource)} onClick={() => setShowSource(true)}>
+							<button type="button" aria-pressed={showSource} className={tab(showSource)} onClick={() => setShowSource(true)}>
 								{t("chat.mermaid.source")}
 							</button>
 						</>
@@ -86,7 +86,10 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 				</div>
 			</div>
 			{state.status === "error" && (
-				<div className="select-text whitespace-pre-wrap break-words border-b border-[var(--line)] px-3 py-2 text-[12px] text-[var(--status-error)]">
+				<div
+					role="alert"
+					className="select-text whitespace-pre-wrap break-words border-b border-[var(--line)] px-3 py-2 text-[12px] text-[var(--status-error)]"
+				>
 					{t("chat.mermaid.renderFailed", { message: state.message })}
 				</div>
 			)}
@@ -100,6 +103,13 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 						src={state.src}
 						alt={t("chat.mermaid.alt")}
 						draggable={false}
+						onError={() =>
+							setState((prev) =>
+								prev.status === "ready" && prev.src === state.src
+									? { status: "error", message: t("chat.mermaid.imageLoadFailed") }
+									: prev,
+							)
+						}
 						style={{ width: state.width ?? undefined, maxWidth: "100%" }}
 						className="mx-auto block h-auto"
 					/>

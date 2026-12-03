@@ -6,7 +6,7 @@
 
 import clsx from "clsx";
 import { ArrowUp, CornerUpLeft, MessageSquareQuote } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LIGHTBOX_SELECTOR } from "../../components/FloatingLayer";
 import { SelectionBubble } from "../../components/SelectionBubble";
 import { isComposing } from "../../lib/hooks";
@@ -28,6 +28,26 @@ import { RangeHighlightOverlay } from "./rangeHighlightGeometry";
 
 /** Tallest the comment box grows before it scrolls instead of expanding. */
 const COMMENT_MAX_HEIGHT = 160;
+
+function isInteractiveInput(node: EventTarget | null): boolean {
+	if (!(node instanceof Element)) return false;
+	return (
+		node instanceof HTMLInputElement ||
+		node instanceof HTMLTextAreaElement ||
+		(node instanceof HTMLElement && node.isContentEditable) ||
+		Boolean(node.closest('input, textarea, [contenteditable]:not([contenteditable="false"]), [data-composer]'))
+	);
+}
+
+function isSelectionInsideContainer(s: Selection | null, container: HTMLElement | null): boolean {
+	if (!s || s.isCollapsed || s.rangeCount === 0 || !container) return false;
+	const range = s.getRangeAt(0);
+	const ancestor = range.commonAncestorContainer;
+	if (!container.contains(ancestor)) return false;
+	const el = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+	if (el && isInteractiveInput(el)) return false;
+	return true;
+}
 
 interface Sel {
 	text: string;
@@ -120,6 +140,14 @@ export function SelectionToolbar({
 		setImages(next);
 	}, []);
 	const pendingActionRef = useRef<"submit" | "stage" | null>(null);
+	const needsInitialFocusRef = useRef(false);
+	const nativeRangeRef = useRef<Range | null>(null);
+	const [nativeRangeVersion, setNativeRangeVersion] = useState(0);
+	const clearNativeRange = useCallback(() => {
+		if (!nativeRangeRef.current) return;
+		nativeRangeRef.current = null;
+		setNativeRangeVersion((version) => version + 1);
+	}, []);
 	const idleRef = useRef<() => void>(() => {});
 	const imageInput = useAnnotationImages(images, setImagesSynced, () => idleRef.current());
 	const { pendingRef, invalidate: invalidateImages } = imageInput;
@@ -133,12 +161,13 @@ export function SelectionToolbar({
 		commentingRef.current = false;
 		activeTargetRef.current = "main";
 		pendingActionRef.current = null;
+		needsInitialFocusRef.current = false;
 		// Pending image results belonged to this draft: drop them so they never reach the next one.
 		invalidateImages();
 		setSel(null);
 		setCommenting(false);
 		setDraft("");
-		setImages([]);
+		setImages((prev) => (prev.length === 0 ? prev : []));
 	}, [invalidateImages]);
 
 	const destKey = useCallback(
@@ -198,18 +227,20 @@ export function SelectionToolbar({
 			}
 			if (mode === "stage") stageDraft();
 			clearSel();
+			clearNativeRange();
 			const cur = window.getSelection();
-			if (cur && !cur.isCollapsed && containerRef.current?.contains(cur.anchorNode)) {
-				cur.removeAllRanges();
+			if (isSelectionInsideContainer(cur, containerRef.current)) {
+				cur?.removeAllRanges();
 			}
 		},
-		[clearSel, stageDraft, containerRef, pendingRef],
+		[clearSel, clearNativeRange, stageDraft, containerRef, pendingRef],
 	);
 
 	const startComment = (chosenTarget: AnnotationTarget) => {
 		const effective: AnnotationTarget = inSideChat || tooDeep ? "main" : chosenTarget;
 		activeTargetRef.current = effective;
 		if (!inSideChat) setAnnotationTarget(effective);
+		needsInitialFocusRef.current = true;
 		setDraft("");
 		setCommenting(true);
 	};
@@ -250,10 +281,16 @@ export function SelectionToolbar({
 		if (action === "submit") submitQuote();
 		else if (action === "stage") dismiss("stage");
 	};
-	// Move focus into the comment input once it is shown (the bubble is already
-	// positioned at this point, so the input is focusable).
-	useEffect(() => {
-		if (commenting) inputRef.current?.focus();
+	// Move focus into the local comment input immediately once it opens so the
+	// first typed character goes directly into it, without stealing focus on rerenders.
+	useLayoutEffect(() => {
+		if (!commenting || !needsInitialFocusRef.current) return;
+		const ta = inputRef.current;
+		if (!ta) return;
+		needsInitialFocusRef.current = false;
+		ta.focus({ preventScroll: true });
+		const end = ta.value.length;
+		ta.setSelectionRange(end, end);
 	}, [commenting]);
 
 	// Auto-growing comment box: one line tall at first, expands with the text
@@ -268,13 +305,6 @@ export function SelectionToolbar({
 		ta.style.overflowY = height > COMMENT_MAX_HEIGHT ? "auto" : "hidden";
 	}, [commenting, draft]);
     const pendingRange = commenting ? sel?.range : undefined;
-    const nativeRangeRef = useRef<Range | null>(null);
-    const [nativeRangeVersion, setNativeRangeVersion] = useState(0);
-    const clearNativeRange = useCallback(() => {
-        if (!nativeRangeRef.current) return;
-        nativeRangeRef.current = null;
-        setNativeRangeVersion((version) => version + 1);
-    }, []);
     useEffect(() => {
         const onSelectionChange = () => {
             const root = containerRef.current;
@@ -300,17 +330,11 @@ export function SelectionToolbar({
 		const container = containerRef.current;
 		if (!container) return;
 		let pressStartedOutside = false;
-		const isInteractiveInput = (node: EventTarget | null) => {
-			if (!(node instanceof Element)) return false;
-			return (
-				node instanceof HTMLInputElement ||
-				node instanceof HTMLTextAreaElement ||
-				(node instanceof HTMLElement && node.isContentEditable) ||
-				Boolean(node.closest("input, textarea, [data-composer]"))
-			);
-		};
 		const onUp = (e: MouseEvent) => {
-			if (isInteractiveInput(e.target)) return;
+			if (isInteractiveInput(e.target)) {
+				pressStartedOutside = false;
+				return;
+			}
 			// An image is still being read/imported for the open draft: keep it as is (a
 			// new selection would swap the owner underneath the pending result).
 			if (pendingRef.current > 0) return;
@@ -323,26 +347,30 @@ export function SelectionToolbar({
 			if (pressStartedOutside) {
 				pressStartedOutside = false;
 				const cur = window.getSelection();
-				if (cur && !cur.isCollapsed && cur.anchorNode && container.contains(cur.anchorNode)) {
-					cur.removeAllRanges();
+				if (isSelectionInsideContainer(cur, container)) {
+					cur?.removeAllRanges();
 				}
-				dismiss("stage");
+				if (selRef.current || nativeRangeRef.current) dismiss("stage");
 				return;
 			}
 			const s = window.getSelection();
 			const text = s?.toString().trim() ?? "";
 			if (!text || !s || s.rangeCount === 0) {
-				dismiss("stage");
+				if (selRef.current || nativeRangeRef.current) dismiss("stage");
 				return;
 			}
 			const range = s.getRangeAt(0);
 			if (!container.contains(range.commonAncestorContainer)) {
-				dismiss("stage");
+				if (selRef.current || nativeRangeRef.current) dismiss("stage");
 				return;
 			}
 			const rect = range.getBoundingClientRect();
 			const node = range.commonAncestorContainer;
 			const anchorEl = node instanceof Element ? node : node.parentElement;
+			if (isInteractiveInput(anchorEl)) {
+				if (selRef.current || nativeRangeRef.current) dismiss("stage");
+				return;
+			}
 			const msgEl = anchorEl?.closest<HTMLElement>('[data-message-item-id], [id^="msg-"]');
 			const rawItemId = msgEl?.dataset.messageItemId ?? (msgEl?.id.startsWith("msg-") ? msgEl.id.slice(4) : undefined);
 			const itemId = rawItemId && rawItemId !== "live" && rawItemId !== "live-answer" ? rawItemId : undefined;
@@ -359,24 +387,20 @@ export function SelectionToolbar({
 		};
 		const onDown = (e: Event) => {
 			if (e.target instanceof Element && e.target.closest(LIGHTBOX_SELECTOR)) return;
-			if (isInteractiveInput(e.target)) return;
 			const inBox = boxRef.current?.contains(e.target as Node) ?? false;
-			pressStartedOutside = !inBox && !container.contains(e.target as Node);
 			if (inBox) return;
-			// A click on non-selectable blank space leaves the old selection in
-			// place (and the following mouseup would re-show the bubble for it).
-			// The bubble may already be gone (e.g. closed by scrolling) while the
-			// browser selection lingers, so key off the selection itself.
+			pressStartedOutside = !container.contains(e.target as Node);
+			// A click on non-selectable blank space or an outside control (such as the
+			// main Composer) leaves the old selection in place (and the following mouseup
+			// could re-show the bubble for it). Clear only a selection owned by this
+			// container; never touch selections in unrelated scopes or inputs.
 			const s = window.getSelection();
-			if (
-				s &&
-				!s.isCollapsed &&
-				((s.anchorNode && container.contains(s.anchorNode)) ||
-					(s.focusNode && container.contains(s.focusNode)))
-			) {
-				s.removeAllRanges();
+			if (isSelectionInsideContainer(s, container)) {
+				s?.removeAllRanges();
 			}
-			dismiss("stage");
+			if (selRef.current || nativeRangeRef.current) {
+				dismiss("stage");
+			}
 		};
 		const onScroll = () => {
 			const cur = selRef.current;
@@ -406,8 +430,47 @@ export function SelectionToolbar({
 		};
 	}, [containerRef, dismiss]);
 
+	const hasSel = sel !== null;
+	useLayoutEffect(() => {
+		if (!hasSel) return;
+		const onFocusChange = (e: FocusEvent) => {
+			const cur = selRef.current;
+			if (!cur) return;
+			const target = e.target;
+			if (!(target instanceof Element)) return;
+			if (target.closest(LIGHTBOX_SELECTOR)) return;
+			if (boxRef.current?.contains(target)) return;
+			const container = containerRef.current;
+			if (
+				!commentingRef.current &&
+				container?.contains(target) &&
+				!isInteractiveInput(target) &&
+				target.contains(cur.range.commonAncestorContainer)
+			) {
+				return;
+			}
+			dismiss("stage");
+		};
+		const onInputOutside = (e: Event) => {
+			if (!selRef.current) return;
+			const target = e.target;
+			if (!(target instanceof Element)) return;
+			if (target.closest(LIGHTBOX_SELECTOR)) return;
+			if (boxRef.current?.contains(target)) return;
+			dismiss("stage");
+		};
+		document.addEventListener("focusin", onFocusChange, true);
+		document.addEventListener("focus", onFocusChange, true);
+		document.addEventListener("input", onInputOutside, true);
+		return () => {
+			document.removeEventListener("focusin", onFocusChange, true);
+			document.removeEventListener("focus", onFocusChange, true);
+			document.removeEventListener("input", onInputOutside, true);
+		};
+	}, [hasSel, containerRef, dismiss]);
+
 	useEffect(() => {
-		if (!sel) return;
+		if (!hasSel) return;
 		const onKey = (e: globalThis.KeyboardEvent) => {
 			if (e.key !== "Escape" || isComposing({ nativeEvent: e, key: e.key })) return;
 			if (document.querySelector(LIGHTBOX_SELECTOR)) return;
@@ -418,8 +481,8 @@ export function SelectionToolbar({
 		};
 		window.addEventListener("keydown", onKey, true);
 		return () => window.removeEventListener("keydown", onKey, true);
-	}, [sel, dismiss]);
-    const nativeRange = !commenting && nativeRangeVersion > 0 ? nativeRangeRef.current : null;
+	}, [hasSel, dismiss]);
+	const nativeRange = !commenting && nativeRangeVersion > 0 ? nativeRangeRef.current : null;
     useEffect(() => {
         const root = containerRef.current;
         if (!root) return;
@@ -471,7 +534,7 @@ export function SelectionToolbar({
 						placeholder={t("chatView.selection.annotateAria")}
 						aria-label={t("chatView.selection.annotateAria")}
 						title={t("chatView.selection.annotateKeyHint")}
-						className="w-60 min-w-0 resize-none rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none placeholder:whitespace-nowrap placeholder:text-[var(--text-30)]"
+						className="w-60 min-w-0 resize-none overflow-x-hidden rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none !outline-none focus:outline-none focus:ring-0 placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))]"
 					/>
 					<div className="flex shrink-0 items-center gap-1 pb-1">
 						<AnnotationImageButton onClick={imageInput.pick} busy={imageInput.busy} />

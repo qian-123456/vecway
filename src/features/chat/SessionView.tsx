@@ -89,6 +89,11 @@ export function SessionView({
 	const setPendingUi = useLive((s) => s.setPendingUi);
 	const ask = useAskRouting(sessionId, pendingUi);
 	const askReq = ask.route?.req;
+	const hasAskDraft = useComposer((s) => Boolean(askReq) && (
+		(s.drafts[sessionId] ?? "").trim().length > 0 ||
+		(s.images[sessionId]?.length ?? 0) > 0 ||
+		(s.files[sessionId]?.length ?? 0) > 0
+	));
 	const otherPendingUi = askReq ? pendingUi.filter((r) => r !== askReq) : pendingUi;
 	const askActive = Boolean(ask.route) || ask.awaiting;
 	const hideComposer = askActive || otherPendingUi.length > 0;
@@ -388,12 +393,7 @@ export function SessionView({
 									spec={ask.route.spec}
 									startIndex={ask.route.match.qIndex}
 									busy={ask.route.resolution.kind === "auto" || ask.route.resolution.kind === "autoForm"}
-									hasComposerDraft={useComposer(
-										(s) =>
-											(s.drafts[sessionId] ?? "").trim().length > 0 ||
-											(s.images[sessionId]?.length ?? 0) > 0 ||
-											(s.files[sessionId]?.length ?? 0) > 0,
-									)}
+									hasComposerDraft={hasAskDraft}
 									onSubmit={ask.submit}
 									onCancel={ask.cancel}
 								/>

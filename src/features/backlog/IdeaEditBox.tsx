@@ -70,6 +70,7 @@ export function IdeaEditBox({
 					ref={ref}
 					doc={bufferDoc(buf)}
 					autoFocus
+					placeholder={t("backlog.capturePlaceholder")}
 					rows={3}
 					onChange={(d) => setEditBuffer({ id, text: d.text, images: d.images })}
 					onPaste={attach.onPaste}

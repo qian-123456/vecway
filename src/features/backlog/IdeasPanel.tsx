@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { Folder, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MODAL_SELECTOR } from "../../components/FloatingLayer";
 import type { BacklogItem, BacklogKind } from "../../lib/contracts";
@@ -309,30 +309,31 @@ export function IdeasPanel({
 						const ids = g.items.map((i) => i.id);
 						const n = ids.filter((id) => selected.includes(id)).length;
 						return (
-							<div key={g.project ?? "__global"} className="pt-1">
-								<div className="sticky top-0 z-10 flex items-start gap-1.5 rounded-xl bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-dim)]">
-									<input
-										type="checkbox"
-										checked={n === ids.length}
-										ref={(el) => {
-											if (el) el.indeterminate = n > 0 && n < ids.length;
-										}}
-										onChange={() => toggleGroup(ids)}
-										className="mt-0.5 h-3 w-3 shrink-0 rounded accent-[var(--accent)]"
-										title={t("backlog.selectAllInProject")}
-									/>
-									<span className="min-w-0 break-words" title={g.project ?? ""}>
-										{g.label}
-									</span>
-									{g.isCurrent && (
-										<span className="shrink-0 rounded-full bg-[var(--bg-hover)] px-1.5 text-[10px] font-normal text-[var(--accent)]">
-											{t("backlog.currentTag")}
-										</span>
-									)}
-									<span className="shrink-0 text-[10px] font-normal opacity-75">({g.items.length})</span>
-								</div>
+							<section key={g.project ?? "__global"} className="mt-4 pt-1 first:mt-0">
+								<h3 className="sticky top-0 z-10 mb-1 bg-[var(--bg-panel)]">
+									<label title={g.project ?? g.label} className="flex cursor-pointer select-none items-center gap-2 border-b border-[var(--border-divider)] px-2 py-2 hover:bg-[var(--bg-hover)]">
+										<input
+											type="checkbox"
+											checked={n === ids.length}
+											ref={(el) => {
+												if (el) el.indeterminate = n > 0 && n < ids.length;
+											}}
+											onChange={() => toggleGroup(ids)}
+											className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[var(--accent)]"
+											title={t("backlog.selectAllInProject")}
+										/>
+										{g.project !== null && <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
+										<span className="min-w-0 truncate text-[13px] font-semibold text-[var(--text)]">{g.label}</span>
+										{g.isCurrent && (
+											<span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent)]">
+												{t("backlog.currentTag")}
+											</span>
+										)}
+										<span className="ml-auto shrink-0 text-[11px] font-medium tabular-nums text-[var(--text-muted)]">{g.items.length}</span>
+									</label>
+								</h3>
 								<div className="space-y-0.5">{g.items.map(renderRow)}</div>
-							</div>
+							</section>
 						);
 					})
 				) : (

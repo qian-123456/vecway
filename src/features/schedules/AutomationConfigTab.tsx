@@ -67,6 +67,7 @@ import {
 	validateForm,
 } from "./scheduleUtils";
 import type { CadencePreset, EditorForm } from "./scheduleUtils";
+import { ScheduleDateTimePicker } from "./ScheduleDateTimePicker";
 
 export interface AutomationConfigHandle {
 	submit: () => Promise<void>;
@@ -87,7 +88,9 @@ type MenuId =
 	| "unit"
 	| "time"
 	| "monthDay"
+	| "onceAt"
 	| "endMode"
+	| "endDate"
 	| "workspace"
 	| "approval"
 	| "notify";
@@ -167,6 +170,7 @@ export const AutomationConfigTab = forwardRef<
 	const baseId = useId();
 	const cwdErrId = `${baseId}-cwd-err`;
 	const cadenceErrId = `${baseId}-cadence-err`;
+	const endErrId = `${baseId}-end-err`;
 	const probeErrId = `${baseId}-probe-err`;
 	const promptErrId = `${baseId}-prompt-err`;
 
@@ -837,13 +841,16 @@ export const AutomationConfigTab = forwardRef<
 							<span className="text-[var(--text-60)]">
 								{t("schedules.fieldRunTime")}
 							</span>
-							<input
-								type="datetime-local"
+							<ScheduleDateTimePicker
+								mode="datetime"
 								value={form.onceAt}
+								onChange={(next) => set("onceAt", next)}
+								open={openMenu === "onceAt"}
+								onOpenChange={(open) => setOpenMenu(open ? "onceAt" : null)}
+								placement="bottom-start"
+								aria-label={t("schedules.fieldRunTime")}
 								aria-invalid={cadenceErr ? "true" : "false"}
 								aria-describedby={cadenceErr ? cadenceErrId : undefined}
-								onChange={(e) => set("onceAt", e.target.value)}
-								className="h-7 rounded-lg border border-[var(--border-divider)] bg-[var(--bg)] px-2.5 text-xs text-[var(--text)] focus:border-[var(--hairline-strong)] focus:outline-none"
 							/>
 							<span className="text-[11px] text-[var(--text-40)]">
 								{tzLabel}
@@ -1310,12 +1317,17 @@ export const AutomationConfigTab = forwardRef<
 								</span>
 								<div className="flex flex-wrap items-center gap-2">
 									{form.endMode === "date" && (
-										<input
-											type="date"
+										<ScheduleDateTimePicker
+											mode="date"
 											value={form.endDate}
-											min={toLocalDateValue(new Date().toISOString())}
-											onChange={(e) => set("endDate", e.target.value)}
-											className="h-7 rounded-lg border border-[var(--border-divider)] bg-[var(--bg)] px-2.5 text-xs text-[var(--text)] focus:outline-none"
+											minDate={toLocalDateValue(new Date().toISOString())}
+											onChange={(next) => set("endDate", next)}
+											open={openMenu === "endDate"}
+											onOpenChange={(open) => setOpenMenu(open ? "endDate" : null)}
+											placement="top-end"
+											aria-label={t("schedules.endDatePicker")}
+											aria-invalid={endErr ? "true" : "false"}
+											aria-describedby={endErr ? endErrId : undefined}
 										/>
 									)}
 									{form.endMode === "count" && (
@@ -1334,7 +1346,7 @@ export const AutomationConfigTab = forwardRef<
 									>
 										<span>
 											{form.endMode === "date"
-												? form.endDate || t("schedules.endDate")
+												? t("schedules.endDate")
 												: form.endMode === "count"
 													? t("schedules.endCountLabel", {
 															count: Math.max(1, Math.floor(form.endRuns)),
@@ -1384,7 +1396,7 @@ export const AutomationConfigTab = forwardRef<
 									)}
 								</div>
 							</div>
-							{endErr && <ErrorLine message={endErr} />}
+							{endErr && <ErrorLine id={endErrId} message={endErr} />}
 							{runsErr && <ErrorLine message={runsErr} />}
 						</div>
 					)}

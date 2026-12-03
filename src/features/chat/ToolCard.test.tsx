@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as Events from "../../lib/events";
+import type * as Ipc from "../../lib/ipc";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
+vi.mock("../../lib/ipc", async (importOriginal) => ({
+	...(await importOriginal<typeof Ipc>()),
+	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
+}));
+vi.mock("../../lib/events", async (importOriginal) => ({
+	...(await importOriginal<typeof Events>()),
+	onPrivacyChanged: vi.fn(async () => () => {}),
+}));
 
 import { ToolCard, toolActivityLabel } from "./ToolCard";
 import { tNow } from "../../stores/language";
@@ -31,6 +41,51 @@ describe("wait tool", () => {
 	it("an unrelated tool with empty args also shows no empty box", () => {
 		render(<ToolCard sessionId="s" name="mystery" args={{}} status="done" />);
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+});
+
+describe("expanded image read results", () => {
+	const path = `/tmp/${"long-directory/".repeat(10)}diagram.png`;
+	const note = "Read image file [image/png] (displayed as image/webp)";
+	const dimensions = "[Image: original 2784x1716, displayed at 1568x966. Multiply coordinates by 1.78 to map to original image.]";
+	const metadata = `${note}\n${dimensions}`;
+	const image = { mimeType: "image/webp", path: "/cache/diagram.webp" };
+	const props = { sessionId: "s", name: "read", args: { path }, status: "done", output: metadata, expanded: true } as const;
+
+	it("replaces generated notes and a repeated path with the thumbnail, restoring details on load failure", () => {
+		render(<ToolCard {...props} images={[image]} />);
+		const preview = screen.getByRole("button", { name: tNow("tools.images.preview", { index: 1 }) });
+		const img = within(preview).getByAltText("");
+		expect(img.getAttribute("src")).toBe(image.path);
+		expect(screen.getAllByText(path)).toHaveLength(1);
+		expect(screen.queryByText(/Read image file|\[Image: original/)).toBeNull();
+		fireEvent.error(img);
+		expect(screen.getByText(tNow("components.imageLoadFailed"))).toBeTruthy();
+		expect(screen.getByText(/Read image file/).textContent).toContain(dimensions);
+		expect(screen.getByRole("button", { name: tNow("tools.file.open") })).toBeTruthy();
+	});
+
+	it("keeps prose and diagnostics mixed with image metadata", () => {
+		const warning = "Read image file [image/tiff] failed: unsupported image format.";
+		render(<ToolCard {...props} output={`Inspect the label:\n${metadata}\n${warning}`} images={[image]} />);
+		const result = screen.getByText(/Inspect the label:/);
+		expect(result.textContent).toBe(`Inspect the label:\n${warning}`);
+	});
+
+	it.each([
+		{ source: "no image block", images: undefined },
+		{ source: "an image block without data or path", images: [{ mimeType: "image/png" }] },
+	])("keeps raw details for $source", ({ images }) => {
+		render(<ToolCard {...props} images={images} />);
+		expect(screen.getByText(/Read image file/).textContent).toBe(metadata);
+		expect(screen.getByRole("button", { name: tNow("tools.file.open") })).toBeTruthy();
+	});
+
+	it("does not filter error results or another tool's output", () => {
+		const view = render(<ToolCard {...props} status="error" images={[image]} />);
+		expect(screen.getByText(/Read image file/).textContent).toBe(metadata);
+		view.rerender(<ToolCard {...props} name="bash" args={{ command: "inspect diagram.png" }} images={[image]} />);
+		expect(screen.getByText(/Read image file/).textContent).toBe(metadata);
 	});
 });
 

@@ -1802,7 +1802,7 @@ export function SessionSidebar() {
 									title={t("sidebar.pinned")}
 									icon={
 										<Pin
-											size={13}
+											size={14}
 											className="text-amber-500 dark:text-amber-400 fill-amber-500/30 shrink-0"
 										/>
 									}
@@ -1812,8 +1812,8 @@ export function SessionSidebar() {
 								/>
 
 								{isGroupOpen("__pinned", true) && (
-									<div className="pb-1 ml-[14px]" data-group-key="__pinned">
-										<div className="ml-[8px] pl-2 my-0.5">
+									<div className="pb-1" data-group-key="__pinned">
+										<div className="ml-[18px] my-0.5">
 											<SessionList
 												sessions={grouped.pinnedSessions}
 												scopeKey="__pinned"

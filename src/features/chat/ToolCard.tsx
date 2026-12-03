@@ -259,19 +259,25 @@ function openableFile(path: string): boolean {
 	return !/^(?!file:)[a-z][a-z0-9+.-]*:\/\//i.test(path);
 }
 
+// OMP's loadInMemoryImageInput + formatDimensionNote describe the model input.
+// Match complete protocol lines only: an error or any other output is still useful.
+const READ_IMAGE_NOTE = /^Read (?:image|SVG) file \[image\/[\w.+-]+\](?: \(displayed as image\/[\w.+-]+\))?\r?(?:\n|$)/gm;
+const IMAGE_SCALE_NOTE = /^\[Image: original \d+x\d+, displayed at \d+x\d+(?:\. Multiply coordinates by \d+\.\d+ to map to original image\.| with padding\. Subtract padding offset \(\d+, \d+\), then multiply x by \d+\.\d+ and y by \d+\.\d+ to map to original image coordinates\.)\]\r?(?:\n|$)/gm;
+
 const EMPTY_SPLIT_ARGS = {
 	restArgs: {} as Record<string, unknown>,
 	longFields: [] as [string, string][],
 };
 
 /** Multi-line / long string args become their own mono blocks. */
-function splitArgs(args: unknown): {
+function splitArgs(args: unknown, omitFile: boolean): {
 	restArgs: Record<string, unknown>;
 	longFields: [string, string][];
 } {
 	const restArgs: Record<string, unknown> = {};
 	const longFields: [string, string][] = [];
 	for (const [k, v] of Object.entries(asObj(args))) {
+		if (omitFile && FILE_KEYS.includes(k)) continue;
 		if (typeof v === "string" && (v.includes("\n") || v.length > 120)) longFields.push([k, v]);
 		else restArgs[k] = v;
 	}
@@ -442,6 +448,8 @@ function ToolCardBodyImpl({
 	const det = asObj(details);
 	const diff = typeof det.diff === "string" ? det.diff : null;
 	const files = toolFilePaths(args);
+	const family = toolFamily(name);
+	const readImages = family === "read" && Boolean(images?.length) && status !== "error";
 	const file = files[0];
 	const command = pick(args, ["command", "cmd"]);
 	const { verb, object, objectIsCode } = toolActivityLabel(
@@ -453,14 +461,14 @@ function ToolCardBodyImpl({
 	const stat = useMemo(() => diffStat(diff), [diff]);
 	// Only the expanded body needs the split; skip it while collapsed.
 	const { restArgs, longFields } = useMemo(
-		() => (open ? splitArgs(args) : EMPTY_SPLIT_ARGS),
-		[args, open],
+		() => (open ? splitArgs(args, readImages && files.length > 0) : EMPTY_SPLIT_ARGS),
+		[args, open, readImages, files.length],
 	);
 	// An empty `{}` payload is noise, and a wait call has nothing to show but
 	// its description.
 	const hasArgsBody =
 		args !== undefined &&
-		toolFamily(name) !== "wait" &&
+		family !== "wait" &&
 		!(typeof args === "object" && args !== null && Object.keys(args).length === 0);
 
 	const hasBody = Boolean(
@@ -473,10 +481,50 @@ function ToolCardBodyImpl({
 			hasArgsBody,
 	);
 
+	const renderResult = (previewsAvailable: boolean) => {
+		const previewRead = readImages && previewsAvailable;
+		const text = previewRead ? output?.replace(READ_IMAGE_NOTE, "").replace(IMAGE_SCALE_NOTE, "") : output;
+		return (
+			<>
+				{!command && files.map((f) => previewRead && object === f ? null : (
+					<div
+						key={f}
+						className="group/copy flex items-start justify-between gap-2 rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1"
+					>
+						<span className="min-w-0 whitespace-pre-wrap break-all font-mono text-[11px] text-[var(--text-60)]">
+							{f}
+						</span>
+						{openableFile(f) && (
+							<button
+								type="button"
+								onClick={async () => {
+									try {
+										await openFileLink(f, { cwd, home });
+									} catch (e) {
+										toast.error(t("tools.file.openFailed", { error: errMsg(e) }));
+									}
+								}}
+								className="flex shrink-0 items-center rounded px-1 py-0.5 text-[var(--text-30)] opacity-0 transition-opacity hover:text-[var(--text)] focus:opacity-100 group-hover/copy:opacity-100"
+								title={t("tools.file.open")}
+								aria-label={t("tools.file.open")}
+							>
+								<ExternalLink size={11} />
+							</button>
+						)}
+					</div>
+				))}
+				{diff && <DiffView diff={diff} file={file} sessionId={sessionId} />}
+				{!command && text && (!previewRead || text.trim()) && (
+					<QuietMonoBlock body={text} copyLabel={t("tools.copy.output")} />
+				)}
+			</>
+		);
+	};
+
 	return (
 		<div className="my-px">
 			<ActivityHeader
-				icon={FAMILY_ICON[toolFamily(name)]}
+				icon={FAMILY_ICON[family]}
 				label={verb}
 				labelTitle={name}
 				object={object}
@@ -517,42 +565,9 @@ function ToolCardBodyImpl({
 						/>
 					)}
 
-					{!command &&
-						files.map((f) => (
-							<div
-								key={f}
-								className="group/copy flex items-start justify-between gap-2 rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1"
-							>
-								<span className="min-w-0 whitespace-pre-wrap break-all font-mono text-[11px] text-[var(--text-60)]">
-									{f}
-								</span>
-								{openableFile(f) && (
-									<button
-										type="button"
-										onClick={async () => {
-											try {
-												await openFileLink(f, { cwd, home });
-											} catch (e) {
-												toast.error(t("tools.file.openFailed", { error: errMsg(e) }));
-											}
-										}}
-										className="flex shrink-0 items-center rounded px-1 py-0.5 text-[var(--text-30)] opacity-0 transition-opacity hover:text-[var(--text)] focus:opacity-100 group-hover/copy:opacity-100"
-										title={t("tools.file.open")}
-										aria-label={t("tools.file.open")}
-									>
-										<ExternalLink size={11} />
-									</button>
-								)}
-							</div>
-						))}
-
-					{diff && <DiffView diff={diff} file={file} sessionId={sessionId} />}
-
-					{!command && output && (
-						<QuietMonoBlock body={output} copyLabel={t("tools.copy.output")} />
-					)}
-
-					{!!images?.length && <ToolOutputGallery images={images} />}
+					{images?.length ? (
+						<ToolOutputGallery images={images} renderDetails={renderResult} />
+					) : renderResult(false)}
 
 					{name === "write" &&
 						typeof asObj(args).content === "string" &&

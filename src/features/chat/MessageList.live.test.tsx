@@ -11,20 +11,26 @@ import type { TranscriptItem } from "../../lib/contracts";
 import { emptySessionLive, holdTranscript, useLive } from "../../stores/live";
 
 import { useSessions } from "../../stores/sessions";
-import { getTranscript } from "../../lib/ipc";
+import { getTranscript, rpcUiRespond } from "../../lib/ipc";
+import { tNow } from "../../stores/language";
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/ipc")>()),
 	rpcSend: vi.fn(async () => ({})),
+	rpcPendingUi: vi.fn(async () => []),
+	rpcUiRespond: vi.fn(async () => {}),
 	getTranscript: vi.fn(),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 }));
 
 vi.mock("../../lib/events", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/events")>()),
+	onTreeNavigated: vi.fn(async () => () => {}),
 	onPrivacyChanged: vi.fn(async () => () => {}),
 }));
+vi.mock("./Composer", () => ({ Composer: () => null }));
 
 import { MessageList } from "./MessageList";
+import { SessionView } from "./SessionView";
 
 const item = (partial: Partial<TranscriptItem> & { id: string; kind: TranscriptItem["kind"] }) =>
 	({
@@ -88,6 +94,32 @@ beforeEach(() => {
 	useSessions.setState({ sessions: {} });
 });
 afterEach(cleanup);
+
+it("keeps the session transcript visible after submitting an Ask and finishing the turn", async () => {
+	const sid = "ask-completion";
+	const prompt = item({ id: "prompt", kind: "user", text: "Prepare the report" });
+	const answer = item({ id: "answer", parentId: prompt.id, kind: "assistant", text: "The PDF is ready.", stopReason: "stop" });
+	vi.mocked(getTranscript)
+		.mockResolvedValueOnce({ sessionId: sid, items: [prompt], nextOffset: 10, tailId: prompt.id, reset: false })
+		.mockResolvedValueOnce({ sessionId: sid, items: [answer], nextOffset: 20, tailId: answer.id, reset: false });
+	const frame = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: sid, frame });
+	frame({ type: "agent_start" });
+	frame({ type: "extension_ui_request", id: "choose-format", method: "form", html:
+		'<form><fieldset><legend>Report format?</legend><label><input type="radio" name="format" value="pdf"> PDF</label></fieldset></form>',
+	});
+	const { container } = render(<SessionView sessionId={sid} compact />);
+	await screen.findByText("Prepare the report");
+	fireEvent.click(screen.getByText("PDF"));
+	fireEvent.click(screen.getByRole("button", { name: tNow("ask.submit") }));
+	await waitFor(() => expect(screen.queryByText("Report format?")).toBeNull());
+	expect(rpcUiRespond).toHaveBeenCalledWith(sid, { id: "choose-format", data: { format: "pdf" } });
+	act(() => frame({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: answer.text }] } }));
+	expect(screen.getByText("The PDF is ready.")).toBeTruthy();
+	act(() => frame({ type: "agent_end" }));
+	await waitFor(() => expect(container.querySelector("#msg-live")).toBeNull());
+	expect(screen.getAllByText("The PDF is ready.")).toHaveLength(1);
+	expect(screen.getByText("Prepare the report")).toBeTruthy();
+});
 
 describe("MessageList live turn", () => {
 	it("keeps persisted + live steps of an in-progress turn open under one header", () => {

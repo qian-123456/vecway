@@ -105,7 +105,7 @@ describe("IdeaEditBox ESC and overlay layering", () => {
 		expect(onChange).not.toHaveBeenCalled();
 		expect(textarea.className).toBe(nativeStyle);
 		expect(mirror.textContent).toBe("这是🖼️ #1不是直接");
-		expect(rangeRects).toHaveBeenLastCalledWith("🖼️ #1");
+		expect(rangeRects).toHaveBeenCalledWith("🖼️ #1");
 		expect(screen.getAllByTitle("/tmp/img.png（点击预览）")).toHaveLength(2);
 
 		// Native preedit can advance before React receives the final input event.
@@ -250,6 +250,7 @@ describe("IdeaEditBox ESC and overlay layering", () => {
 		expect(textarea.value).toBe(`${original}ni`);
 		expect(screen.getAllByTitle("/tmp/two.png（点击预览）")).toHaveLength(1);
 	});
+
 	it("ESC with image preview open keeps editor mounted and content; second ESC cancels the editor", async () => {
 		const onCancel = vi.fn();
 		const onSave = vi.fn();

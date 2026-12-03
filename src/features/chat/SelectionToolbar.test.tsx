@@ -421,3 +421,168 @@ describe("comment image draft", () => {
 		expect(annsOf("sess-1")[0].images).toEqual(["/clip/a.png", "/clip/b.png"]);
 	});
 });
+
+describe("focus lifecycle and immediate annotation typing", () => {
+	function HostWithComposer({
+		sessionId = "sess-1",
+		compact = false,
+		tick = 0,
+	}: {
+		sessionId?: string;
+		compact?: boolean;
+		tick?: number;
+	}) {
+		const ref = useRef<HTMLDivElement>(null);
+		return (
+			<div data-tick={tick}>
+				<div ref={ref} data-testid="stream">
+					<div id="msg-42">{STREAM_TEXT}</div>
+				</div>
+				<SelectionToolbar sessionId={sessionId} containerRef={ref} compact={compact} />
+				<div data-testid="unrelated">outside selectable text</div>
+				<textarea data-composer={sessionId} aria-label="main composer" defaultValue="" />
+			</div>
+		);
+	}
+
+	it("hides transient selection actions when clicking and typing in the main Composer, keeping saved annotations", () => {
+		useComposer.getState().addAnnotation("sess-1", {
+			source: "message",
+			itemId: "42",
+			text: "hello",
+			comment: "saved marker",
+		});
+		render(<HostWithComposer />);
+		selectRange(6, 11);
+		expect(screen.getByRole("button", { name: "批注" })).toBeTruthy();
+		expect(document.querySelector('[data-selection-toolbar-active="true"]')).not.toBeNull();
+
+		const composer = screen.getByRole("textbox", { name: "main composer" }) as HTMLTextAreaElement;
+		fireEvent.pointerDown(composer);
+		fireEvent.mouseDown(composer);
+		act(() => {
+			composer.focus();
+		});
+		fireEvent.mouseUp(composer);
+		fireEvent.input(composer, { target: { value: "follow-up reply" } });
+
+		expect(screen.queryByRole("button", { name: "批注" })).toBeNull();
+		expect(document.querySelector('[data-selection-toolbar-active="true"]')).toBeNull();
+		expect(document.activeElement).toBe(composer);
+		expect(composer.value).toBe("follow-up reply");
+		expect(window.getSelection()?.isCollapsed).toBe(true);
+		expect(annsOf("sess-1")).toHaveLength(1);
+		expect(annsOf("sess-1")[0]).toMatchObject({ itemId: "42", text: "hello", comment: "saved marker" });
+	});
+
+	it("hides on programmatic/keyboard focus into Composer without clearing selections in unrelated scopes", () => {
+		render(<HostWithComposer />);
+		const composer = screen.getByRole("textbox", { name: "main composer" }) as HTMLTextAreaElement;
+		composer.value = "draft value";
+
+		// Programmatic focus departure from transient selection actions.
+		selectRange(6, 11);
+		expect(screen.getByRole("button", { name: "批注" })).toBeTruthy();
+		act(() => {
+			composer.focus();
+			composer.setSelectionRange(0, 5);
+		});
+		expect(screen.queryByRole("button", { name: "批注" })).toBeNull();
+		expect(document.activeElement).toBe(composer);
+		expect(composer.selectionStart).toBe(0);
+		expect(composer.selectionEnd).toBe(5);
+
+		// Dismissing must not clear a text selection belonging to an unrelated scope.
+		const ta = openCommentBox();
+		expect(document.activeElement).toBe(ta);
+		const unrelatedNode = screen.getByTestId("unrelated").firstChild!;
+		const unrelatedRange = document.createRange();
+		unrelatedRange.setStart(unrelatedNode, 0);
+		unrelatedRange.setEnd(unrelatedNode, 7);
+		const sel = window.getSelection()!;
+		sel.removeAllRanges();
+		sel.addRange(unrelatedRange);
+		try {
+			// Exercise toolbar dismissal without the browser's default caret placement.
+			fireEvent.focusIn(composer);
+			expect(screen.queryByRole("textbox", { name: "添加批注" })).toBeNull();
+			expect(window.getSelection()?.toString()).toBe("outside");
+		} finally {
+			window.getSelection()?.removeAllRanges();
+		}
+	});
+
+	it("preserves toolbar and annotation box while focus moves within them or into a lightbox", () => {
+		render(<HostWithComposer />);
+		selectRange(6, 11);
+		const sideBtn = screen.getByRole("button", { name: "批注到辅助对话" });
+		act(() => {
+			sideBtn.focus();
+		});
+		expect(screen.getByRole("button", { name: "批注" })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "批注" }));
+		const ta = screen.getByRole("textbox", { name: "添加批注" }) as HTMLTextAreaElement;
+		expect(document.activeElement).toBe(ta);
+
+		const addImgBtn = screen.getByRole("button", { name: "添加图片" });
+		act(() => {
+			addImgBtn.focus();
+		});
+		expect(screen.getByRole("textbox", { name: "添加批注" })).toBe(ta);
+
+		const lightbox = document.createElement("div");
+		lightbox.setAttribute("data-layer", "lightbox");
+		const closeBtn = document.createElement("button");
+		closeBtn.type = "button";
+		lightbox.append(closeBtn);
+		document.body.append(lightbox);
+		try {
+			act(() => {
+				closeBtn.focus();
+			});
+			expect(screen.getByRole("textbox", { name: "添加批注" })).toBe(ta);
+		} finally {
+			lightbox.remove();
+		}
+	});
+
+	it("accepts typing immediately without stealing focus on rerenders, and preserves both annotation targets", () => {
+		const { rerender } = render(<HostWithComposer tick={0} />);
+		selectRange(6, 11);
+		fireEvent.click(screen.getByRole("button", { name: "批注" }));
+
+		const ta = screen.getByRole("textbox", { name: "添加批注" });
+		expect(document.activeElement).toBe(ta);
+		fireEvent.change(document.activeElement!, { target: { value: "AB" } });
+
+		const addImgBtn = screen.getByRole("button", { name: "添加图片" });
+		act(() => {
+			addImgBtn.focus();
+		});
+		rerender(<HostWithComposer tick={1} />);
+		expect(document.activeElement).toBe(addImgBtn);
+
+		fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
+		expect(annsOf("sess-1")).toHaveLength(1);
+		expect(annsOf("sess-1")[0]).toMatchObject({
+			source: "message",
+			itemId: "42",
+			text: "world",
+			comment: "AB",
+		});
+
+		const sideTa = openCommentBox("批注到辅助对话");
+		expect(document.activeElement).toBe(sideTa);
+		fireEvent.change(document.activeElement!, { target: { value: "S" } });
+		fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
+		expect(annsOf("sidechat:sess-1")).toHaveLength(1);
+		expect(annsOf("sidechat:sess-1")[0]).toMatchObject({
+			source: "message",
+			itemId: "42",
+			text: "world",
+			comment: "S",
+		});
+		expect(h.openNewSideChat).toHaveBeenCalledWith("sess-1");
+	});
+});

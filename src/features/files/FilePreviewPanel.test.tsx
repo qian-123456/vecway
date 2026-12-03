@@ -27,10 +27,15 @@ vi.mock("../../lib/dialogs", async (original) => ({
 	...(await original<typeof Dialogs>()),
 	copyText,
 }));
-vi.mock("../chat/mermaidRender", () => ({
-	currentMermaidMode: () => "dark",
-	renderMermaidSvg: vi.fn(async () => '<svg viewBox="0 0 100 40"></svg>'),
-	svgViewBoxSize: () => ({ width: 100, height: 40 }),
+// Mock Mermaid's layout engine (jsdom has no SVG layout), not our renderer.
+// HTML void elements and named entities in label output cannot be fed directly to an SVG image.
+vi.mock("mermaid", () => ({
+	default: {
+		initialize: vi.fn(),
+		render: async () => ({
+			svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><foreignObject width="100" height="40"><div xmlns="http://www.w3.org/1999/xhtml">Line 1<br>Line&nbsp;2</div></foreignObject></svg>',
+		}),
+	},
 }));
 
 import { FilePreviewPanel } from "./FilePreviewPanel";
@@ -64,6 +69,32 @@ describe("FilePreviewPanel", () => {
 		const { container } = render(<FilePreviewPanel />);
 		await waitFor(() => expect(container.querySelector("img")).toBeTruthy());
 		expect(screen.getByText("图表")).toBeTruthy();
+	});
+	it("renders a markdown file's mermaid fence as a diagram, toggles source, and falls back on image decode error", async () => {
+		readTextFile.mockResolvedValue("# 架构\n\n```mermaid\nflowchart LR\n  A[Line 1<br>Line 2] --> B\n```\n");
+		useFilePreview.getState().openFile("/Users/me/architecture.md");
+		render(<FilePreviewPanel />);
+		const img = await screen.findByRole("img", { name: "Mermaid 图表" });
+		expect(img.getAttribute("src")).toContain("data:image/svg+xml;charset=utf-8,");
+		const decodedSvg = decodeURIComponent(img.getAttribute("src")!.split(",")[1]);
+		const xml = new DOMParser().parseFromString(decodedSvg, "image/svg+xml");
+		expect(xml.querySelector("parsererror")).toBeNull();
+		expect(xml.documentElement.namespaceURI).toBe("http://www.w3.org/2000/svg");
+		const label = xml.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "div")[0];
+		expect(label.textContent).toBe("Line 1Line\u00a02");
+		expect(label.firstElementChild?.localName).toBe("br");
+
+		fireEvent.click(screen.getByRole("button", { name: "源码" }));
+		expect(screen.queryByRole("img", { name: "Mermaid 图表" })).toBeNull();
+		expect(screen.getByText(/Line 1<br>Line 2/)).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "图表" }));
+		const reloadedImg = screen.getByRole("img", { name: "Mermaid 图表" });
+		fireEvent.error(reloadedImg);
+
+		await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("无法解码生成的 SVG 图像"));
+		expect(screen.queryByRole("img", { name: "Mermaid 图表" })).toBeNull();
+		expect(screen.getByText(/Line 1<br>Line 2/)).toBeTruthy();
 	});
 	it("imports a project image before rendering it", async () => {
 		useFilePreview.getState().openFile("/Users/me/project/chart.png");

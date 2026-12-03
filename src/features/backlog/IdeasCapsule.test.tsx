@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BacklogItem, Workspace } from "../../lib/contracts";
 
@@ -192,5 +192,18 @@ describe("IdeasCapsule draft handoff", () => {
 		await waitFor(() => expect(screen.queryByText(tNow("backlog.selectedCount", { count: 2 }))).toBeNull());
 		expect(handoff).toHaveBeenNthCalledWith(1, initialItems);
 		expect(handoff).toHaveBeenNthCalledWith(2, initialItems);
+	});
+
+	it("selects and deselects only the items in the project whose heading was clicked", () => {
+		const items = [idea("one", "/alpha"), idea("two", "/alpha"), idea("three", "/beta")];
+		render(<IdeasPanel items={items} currentProject="/alpha" opening={false} onOpenInNewSession={vi.fn(async () => true)} />);
+		const alpha = within(screen.getByRole("heading", { name: /alpha/ })).getByText("alpha");
+		const beta = screen.getByRole("checkbox", { name: /beta/ }) as HTMLInputElement;
+
+		fireEvent.click(alpha);
+		expect(screen.getByText(tNow("backlog.selectedCount", { count: 2 }))).toBeTruthy();
+		expect(beta.checked).toBe(false);
+		fireEvent.click(alpha);
+		expect(screen.queryByText(tNow("backlog.selectedCount", { count: 2 }))).toBeNull();
 	});
 });
