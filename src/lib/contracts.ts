@@ -19,8 +19,11 @@ export interface SpaceConfig {
 	hasProjects: boolean;
 	useDefaultPrompt: boolean;
 	promptHeader: string;
+	promptMiddle?: string | null;
 	engineeringFooter: boolean;
+	promptEngineeringFooter?: string | null;
 	promptFooter: string;
+	promptSubagentHandoff?: string | null;
 	defaultModel: string | null;
 	defaultThinking: string | null;
 	defaultApprovalMode: string | null;

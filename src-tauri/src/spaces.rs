@@ -38,8 +38,11 @@ pub fn default_space(id: &str) -> Option<SpaceConfig> {
             has_projects: true,
             use_default_prompt: true,
             prompt_header: CODE_DEFAULT_HEADER.to_string(),
+            prompt_middle: None,
             engineering_footer: true,
+            prompt_engineering_footer: None,
             prompt_footer: general_footer,
+            prompt_subagent_handoff: None,
             default_model: None,
             default_thinking: None,
             default_approval_mode: None,
@@ -52,8 +55,11 @@ pub fn default_space(id: &str) -> Option<SpaceConfig> {
             has_projects: true,
             use_default_prompt: false,
             prompt_header: WORK_DEFAULT_HEADER.to_string(),
+            prompt_middle: None,
             engineering_footer: false,
+            prompt_engineering_footer: None,
             prompt_footer: general_footer,
+            prompt_subagent_handoff: None,
             default_model: None,
             default_thinking: None,
             default_approval_mode: None,
@@ -66,8 +72,11 @@ pub fn default_space(id: &str) -> Option<SpaceConfig> {
             has_projects: true,
             use_default_prompt: false,
             prompt_header: STUDY_DEFAULT_HEADER.to_string(),
+            prompt_middle: None,
             engineering_footer: false,
+            prompt_engineering_footer: None,
             prompt_footer: general_footer,
+            prompt_subagent_handoff: None,
             default_model: None,
             default_thinking: None,
             default_approval_mode: None,
@@ -80,8 +89,11 @@ pub fn default_space(id: &str) -> Option<SpaceConfig> {
             has_projects: true,
             use_default_prompt: false,
             prompt_header: RESEARCH_DEFAULT_HEADER.to_string(),
+            prompt_middle: None,
             engineering_footer: false,
+            prompt_engineering_footer: None,
             prompt_footer: general_footer,
+            prompt_subagent_handoff: None,
             default_model: None,
             default_thinking: None,
             default_approval_mode: None,
@@ -94,8 +106,11 @@ pub fn default_space(id: &str) -> Option<SpaceConfig> {
             has_projects: false,
             use_default_prompt: false,
             prompt_header: UNIVERSAL_DEFAULT_HEADER.to_string(),
+            prompt_middle: None,
             engineering_footer: false,
+            prompt_engineering_footer: None,
             prompt_footer: general_footer,
+            prompt_subagent_handoff: None,
             default_model: None,
             default_thinking: None,
             default_approval_mode: None,
@@ -209,22 +224,39 @@ pub fn assemble_template(space: &SpaceConfig) -> Option<String> {
         return None;
     }
     let header_block = wrap_raw(&space.prompt_header);
-    let middle = prompts::SPACE_MIDDLE_SKELETON.trim();
+    let middle = space
+        .prompt_middle
+        .as_deref()
+        .unwrap_or(prompts::SPACE_MIDDLE_SKELETON)
+        .trim();
     let footer_block = if space.engineering_footer {
-        prompts::SPACE_ENGINEERING_FOOTER.trim().to_string()
+        space
+            .prompt_engineering_footer
+            .as_deref()
+            .unwrap_or(prompts::SPACE_ENGINEERING_FOOTER)
+            .trim()
+            .to_string()
     } else {
         let user_footer = wrap_raw(&space.prompt_footer);
-        if user_footer.is_empty() {
-            GENERAL_SUBAGENT_HANDOFF.to_string()
-        } else {
-            format!("{user_footer}\n\n{GENERAL_SUBAGENT_HANDOFF}")
+        let handoff = space
+            .prompt_subagent_handoff
+            .as_deref()
+            .unwrap_or(GENERAL_SUBAGENT_HANDOFF)
+            .trim();
+        match (user_footer.is_empty(), handoff.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => handoff.to_string(),
+            (false, true) => user_footer,
+            (false, false) => format!("{user_footer}\n\n{handoff}"),
         }
     };
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if !header_block.is_empty() {
         parts.push(header_block);
     }
-    parts.push(middle.to_string());
+    if !middle.is_empty() {
+        parts.push(middle.to_string());
+    }
     if !footer_block.is_empty() {
         parts.push(footer_block);
     }
@@ -532,6 +564,28 @@ mod tests {
         work_eng.engineering_footer = true;
         let rendered_eng = assemble_template(&work_eng).unwrap();
         assert!(rendered_eng.contains("# 2. Verify"));
+
+        let mut custom_builtins = work.clone();
+        custom_builtins.prompt_middle = Some("Custom middle {{toolRefs.bash}}".to_string());
+        custom_builtins.prompt_subagent_handoff = Some("Custom handoff".to_string());
+        let rendered_custom = assemble_template(&custom_builtins).unwrap();
+        assert!(rendered_custom.contains("Custom middle {{toolRefs.bash}}"));
+        assert!(!rendered_custom.contains("⁂ Runtime"));
+        assert!(rendered_custom.contains("Custom handoff"));
+        assert!(!rendered_custom.contains("# Subagent Hand-off"));
+
+        let mut custom_eng = work_eng.clone();
+        custom_eng.prompt_engineering_footer = Some("Custom verify {{foo}}".to_string());
+        let rendered_custom_eng = assemble_template(&custom_eng).unwrap();
+        assert!(rendered_custom_eng.contains("Custom verify {{foo}}"));
+        assert!(!rendered_custom_eng.contains("# 2. Verify"));
+
+        let mut cleared_middle = work.clone();
+        cleared_middle.prompt_middle = Some(String::new());
+        cleared_middle.prompt_subagent_handoff = Some(String::new());
+        let rendered_cleared = assemble_template(&cleared_middle).unwrap();
+        assert!(!rendered_cleared.contains("⁂ Runtime"));
+        assert!(!rendered_cleared.contains("# Subagent Hand-off"));
     }
 
     #[test]

@@ -44,33 +44,82 @@ export const TEMPLATE_FIELD_DOCS: readonly TemplateFieldDoc[] = [
 	},
 ];
 
-export type SpacePromptTarget = "header" | "footer";
+export type SpacePromptTarget =
+	| "header"
+	| "middle"
+	| "engineeringFooter"
+	| "footer"
+	| "subagentHandoff";
+
+const TARGET_LABELS: Record<SpacePromptTarget, { zh: string; en: string; isTemplate: boolean }> = {
+	header: {
+		zh: "头部（角色定位与工作原则）",
+		en: "Header (Role & Working Principles)",
+		isTemplate: false,
+	},
+	middle: {
+		zh: "中部（工具、技能与子代理骨架）",
+		en: "Middle (Tools, Skills & Subagents Skeleton)",
+		isTemplate: true,
+	},
+	engineeringFooter: {
+		zh: "尾部（软件工程验证与交付模板）",
+		en: "Footer (Engineering Verification Template)",
+		isTemplate: true,
+	},
+	footer: {
+		zh: "尾部（通用交付底线）",
+		en: "Footer (General Delivery Principles)",
+		isTemplate: false,
+	},
+	subagentHandoff: {
+		zh: "尾部附带的子代理交接分支",
+		en: "Subagent Hand-off Branch",
+		isTemplate: true,
+	},
+};
+
+function resolveTargetText(space: SpaceConfig, target: SpacePromptTarget): string {
+	switch (target) {
+		case "header":
+			return space.promptHeader.trim();
+		case "middle":
+			return (space.promptMiddle ?? "").trim();
+		case "engineeringFooter":
+			return (space.promptEngineeringFooter ?? "").trim();
+		case "footer":
+			return space.promptFooter.trim();
+		case "subagentHandoff":
+			return (space.promptSubagentHandoff ?? "").trim();
+	}
+}
 
 /**
- * Build a prefilled (never auto-sent) prompt for 「让 AI 帮我改」 on a space's
- * editable header or general footer.
+ * Build a prefilled (never auto-sent) prompt for 「让 AI 帮我改」 on any section
+ * of a space's 3-part system prompt.
  */
 export function buildSpacePromptAssistDraft(
 	space: SpaceConfig,
 	target: SpacePromptTarget,
 	zh: boolean,
 ): string {
-	const currentText =
-		target === "header" ? space.promptHeader.trim() : space.promptFooter.trim();
+	const currentText = resolveTargetText(space, target);
+	const meta = TARGET_LABELS[target];
 
 	if (zh) {
-		const partLabel =
-			target === "header" ? "头部（角色定位与工作原则）" : "尾部（通用交付底线）";
 		return [
-			`请帮我优化 Vecway「${space.name}」空间的${partLabel}系统提示词。`,
+			`请帮我优化 Vecway「${space.name}」空间的${meta.zh}系统提示词。`,
 			"",
 			"【要求】",
 			"- 保持英文输出（与底层工具骨架语言一致，避免切换界面语言时变化）。",
+			...(meta.isTemplate
+				? ["- 保留并正确使用原有的 `{{...}}` 与 `{% if ... %}` 动态模板语法，不要破坏条件分支和变量占位符。"]
+				: []),
 			"- 表述简洁、正向、可执行，不要写多余的反向否定。",
 			"- 先问清楚我最想调整的方向，或者直接给出 1~2 个精炼的改写版本并说明改动点。",
 			"",
-			`## 当前${partLabel}`,
-			"```text",
+			`## 当前${meta.zh}`,
+			meta.isTemplate ? "```jinja2" : "```text",
 			currentText || "(当前为空)",
 			"```",
 			"",
@@ -79,20 +128,19 @@ export function buildSpacePromptAssistDraft(
 		].join("\n");
 	}
 
-	const partLabel =
-		target === "header"
-			? "Header (Role & Working Principles)"
-			: "Footer (General Delivery Principles)";
 	return [
-		`Help me refine the ${partLabel} system prompt for the "${space.name}" space in Vecway.`,
+		`Help me refine the ${meta.en} system prompt for the "${space.name}" space in Vecway.`,
 		"",
 		"Guidelines:",
-		"- Keep the final prompt in concise, direct English so it matches the locked tool skeleton.",
+		"- Keep the final prompt in concise, direct English so it matches the underlying template language.",
+		...(meta.isTemplate
+			? ["- Preserve valid Jinja `{{...}}` variables and `{% if ... %}` blocks so dynamic runtime injections keep working."]
+			: []),
 		"- Focus on positive, actionable principles without unnecessary boilerplate.",
 		"- Propose 1–2 concise revisions and briefly explain the trade-offs.",
 		"",
-		`## Current ${partLabel}`,
-		"```text",
+		`## Current ${meta.en}`,
+		meta.isTemplate ? "```jinja2" : "```text",
 		currentText || "(empty)",
 		"```",
 		"",

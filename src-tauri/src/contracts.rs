@@ -89,9 +89,15 @@ pub struct SpaceConfig {
     #[serde(default)]
     pub prompt_header: String,
     #[serde(default)]
+    pub prompt_middle: Option<String>,
+    #[serde(default)]
     pub engineering_footer: bool,
     #[serde(default)]
+    pub prompt_engineering_footer: Option<String>,
+    #[serde(default)]
     pub prompt_footer: String,
+    #[serde(default)]
+    pub prompt_subagent_handoff: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]

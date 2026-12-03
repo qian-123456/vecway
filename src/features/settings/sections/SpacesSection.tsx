@@ -2,9 +2,10 @@
  * Settings ▸ 空间 (`spaces`): two-level full-width layout.
  * - Overview list: all built-in and custom spaces with concise prompt & preference
  *   summaries, global conflict banner with one-click migration, and "+ New Space".
- * - Detail view: full-width unified 3-part system prompt editor on top (editable
- *   header + thin locked middle skeleton band + editable/engineering footer),
- *   followed by compact per-space model / thinking / approval overrides.
+ * - Detail view: full-width unified 3-part system prompt editor on top (header,
+ *   middle skeleton with optional custom edit, and general/engineering footer
+ *   with optional custom edit for built-in templates), followed by compact
+ *   per-space model / thinking / approval overrides.
  */
 
 import clsx from "clsx";
@@ -17,6 +18,7 @@ import {
 	Info,
 	Lock,
 	Maximize2,
+	Pencil,
 	Plus,
 	RotateCcw,
 	Sparkles,
@@ -190,6 +192,9 @@ export function SpacesSection() {
 	const [engFooterRawOpen, setEngFooterRawOpen] = useState(false);
 	const [generalFooterRawOpen, setGeneralFooterRawOpen] = useState(false);
 	const [fieldHelpOpen, setFieldHelpOpen] = useState(false);
+	const [editingMiddle, setEditingMiddle] = useState(false);
+	const [editingEngFooter, setEditingEngFooter] = useState(false);
+	const [editingSubagentHandoff, setEditingSubagentHandoff] = useState(false);
 	const [askingAi, setAskingAi] = useState<SpacePromptTarget | null>(null);
 	const [expandedEditor, setExpandedEditor] = useState<SpacePromptTarget | null>(null);
 	const [migrateTargetId, setMigrateTargetId] = useState<string>("code");
@@ -208,7 +213,10 @@ export function SpacesSection() {
 	// Drafts in detail view
 	const [nameDraft, setNameDraft] = useState("");
 	const [headerDraft, setHeaderDraft] = useState("");
+	const [middleDraft, setMiddleDraft] = useState("");
+	const [engFooterDraft, setEngFooterDraft] = useState("");
 	const [footerDraft, setFooterDraft] = useState("");
+	const [subagentHandoffDraft, setSubagentHandoffDraft] = useState("");
 	const saveStatus = useSaveStatus();
 
 	useEffect(() => {
@@ -244,18 +252,82 @@ export function SpacesSection() {
 		void refreshConflicts(target);
 	}, [detailId, refreshConflicts]);
 
+	const prevSyncedRef = useRef<{ space: SpaceConfig | null; parts: SpaceTemplateParts | null }>({
+		space: null,
+		parts: null,
+	});
+
 	useEffect(() => {
-		if (!selectedSpace) return;
-		setNameDraft(selectedSpace.name);
-		setHeaderDraft(selectedSpace.promptHeader);
-		setFooterDraft(selectedSpace.promptFooter);
-		setConfirmDelete(false);
-		setSkeletonView("closed");
-		setEngFooterRawOpen(false);
-		setGeneralFooterRawOpen(false);
-		setExpandedEditor(null);
-		setMigrateTargetId(selectedSpace.id);
-	}, [selectedSpace]);
+		if (!selectedSpace) {
+			prevSyncedRef.current = { space: null, parts };
+			return;
+		}
+		const prev = prevSyncedRef.current;
+		const switchedSpace = prev.space?.id !== selectedSpace.id;
+		prevSyncedRef.current = { space: selectedSpace, parts };
+
+		if (switchedSpace) {
+			setNameDraft(selectedSpace.name);
+			setHeaderDraft(selectedSpace.promptHeader);
+			setMiddleDraft(selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? "");
+			setEngFooterDraft(
+				selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? "",
+			);
+			setFooterDraft(selectedSpace.promptFooter);
+			setSubagentHandoffDraft(
+				selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "",
+			);
+			setEditingMiddle(selectedSpace.promptMiddle != null);
+			setEditingEngFooter(selectedSpace.promptEngineeringFooter != null);
+			setEditingSubagentHandoff(selectedSpace.promptSubagentHandoff != null);
+			setConfirmDelete(false);
+			setSkeletonView("closed");
+			setEngFooterRawOpen(false);
+			setGeneralFooterRawOpen(false);
+			setExpandedEditor(null);
+			setMigrateTargetId(selectedSpace.id);
+			return;
+		}
+
+		if (selectedSpace.name !== prev.space?.name) setNameDraft(selectedSpace.name);
+		if (selectedSpace.promptHeader !== prev.space?.promptHeader) {
+			setHeaderDraft(selectedSpace.promptHeader);
+		}
+		if (
+			selectedSpace.promptMiddle !== prev.space?.promptMiddle ||
+			(parts !== prev.parts && selectedSpace.promptMiddle == null)
+		) {
+			setMiddleDraft(selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? "");
+			if (selectedSpace.promptMiddle !== prev.space?.promptMiddle) {
+				setEditingMiddle(selectedSpace.promptMiddle != null);
+			}
+		}
+		if (
+			selectedSpace.promptEngineeringFooter !== prev.space?.promptEngineeringFooter ||
+			(parts !== prev.parts && selectedSpace.promptEngineeringFooter == null)
+		) {
+			setEngFooterDraft(
+				selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? "",
+			);
+			if (selectedSpace.promptEngineeringFooter !== prev.space?.promptEngineeringFooter) {
+				setEditingEngFooter(selectedSpace.promptEngineeringFooter != null);
+			}
+		}
+		if (selectedSpace.promptFooter !== prev.space?.promptFooter) {
+			setFooterDraft(selectedSpace.promptFooter);
+		}
+		if (
+			selectedSpace.promptSubagentHandoff !== prev.space?.promptSubagentHandoff ||
+			(parts !== prev.parts && selectedSpace.promptSubagentHandoff == null)
+		) {
+			setSubagentHandoffDraft(
+				selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "",
+			);
+			if (selectedSpace.promptSubagentHandoff !== prev.space?.promptSubagentHandoff) {
+				setEditingSubagentHandoff(selectedSpace.promptSubagentHandoff != null);
+			}
+		}
+	}, [selectedSpace, parts]);
 
 	// Escape closes the expanded prompt editor without dismissing Settings underneath.
 	useEffect(() => {
@@ -306,8 +378,11 @@ export function SpacesSection() {
 			hasProjects: newHasProjects,
 			useDefaultPrompt: false,
 			promptHeader: source?.promptHeader ?? "",
+			promptMiddle: source?.promptMiddle ?? null,
 			engineeringFooter: source?.engineeringFooter ?? false,
+			promptEngineeringFooter: source?.promptEngineeringFooter ?? null,
 			promptFooter: source?.promptFooter || parts?.generalFooter || "",
+			promptSubagentHandoff: source?.promptSubagentHandoff ?? null,
 			defaultModel: null,
 			defaultThinking: null,
 			defaultApprovalMode: null,
@@ -375,7 +450,16 @@ export function SpacesSection() {
 			const draftSpace: SpaceConfig = {
 				...selectedSpace,
 				promptHeader: headerDraft,
+				promptMiddle: editingMiddle
+					? middleDraft
+					: (selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? null),
+				promptEngineeringFooter: editingEngFooter
+					? engFooterDraft
+					: (selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? null),
 				promptFooter: footerDraft,
+				promptSubagentHandoff: editingSubagentHandoff
+					? subagentHandoffDraft
+					: (selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? null),
 			};
 			const { sessionId, stub } = await createSession({
 				cwd: globalWs.path,
@@ -449,8 +533,8 @@ export function SpacesSection() {
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<span>
 					{zh
-						? "只读模板：其中的 {{...}} 与 {% if ... %} 是动态程序字段，启动会话时会按当前工具、技能与主/子代理身份自动展开，不会原样发给模型。"
-						: "Read-only template: {{...}} and {% if ... %} are dynamic template fields expanded automatically at session launch based on active tools, skills, and subagent state."}
+						? "动态模板：其中的 {{...}} 与 {% if ... %} 是程序模板字段，启动会话时会按当前工具、技能与主/子代理身份自动展开，不会原样发给模型。"
+						: "Dynamic template: {{...}} and {% if ... %} are template fields expanded automatically at session launch based on active tools, skills, and subagent state."}
 				</span>
 				<button
 					type="button"
@@ -647,8 +731,65 @@ export function SpacesSection() {
 	const defaultForSelected =
 		parts?.defaultSpaces.find((s) => s.id === selectedSpace.id) ?? null;
 	const headerDirty = headerDraft !== selectedSpace.promptHeader;
+	const middleIsCustom = selectedSpace.promptMiddle != null;
+	const middleDirty =
+		editingMiddle &&
+		middleDraft !== (selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? "");
+	const engFooterIsCustom = selectedSpace.promptEngineeringFooter != null;
+	const engFooterDirty =
+		editingEngFooter &&
+		engFooterDraft !==
+			(selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? "");
 	const footerDirty = footerDraft !== selectedSpace.promptFooter;
+	const handoffIsCustom = selectedSpace.promptSubagentHandoff != null;
+	const handoffDirty =
+		editingSubagentHandoff &&
+		subagentHandoffDraft !==
+			(selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "");
 	const nameDirty = !selectedSpace.builtin && nameDraft.trim() !== selectedSpace.name;
+
+	const renderPromptActions = (opts: {
+		target: SpacePromptTarget;
+		dirty: boolean;
+		resetVisible: boolean;
+		resetLabel?: string;
+		onReset: () => void;
+		onSave: () => void;
+	}) => (
+		<div className="flex flex-wrap items-center gap-1.5">
+			<Button
+				size="sm"
+				variant="ghost"
+				onClick={() => setExpandedEditor(opts.target)}
+				title={zh ? "放大编辑" : "Expand editor"}
+			>
+				<Maximize2 size={12} />
+				<span className="whitespace-nowrap">{zh ? "放大" : "Expand"}</span>
+			</Button>
+			<Button
+				size="sm"
+				variant="ghost"
+				disabled={askingAi !== null}
+				onClick={() => void handleAskAi(opts.target)}
+			>
+				<Sparkles size={12} />
+				<span className="whitespace-nowrap">{zh ? "让 AI 帮我改" : "Ask AI"}</span>
+			</Button>
+			{opts.resetVisible && (
+				<Button size="sm" variant="ghost" onClick={opts.onReset}>
+					<RotateCcw size={12} />
+					<span className="whitespace-nowrap">
+						{opts.resetLabel ?? (zh ? "恢复默认" : "Reset")}
+					</span>
+				</Button>
+			)}
+			{opts.dirty && (
+				<Button size="sm" variant="primary" onClick={opts.onSave}>
+					{zh ? "保存" : "Save"}
+				</Button>
+			)}
+		</div>
+	);
 	const pickerValue = selectedSpace.defaultModel
 		? selectedSpace.defaultThinking
 			? `${selectedSpace.defaultModel}:${selectedSpace.defaultThinking}`
@@ -828,10 +969,22 @@ export function SpacesSection() {
 				</div>
 				<SettingsCard>
 				{selectedSpace.useDefaultPrompt ? (
-					<div className="px-4 py-4 text-xs leading-5 text-[var(--text-muted)]">
-						{zh
-							? "当前直接使用 OMP 官方默认系统提示词（推荐用于 Code 空间）。关闭右上角开关即可自定义三段式提示词。"
-							: "Using OMP's built-in default system prompt (recommended for Code). Turn off the switch above to customize the 3-part prompt."}
+					<div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs leading-5 text-[var(--text-muted)]">
+						<span>
+							{zh
+								? "当前直接使用 OMP 官方默认系统提示词（推荐用于 Code 空间）。关闭右上角开关即可自定义三段式提示词。"
+								: "Using OMP's built-in default system prompt (recommended for Code). Turn off the switch above to customize the 3-part prompt."}
+						</span>
+						<Button
+							size="sm"
+							variant="secondary"
+							onClick={() => void updateSelectedSpace({ useDefaultPrompt: false })}
+						>
+							<Pencil size={12} />
+							<span className="whitespace-nowrap">
+								{zh ? "切换到三段式并编辑" : "Customize 3-Part Prompt"}
+							</span>
+						</Button>
 					</div>
 				) : (
 					<div>
@@ -841,60 +994,24 @@ export function SpacesSection() {
 								<span className="text-xs font-medium text-[var(--text)]">
 									{zh ? "1 · 头部（角色与工作原则）" : "1 · Header (Role & Principles)"}
 								</span>
-								<div className="flex items-center gap-1.5">
-									<Button
-										size="sm"
-										variant="ghost"
-										onClick={() => setExpandedEditor("header")}
-										title={zh ? "放大编辑" : "Expand editor"}
-									>
-										<Maximize2 size={12} />
-										<span className="whitespace-nowrap">
-											{zh ? "放大" : "Expand"}
-										</span>
-									</Button>
-									<Button
-										size="sm"
-										variant="ghost"
-										disabled={askingAi !== null}
-										onClick={() => void handleAskAi("header")}
-									>
-										<Sparkles size={12} />
-										<span className="whitespace-nowrap">
-											{zh ? "让 AI 帮我改" : "Ask AI"}
-										</span>
-									</Button>
-									{defaultForSelected && (
-										<Button
-											size="sm"
-											variant="ghost"
-											onClick={() => {
-												setHeaderDraft(defaultForSelected.promptHeader);
-												void updateSelectedSpace(
-													{ promptHeader: defaultForSelected.promptHeader },
-													zh ? "已恢复默认头部" : "Restored default header",
-												);
-											}}
-										>
-											<RotateCcw size={12} />
-											<span className="whitespace-nowrap">{zh ? "恢复默认" : "Reset"}</span>
-										</Button>
-									)}
-									{headerDirty && (
-										<Button
-											size="sm"
-											variant="primary"
-											onClick={() =>
-												void updateSelectedSpace(
-													{ promptHeader: headerDraft },
-													zh ? "已保存头部提示词" : "Saved header prompt",
-												)
-											}
-										>
-											{zh ? "保存" : "Save"}
-										</Button>
-									)}
-								</div>
+								{renderPromptActions({
+									target: "header",
+									dirty: headerDirty,
+									resetVisible: Boolean(defaultForSelected),
+									onReset: () => {
+										if (!defaultForSelected) return;
+										setHeaderDraft(defaultForSelected.promptHeader);
+										void updateSelectedSpace(
+											{ promptHeader: defaultForSelected.promptHeader },
+											zh ? "已恢复默认头部" : "Restored default header",
+										);
+									},
+									onSave: () =>
+										void updateSelectedSpace(
+											{ promptHeader: headerDraft },
+											zh ? "已保存头部提示词" : "Saved header prompt",
+										),
+								})}
 							</div>
 							<AutoGrowTextarea
 								value={headerDraft}
@@ -909,99 +1026,187 @@ export function SpacesSection() {
 							/>
 						</div>
 
-						{/* Part 2: Thin Locked Middle Skeleton Band */}
-						<div className="border-y border-[var(--border)]/70 bg-[var(--bg-hover)]/35 px-4 py-2.5">
+						{/* Part 2: Middle Skeleton (built-in by default, optionally editable) */}
+						<div className="space-y-2.5 border-y border-[var(--border)]/70 bg-[var(--bg-hover)]/35 px-4 py-3">
 							<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
 								<span className="flex min-w-0 items-center gap-2">
-									<Lock size={12} className="shrink-0 text-[var(--text-dim)]" />
-									<span className="truncate font-medium">
+									{!editingMiddle && (
+										<Lock size={12} className="shrink-0 text-[var(--text-dim)]" />
+									)}
+									<span className="truncate font-medium text-[var(--text)]">
 										{zh
-											? "2 · 中部（工具、技能与子代理骨架 · 固定不可改）"
-											: "2 · Middle (Tools, Skills & Subagents Skeleton · Locked)"}
+											? "2 · 中部（工具、技能与子代理骨架）"
+											: "2 · Middle (Tools, Skills & Subagents Skeleton)"}
+									</span>
+									<span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+										{middleIsCustom
+											? zh
+												? "已自定义"
+												: "Customized"
+											: editingMiddle
+												? zh
+													? "编辑中"
+													: "Editing"
+												: zh
+													? "内置默认"
+													: "Built-in"}
 									</span>
 								</span>
-								<div className="flex shrink-0 items-center gap-3 text-[11px]">
-									<button
-										type="button"
-										onClick={() =>
-											setSkeletonView((v) => (v === "summary" ? "closed" : "summary"))
-										}
-										className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
-									>
-										<span>
-											{skeletonView === "summary"
-												? zh
-													? "收起说明"
-													: "Hide Summary"
-												: zh
-													? "查看说明"
-													: "Summary"}
-										</span>
-										{skeletonView === "summary" ? (
-											<ChevronDown size={12} />
-										) : (
-											<ChevronRight size={12} />
-										)}
-									</button>
-									<button
-										type="button"
-										onClick={() => setSkeletonView((v) => (v === "raw" ? "closed" : "raw"))}
-										className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
-									>
-										<span>
-											{skeletonView === "raw"
-												? zh
-													? "收起原始模板"
-													: "Hide Raw Template"
-												: zh
-													? "查看原始模板"
-													: "Raw Template"}
-										</span>
-										{skeletonView === "raw" ? (
-											<ChevronDown size={12} />
-										) : (
-											<ChevronRight size={12} />
-										)}
-									</button>
-								</div>
+								{editingMiddle ? (
+									renderPromptActions({
+										target: "middle",
+										dirty: middleDirty,
+										resetVisible: true,
+										resetLabel: middleIsCustom
+											? zh
+												? "恢复默认"
+												: "Reset"
+											: zh
+												? "取消编辑"
+												: "Cancel",
+										onReset: () => {
+											setMiddleDraft(parts?.middleSkeleton ?? "");
+											setEditingMiddle(false);
+											if (middleIsCustom) {
+												void updateSelectedSpace(
+													{ promptMiddle: null },
+													zh
+														? "已恢复默认中部骨架"
+														: "Restored built-in middle skeleton",
+												);
+											}
+										},
+										onSave: () =>
+											void updateSelectedSpace(
+												{ promptMiddle: middleDraft },
+												zh ? "已保存中部模板" : "Saved middle template",
+											),
+									})
+								) : (
+									<div className="flex shrink-0 flex-wrap items-center gap-3 text-[11px]">
+										<button
+											type="button"
+											onClick={() =>
+												setSkeletonView((v) =>
+													v === "summary" ? "closed" : "summary",
+												)
+											}
+											className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
+										>
+											<span>
+												{skeletonView === "summary"
+													? zh
+														? "收起说明"
+														: "Hide Summary"
+													: zh
+														? "查看说明"
+														: "Summary"}
+											</span>
+											{skeletonView === "summary" ? (
+												<ChevronDown size={12} />
+											) : (
+												<ChevronRight size={12} />
+											)}
+										</button>
+										<button
+											type="button"
+											onClick={() =>
+												setSkeletonView((v) =>
+													v === "raw" ? "closed" : "raw",
+												)
+											}
+											className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
+										>
+											<span>
+												{skeletonView === "raw"
+													? zh
+														? "收起原始模板"
+														: "Hide Raw Template"
+													: zh
+														? "查看原始模板"
+														: "Raw Template"}
+											</span>
+											{skeletonView === "raw" ? (
+												<ChevronDown size={12} />
+											) : (
+												<ChevronRight size={12} />
+											)}
+										</button>
+										<Button
+											size="sm"
+											variant="ghost"
+											disabled={!parts}
+											onClick={() => {
+												setMiddleDraft(parts?.middleSkeleton ?? "");
+												setSkeletonView("closed");
+												setEditingMiddle(true);
+											}}
+										>
+											<Pencil size={12} />
+											<span className="whitespace-nowrap">
+												{zh ? "自定义编辑" : "Edit Template"}
+											</span>
+										</Button>
+									</div>
+								)}
 							</div>
-							{skeletonView === "summary" && (
-								<ul className="mt-2.5 list-disc space-y-1 rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3 pl-7 text-xs leading-5 text-[var(--text-muted)]">
-									<li>
-										{zh
-											? "动态挂载当前可用的工具清单、挂载命令、已安装技能与常驻规则"
-											: "Dynamically injects available tools, mounted commands, installed skills, and active rules"}
-									</li>
-									<li>
-										{zh
-											? "内嵌图表与媒体渲染格式规范（表格、Mermaid、SVG、图片/网页嵌入）"
-											: "Inline visual formatting rules (tables, Mermaid, SVG, image and page embeds)"}
-									</li>
-									<li>
-										{zh
-											? "批量并行调用工具、文件读写与探索效率规范"
-											: "Batched tool calls, file I/O, and focused exploration guidelines"}
-									</li>
-									<li>
-										{zh
-											? "多代理委派策略与任务切分规则"
-											: "Subagent delegation policy and task-slicing guidelines"}
-									</li>
-								</ul>
-							)}
-							{skeletonView === "raw" && (
-								<div className="mt-2.5 space-y-2">
+							{editingMiddle ? (
+								<div className="space-y-2">
 									{templateFieldNote}
-									<pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-										{parts
-											? parts.middleSkeleton
-											: partsError
-												? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
-												: zh
-													? "正在加载原始模板…"
-													: "Loading raw template..."}
-									</pre>
+									<AutoGrowTextarea
+										value={middleDraft}
+										onChange={setMiddleDraft}
+										minHeight={160}
+										maxHeight={360}
+										className="font-mono text-[12px] leading-5"
+										placeholder={
+											zh
+												? "留空保存将省略中部骨架（谨慎修改 {{...}} / {% if ... %} 模板变量）"
+												: "Leave blank to omit middle skeleton (preserve Jinja template tags as needed)"
+										}
+									/>
 								</div>
+							) : (
+								<>
+									{skeletonView === "summary" && (
+										<ul className="list-disc space-y-1 rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3 pl-7 text-xs leading-5 text-[var(--text-muted)]">
+											<li>
+												{zh
+													? "动态挂载当前可用的工具清单、挂载命令、已安装技能与常驻规则"
+													: "Dynamically injects available tools, mounted commands, installed skills, and active rules"}
+											</li>
+											<li>
+												{zh
+													? "内嵌图表与媒体渲染格式规范（表格、Mermaid、SVG、图片/网页嵌入）"
+													: "Inline visual formatting rules (tables, Mermaid, SVG, image and page embeds)"}
+											</li>
+											<li>
+												{zh
+													? "批量并行调用工具、文件读写与探索效率规范"
+													: "Batched tool calls, file I/O, and focused exploration guidelines"}
+											</li>
+											<li>
+												{zh
+													? "多代理委派策略与任务切分规则"
+													: "Subagent delegation policy and task-slicing guidelines"}
+											</li>
+										</ul>
+									)}
+									{skeletonView === "raw" && (
+										<div className="space-y-2">
+											{templateFieldNote}
+											<pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
+												{parts
+													? parts.middleSkeleton
+													: partsError
+														? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
+														: zh
+															? "正在加载原始模板…"
+															: "Loading raw template..."}
+											</pre>
+										</div>
+									)}
+								</>
 							)}
 						</div>
 
@@ -1026,150 +1231,314 @@ export function SpacesSection() {
 							</div>
 
 							{selectedSpace.engineeringFooter ? (
-								<div className="space-y-2.5 rounded-lg border border-[var(--border)]/70 bg-[var(--bg)]/60 p-3 text-xs text-[var(--text-muted)]">
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<span className="font-medium text-[var(--text)]">
-											{zh ? "OMP 标准软件工程验证与清理" : "OMP Standard Engineering Verification"}
-										</span>
-										<button
-											type="button"
-											onClick={() => setEngFooterRawOpen((v) => !v)}
-											className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
-										>
-											<span>
-												{engFooterRawOpen
-													? zh
-														? "收起原始模板"
-														: "Hide Raw Template"
-													: zh
-														? "查看原始模板"
-														: "Raw Template"}
-											</span>
-											{engFooterRawOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-										</button>
-									</div>
-									<ul className="list-disc space-y-1 pl-4 leading-5">
-										<li>
-											{zh
-												? "修改代码前先核对既有模式与调用引用，避免引入第二套约定"
-												: "Checks existing patterns and symbol references before editing code"}
-										</li>
-										<li>
-											{zh
-												? "主代理改动后运行最轻量的针对性静态检查、单测或界面实测；子代理不抢跑构建，仅交接检查项"
-												: "Main agent runs targeted checks/tests or UI verification after edits; subagents hand off checks instead of running builds"}
-										</li>
-										<li>
-											{zh
-												? "收尾清理一次性临时脚本，端到端交付不留占位或未核实结论"
-												: "Cleans up throwaway scripts and delivers complete, verified changes without stubs or fabricated output"}
-										</li>
-									</ul>
-									{engFooterRawOpen && (
-										<div className="space-y-2">
-											{templateFieldNote}
-											<pre className="max-h-56 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-												{parts
-													? parts.engineeringFooter
-													: partsError
-														? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
+								editingEngFooter ? (
+									<div className="space-y-2">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+												<span>
+													{engFooterIsCustom
+														? zh
+															? "已自定义工程验证模板"
+															: "Customized engineering footer"
 														: zh
-															? "正在加载原始模板…"
-															: "Loading raw template..."}
-											</pre>
-										</div>
-									)}
-								</div>
-							) : (
-								<div className="space-y-2">
-									<AutoGrowTextarea
-										value={footerDraft}
-										onChange={setFooterDraft}
-										minHeight={105}
-										maxHeight={250}
-									/>
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<button
-											type="button"
-											onClick={() => setGeneralFooterRawOpen((v) => !v)}
-											className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
-										>
-											<Lock size={11} className="shrink-0" />
-											<span>
-												{generalFooterRawOpen
-													? zh
-														? "收起子代理交接模板"
-														: "Hide Subagent Hand-off Template"
-													: zh
-														? "已自动附带子代理交接分支 · 查看原始模板"
-														: "Includes conditional subagent hand-off · Raw Template"}
+															? "正在基于内置工程验证模板编辑"
+															: "Editing built-in engineering footer"}
+												</span>
 											</span>
-											{generalFooterRawOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-										</button>
-										<div className="flex items-center gap-1.5">
-											<Button
-												size="sm"
-												variant="ghost"
-												onClick={() => setExpandedEditor("footer")}
-												title={zh ? "放大编辑" : "Expand editor"}
-											>
-												<Maximize2 size={12} />
-												<span className="whitespace-nowrap">
-													{zh ? "放大" : "Expand"}
+											{renderPromptActions({
+												target: "engineeringFooter",
+												dirty: engFooterDirty,
+												resetVisible: true,
+												resetLabel: engFooterIsCustom
+													? zh
+														? "恢复默认"
+														: "Reset"
+													: zh
+														? "取消编辑"
+														: "Cancel",
+												onReset: () => {
+													setEngFooterDraft(parts?.engineeringFooter ?? "");
+													setEditingEngFooter(false);
+													if (engFooterIsCustom) {
+														void updateSelectedSpace(
+															{ promptEngineeringFooter: null },
+															zh
+																? "已恢复默认工程验证尾部"
+																: "Restored built-in engineering footer",
+														);
+													}
+												},
+												onSave: () =>
+													void updateSelectedSpace(
+														{ promptEngineeringFooter: engFooterDraft },
+														zh
+															? "已保存工程验证尾部"
+															: "Saved engineering footer",
+													),
+											})}
+										</div>
+										{templateFieldNote}
+										<AutoGrowTextarea
+											value={engFooterDraft}
+											onChange={setEngFooterDraft}
+											minHeight={140}
+											maxHeight={340}
+											className="font-mono text-[12px] leading-5"
+										/>
+									</div>
+								) : (
+									<div className="space-y-2.5 rounded-lg border border-[var(--border)]/70 bg-[var(--bg)]/60 p-3 text-xs text-[var(--text-muted)]">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="flex items-center gap-2 font-medium text-[var(--text)]">
+												<span>
+													{zh
+														? "OMP 标准软件工程验证与清理"
+														: "OMP Standard Engineering Verification"}
 												</span>
-											</Button>
-											<Button
-												size="sm"
-												variant="ghost"
-												disabled={askingAi !== null}
-												onClick={() => void handleAskAi("footer")}
-											>
-												<Sparkles size={12} />
-												<span className="whitespace-nowrap">
-													{zh ? "让 AI 帮我改" : "Ask AI"}
+												<span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+													{zh ? "内置默认" : "Built-in"}
 												</span>
-											</Button>
-											{parts && (
+											</span>
+											<div className="flex flex-wrap items-center gap-3">
+												<button
+													type="button"
+													onClick={() => setEngFooterRawOpen((v) => !v)}
+													className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
+												>
+													<span>
+														{engFooterRawOpen
+															? zh
+																? "收起原始模板"
+																: "Hide Raw Template"
+															: zh
+																? "查看原始模板"
+																: "Raw Template"}
+													</span>
+													{engFooterRawOpen ? (
+														<ChevronDown size={12} />
+													) : (
+														<ChevronRight size={12} />
+													)}
+												</button>
 												<Button
 													size="sm"
 													variant="ghost"
+													disabled={!parts}
 													onClick={() => {
-														setFooterDraft(parts.generalFooter);
-														void updateSelectedSpace(
-															{ promptFooter: parts.generalFooter },
-															zh ? "已恢复默认尾部" : "Restored default footer",
+														setEngFooterDraft(
+															parts?.engineeringFooter ?? "",
 														);
+														setEngFooterRawOpen(false);
+														setEditingEngFooter(true);
 													}}
 												>
-													<RotateCcw size={12} />
-													<span className="whitespace-nowrap">{zh ? "恢复默认" : "Reset"}</span>
+													<Pencil size={12} />
+													<span className="whitespace-nowrap">
+														{zh ? "自定义编辑" : "Edit Template"}
+													</span>
 												</Button>
-											)}
-											{footerDirty && (
-												<Button
-													size="sm"
-													variant="primary"
-													onClick={() =>
-														void updateSelectedSpace(
-															{ promptFooter: footerDraft },
-															zh ? "已保存尾部提示词" : "Saved footer prompt",
-														)
-													}
-												>
-													{zh ? "保存" : "Save"}
-												</Button>
-											)}
+											</div>
 										</div>
+										<ul className="list-disc space-y-1 pl-4 leading-5">
+											<li>
+												{zh
+													? "修改代码前先核对既有模式与调用引用，避免引入第二套约定"
+													: "Checks existing patterns and symbol references before editing code"}
+											</li>
+											<li>
+												{zh
+													? "主代理改动后运行最轻量的针对性静态检查、单测或界面实测；子代理不抢跑构建，仅交接检查项"
+													: "Main agent runs targeted checks/tests or UI verification after edits; subagents hand off checks instead of running builds"}
+											</li>
+											<li>
+												{zh
+													? "收尾清理一次性临时脚本，端到端交付不留占位或未核实结论"
+													: "Cleans up throwaway scripts and delivers complete, verified changes without stubs or fabricated output"}
+											</li>
+										</ul>
+										{engFooterRawOpen && (
+											<div className="space-y-2">
+												{templateFieldNote}
+												<pre className="max-h-56 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
+													{parts
+														? parts.engineeringFooter
+														: partsError
+															? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
+															: zh
+																? "正在加载原始模板…"
+																: "Loading raw template..."}
+												</pre>
+											</div>
+										)}
 									</div>
-									{generalFooterRawOpen && (
-										<div className="space-y-2 pt-1">
-											{templateFieldNote}
-											<pre className="max-h-48 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-												{parts?.generalSubagentHandoff ??
-													"{% if subagent %}\n# Subagent Hand-off\n- Focus strictly on your assigned slice and return concise, verified findings or artifacts to the main agent; leave final user-facing wrap-up to the main agent.\n{% endif %}"}
-											</pre>
+								)
+							) : (
+								<div className="space-y-3">
+									<div className="space-y-2">
+										<div className="flex flex-wrap items-center justify-end gap-2">
+											{renderPromptActions({
+												target: "footer",
+												dirty: footerDirty,
+												resetVisible: Boolean(parts),
+												onReset: () => {
+													if (!parts) return;
+													setFooterDraft(parts.generalFooter);
+													void updateSelectedSpace(
+														{ promptFooter: parts.generalFooter },
+														zh
+															? "已恢复默认尾部"
+															: "Restored default footer",
+													);
+												},
+												onSave: () =>
+													void updateSelectedSpace(
+														{ promptFooter: footerDraft },
+														zh
+															? "已保存尾部提示词"
+															: "Saved footer prompt",
+													),
+											})}
 										</div>
-									)}
+										<AutoGrowTextarea
+											value={footerDraft}
+											onChange={setFooterDraft}
+											minHeight={105}
+											maxHeight={250}
+										/>
+									</div>
+
+									<div className="space-y-2 rounded-lg border border-[var(--border)]/60 bg-[var(--bg)]/50 px-3 py-2.5">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+												{!editingSubagentHandoff && (
+													<Lock
+														size={11}
+														className="shrink-0 text-[var(--text-dim)]"
+													/>
+												)}
+												<span>
+													{zh
+														? "子代理交接分支"
+														: "Subagent Hand-off Branch"}
+												</span>
+												<span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+													{handoffIsCustom
+														? zh
+															? "已自定义"
+															: "Customized"
+														: editingSubagentHandoff
+															? zh
+																? "编辑中"
+																: "Editing"
+															: zh
+																? "内置默认"
+																: "Built-in"}
+												</span>
+											</span>
+											{editingSubagentHandoff ? (
+												renderPromptActions({
+													target: "subagentHandoff",
+													dirty: handoffDirty,
+													resetVisible: true,
+													resetLabel: handoffIsCustom
+														? zh
+															? "恢复默认"
+															: "Reset"
+														: zh
+															? "取消编辑"
+															: "Cancel",
+													onReset: () => {
+														setSubagentHandoffDraft(
+															parts?.generalSubagentHandoff ?? "",
+														);
+														setEditingSubagentHandoff(false);
+														if (handoffIsCustom) {
+															void updateSelectedSpace(
+																{ promptSubagentHandoff: null },
+																zh
+																	? "已恢复默认子代理交接分支"
+																	: "Restored built-in subagent hand-off",
+															);
+														}
+													},
+													onSave: () =>
+														void updateSelectedSpace(
+															{
+																promptSubagentHandoff:
+																	subagentHandoffDraft,
+															},
+															zh
+																? "已保存子代理交接分支"
+																: "Saved subagent hand-off",
+														),
+												})
+											) : (
+												<div className="flex flex-wrap items-center gap-3">
+													<button
+														type="button"
+														onClick={() =>
+															setGeneralFooterRawOpen((v) => !v)
+														}
+														className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-dim)] transition-colors hover:text-[var(--text)]"
+													>
+														<span>
+															{generalFooterRawOpen
+																? zh
+																	? "收起原始模板"
+																	: "Hide Raw Template"
+																: zh
+																	? "查看原始模板"
+																	: "Raw Template"}
+														</span>
+														{generalFooterRawOpen ? (
+															<ChevronDown size={12} />
+														) : (
+															<ChevronRight size={12} />
+														)}
+													</button>
+													<Button
+														size="sm"
+														variant="ghost"
+														disabled={!parts}
+														onClick={() => {
+															setSubagentHandoffDraft(
+																parts?.generalSubagentHandoff ?? "",
+															);
+															setGeneralFooterRawOpen(false);
+															setEditingSubagentHandoff(true);
+														}}
+													>
+														<Pencil size={12} />
+														<span className="whitespace-nowrap">
+															{zh ? "自定义编辑" : "Edit Template"}
+														</span>
+													</Button>
+												</div>
+											)}
+										</div>
+										{editingSubagentHandoff ? (
+											<div className="space-y-2">
+												{templateFieldNote}
+												<AutoGrowTextarea
+													value={subagentHandoffDraft}
+													onChange={setSubagentHandoffDraft}
+													minHeight={95}
+													maxHeight={220}
+													className="font-mono text-[12px] leading-5"
+												/>
+											</div>
+										) : (
+											generalFooterRawOpen && (
+												<div className="space-y-2 pt-1">
+													{templateFieldNote}
+													<pre className="max-h-48 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
+														{parts?.generalSubagentHandoff ??
+															"{% if subagent %}\n# Subagent Hand-off\n- Focus strictly on your assigned slice and return concise, verified findings or artifacts to the main agent; leave final user-facing wrap-up to the main agent.\n{% endif %}"}
+													</pre>
+												</div>
+											)
+										)}
+									</div>
 								</div>
 							)}
 						</div>
@@ -1253,100 +1622,174 @@ export function SpacesSection() {
 			{/* Focused expanded editor modal */}
 			{expandedEditor &&
 				typeof document !== "undefined" &&
-				createPortal(
-					<div
-						role="dialog"
-						aria-modal="true"
-						data-layer="modal"
-						style={{ zIndex: Z_LAYER.modal }}
-						className="fixed inset-0 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[2px]"
-						onClick={(e) => {
-							if (e.target === e.currentTarget) setExpandedEditor(null);
-						}}
-					>
-						<div className="flex h-[min(80vh,720px)] w-[min(90vw,860px)] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl">
-							<div className="flex items-center justify-between gap-3 border-b border-[var(--border-divider)] px-5 py-3.5">
-								<div className="min-w-0">
-									<div className="truncate text-sm font-semibold text-[var(--text)]">
-										{selectedSpace.name} ·{" "}
-										{expandedEditor === "header"
-											? zh
-												? "1 · 头部（角色与工作原则）"
-												: "1 · Header (Role & Principles)"
-											: zh
-												? "3 · 尾部（通用交付纪律）"
-												: "3 · Footer (General Delivery)"}
+				(() => {
+					const expandedMeta: Record<
+						SpacePromptTarget,
+						{
+							title: string;
+							value: string;
+							dirty: boolean;
+							isTemplate: boolean;
+							onChange: (val: string) => void;
+							onSave: () => void;
+						}
+					> = {
+						header: {
+							title: zh
+								? "1 · 头部（角色与工作原则）"
+								: "1 · Header (Role & Principles)",
+							value: headerDraft,
+							dirty: headerDirty,
+							isTemplate: false,
+							onChange: setHeaderDraft,
+							onSave: () =>
+								void updateSelectedSpace(
+									{ promptHeader: headerDraft },
+									zh ? "已保存头部提示词" : "Saved header prompt",
+								),
+						},
+						middle: {
+							title: zh
+								? "2 · 中部（工具、技能与子代理骨架）"
+								: "2 · Middle (Tools, Skills & Subagents Skeleton)",
+							value: middleDraft,
+							dirty: middleDirty,
+							isTemplate: true,
+							onChange: setMiddleDraft,
+							onSave: () =>
+								void updateSelectedSpace(
+									{ promptMiddle: middleDraft },
+									zh ? "已保存中部模板" : "Saved middle template",
+								),
+						},
+						engineeringFooter: {
+							title: zh
+								? "3 · 尾部（软件工程验证模板）"
+								: "3 · Footer (Engineering Verification Template)",
+							value: engFooterDraft,
+							dirty: engFooterDirty,
+							isTemplate: true,
+							onChange: setEngFooterDraft,
+							onSave: () =>
+								void updateSelectedSpace(
+									{ promptEngineeringFooter: engFooterDraft },
+									zh ? "已保存工程验证尾部" : "Saved engineering footer",
+								),
+						},
+						footer: {
+							title: zh
+								? "3 · 尾部（通用交付纪律）"
+								: "3 · Footer (General Delivery)",
+							value: footerDraft,
+							dirty: footerDirty,
+							isTemplate: false,
+							onChange: setFooterDraft,
+							onSave: () =>
+								void updateSelectedSpace(
+									{ promptFooter: footerDraft },
+									zh ? "已保存尾部提示词" : "Saved footer prompt",
+								),
+						},
+						subagentHandoff: {
+							title: zh
+								? "3 · 尾部（子代理交接分支）"
+								: "3 · Footer (Subagent Hand-off Branch)",
+							value: subagentHandoffDraft,
+							dirty: handoffDirty,
+							isTemplate: true,
+							onChange: setSubagentHandoffDraft,
+							onSave: () =>
+								void updateSelectedSpace(
+									{ promptSubagentHandoff: subagentHandoffDraft },
+									zh ? "已保存子代理交接分支" : "Saved subagent hand-off",
+								),
+						},
+					};
+					const cur = expandedMeta[expandedEditor];
+					return createPortal(
+						<div
+							role="dialog"
+							aria-modal="true"
+							data-layer="modal"
+							style={{ zIndex: Z_LAYER.modal }}
+							className="fixed inset-0 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[2px]"
+							onClick={(e) => {
+								if (e.target === e.currentTarget) setExpandedEditor(null);
+							}}
+						>
+							<div className="flex h-[min(80vh,720px)] w-[min(90vw,860px)] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-2xl">
+								<div className="flex items-center justify-between gap-3 border-b border-[var(--border-divider)] px-5 py-3.5">
+									<div className="min-w-0">
+										<div className="truncate text-sm font-semibold text-[var(--text)]">
+											{selectedSpace.name} · {cur.title}
+										</div>
+									</div>
+									<div className="flex shrink-0 items-center gap-2">
+										<Button
+											size="sm"
+											variant="ghost"
+											disabled={askingAi !== null}
+											onClick={() => {
+												const target = expandedEditor;
+												setExpandedEditor(null);
+												void handleAskAi(target);
+											}}
+										>
+											<Sparkles size={12} />
+											<span className="whitespace-nowrap">
+												{zh ? "让 AI 帮我改" : "Ask AI"}
+											</span>
+										</Button>
+										<button
+											type="button"
+											aria-label={zh ? "关闭" : "Close"}
+											onClick={() => setExpandedEditor(null)}
+											className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+										>
+											<X size={15} />
+										</button>
 									</div>
 								</div>
-								<div className="flex shrink-0 items-center gap-2">
+								<div className="flex min-h-0 flex-1 flex-col gap-3 p-5">
+									{cur.isTemplate && templateFieldNote}
+									<textarea
+										value={cur.value}
+										onChange={(e) => cur.onChange(e.target.value)}
+										autoFocus
+										className={clsx(
+											"min-h-0 flex-1 w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 leading-6 text-[var(--text)] outline-none focus:border-[var(--accent)]",
+											cur.isTemplate
+												? "font-mono text-[12.5px]"
+												: "text-[13.5px]",
+										)}
+									/>
+								</div>
+								<div className="flex items-center justify-end gap-2 border-t border-[var(--border-divider)] px-5 py-3">
 									<Button
 										size="sm"
 										variant="ghost"
-										disabled={askingAi !== null}
-										onClick={() => {
-											const target = expandedEditor;
-											setExpandedEditor(null);
-											void handleAskAi(target);
-										}}
-									>
-										<Sparkles size={12} />
-										<span className="whitespace-nowrap">
-											{zh ? "让 AI 帮我改" : "Ask AI"}
-										</span>
-									</Button>
-									<button
-										type="button"
-										aria-label={zh ? "关闭" : "Close"}
 										onClick={() => setExpandedEditor(null)}
-										className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
 									>
-										<X size={15} />
-									</button>
+										{zh ? "完成" : "Done"}
+									</Button>
+									{cur.dirty && (
+										<Button
+											size="sm"
+											variant="primary"
+											onClick={() => {
+												cur.onSave();
+												setExpandedEditor(null);
+											}}
+										>
+											{zh ? "保存并关闭" : "Save & Close"}
+										</Button>
+									)}
 								</div>
 							</div>
-							<div className="flex-1 p-5">
-								<textarea
-									value={expandedEditor === "header" ? headerDraft : footerDraft}
-									onChange={(e) =>
-										expandedEditor === "header"
-											? setHeaderDraft(e.target.value)
-											: setFooterDraft(e.target.value)
-									}
-									autoFocus
-									className="h-full w-full resize-none rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-[13.5px] leading-6 text-[var(--text)] outline-none focus:border-[var(--accent)]"
-								/>
-							</div>
-							<div className="flex items-center justify-end gap-2 border-t border-[var(--border-divider)] px-5 py-3">
-								<Button
-									size="sm"
-									variant="ghost"
-									onClick={() => setExpandedEditor(null)}
-								>
-									{zh ? "完成" : "Done"}
-								</Button>
-								{(expandedEditor === "header" ? headerDirty : footerDirty) && (
-									<Button
-										size="sm"
-										variant="primary"
-										onClick={() => {
-											const target = expandedEditor;
-											void updateSelectedSpace(
-												target === "header"
-													? { promptHeader: headerDraft }
-													: { promptFooter: footerDraft },
-												zh ? "已保存提示词" : "Saved prompt",
-											);
-											setExpandedEditor(null);
-										}}
-									>
-										{zh ? "保存并关闭" : "Save & Close"}
-									</Button>
-								)}
-							</div>
-						</div>
-					</div>,
-					document.body,
-				)}
+						</div>,
+						document.body,
+					);
+				})()}
 		</div>
 	);
 }
