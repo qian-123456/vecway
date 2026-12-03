@@ -14,7 +14,10 @@ import { tNow } from "../../stores/language";
 import { AttachedIdeasList } from "./AttachedIdeasList";
 import {
 	backlogItemToAttachedIdea,
+	collectAttachedIdeaImages,
 	mergeAttachedIdeas,
+	remapIdeaTextTokensForDisplay,
+	removeImagePathFromIdea,
 	serializeAttachedIdeasForPrompt,
 } from "./attachedIdeaUtils";
 
@@ -119,6 +122,64 @@ describe("attachedIdeaUtils", () => {
 			ideaIds: ["solo"],
 		});
 	});
+
+	it("collects unified image slots after baseImages with deduplication and unreferenced images", () => {
+		const items = [
+			makeAttached("i1", "先看 🖼️ #1 再看 🖼️ #2", {
+				images: [" /base-2.png ", "/idea-a.png"],
+			}),
+			makeAttached("i2", "旧标记 [图片: /idea-b.png] 与 🖼️ #1", {
+				images: ["/idea-a.png", "/idea-extra.png"],
+			}),
+		];
+		const index = collectAttachedIdeaImages(items, [
+			{ path: "/base-1.png" },
+			{ path: "/base-2.png" },
+		]);
+		expect(index.addedImages).toEqual(["/idea-a.png", "/idea-b.png", "/idea-extra.png"]);
+		expect(index.allImages).toEqual([
+			"/base-1.png",
+			"/base-2.png",
+			"/idea-a.png",
+			"/idea-b.png",
+			"/idea-extra.png",
+		]);
+		expect(Object.fromEntries(index.slotByPath)).toEqual({
+			"/base-1.png": 1,
+			"/base-2.png": 2,
+			"/idea-a.png": 3,
+			"/idea-b.png": 4,
+			"/idea-extra.png": 5,
+		});
+	});
+
+	it("remaps inline tokens and legacy tags for display without mutating item and preserves missing tokens", () => {
+		const item = makeAttached("r1", "看 🖼️ #1, 🖼️ #2, 🖼️ #9 和 [图片: /c.png] [图片: /missing.png]", {
+			images: ["/a.png", "/unmapped.png"],
+		});
+		const slots = new Map<string, number>([
+			["/a.png", 3],
+			["/c.png", 5],
+		]);
+		expect(remapIdeaTextTokensForDisplay(item, slots)).toBe(
+			"看 🖼️ #3, 🖼️ #2, 🖼️ #9 和 🖼️ #5 [图片: /missing.png]",
+		);
+		expect(item.text).toBe("看 🖼️ #1, 🖼️ #2, 🖼️ #9 和 [图片: /c.png] [图片: /missing.png]");
+	});
+
+	it("removes matching image paths from an idea and renumbers remaining item-local tokens", () => {
+		const item = makeAttached("rm-img", "主图 🖼️ #1 副图 🖼️ #2 重复 🖼️ #3", {
+			images: ["/dup.png", "/keep.png", " /dup.png "],
+		});
+		expect(removeImagePathFromIdea(item, "/absent.png")).toBeNull();
+		expect(removeImagePathFromIdea(item, "   ")).toBeNull();
+		expect(removeImagePathFromIdea(item, "/dup.png")).toEqual({
+			id: "rm-img",
+			kind: "idea",
+			text: "主图  副图 🖼️ #1 重复",
+			images: ["/keep.png"],
+		});
+	});
 });
 
 describe("AttachedIdeasList", () => {
@@ -201,6 +262,93 @@ describe("AttachedIdeasList", () => {
 		});
 	});
 
+	it("renders one unified deduplicated top strip across multiple items, remaps inline tokens, and removes shared images from all matching items", () => {
+		const onUpdate = vi.fn();
+		const items = [
+			makeAttached("m1", "第一条 🖼️ #1 和 🖼️ #2", {
+				kind: "bug",
+				images: ["/a.png", "/shared.png"],
+			}),
+			makeAttached("m2", "第二条 🖼️ #1 以及 🖼️ #2", {
+				kind: "idea",
+				images: ["/shared.png", "/c.png"],
+			}),
+		];
+		render(<AttachedIdeasList items={items} onUpdate={onUpdate} onRemove={vi.fn()} />);
+
+		// Exactly 3 unified thumbnails (#1, #2, #3) — no per-row duplicates.
+		expect(screen.getAllByRole("img")).toHaveLength(3);
+		expect(screen.getByAltText(tNow("chat.imageNum", { index: 1 }))).toBeTruthy();
+		expect(screen.getByAltText(tNow("chat.imageNum", { index: 2 }))).toBeTruthy();
+		expect(screen.getByAltText(tNow("chat.imageNum", { index: 3 }))).toBeTruthy();
+
+		// Item 2's inline tokens are remapped to unified #2 (/shared.png) and #3 (/c.png).
+		const token3Btn = screen.getByRole("button", { name: `${tNow("chat.clickToZoom")} 🖼️ #3` });
+		fireEvent.click(token3Btn);
+		expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
+		expect(screen.getByText("3 / 3")).toBeTruthy();
+		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+
+		// Clicking unified thumbnail #2 opens preview at 2 / 3.
+		const thumb2 = screen.getByAltText(tNow("chat.imageNum", { index: 2 }));
+		fireEvent.click(thumb2.parentElement!);
+		expect(screen.getByText("2 / 3")).toBeTruthy();
+		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+
+		// Removing shared thumbnail #2 (/shared.png) updates both items containing it.
+		const removeImgBtns = screen.getAllByTitle(tNow("chat.removeImage"));
+		fireEvent.click(removeImgBtns[1]);
+		expect(onUpdate).toHaveBeenCalledTimes(2);
+		expect(onUpdate).toHaveBeenNthCalledWith(1, "m1", {
+			id: "m1",
+			kind: "bug",
+			text: "第一条 🖼️ #1 和",
+			images: ["/a.png"],
+		});
+		expect(onUpdate).toHaveBeenNthCalledWith(2, "m2", {
+			id: "m2",
+			kind: "idea",
+			text: "第二条  以及 🖼️ #1",
+			images: ["/c.png"],
+		});
+	});
+
+	it("supports externalImages mode by hiding internal strip/modal and delegating remapped token clicks", () => {
+		const onOpenExternalImage = vi.fn();
+		const items = [
+			makeAttached("ext-1", "参考 🖼️ #1 和 🖼️ #2", {
+				kind: "bug",
+				images: ["/idea-1.png", "/idea-2.png"],
+			}),
+		];
+		const slotByPath = new Map<string, number>([
+			["/base-1.png", 1],
+			["/base-2.png", 2],
+			["/idea-1.png", 3],
+			["/idea-2.png", 4],
+		]);
+		render(
+			<AttachedIdeasList
+				items={items}
+				onUpdate={vi.fn()}
+				onRemove={vi.fn()}
+				externalImages
+				imageSlotByPath={slotByPath}
+				externalImageCount={4}
+				onOpenExternalImage={onOpenExternalImage}
+			/>,
+		);
+
+		// No internal thumbnail strip is rendered.
+		expect(screen.queryAllByRole("img")).toHaveLength(0);
+
+		// Inline tokens are remapped to #3 and #4 and delegate 0-based index to parent.
+		const token4Btn = screen.getByRole("button", { name: `${tNow("chat.clickToZoom")} 🖼️ #4` });
+		fireEvent.click(token4Btn);
+		expect(onOpenExternalImage).toHaveBeenCalledWith(3);
+		expect(document.querySelector('[data-layer="lightbox"]')).toBeNull();
+	});
+
 	it("supports inline editing with Enter save (without bubbling to parent) and preserves id on full rewrite", () => {
 		const onUpdate = vi.fn();
 		const parentKeyDown = vi.fn();
@@ -242,8 +390,8 @@ describe("AttachedIdeasList", () => {
 		const textarea = screen.getByRole("textbox");
 
 		// Open preview lightbox while editing: Escape should NOT cancel edit while lightbox exists.
-		const thumb = screen.getByAltText(tNow("chat.imageNum", { index: 1 }));
-		fireEvent.click(thumb.parentElement!);
+		const thumbs = screen.getAllByAltText(tNow("chat.imageNum", { index: 1 }));
+		fireEvent.click(thumbs[thumbs.length - 1].parentElement!);
 		expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
 
 		// First Escape closes the lightbox without cancelling inline editing.

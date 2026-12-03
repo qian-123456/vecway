@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { ChevronDown, ChevronUp, Pencil, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LIGHTBOX_SELECTOR, MODAL_SELECTOR } from "../../components/FloatingLayer";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import type { AttachedIdeaItem, BacklogKind } from "../../lib/contracts";
@@ -13,6 +13,13 @@ import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
 import { AddImageButton, useImageAttach } from "./IdeaImages";
 import { KIND_META } from "./ideaStyles";
 import { ensureTokens, insertImages, reconcileDoc, removeImage, type TokenDoc } from "./ideaTokens";
+import {
+	collectAttachedIdeaImages,
+	remapIdeaTextTokensForDisplay,
+	removeImagePathFromIdea,
+} from "./attachedIdeaUtils";
+
+const EMPTY_SLOT_MAP: ReadonlyMap<string, number> = new Map();
 
 /** Compact round icon button matching IdeaRow.tsx. */
 const ICON_BTN =
@@ -47,6 +54,14 @@ export interface AttachedIdeasListProps {
 	onUpdate: (id: string, next: AttachedIdeaItem) => void;
 	onRemove: (id: string, index: number) => void;
 	compact?: boolean;
+	/** When true, parent (Composer) renders the unified thumbnail strip & ImagePreviewModal externally. */
+	externalImages?: boolean;
+	/** Unified 1-based slot map used to remap inline `🖼️ #N` tokens when `externalImages` is true. */
+	imageSlotByPath?: ReadonlyMap<string, number>;
+	/** Total unified image count (for clickable inline token validation when `externalImages` is true). */
+	externalImageCount?: number;
+	/** Opens parent's unified ImagePreviewModal at 0-based image index when an inline token is clicked. */
+	onOpenExternalImage?: (index0Based: number) => void;
 }
 
 interface PreviewState {
@@ -199,6 +214,10 @@ export function AttachedIdeasList({
 	onUpdate,
 	onRemove,
 	compact = false,
+	externalImages = false,
+	imageSlotByPath,
+	externalImageCount,
+	onOpenExternalImage,
 }: AttachedIdeasListProps) {
 	const { t } = useT();
 	const [expanded, setExpanded] = useState(false);
@@ -211,10 +230,21 @@ export function AttachedIdeasList({
 		}
 	}, [editingId, items]);
 
+	const internalIndex = useMemo(
+		() => (externalImages ? null : collectAttachedIdeaImages(items)),
+		[externalImages, items],
+	);
+
 	if (items.length === 0 && !removedNotice) return null;
 
 	const hasCap = defaultVisibleCount !== undefined && defaultVisibleCount > 0 && items.length > defaultVisibleCount;
 	const visibleItems = hasCap && !expanded ? items.slice(0, defaultVisibleCount) : items;
+	const activeSlotByPath = externalImages
+		? (imageSlotByPath ?? EMPTY_SLOT_MAP)
+		: (internalIndex?.slotByPath ?? EMPTY_SLOT_MAP);
+	const activeImageCount = externalImages
+		? (externalImageCount ?? 0)
+		: (internalIndex?.allImages.length ?? 0);
 
 	const openPreview = (images: string[], index: number) => {
 		if (images.length === 0) return;
@@ -222,6 +252,12 @@ export function AttachedIdeasList({
 		setPreview({ images, index: clamped });
 	};
 
+	const handleRemoveUnifiedImage = (path: string) => {
+		for (const item of items) {
+			const updated = removeImagePathFromIdea(item, path);
+			if (updated) onUpdate(updated.id, updated);
+		}
+	};
 	const toggleExpanded = () => {
 		if (expanded && hasCap && editingId) {
 			const stillVisible = items.slice(0, defaultVisibleCount).some((i) => i.id === editingId);
@@ -293,6 +329,22 @@ export function AttachedIdeasList({
 				</div>
 			)}
 
+			{!externalImages && internalIndex && internalIndex.allImages.length > 0 && (
+				<div className="flex max-h-[112px] flex-wrap items-center gap-1.5 overflow-y-auto">
+					{internalIndex.allImages.map((path, imgIdx) => (
+						<AttachmentThumb
+							key={`${path}-${imgIdx}`}
+							path={path}
+							index={imgIdx + 1}
+							showIndex
+							variant="strip"
+							onOpen={() => openPreview(internalIndex.allImages, imgIdx)}
+							onRemove={() => handleRemoveUnifiedImage(path)}
+						/>
+					))}
+				</div>
+			)}
+
 			{visibleItems.length > 0 && (
 				<div className="divide-y divide-[var(--line)]">
 					{visibleItems.map((item, index) => (
@@ -305,7 +357,15 @@ export function AttachedIdeasList({
 										setEditingId(null);
 									}}
 									onCancel={() => setEditingId(null)}
-									onOpenPreview={openPreview}
+									onOpenPreview={
+										externalImages
+											? (imgs, idx) => {
+													const path = imgs[idx]?.trim();
+													const slot = path ? activeSlotByPath.get(path) : undefined;
+													if (slot !== undefined) onOpenExternalImage?.(slot - 1);
+												}
+											: openPreview
+									}
 								/>
 							) : (
 								<div className="flex items-start gap-2">
@@ -321,41 +381,19 @@ export function AttachedIdeasList({
 											</span>
 											<div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-[1.45] text-[var(--text)]">
 												{renderHighlightedText(
-													item.text,
+													remapIdeaTextTokensForDisplay(item, activeSlotByPath),
 													{
-														onOpen: (n) => openPreview(item.images, n - 1),
+														onOpen: (n) =>
+															externalImages
+																? onOpenExternalImage?.(n - 1)
+																: openPreview(internalIndex?.allImages ?? [], n - 1),
 														label: t("chat.clickToZoom"),
-														count: item.images.length,
+														count: activeImageCount,
 													},
 													false,
 												)}
 											</div>
 										</div>
-										{item.images.length > 0 && (
-											<div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-												{item.images.map((path, imgIdx) => (
-													<AttachmentThumb
-														key={`${path}-${imgIdx}`}
-														path={path}
-														index={imgIdx + 1}
-														showIndex
-														variant="strip"
-														onOpen={() => openPreview(item.images, imgIdx)}
-														onRemove={() => {
-															const next = removeImage(
-																{ text: item.text, images: item.images },
-																imgIdx + 1,
-															);
-															onUpdate(item.id, {
-																...item,
-																text: next.text.trim(),
-																images: next.images,
-															});
-														}}
-													/>
-												))}
-											</div>
-										)}
 									</div>
 									<div className="flex shrink-0 items-center gap-0.5">
 										<button
@@ -384,7 +422,7 @@ export function AttachedIdeasList({
 				</div>
 			)}
 
-			{preview && (
+			{!externalImages && preview && (
 				<ImagePreviewModal
 					images={preview.images.map((path, i) => ({
 						path,

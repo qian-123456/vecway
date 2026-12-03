@@ -35,9 +35,9 @@ import { setAutomationSessionMode } from "../../stores/live";
 import { applyArgName, buildArgItems, type ArgCandidate } from "./slash/argComplete";
 import { findArgProvider } from "./slash/argProviders";
 import { AtFileMenu, useAtFileMenu } from "./AtFileMenu";
-import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip";
+import { ComposerAttachmentStrip, type ComposerImageItem } from "./ComposerAttachmentStrip";
 import { AttachedIdeasList } from "../backlog/AttachedIdeasList";
-import { mergeAttachedIdeas, serializeAttachedIdeasForPrompt } from "../backlog/attachedIdeaUtils";
+import { collectAttachedIdeaImages, mergeAttachedIdeas, removeImagePathFromIdea, serializeAttachedIdeasForPrompt } from "../backlog/attachedIdeaUtils";
 import { ComposerFastMode, ComposerFastModeIndicator, useFastModeActive } from "./ComposerFastMode";
 import { ComposerModelControls } from "./ComposerModelControls";
 import {
@@ -470,6 +470,20 @@ export function Composer({
 	);
 	const attachedIdeas = useComposer(
 		(s) => s.attachedIdeas[sessionId] ?? EMPTY_ATTACHED_IDEAS,
+	);
+	const ideaImageIndex = useMemo(
+		() => collectAttachedIdeaImages(attachedIdeas, composerImages),
+		[attachedIdeas, composerImages],
+	);
+	const unifiedStripImages: ComposerImageItem[] = useMemo(
+		() => [
+			...composerImages,
+			...ideaImageIndex.addedImages.map((path, i) => ({
+				id: `ideaimg-${i + 1}-${path}`,
+				path,
+			})),
+		],
+		[composerImages, ideaImageIndex.addedImages],
 	);
 	const updateAttachedIdea = useComposer((s) => s.updateAttachedIdea);
 	const removeAttachedIdea = useComposer((s) => s.removeAttachedIdea);
@@ -1318,7 +1332,7 @@ export function Composer({
 			const savedScrollTop = ta.scrollTop;
 			ta.style.height = "auto";
 			const minH = 26;
-			const maxH = compact ? 140 : 220;
+			const maxH = isCollapsed ? (compact ? 48 : 56) : (compact ? 140 : 220);
 			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
 			const scrollable = ta.scrollHeight > maxH;
 			ta.style.height = `${nextH}px`;
@@ -2836,132 +2850,51 @@ export function Composer({
 		removeAttachedIdea(sessionId, id);
 	};
 
-	if (isCollapsed) {
-		const summaryParts: string[] = [];
-		const charCount = text.trim().length;
-		if (charCount > 0) summaryParts.push(t("chat.composer.summaryChars", { count: charCount }));
-		if (composerImages.length > 0) summaryParts.push(t("chat.composer.summaryImages", { count: composerImages.length }));
-		if (composerFiles.length > 0) summaryParts.push(t("chat.composer.summaryFiles", { count: composerFiles.length }));
-		if (attachedIdeas.length > 0) summaryParts.push(t("chat.composer.summaryIdeas", { count: attachedIdeas.length }));
-		if (textAnnotations.length > 0) summaryParts.push(t("chat.composer.summaryAnnotations", { count: textAnnotations.length }));
+	const handleRemoveUnifiedImage = (index: number) => {
+		const target = unifiedStripImages[index];
+		if (!target) return;
+		if (index < composerImages.length) {
+			removeImageByIndex(index);
+		}
+		const currentIdeas = useComposer.getState().attachedIdeas[sessionId] ?? EMPTY_ATTACHED_IDEAS;
+		for (const item of currentIdeas) {
+			const next = removeImagePathFromIdea(item, target.path);
+			if (next) {
+				updateAttachedIdea(sessionId, item.id, { text: next.text, images: next.images });
+			}
+		}
+	};
 
-		return (
-			<div className="shrink-0 px-3 pb-3 pt-1">
-				<div className="composer-optical-card relative z-10 flex min-h-[38px] items-center justify-between gap-2 rounded-[18px] border border-[var(--composer-border,var(--border))] px-3 py-1.5 transition-colors duration-150">
-					<button
-						type="button"
-						onClick={() => useComposer.getState().focusComposer(sessionId)}
-						aria-label={t("chat.composer.expand")}
-						title={t("chat.composer.expand")}
-						className="flex min-w-0 flex-1 items-center gap-2 text-left"
-					>
-						<ChevronUp size={14} className="shrink-0 text-[var(--text-40)]" />
-						<span className="shrink-0 text-[12px] font-medium text-[var(--text-60)]">
-							{t("chat.composer.collapsedLabel")}
-						</span>
-						{summaryParts.length > 0 && (
-							<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-40)]">
-								{summaryParts.join(" · ")}
-							</span>
-						)}
-					</button>
-					<div className="flex shrink-0 items-center gap-1.5">
-						{readonly ? (
-							<button
-								type="button"
-								onClick={() => requestTakeover(sessionId)}
-								className="flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--accent-strong)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-fg)] shadow-sm transition-[background-color,opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.97]"
-							>
-								{t("composer.takeover")}
-							</button>
-						) : streaming ? (
-							<>
-								{hasPayload && (
-									<button
-										type="button"
-										onClick={() => void submit(streamingSendAction)}
-										disabled={busy}
-										aria-label={FOLLOW_UP_LABEL[streamingSendAction]}
-										title={t("chat.followUp.tooltip", {
-											action: FOLLOW_UP_LABEL[streamingSendAction],
-											hint: alternateShortcutHint(sendShortcut),
-											altAction: FOLLOW_UP_LABEL[streamingAltAction],
-										})}
-										className={clsx(
-											"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)]",
-											busy
-												? "bg-[var(--bg-active-fill)] text-[var(--text-30,var(--text-dim))] cursor-not-allowed"
-												: "bg-[var(--text)] text-[var(--bg)] hover:opacity-85 active:scale-[0.97]",
-										)}
-									>
-										<ArrowUp size={13} />
-									</button>
-								)}
-								<button
-									type="button"
-									onClick={() => void handleAbort()}
-									disabled={isAborting}
-									aria-label={t("composer.stopCurrentTurn")}
-									title={isAborting ? t("composer.stoppingCurrentTurn") : t("composer.stopCurrentTurn")}
-									className={clsx(
-										"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100",
-										hasPayload
-											? "border border-[var(--border-divider)] bg-[var(--bg-active-fill)] text-[var(--text)] hover:bg-[var(--bg-hover)]"
-											: "bg-[var(--text)] text-[var(--bg)] hover:opacity-85",
-									)}
-								>
-									{isAborting ? (
-										<Loader2 size={12} className="animate-spin" />
-									) : (
-										<Square size={10} />
-									)}
-								</button>
-							</>
-						) : hasPayload ? (
-							<button
-								type="button"
-								onClick={() => void submit("send")}
-								disabled={busy || pendingTreeEdit}
-								aria-label={t("composer.send")}
-								title={t("composer.sendShortcut", {
-									shortcut: sendShortcut === "mod-enter" ? "⌘/Ctrl+Enter" : "Enter",
-								})}
-								className={clsx(
-									"flex h-6 w-6 items-center justify-center rounded-full transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)]",
-									!busy && !pendingTreeEdit
-										? "bg-[var(--text)] text-[var(--bg)] hover:opacity-85 active:scale-[0.97]"
-										: "bg-[var(--bg-active-fill)] text-[var(--text-30,var(--text-dim))] cursor-not-allowed",
-								)}
-							>
-								<ArrowUp size={13} />
-							</button>
-						) : canResume ? (
-							<button
-								type="button"
-								onClick={() => void resumeTurn()}
-								disabled={busy || pendingTreeEdit}
-								aria-label={t("composer.resume")}
-								title={t("composer.resume")}
-								className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg)] transition-[background-color,color,opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50"
-							>
-								<Play size={10} className="fill-current" />
-							</button>
-						) : null}
-					</div>
-				</div>
-			</div>
-		);
+	const hasCollapsedTopExtras =
+		attachedIdeas.length > 0 ||
+		unifiedStripImages.length > 0 ||
+		composerFiles.length > 0 ||
+		textAnnotations.length > 0 ||
+		removedIdea !== null ||
+		Boolean(prefillHint);
+	const collapsedSummaryParts: string[] = [];
+	if (isCollapsed && hasCollapsedTopExtras) {
+		if (attachedIdeas.length > 0) collapsedSummaryParts.push(attachedIdeas.length === 1 ? t("chat.composer.summaryIdeasOne") : t("chat.composer.summaryIdeas", { count: attachedIdeas.length }));
+		if (unifiedStripImages.length > 0) collapsedSummaryParts.push(unifiedStripImages.length === 1 ? t("chat.composer.summaryImagesOne") : t("chat.composer.summaryImages", { count: unifiedStripImages.length }));
+		if (composerFiles.length > 0) collapsedSummaryParts.push(composerFiles.length === 1 ? t("chat.composer.summaryFilesOne") : t("chat.composer.summaryFiles", { count: composerFiles.length }));
+		if (textAnnotations.length > 0) collapsedSummaryParts.push(textAnnotations.length === 1 ? t("chat.composer.summaryAnnotationsOne") : t("chat.composer.summaryAnnotations", { count: textAnnotations.length }));
 	}
+	const collapsedSummaryText = collapsedSummaryParts.length > 0
+		? collapsedSummaryParts.join(" · ")
+		: removedIdea
+			? t("chat.composer.removedAttachedIdea")
+			: (prefillHint ?? t("chat.composer.collapsedLabel"));
 
 	return (
 		<div className="shrink-0 px-3 pb-3 pt-1">
-			{libraryPromptArmed &&
+			{!isCollapsed &&
+				libraryPromptArmed &&
 				libraryCandidates.length > 0 &&
 				!(taFocused && text.trim().length > 0) && (
 					<LibraryPromptCard entries={libraryCandidates} />
 				)}
 			{/* omp goal-mode bar: live objective directly above the composer. */}
-			{!readonly && (
+			{!isCollapsed && !readonly && (
 			<GoalBar
 				sessionId={sessionId}
 				onEdit={(objective) => {
@@ -3001,6 +2934,22 @@ export function Composer({
 						activeWorkspaceId={sessionMeta?.workspaceId ?? null}
 						onClose={() => setWorkspacePickerOpen(false)}
 					/>
+				)}
+				{isCollapsed && hasCollapsedTopExtras && (
+					<button
+						type="button"
+						onClick={() => setCollapsed(sessionId, false)}
+						title={t("chat.composer.expand")}
+						className="flex w-full items-center justify-between gap-2 rounded-t-[21px] border-b border-[var(--line)] px-3.5 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--ghost-hover,var(--bg-hover))]"
+					>
+						<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-50,var(--text-muted))]">
+							{collapsedSummaryText}
+						</span>
+						<span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-50,var(--text-muted))]">
+							{t("chat.pendingUi.expand")}
+							<ChevronUp size={13} className="shrink-0" />
+						</span>
+					</button>
 				)}
 				{(planMode || (!planMode && planIntent && !readonly) || automationMode || (!automationMode && (automationIntent || isAutomationStudioDraft) && !readonly)) && (
 					<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2">
@@ -3050,7 +2999,7 @@ export function Composer({
 						) : null}
 					</div>
 				)}
-				{prefillHint && !readonly && (
+				{!isCollapsed && prefillHint && !readonly && (
 					<div className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-sky-500/25 bg-sky-500/8 px-2.5 py-1 text-[11px] text-[var(--text-60)]">
 						<span className="min-w-0 leading-snug">{prefillHint}</span>
 						<button
@@ -3064,7 +3013,7 @@ export function Composer({
 					</div>
 				)}
 				{/* Annotation chip: one compact count pill; hover/focus lists the quotes. */}
-				{textAnnotations.length > 0 && (
+				{!isCollapsed && textAnnotations.length > 0 && (
 					<div className="px-3 pt-2.5">
 						<AnnotationChip
 							key={sessionId}
@@ -3076,7 +3025,19 @@ export function Composer({
 					</div>
 				)}
 
-				{(attachedIdeas.length > 0 || removedIdea) && (
+				{/* Unified attachment image cards + file chips (Codex style), above attached ideas & input */}
+				{!isCollapsed && (
+					<ComposerAttachmentStrip
+						images={unifiedStripImages}
+						files={composerFiles}
+						previewImageIndex={previewImageIndex}
+						onOpenImage={setPreviewImageIndex}
+						onClosePreview={() => setPreviewImageIndex(null)}
+						onRemoveImage={handleRemoveUnifiedImage}
+						onRemoveFile={removeFileByIndex}
+					/>
+				)}
+				{!isCollapsed && (attachedIdeas.length > 0 || removedIdea) && (
 					<div className="border-b border-[var(--line)] px-3 pb-2 pt-2.5">
 						<AttachedIdeasList
 							items={attachedIdeas}
@@ -3091,19 +3052,13 @@ export function Composer({
 							onUpdate={(id, next) => updateAttachedIdea(sessionId, id, { text: next.text, images: next.images })}
 							onRemove={handleRemoveAttachedIdea}
 							compact={compact}
+							externalImages
+							imageSlotByPath={ideaImageIndex.slotByPath}
+							externalImageCount={unifiedStripImages.length}
+							onOpenExternalImage={setPreviewImageIndex}
 						/>
 					</div>
 				)}
-				{/* Attached image cards + file chips (Codex style), above the input */}
-				<ComposerAttachmentStrip
-					images={composerImages}
-					files={composerFiles}
-					previewImageIndex={previewImageIndex}
-					onOpenImage={setPreviewImageIndex}
-					onClosePreview={() => setPreviewImageIndex(null)}
-					onRemoveImage={removeImageByIndex}
-					onRemoveFile={removeFileByIndex}
-				/>
 				{!readonly && cameraOwner === sessionId && (
 					<PhoneCameraDialog
 						onPhoto={(photo, isCurrent) => insertImageToken(photo.path, photo.name, () => cameraSessionRef.current === cameraOwner && isCurrent())}
@@ -3138,7 +3093,7 @@ export function Composer({
 						</button>
 					</div>
 				)}
-				{isOverflow && !compacting && typeof currentTokens === "number" && typeof contextWindow === "number" && (
+				{!isCollapsed && isOverflow && !compacting && typeof currentTokens === "number" && typeof contextWindow === "number" && (
 					<ContextOverflowBanner
 						sessionId={sessionId}
 						currentTokens={currentTokens}
@@ -3333,12 +3288,12 @@ export function Composer({
 				</div>
 
 				{/* Arg hint shown after picking `/name <arg>` from the menu. */}
-				{argHintLine && (
+				{!isCollapsed && argHintLine && (
 					<div className="px-4 pb-1 font-mono text-[11px] text-[var(--text-40,var(--text-dim))]">
 						{argHintLine}
 					</div>
 				)}
-				{planRoleError && (
+				{!isCollapsed && planRoleError && (
 					<div role="alert" className="flex items-center gap-2 px-4 pb-1 text-[11px] text-[var(--text-60)]">
 						<span className="min-w-0" title={planRoleError}>{t("composer.planModelReadFailed")}</span>
 						<button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => setPlanReadAttempt((attempt) => attempt + 1)}>{t("common.retry")}</button>
@@ -3501,12 +3456,15 @@ export function Composer({
 						<div className="flex items-center gap-1.5">
 							<button
 								type="button"
-								onClick={() => setCollapsed(sessionId, true)}
-								aria-label={t("chat.composer.collapse")}
-								title={t("chat.composer.collapse")}
+								onClick={() => {
+									if (!isCollapsed) setPreviewImageIndex(null);
+									setCollapsed(sessionId, !isCollapsed);
+								}}
+								aria-label={isCollapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
+								title={isCollapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
 								className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-40)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)] active:scale-[0.97]"
 							>
-								<ChevronDown size={14} />
+								{isCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
 							</button>
 							{!readonly && (
 								<button

@@ -9,6 +9,7 @@ import type { CameraPhoto } from "../../lib/mobileCameraTypes";
 import { sideChatAnnKey, useComposer } from "../../stores/composer";
 import { useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
+import { tNow } from "../../stores/language";
 import { useUi } from "../../stores/ui";
 import { SideChatPanel } from "./SideChatPanel";
 import { useSideChatView } from "./viewStore";
@@ -409,6 +410,48 @@ describe("SideChatPanel blank new chat", () => {
 		fireEvent.click(modelBtn);
 		const popover = screen.getByTestId("model-menu").parentElement!;
 		expect(popover.className).toContain("w-[min(420px,calc(100vw-24px))]");
+	});
+
+	it("keeps textarea and toolbar visible when collapsed and collapses top extras into a slim summary bar", () => {
+		act(() => {
+			useComposer.getState().addImage(blankId, "/side-a.png", "side-a.png");
+			seedAnnotation("p1", "需要核对的句子");
+		});
+		render(<SideChatPanel />);
+
+		fireEvent.change(input(), { target: { value: "Side draft" } });
+		expect(screen.getByRole("button", { name: "remove-image-1" })).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+
+		// Textarea & toolbar remain mounted, textarea capped at 48px.
+		const ta = input() as HTMLTextAreaElement;
+		expect(ta.value).toBe("Side draft");
+		expect(ta.className).toContain("max-h-[48px]");
+		expect(screen.getByRole("button", { name: tNow("chat.addMenu.add") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: tNow("chat.composer.expand") })).toBeTruthy();
+		expect(screen.getByTitle(tNow("sidechat.sendEnter"))).toBeTruthy();
+
+		// Top thumbnail strip and annotation chip collapse into a slim 1-line summary bar.
+		expect(screen.queryByRole("button", { name: "remove-image-1" })).toBeNull();
+		const summaryImages = tNow("chat.composer.summaryImagesOne");
+		const summaryAnnotations = tNow("chat.composer.summaryAnnotationsOne");
+		const summaryBar = screen.getByRole("button", { name: new RegExp(summaryImages) });
+		expect(summaryBar.textContent).toContain(summaryAnnotations);
+		expect(summaryBar.textContent).toContain(tNow("chat.pendingUi.expand"));
+		expect(summaryBar.textContent).not.toContain(tNow("chat.composer.summaryChars", { count: 10 }));
+
+		// Clicking the summary bar restores the thumbnail strip and expanded textarea height.
+		fireEvent.click(summaryBar);
+		expect(screen.getByRole("button", { name: "remove-image-1" })).toBeTruthy();
+		expect((input() as HTMLTextAreaElement).className).not.toContain("max-h-[48px]");
+		expect(screen.getByRole("button", { name: tNow("chat.composer.collapse") })).toBeTruthy();
+
+		// Toggling expand from the bottom toolbar button also restores the strip.
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		expect(screen.queryByRole("button", { name: "remove-image-1" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.expand") }));
+		expect(screen.getByRole("button", { name: "remove-image-1" })).toBeTruthy();
 	});
 });
 

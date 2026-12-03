@@ -1184,32 +1184,116 @@ describe("discrete attachedIdeas and whole-composer collapse", () => {
 		}
 	});
 
-	it("collapses the composer into one compact bar with live summary counts and expands on click or focusComposer", () => {
+	it("renders one unified image strip above AttachedIdeasList with sequential numbering, remapped tokens, and unified removal", () => {
+		const idea1 = sampleIdea("u1", "Fix header 🖼️ #1", ["/idea-1.png"]);
+		const idea2 = sampleIdea("u2", "Fix footer 🖼️ #1 and 🖼️ #2", ["/idea-2a.png", "/idea-2b.png"]);
+		act(() => {
+			const store = useComposer.getState();
+			store.setImages(SESSION, [img("base-1", "/base.png")]);
+			store.addAttachedIdeas(SESSION, [idea1, idea2]);
+		});
+
+		const imgs = Array.from(document.querySelectorAll("img"));
+		expect(imgs).toHaveLength(4);
+		expect(imgs.map((el) => el.getAttribute("alt"))).toEqual([
+			tNow("chat.imageNum", { index: 1 }),
+			tNow("chat.imageNum", { index: 2 }),
+			tNow("chat.imageNum", { index: 3 }),
+			tNow("chat.imageNum", { index: 4 }),
+		]);
+
+		const idea1Row = screen.getByText(/Fix header/).parentElement!;
+		const idea2Row = screen.getByText(/Fix footer/).parentElement!;
+		// Unified strip renders before AttachedIdeasList in DOM order.
+		expect(imgs[0].compareDocumentPosition(idea1Row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+		// Inline tokens in attached idea rows are remapped to unified numbers #2, #3, #4.
+		expect(idea1Row.textContent).toContain("#2");
+		expect(idea1Row.textContent).not.toContain("#1");
+		expect(idea2Row.textContent).toContain("#3");
+		expect(idea2Row.textContent).toContain("#4");
+
+		// Removing unified slot #2 (/idea-1.png) removes it from idea1 and shifts remaining slots.
+		const removeBtns = screen.getAllByTitle(tNow("chat.removeImage"));
+		expect(removeBtns).toHaveLength(4);
+		fireEvent.click(removeBtns[1]);
+
+		expect(useComposer.getState().images[SESSION]?.map((i) => i.path)).toEqual(["/base.png"]);
+		expect(useComposer.getState().attachedIdeas[SESSION]?.[0]?.images).toEqual([]);
+		expect(useComposer.getState().attachedIdeas[SESSION]?.[0]?.text).not.toContain("#1");
+		const afterIdeaRemove = Array.from(document.querySelectorAll("img"));
+		expect(afterIdeaRemove).toHaveLength(3);
+		expect(afterIdeaRemove.map((el) => el.getAttribute("alt"))).toEqual([
+			tNow("chat.imageNum", { index: 1 }),
+			tNow("chat.imageNum", { index: 2 }),
+			tNow("chat.imageNum", { index: 3 }),
+		]);
+		const footerAfterFirstRemove = screen.getByText(/Fix footer/).parentElement!;
+		expect(footerAfterFirstRemove.textContent).toContain("#2");
+		expect(footerAfterFirstRemove.textContent).toContain("#3");
+
+		// Removing unified slot #1 (/base.png) removes it from composerImages and shifts idea2 to #1/#2.
+		fireEvent.click(screen.getAllByTitle(tNow("chat.removeImage"))[0]);
+		expect(useComposer.getState().images[SESSION] ?? []).toEqual([]);
+		expect(Array.from(document.querySelectorAll("img"))).toHaveLength(2);
+		const footerAfterBaseRemove = screen.getByText(/Fix footer/).parentElement!;
+		expect(footerAfterBaseRemove.textContent).toContain("#1");
+		expect(footerAfterBaseRemove.textContent).toContain("#2");
+	});
+
+	it("keeps textarea and toolbar visible when collapsed, summarizes top extras in one slim bar, and restores on expand", () => {
 		act(() => {
 			const store = useComposer.getState();
 			store.setDraft(SESSION, "Hello world");
 			store.setImages(SESSION, [img("i1", "/a.png")]);
-			store.addAttachedIdeas(SESSION, [sampleIdea("a1", "Idea A")]);
+			store.addAttachedIdeas(SESSION, [sampleIdea("a1", "Idea A 🖼️ #1", ["/idea-a.png"])]);
 			store.addAnnotation(SESSION, { source: "message", text: "quoted" });
 		});
 
+		expect(screen.getByText(/Idea A/)).toBeTruthy();
+		expect(document.querySelectorAll("img")).toHaveLength(2);
+
 		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
-		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).toBeNull();
-		expect(screen.getByText(tNow("chat.composer.collapsedLabel"))).toBeTruthy();
-		expect(screen.getByText(/11/)).toBeTruthy();
-		expect(screen.getByText(new RegExp(tNow("chat.composer.summaryIdeas", { count: 1 })))).toBeTruthy();
-		expect(screen.getByRole("button", { name: tNow("composer.send") })).toBeTruthy();
 
-		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.expand") }));
+		// Normal-height collapsed state keeps textarea & bottom toolbar controls rendered.
 		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).not.toBeNull();
-		expect(document.activeElement).toBe(ta());
+		expect(ta().value).toBe("Hello world");
+		expect(screen.getByRole("button", { name: tNow("composer.send") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: tNow("chat.composer.expand") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: tNow("chat.addMenu.add") })).toBeTruthy();
 
+		// Top extras are hidden and replaced by one slim summary bar (no char count).
+		expect(screen.queryByText(/Idea A/)).toBeNull();
+		expect(document.querySelectorAll("img")).toHaveLength(0);
+		expect(screen.queryByText(tNow("chat.composer.summaryChars", { count: 11 }))).toBeNull();
+		const summaryIdeas = tNow("chat.composer.summaryIdeasOne");
+		const summaryImages = tNow("chat.composer.summaryImages", { count: 2 });
+		const summaryAnnotations = tNow("chat.composer.summaryAnnotationsOne");
+		const summaryBar = screen.getByRole("button", { name: new RegExp(summaryIdeas) });
+		expect(summaryBar.textContent).toContain(summaryImages);
+		expect(summaryBar.textContent).toContain(summaryAnnotations);
+		expect(summaryBar.textContent).toContain(tNow("chat.pendingUi.expand"));
+
+		// Clicking the slim summary bar restores the full strip & attached ideas.
+		fireEvent.click(summaryBar);
+		expect(Boolean(useComposer.getState().collapsed[SESSION])).toBe(false);
+		expect(screen.getByText(/Idea A/)).toBeTruthy();
+		expect(document.querySelectorAll("img")).toHaveLength(2);
+
+		// Collapsing again and toggling via bottom toolbar expand button restores too.
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		expect(useComposer.getState().collapsed[SESSION]).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.expand") }));
+		expect(Boolean(useComposer.getState().collapsed[SESSION])).toBe(false);
+		expect(screen.getByText(/Idea A/)).toBeTruthy();
+
+		// Adding an annotation auto-expands a collapsed composer.
 		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
 		expect(useComposer.getState().collapsed[SESSION]).toBe(true);
 		act(() => {
 			useComposer.getState().addAnnotation(SESSION, { source: "message", text: "second quote" });
 		});
 		expect(useComposer.getState().collapsed[SESSION]).toBe(false);
-		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).not.toBeNull();
+		expect(screen.getByText(/Idea A/)).toBeTruthy();
 	});
 });

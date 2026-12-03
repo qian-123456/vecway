@@ -1,5 +1,5 @@
 import type { AttachedIdeaItem, BacklogItem, BacklogKind } from "../../lib/contracts";
-import { imageTokenRegex, refImagePaths, storedToDoc } from "./ideaTokens";
+import { imageToken, imageTokenRegex, refImagePaths, removeImage, storedToDoc, type TokenDoc } from "./ideaTokens";
 
 const STORED_IMAGE_TAG = /\[图片:\s*([^\]]+?)\s*\]/g;
 const KIND_LABEL: Record<BacklogKind, string> = { bug: "缺陷", idea: "想法" };
@@ -31,6 +31,111 @@ export function mergeAttachedIdeas(
 	return added.length === 0 ? [...existing] : [...existing, ...added];
 }
 
+export interface AttachedIdeaImageIndex {
+	/** Ordered deduped image paths added by attachedIdeas after `baseImages`. */
+	addedImages: string[];
+	/** Combined ordered paths: `[...basePaths, ...addedImages]` (note: `baseImages` indices 0..baseImages.length-1 are preserved 1:1). */
+	allImages: string[];
+	/** Maps trimmed image path -> 1-based unified slot number (1, 2, 3, ...). */
+	slotByPath: Map<string, number>;
+}
+
+/**
+ * Collect unified 1-based image slots across `baseImages` followed by all images referenced
+ * by `items` (inline `🖼️ #N`, legacy `[图片: path]`, and any remaining unreferenced `item.images`),
+ * deduplicating by trimmed path while preserving `baseImages` positions 1:1.
+ */
+export function collectAttachedIdeaImages(
+	items: readonly AttachedIdeaItem[],
+	baseImages: readonly { path: string }[] = [],
+): AttachedIdeaImageIndex {
+	const slotByPath = new Map<string, number>();
+	const basePaths: string[] = [];
+	for (let i = 0; i < baseImages.length; i++) {
+		const path = baseImages[i]?.path?.trim() ?? "";
+		basePaths.push(path);
+		if (path && !slotByPath.has(path)) slotByPath.set(path, i + 1);
+	}
+
+	const addedImages: string[] = [];
+	const register = (rawPath: string | undefined) => {
+		const path = rawPath?.trim();
+		if (!path || slotByPath.has(path)) return;
+		addedImages.push(path);
+		slotByPath.set(path, basePaths.length + addedImages.length);
+	};
+
+	for (const item of items) {
+		for (const match of item.text.matchAll(imageTokenRegex())) {
+			register(item.images[Number(match[1]) - 1]);
+		}
+		for (const match of item.text.matchAll(STORED_IMAGE_TAG)) {
+			register(match[1]);
+		}
+		for (const raw of item.images) {
+			register(raw);
+		}
+	}
+
+	return {
+		addedImages,
+		allImages: [...basePaths, ...addedImages],
+		slotByPath,
+	};
+}
+
+/** Remap an AttachedIdeaItem's inline `🖼️ #N` and `[图片: path]` markers to unified 1-based slots from `slotByPath` for display. Does not mutate the stored item. */
+export function remapIdeaTextTokensForDisplay(
+	item: AttachedIdeaItem,
+	slotByPath: ReadonlyMap<string, number>,
+): string {
+	return item.text
+		.replace(imageTokenRegex(), (match, n: string) => {
+			const path = item.images[Number(n) - 1]?.trim();
+			const slot = path ? slotByPath.get(path) : undefined;
+			return slot !== undefined ? imageToken(slot) : match;
+		})
+		.replace(STORED_IMAGE_TAG, (match, rawPath: string) => {
+			const path = rawPath.trim();
+			const slot = path ? slotByPath.get(path) : undefined;
+			return slot !== undefined ? imageToken(slot) : match;
+		});
+}
+
+/** Return a copy of `item` with `targetPath` removed (renumbering remaining item-local tokens via `removeImage`), or `null` if `item` does not reference `targetPath`. */
+export function removeImagePathFromIdea(
+	item: AttachedIdeaItem,
+	targetPath: string,
+): AttachedIdeaItem | null {
+	const target = targetPath.trim();
+	if (!target) return null;
+
+	let next: TokenDoc = { text: item.text, images: [...item.images] };
+	let changed = false;
+
+	while (true) {
+		const idx = next.images.findIndex((p) => p.trim() === target);
+		if (idx < 0) break;
+		next = removeImage(next, idx + 1);
+		changed = true;
+	}
+
+	const strippedText = next.text.replace(STORED_IMAGE_TAG, (match, rawPath: string) => {
+		if (rawPath.trim() === target) {
+			changed = true;
+			return "";
+		}
+		return match;
+	});
+
+	if (!changed) return null;
+	return {
+		...item,
+		text: strippedText.trim(),
+		images: next.images,
+	};
+}
+
 export interface SerializedAttachedIdeas {
 	text: string;
 	images: string[];
@@ -50,23 +155,11 @@ export function serializeAttachedIdeasForPrompt(
 ): SerializedAttachedIdeas {
 	if (items.length === 0) return { text: "", images: [], ideaIds: [] };
 
-	const slotByPath = new Map<string, number>();
-	for (let i = 0; i < baseImages.length; i++) {
-		const path = baseImages[i]?.path?.trim();
-		if (path && !slotByPath.has(path)) slotByPath.set(path, i + 1);
-	}
-
-	const addedImages: string[] = [];
+	const { addedImages, slotByPath } = collectAttachedIdeaImages(items, baseImages);
 	const markerFor = (rawPath: string): string => {
 		const path = rawPath.trim();
-		if (!path) return "";
-		let slot = slotByPath.get(path);
-		if (slot === undefined) {
-			addedImages.push(path);
-			slot = baseImages.length + addedImages.length;
-			slotByPath.set(path, slot);
-		}
-		return `[Image #${slot}: ${path}]`;
+		const slot = path ? slotByPath.get(path) : undefined;
+		return slot !== undefined ? `[Image #${slot}: ${path}]` : "";
 	};
 
 	const entries: Array<{ id: string; kind: BacklogKind; body: string }> = [];

@@ -200,7 +200,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 			const savedScrollTop = ta.scrollTop;
 			ta.style.height = "auto";
 			const minH = 26;
-			const maxH = 140;
+			const maxH = collapsed ? 48 : 140;
 			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
 			ta.style.height = `${nextH}px`;
 			ta.style.overflowY = ta.scrollHeight > maxH ? "auto" : "hidden";
@@ -621,49 +621,6 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 							<div className="mb-2 text-[11px] text-[var(--status-error)]">{error}</div>
 						)}
 
-						{collapsed ? (
-							<div className="composer-optical-card relative flex min-h-[38px] items-center justify-between gap-2 rounded-[18px] border border-[var(--line,var(--border))] bg-[var(--bg-panel)] px-3 py-1.5 transition-colors duration-150">
-								<button
-									type="button"
-									onClick={() => {
-										setCollapsed(false);
-										setTimeout(() => textareaRef.current?.focus(), 0);
-									}}
-									aria-label={t("chat.composer.expand")}
-									title={t("chat.composer.expand")}
-									className="flex min-w-0 flex-1 items-center gap-2 text-left"
-								>
-									<ChevronUp size={14} className="shrink-0 text-[var(--text-40)]" />
-									<span className="shrink-0 text-[12px] font-medium text-[var(--text-60)]">
-										{t("chat.composer.collapsedLabel")}
-									</span>
-									{(() => {
-										const parts: string[] = [];
-										const chars = question.trim().length;
-										if (chars > 0) parts.push(t("chat.composer.summaryChars", { count: chars }));
-										if (images.length > 0) parts.push(t("chat.composer.summaryImages", { count: images.length }));
-										if (stagedAnns.length > 0) parts.push(t("chat.composer.summaryAnnotations", { count: stagedAnns.length }));
-										return parts.length > 0 ? (
-											<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-40)]">
-												{parts.join(" · ")}
-											</span>
-										) : null;
-									})()}
-								</button>
-								{canSend && (
-									<button
-										type="button"
-										disabled={!canSend}
-										onClick={() => void send()}
-										aria-label={t("sidechat.sendEnter")}
-										title={t("sidechat.sendEnter")}
-										className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg-panel)] shadow-xs transition-all duration-150 hover:opacity-90 active:scale-95"
-									>
-										<ArrowUp size={13} className="stroke-[2.5]" />
-									</button>
-								)}
-							</div>
-						) : (
 						<div
 							ref={attachmentRef}
 							onDragOver={onDragOver}
@@ -676,7 +633,26 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 									: "border-[var(--line,var(--border))]",
 							)}
 						>
-							{images.length > 0 && (
+							{collapsed && (images.length > 0 || stagedAnns.length > 0) && (
+								<button
+									type="button"
+									onClick={() => setCollapsed(false)}
+									title={t("chat.composer.expand")}
+									className="flex w-full items-center justify-between gap-2 rounded-t-[21px] border-b border-[var(--line)] px-3.5 py-1.5 text-left transition-colors duration-150 hover:bg-[var(--ghost-hover,var(--bg-hover))]"
+								>
+									<span className="min-w-0 truncate text-[11px] tabular-nums text-[var(--text-50,var(--text-muted))]">
+										{[
+											images.length > 0 ? (images.length === 1 ? t("chat.composer.summaryImagesOne") : t("chat.composer.summaryImages", { count: images.length })) : null,
+											stagedAnns.length > 0 ? (stagedAnns.length === 1 ? t("chat.composer.summaryAnnotationsOne") : t("chat.composer.summaryAnnotations", { count: stagedAnns.length })) : null,
+										].filter(Boolean).join(" · ")}
+									</span>
+									<span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-50,var(--text-muted))]">
+										{t("chat.pendingUi.expand")}
+										<ChevronUp size={13} className="shrink-0" />
+									</span>
+								</button>
+							)}
+							{!collapsed && images.length > 0 && (
 								<div className="flex max-h-[112px] flex-wrap items-center gap-1.5 overflow-y-auto px-3.5 pt-2.5">
 									{images.map((image, index) => (
 										<AttachmentThumb
@@ -692,7 +668,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 								</div>
 							)}
 							{/* Staged annotations chip: hover to review/edit, move or delete. */}
-							{stagedAnns.length > 0 && (
+							{!collapsed && stagedAnns.length > 0 && (
 								<div className="px-3 pt-2.5">
 									<AnnotationChip
 										sessionId={annKey}
@@ -704,7 +680,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 								</div>
 							)}
 
-							{previewImage !== null && (
+							{!collapsed && previewImage !== null && (
 								<ImagePreviewModal
 									images={images.map((image, index) => ({ path: image.path, name: image.name, marker: `🖼️#${index + 1}` }))}
 									initialIndex={previewImage}
@@ -738,7 +714,8 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 								rows={1}
 								className={clsx(
 									COMPOSER_TEXT_METRICS_CLASS,
-									"relative block w-full resize-none overflow-hidden bg-transparent px-4 pt-3 pb-1.5 outline-none max-h-36 placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))]",
+									"relative block w-full resize-none bg-transparent px-4 pt-3 pb-1.5 outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))]",
+									collapsed ? "max-h-[48px] overflow-y-auto" : "max-h-36 overflow-hidden",
 									images.length ? "text-transparent caret-[var(--text)]" : "text-[var(--text)]",
 								)}
 								style={COMPOSER_TEXT_METRICS_STYLE}
@@ -827,15 +804,18 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 									/>
 								</div>
 
-								{/* Collapse composer */}
+								{/* Collapse / expand composer */}
 								<button
 									type="button"
-									onClick={() => setCollapsed(true)}
-									aria-label={t("chat.composer.collapse")}
-									title={t("chat.composer.collapse")}
+									onClick={() => {
+										if (!collapsed) setPreviewImage(null);
+										setCollapsed((v) => !v);
+									}}
+									aria-label={collapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
+									title={collapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
 									className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)]"
 								>
-									<ChevronDown size={14} />
+									{collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
 								</button>
 
 								{/* Send Button */}
@@ -861,7 +841,6 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 								</button>
 							</div>
 						</div>
-						)}
 						{cameraOwner === ownerKey && (
 							<PhoneCameraDialog
 								onPhoto={(photo, isCurrent) => registerImagePath(photo.path, photo.name, false, () => cameraOwnerRef.current === cameraOwner && isCurrent())}
