@@ -16,8 +16,15 @@ use tokio::sync::{oneshot, Mutex};
 
 use crate::contracts::OauthUiEvent;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginMode {
+    Rpc,
+    Terminal,
+}
+
 struct LoginProc {
     provider_id: String,
+    mode: LoginMode,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     child: Arc<Mutex<tokio::process::Child>>,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -234,13 +241,24 @@ async fn query_login_providers(
     Err("omp 探测进程在返回登录提供方前已退出".to_string())
 }
 
-fn oauth_rpc_command(binary: &str, use_local_agy: bool) -> tokio::process::Command {
+fn oauth_base_command(binary: &str, use_local_agy: bool) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(if binary.trim().is_empty() {
         "omp"
     } else {
         binary
     });
     cmd.kill_on_drop(true);
+    cmd.current_dir(std::env::temp_dir());
+    let aug_path = crate::terminal::env::augmented_path();
+    cmd.env("PATH", &aug_path);
+    crate::terminal::env::apply_agy_env(&mut cmd, &aug_path, use_local_agy);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd
+}
+
+fn oauth_rpc_command(binary: &str, use_local_agy: bool) -> tokio::process::Command {
+    let mut cmd = oauth_base_command(binary, use_local_agy);
     cmd.args([
         "--mode",
         "rpc",
@@ -250,13 +268,23 @@ fn oauth_rpc_command(binary: &str, use_local_agy: bool) -> tokio::process::Comma
         "--no-skills",
         "--no-rules",
     ]);
-    cmd.current_dir(std::env::temp_dir());
-    let aug_path = crate::terminal::env::augmented_path();
-    cmd.env("PATH", &aug_path);
-    crate::terminal::env::apply_agy_env(&mut cmd, &aug_path, use_local_agy);
-    cmd.stdin(std::process::Stdio::piped());
-    cmd.stdout(std::process::Stdio::piped());
     cmd
+}
+
+fn oauth_terminal_command(
+    binary: &str,
+    use_local_agy: bool,
+    provider_id: &str,
+) -> tokio::process::Command {
+    let mut cmd = oauth_base_command(binary, use_local_agy);
+    cmd.args(["login", provider_id]);
+    cmd
+}
+
+/// Providers whose OAuth login requires secret/pasted input unsupported by `omp --mode rpc`
+/// (upstream `rpc-mode.ts` rejects `prompt.secret`, e.g. `antigravity-cli`).
+fn uses_terminal_login(provider_id: &str) -> bool {
+    provider_id == "antigravity-cli"
 }
 
 /// Query actual kernel metadata without requiring a configured/credentialed LLM.
@@ -298,7 +326,15 @@ pub async fn oauth_login_start(
         return Err("已有登录流程进行中".to_string());
     }
 
-    let mut cmd = oauth_rpc_command(binary, use_local_agy);
+    let mode = if uses_terminal_login(&provider_id) {
+        LoginMode::Terminal
+    } else {
+        LoginMode::Rpc
+    };
+    let mut cmd = match mode {
+        LoginMode::Terminal => oauth_terminal_command(binary, use_local_agy, &provider_id),
+        LoginMode::Rpc => oauth_rpc_command(binary, use_local_agy),
+    };
     cmd.stderr(std::process::Stdio::piped());
 
     let mut child = cmd
@@ -322,13 +358,27 @@ pub async fn oauth_login_start(
     // Register the reader while holding ACTIVE so cancel cannot miss a reader
     // that would otherwise start after its process was already cancelled.
     let reader_stdin = Arc::clone(&stdin_arc);
+    let reader_child = Arc::clone(&child_arc);
     let pid_clone = provider_id.clone();
     let reader = tokio::spawn(async move {
-        reader_task(app, pid_clone, stdout, stderr, reader_stdin, cancel_rx).await;
+        reader_task(
+            app,
+            pid_clone,
+            mode,
+            ReaderHandles {
+                stdout,
+                stderr,
+                stdin: reader_stdin,
+                child: reader_child,
+            },
+            cancel_rx,
+        )
+        .await;
     });
 
     *active_guard = Some(LoginProc {
         provider_id: provider_id.clone(),
+        mode,
         stdin: Arc::clone(&stdin_arc),
         child: Arc::clone(&child_arc),
         cancel_tx: Some(cancel_tx),
@@ -339,29 +389,58 @@ pub async fn oauth_login_start(
     Ok(())
 }
 
-async fn reader_task(
-    app: tauri::AppHandle,
-    provider_id: String,
+struct ReaderHandles {
     stdout: tokio::process::ChildStdout,
     stderr: tokio::process::ChildStderr,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    child: Arc<Mutex<tokio::process::Child>>,
+}
+
+async fn reader_task(
+    app: tauri::AppHandle,
+    provider_id: String,
+    mode: LoginMode,
+    handles: ReaderHandles,
     cancel_rx: oneshot::Receiver<()>,
 ) {
+    let ReaderHandles {
+        stdout,
+        stderr,
+        stdin,
+        child,
+    } = handles;
     let mut tail = VecDeque::new();
     let result = {
-        let login = run_login(&app, &provider_id, stdout, stdin, cancel_rx);
         let capture = capture_stderr_tail(stderr, &mut tail);
-        tokio::pin!(login, capture);
-        tokio::select! {
-            result = &mut login => {
-                if result.is_err() {
-                    // Stdout may reach EOF first. Give stderr time to drain,
-                    // but don't wait indefinitely if a descendant inherited it.
-                    let _ = tokio::time::timeout(Duration::from_millis(100), &mut capture).await;
+        match mode {
+            LoginMode::Rpc => {
+                let login = run_login(&app, &provider_id, stdout, stdin, cancel_rx);
+                tokio::pin!(login, capture);
+                tokio::select! {
+                    result = &mut login => {
+                        if result.is_err() {
+                            // Stdout may reach EOF first. Give stderr time to drain,
+                            // but don't wait indefinitely if a descendant inherited it.
+                            let _ = tokio::time::timeout(Duration::from_millis(100), &mut capture).await;
+                        }
+                        result.map_err(str::to_string)
+                    }
+                    _ = &mut capture => login.await.map_err(str::to_string),
                 }
-                result
             }
-            _ = &mut capture => login.await,
+            LoginMode::Terminal => {
+                let login = run_terminal_login(&app, &provider_id, stdout, child, cancel_rx);
+                tokio::pin!(login, capture);
+                tokio::select! {
+                    result = &mut login => {
+                        if result.is_err() {
+                            let _ = tokio::time::timeout(Duration::from_millis(100), &mut capture).await;
+                        }
+                        result
+                    }
+                    _ = &mut capture => login.await,
+                }
+            }
         }
     };
     if let Err(error) = result {
@@ -372,7 +451,7 @@ async fn reader_task(
             provider_id: provider_id.clone(),
             ok: Some(false),
             error: Some(if stderr.is_empty() {
-                error.to_string()
+                error
             } else {
                 format!("{error}\n{stderr}")
             }),
@@ -473,15 +552,256 @@ async fn run_login(
     }
 }
 
+/// Incremental parser for `omp login <provider>` stdout output.
+struct TerminalLoginParser {
+    provider_id: String,
+    buf: String,
+    prompt_lines: Vec<String>,
+    expecting_url: bool,
+    pending_url: Option<String>,
+    url_emitted: bool,
+    prompt_seq: u32,
+}
+
+impl TerminalLoginParser {
+    fn new(provider_id: String) -> Self {
+        Self {
+            provider_id,
+            buf: String::new(),
+            prompt_lines: Vec::new(),
+            expecting_url: false,
+            pending_url: None,
+            url_emitted: false,
+            prompt_seq: 0,
+        }
+    }
+
+    fn flush_pending_url(&mut self, instructions: Option<String>, events: &mut Vec<OauthUiEvent>) {
+        if let Some(url) = self.pending_url.take() {
+            self.url_emitted = true;
+            events.push(OauthUiEvent {
+                kind: "openUrl".to_string(),
+                provider_id: self.provider_id.clone(),
+                url: Some(url),
+                instructions,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn next_request_id(&mut self, prefix: &str) -> String {
+        self.prompt_seq += 1;
+        format!("{prefix}-{}", self.prompt_seq)
+    }
+
+    fn push(&mut self, chunk: &str) -> Vec<OauthUiEvent> {
+        let mut events = Vec::new();
+        self.buf.push_str(chunk);
+
+        while let Some(pos) = self.buf.find('\n') {
+            let raw_line = self.buf[..pos].trim_end_matches('\r').to_string();
+            self.buf.drain(..=pos);
+            let trimmed = raw_line.trim();
+
+            if let Some(_url) = self.pending_url.as_ref() {
+                if trimmed.is_empty() {
+                    self.flush_pending_url(None, &mut events);
+                } else if !trimmed.starts_with("Local shortcut") {
+                    self.flush_pending_url(Some(trimmed.to_string()), &mut events);
+                }
+                continue;
+            }
+
+            if self.expecting_url {
+                if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                    self.expecting_url = false;
+                    self.pending_url = Some(trimmed.to_string());
+                    continue;
+                }
+                if !trimmed.is_empty() {
+                    self.expecting_url = false;
+                }
+            }
+
+            if trimmed == "Open this URL in your browser:" {
+                self.prompt_lines.clear();
+                self.expecting_url = true;
+                continue;
+            }
+
+            if trimmed.is_empty() {
+                if !self.prompt_lines.is_empty() {
+                    self.prompt_lines.push(String::new());
+                }
+                continue;
+            }
+
+            if !self.url_emitted
+                && (trimmed.starts_with("⚠")
+                    || !self.prompt_lines.is_empty()
+                    || trimmed.contains("accept the risk"))
+            {
+                self.prompt_lines.push(trimmed.to_string());
+            } else {
+                events.push(OauthUiEvent {
+                    kind: "notify".to_string(),
+                    provider_id: self.provider_id.clone(),
+                    message: Some(trimmed.to_string()),
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Check for an interactive prompt waiting on stdin (no trailing newline, ends with `: `).
+        if self.buf.ends_with(": ") {
+            if self.pending_url.is_some() {
+                self.flush_pending_url(None, &mut events);
+            }
+            let prompt_line = self.buf[..self.buf.len() - 2].trim().to_string();
+            self.buf.clear();
+
+            if !self.url_emitted {
+                // Risk acknowledgement prompt: `... Type "yes" to accept the risk and continue (yes)`
+                let (title_tail, placeholder) = if let Some(open) = prompt_line.rfind(" (") {
+                    if prompt_line.ends_with(')') {
+                        (
+                            prompt_line[..open].trim().to_string(),
+                            Some(prompt_line[open + 2..prompt_line.len() - 1].to_string()),
+                        )
+                    } else {
+                        (prompt_line, None)
+                    }
+                } else {
+                    (prompt_line, None)
+                };
+                self.prompt_lines.push(title_tail);
+                let title = std::mem::take(&mut self.prompt_lines)
+                    .join("\n")
+                    .trim()
+                    .to_string();
+                let req_id = self.next_request_id("risk");
+                events.push(OauthUiEvent {
+                    kind: "needsInput".to_string(),
+                    provider_id: self.provider_id.clone(),
+                    request_id: Some(req_id),
+                    title: Some(title),
+                    placeholder,
+                    timeout_ms: Some(600_000),
+                    ..Default::default()
+                });
+            } else {
+                self.prompt_lines.clear();
+                let req_id = self.next_request_id("code");
+                events.push(OauthUiEvent {
+                    kind: "needsInput".to_string(),
+                    provider_id: self.provider_id.clone(),
+                    request_id: Some(req_id),
+                    title: Some(prompt_line),
+                    timeout_ms: Some(600_000),
+                    ..Default::default()
+                });
+            }
+        }
+
+        events
+    }
+
+    fn finish(&mut self) -> Vec<OauthUiEvent> {
+        let mut events = Vec::new();
+        self.flush_pending_url(None, &mut events);
+        events
+    }
+}
+
+async fn run_terminal_login(
+    app: &tauri::AppHandle,
+    provider_id: &str,
+    mut stdout: tokio::process::ChildStdout,
+    child: Arc<Mutex<tokio::process::Child>>,
+    mut cancel_rx: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let mut parser = TerminalLoginParser::new(provider_id.to_string());
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        tokio::select! {
+            _ = &mut cancel_rx => return Ok(()),
+            read_res = stdout.read(&mut chunk) => {
+                match read_res {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let text = String::from_utf8_lossy(&chunk[..n]);
+                        for ev in parser.push(&text) {
+                            *LAST.lock().await = Some(ev.clone());
+                            let _ = app.emit("providers:oauth", &ev);
+                        }
+                    }
+                    Err(e) => return Err(format!("读取登录输出失败: {e}")),
+                }
+            }
+        }
+    }
+
+    for ev in parser.finish() {
+        *LAST.lock().await = Some(ev.clone());
+        let _ = app.emit("providers:oauth", &ev);
+    }
+
+    let status = child
+        .lock()
+        .await
+        .wait()
+        .await
+        .map_err(|e| format!("等待登录进程退出失败: {e}"))?;
+
+    if status.success() {
+        let ev = OauthUiEvent {
+            kind: "completed".to_string(),
+            provider_id: provider_id.to_string(),
+            ok: Some(true),
+            ..Default::default()
+        };
+        *LAST.lock().await = Some(ev.clone());
+        let _ = app.emit("providers:oauth", &ev);
+        Ok(())
+    } else {
+        Err("登录未成功".to_string())
+    }
+}
+
 /// Respond to an active OAuth/RPC prompt.
 pub async fn oauth_login_respond(payload: serde_json::Value) -> Result<(), String> {
-    let stdin_arc = {
+    let (mode, stdin_arc, child_arc) = {
         let guard = ACTIVE.lock().await;
         let Some(proc) = &*guard else {
             return Err("没有进行中的登录流程".to_string());
         };
-        Arc::clone(&proc.stdin)
+        (proc.mode, Arc::clone(&proc.stdin), Arc::clone(&proc.child))
     };
+
+    if mode == LoginMode::Terminal {
+        if payload.get("cancelled").and_then(|v| v.as_bool()) == Some(true) {
+            let _ = child_arc.lock().await.kill().await;
+            return Ok(());
+        }
+        let value = payload
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace(['\r', '\n'], "");
+        let mut line = value;
+        line.push('\n');
+        let mut stdin = stdin_arc.lock().await;
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("写入响应失败: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("刷新输入失败: {e}"))?;
+        return Ok(());
+    }
 
     let mut stdin = stdin_arc.lock().await;
     let mut line = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
@@ -786,6 +1106,7 @@ mod tests {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let active = Mutex::new(Some(LoginProc {
             provider_id: "synthetic".to_string(),
+            mode: LoginMode::Rpc,
             stdin,
             child: Arc::clone(&child),
             cancel_tx: Some(cancel_tx),
@@ -1013,6 +1334,62 @@ mod tests {
         assert_eq!(
             ev6.error.as_deref(),
             Some("Terminal UI required for secret input")
+        );
+    }
+
+    #[test]
+    fn test_terminal_login_parser_antigravity_flow() {
+        let mut parser = TerminalLoginParser::new("antigravity-cli".to_string());
+
+        // 1. Risk acknowledgement prompt (arrives without trailing newline)
+        let evs = parser.push(
+            "⚠ Antigravity CLI (Gemini, Claude, GPT-OSS): use at your own risk\n\n\
+             Google explicitly supports ACP-compatible editors.\n\n\
+             Type \"yes\" to accept the risk and continue (yes): ",
+        );
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "needsInput");
+        assert_eq!(evs[0].placeholder.as_deref(), Some("yes"));
+        assert!(evs[0]
+            .title
+            .as_deref()
+            .unwrap_or("")
+            .contains("Type \"yes\" to accept the risk and continue"));
+
+        // 2. Progress notification
+        let evs = parser.push("Preparing the Antigravity CLI...\n");
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "notify");
+        assert_eq!(
+            evs[0].message.as_deref(),
+            Some("Preparing the Antigravity CLI...")
+        );
+
+        // 3. Auth URL + instructions + code prompt (split across chunks)
+        let evs1 = parser.push(
+            "\nOpen this URL in your browser:\n\
+             https://accounts.google.com/o/oauth2/auth?client_id=abc\n",
+        );
+        assert!(evs1.is_empty());
+
+        let evs2 = parser.push(
+            "Sign in with Google, then paste the authorization code or the callback URL.\n\n\
+             Paste the authorization code (or callback URL): ",
+        );
+        assert_eq!(evs2.len(), 2);
+        assert_eq!(evs2[0].kind, "openUrl");
+        assert_eq!(
+            evs2[0].url.as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=abc")
+        );
+        assert_eq!(
+            evs2[0].instructions.as_deref(),
+            Some("Sign in with Google, then paste the authorization code or the callback URL.")
+        );
+        assert_eq!(evs2[1].kind, "needsInput");
+        assert_eq!(
+            evs2[1].title.as_deref(),
+            Some("Paste the authorization code (or callback URL)")
         );
     }
 }
