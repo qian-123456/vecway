@@ -280,8 +280,9 @@ pub async fn reconcile_launch_agent(state: &AppState) {
 fn apply_to_stores(
     db_lock: &parking_lot::Mutex<rusqlite::Connection>,
     mem_lock: &parking_lot::RwLock<Settings>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> Result<Settings, String> {
+    settings.spaces = crate::spaces::normalize_spaces(settings.spaces);
     validate(&settings)?;
 
     // Persist to database; scoped to ensure parking_lot MutexGuard is dropped immediately.
@@ -554,6 +555,59 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
             }
             if text.len() > 16 * 1024 {
                 return Err(format!("{label}长度不能超过 16 KiB"));
+            }
+        }
+    }
+
+    // 15. Space configurations.
+    for space in &settings.spaces {
+        let id = space.id.trim();
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("无效的空间标识 \"{id}\""));
+        }
+        if has_nul_or_newline(&space.name) || space.name.trim().is_empty() {
+            return Err("空间名称不能为空或包含换行符".to_string());
+        }
+        if space.prompt_header.bytes().any(|b| b == 0)
+            || space.prompt_footer.bytes().any(|b| b == 0)
+        {
+            return Err("空间提示词不能包含空字符 (NUL)".to_string());
+        }
+        if space.prompt_header.len() > 64 * 1024 || space.prompt_footer.len() > 32 * 1024 {
+            return Err("空间提示词长度超出上限".to_string());
+        }
+        if let Some(model) = &space.default_model {
+            let trimmed = model.trim();
+            if has_nul_or_newline(model) || trimmed.starts_with('-') {
+                return Err(format!("空间「{}」的默认模型配置无效", space.name));
+            }
+        }
+        if let Some(thinking) = &space.default_thinking {
+            let trimmed = thinking.trim();
+            if has_nul_or_newline(thinking)
+                || (!trimmed.is_empty()
+                    && (trimmed.len() > 32
+                        || !trimmed
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')))
+            {
+                return Err(format!("空间「{}」的默认思考等级无效", space.name));
+            }
+        }
+        if let Some(approval) = &space.default_approval_mode {
+            match approval.trim() {
+                "" | "always-ask" | "write" | "yolo" => {}
+                other => {
+                    return Err(format!(
+                        "空间「{}」不支持审批模式 \"{other}\"，仅支持 always-ask、write 或 yolo",
+                        space.name
+                    ));
+                }
             }
         }
     }
@@ -1339,18 +1393,14 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("OMP 可执行文件路径不能为空")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("OMP 可执行文件路径不能为空"));
 
         settings.omp_binary = "   ".to_string();
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("OMP 可执行文件路径不能为空")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("OMP 可执行文件路径不能为空"));
         settings.omp_binary = "omp".to_string();
     }
 
@@ -1361,40 +1411,30 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("不能包含空字符 (NUL) 或换行符")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("不能包含空字符 (NUL) 或换行符"));
 
         settings.omp_binary = "omp\narg".to_string();
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("不能包含空字符 (NUL) 或换行符")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("不能包含空字符 (NUL) 或换行符"));
 
         settings.omp_binary = "omp\rarg".to_string();
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("不能包含空字符 (NUL) 或换行符")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("不能包含空字符 (NUL) 或换行符"));
         settings.omp_binary = "omp".to_string();
 
         settings.tunnel_name = Some("my\0tunnel".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("不能包含空字符 (NUL) 或换行符")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("不能包含空字符 (NUL) 或换行符"));
 
         settings.tunnel_name = Some("my\ntunnel".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("不能包含空字符 (NUL) 或换行符")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("不能包含空字符 (NUL) 或换行符"));
 
         settings.tunnel_name = Some("-option-flag".to_string());
         assert!(validate(&settings).unwrap_err().contains("不能以 '-' 开头"));
@@ -1410,28 +1450,22 @@ mod tests {
         // Missing both
         settings.tunnel_name = None;
         settings.tunnel_hostname = None;
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("必须配置隧道名称")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("必须配置隧道名称"));
 
         // Name only
         settings.tunnel_name = Some("my-tunnel".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("必须配置公网域名")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("必须配置公网域名"));
 
         // Blank name
         settings.tunnel_name = Some("  ".to_string());
         settings.tunnel_hostname = Some("tunnel.example.com".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("必须配置隧道名称")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("必须配置隧道名称"));
 
         // Valid named tunnel
         settings.tunnel_name = Some("my-tunnel".to_string());
@@ -1542,43 +1576,33 @@ mod tests {
 
         // Both None is fine, but only one set is rejected.
         settings.notify_quiet_to = None;
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("同时设置开始与结束时间")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("同时设置开始与结束时间"));
 
         settings.notify_quiet_to = Some("7:30".to_string());
         settings.notify_quiet_from = None;
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("同时设置开始与结束时间")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("同时设置开始与结束时间"));
 
         // Format errors
         settings.notify_quiet_from = Some("24:00".to_string());
         settings.notify_quiet_to = Some("07:30".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("免打扰开始时间无效")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("免打扰开始时间无效"));
 
         settings.notify_quiet_from = Some("ab:cd".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("免打扰开始时间无效")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("免打扰开始时间无效"));
 
         settings.notify_quiet_from = Some("23:00".to_string());
         settings.notify_quiet_to = Some("07:60".to_string());
-        assert!(
-            validate(&settings)
-                .unwrap_err()
-                .contains("免打扰结束时间无效")
-        );
+        assert!(validate(&settings)
+            .unwrap_err()
+            .contains("免打扰结束时间无效"));
     }
 
     #[test]
@@ -1845,8 +1869,8 @@ mod tests {
     }
     #[tokio::test]
     async fn reconcile_launch_agent_serializes_rapid_enable_then_disable() {
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
 
         let dir = project_test_dir("reconcile-launch-agent");
         let agents = dir.join("LaunchAgents");

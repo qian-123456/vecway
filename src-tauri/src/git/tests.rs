@@ -56,7 +56,10 @@ async fn archive_does_not_stage_a_subset_when_git_add_fails() {
     assert!(err.contains("z-broken") && err.contains("fatal: adding files failed"));
     assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]).unwrap().trim(), head);
     assert_eq!(git_ok(&repo, &["diff", "--cached"]).unwrap(), cached);
-    assert_eq!(std::fs::read_to_string(repo.join("a-ok.txt")).unwrap(), "new\n");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a-ok.txt")).unwrap(),
+        "new\n"
+    );
 
     std::fs::remove_dir_all(blocked.join(".git")).unwrap();
     std::fs::write(blocked.join("recovered.txt"), "recovered\n").unwrap();
@@ -67,7 +70,9 @@ async fn archive_does_not_stage_a_subset_when_git_add_fails() {
         git_ok(&repo, &["diff", "--name-only", &head, "HEAD"]).unwrap(),
         "a-ok.txt\ntracked.txt\nz-broken/recovered.txt\n"
     );
-    assert!(git_ok(&repo, &["status", "--porcelain"]).unwrap().is_empty());
+    assert!(git_ok(&repo, &["status", "--porcelain"])
+        .unwrap()
+        .is_empty());
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
@@ -305,7 +310,9 @@ fn worktree_role_inheritance_matches_shared_cases() {
                 assert_eq!(value, case["expected"], "{name}");
                 // The exact path consumed by the role UI and RPC session cwd.
                 assert_eq!(
-                    crate::settings_model_roles::project_config_file(&repo.join(".worktrees/role-case")),
+                    crate::settings_model_roles::project_config_file(
+                        &repo.join(".worktrees/role-case")
+                    ),
                     target.join("config.yml")
                 );
             } else if case["target"].get("config.yml").is_none() {
@@ -344,18 +351,29 @@ fn worktree_role_inheritance_uses_primary_checkout_from_linked_and_detached_entr
     std::fs::write(
         Path::new(&linked.path).join(".omp/config.yml"),
         "modelRoles:\n  default: provider/linked\n",
-    ).unwrap();
+    )
+    .unwrap();
     let second = worktree::create(Path::new(&linked.path), "second", None, None).unwrap();
     let read = |path: &Path| -> serde_json::Value {
-        serde_yaml_ng::from_str(&std::fs::read_to_string(path.join(".omp/config.yml")).unwrap()).unwrap()
+        serde_yaml_ng::from_str(&std::fs::read_to_string(path.join(".omp/config.yml")).unwrap())
+            .unwrap()
     };
-    assert_eq!(read(Path::new(&second.path))["modelRoles"]["default"], "provider/main");
+    assert_eq!(
+        read(Path::new(&second.path))["modelRoles"]["default"],
+        "provider/main"
+    );
     let detached = worktree::create_detached(Path::new(&linked.path), "tm-roles", &sha).unwrap();
     assert_eq!(read(&detached)["modelRoles"]["default"], "provider/main");
     let own = "modelRoles:\n  default: provider/detached\n";
     std::fs::write(detached.join(".omp/config.yml"), own).unwrap();
-    assert_eq!(worktree::create_detached(&repo, "tm-roles", &sha).unwrap(), detached);
-    assert_eq!(std::fs::read_to_string(detached.join(".omp/config.yml")).unwrap(), own);
+    assert_eq!(
+        worktree::create_detached(&repo, "tm-roles", &sha).unwrap(),
+        detached
+    );
+    assert_eq!(
+        std::fs::read_to_string(detached.join(".omp/config.yml")).unwrap(),
+        own
+    );
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     std::fs::remove_dir_all(&repo).unwrap();
 }

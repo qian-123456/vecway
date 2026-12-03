@@ -127,6 +127,16 @@ pub fn global_dir() -> PathBuf {
     data_dir().join("global")
 }
 
+/// `~/.vecway/space-templates/` — content-addressed rendered OMP templates per space.
+pub fn space_templates_dir() -> PathBuf {
+    data_dir().join("space-templates")
+}
+
+/// `~/.vecway/spaces/<space_id>/` — cwd for user-created project-less spaces.
+pub fn custom_space_dir(space_id: &str) -> PathBuf {
+    data_dir().join("spaces").join(space_id)
+}
+
 /// `~/.vecway/status/` — status files written by the extension (§8).
 pub fn status_dir() -> PathBuf {
     data_dir().join("status")

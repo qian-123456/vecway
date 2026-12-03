@@ -644,7 +644,7 @@ pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo
         .into_owned();
     let opts = &normalized;
     let _startup_guard = acquire_startup_lock(startup_lock_key(opts.resume_file.as_deref())).await;
-    let mode = opts.mode.unwrap_or_default();
+    let mode = opts.mode.clone().unwrap_or_default();
     // Brief mutation gate for fast pre-checks and global workspace init only;
     // never hold the global mutation lock across lsof or 30s-120s child handshakes.
     let _startup_in_flight = {
@@ -727,7 +727,7 @@ pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo
                 if let Err(e) = catalog::store::set_mode_group(
                     &db,
                     &session_id,
-                    opts.mode,
+                    opts.mode.clone(),
                     opts.group_id.as_deref(),
                 ) {
                     tracing::warn!("persist session mode/group {session_id}: {e}");
@@ -905,6 +905,10 @@ pub async fn ensure_live(
                     .into_owned()
             }
         };
+        let persisted_mode = {
+            let db = state.db.lock();
+            Some(catalog::store::load_meta_row(&db, session_id).mode)
+        };
         // Ordinary resume never terminates an external writer. `start` refuses the
         // held file with SESSION_HELD; only explicit `takeover_external` may stop it.
         let info = start(
@@ -913,6 +917,7 @@ pub async fn ensure_live(
                 cwd,
                 resume_file: Some(file),
                 model,
+                mode: persisted_mode,
                 ..Default::default()
             },
         )

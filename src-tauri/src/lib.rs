@@ -28,6 +28,7 @@ mod settings_mcp;
 mod settings_model_roles;
 mod settings_plugins;
 mod skills;
+mod spaces;
 mod state;
 mod storage;
 mod terminal;
@@ -608,6 +609,10 @@ pub fn run() {
             get_settings,
             save_settings,
             settings::patch_settings,
+            spaces::space_template_parts,
+            spaces::inspect_space_prompt_conflicts,
+            spaces::migrate_global_prompt_to_space_cmd,
+            spaces::delete_custom_space_cmd,
             app_paths,
             app_relaunch,
             current_worktree_identity,

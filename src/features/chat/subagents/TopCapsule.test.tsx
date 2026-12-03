@@ -37,4 +37,29 @@ describe("TopCapsule hook-order stability", () => {
 		expect(() => rerender(<TopCapsule />)).not.toThrow();
 		expect(container.firstChild).toBeNull();
 	});
+
+	it("omits secondary detail line for named subagents and falls back to title for unnamed ones", () => {
+		useUi.setState({ selectedSessionId: "s1" });
+		useSettings.setState({ settings: { capsuleVisible: true } as never, error: null });
+
+		mockSubagents = {
+			FrontendFix: {
+				status: "running",
+				agent: "task",
+				description: "- src/stores/keyInput.ts",
+				index: 0,
+			} as unknown as SubagentInfo,
+			"0-Explore": {
+				status: "running",
+				agent: "explore",
+				description: "Inspect auth flow",
+				index: 1,
+			} as unknown as SubagentInfo,
+		};
+
+		const { getByText, queryByText } = render(<TopCapsule />);
+		expect(getByText("FrontendFix")).toBeTruthy();
+		expect(queryByText(/keyInput\.ts/)).toBeNull();
+		expect(getByText("Inspect auth flow")).toBeTruthy();
+	});
 });

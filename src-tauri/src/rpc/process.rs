@@ -3,22 +3,22 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tauri::Emitter;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
-use tracing::Instrument;
 use tracing::instrument::WithSubscriber;
+use tracing::Instrument;
 
 use crate::contracts::{LiveSessionInfo, PendingUiRequest, Settings, StartOpts};
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::rpc::frame::{ChunkReassembler, MAX_REASSEMBLED_CEILING};
-use crate::rpc::frame_batch::{DEFAULT_BATCH_WINDOW, FrameBatcher, slim_rpc_frame};
+use crate::rpc::frame_batch::{slim_rpc_frame, FrameBatcher, DEFAULT_BATCH_WINDOW};
 use crate::state::{AppEvent, AppState};
 use crate::{paths, rpc};
 
@@ -847,8 +847,13 @@ fn transcript_cache_key(file: &str, fall_back_to_id: bool) -> Option<String> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        return field("providerPromptCacheKey")
-            .or_else(|| if fall_back_to_id { field("id") } else { None });
+        return field("providerPromptCacheKey").or_else(|| {
+            if fall_back_to_id {
+                field("id")
+            } else {
+                None
+            }
+        });
     }
     None
 }
@@ -870,6 +875,8 @@ pub fn prompt_shape_args(
     resume_file: Option<&str>,
     fork_file: Option<&str>,
     append_system_prompt: Option<&str>,
+    mode: Option<&crate::contracts::SpaceMode>,
+    cwd: Option<&str>,
     settings: &Settings,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
@@ -882,6 +889,14 @@ pub fn prompt_shape_args(
     {
         args.push("--prompt-cache-key".to_string());
         args.push(key);
+    }
+    if let (Some(space_mode), Some(dir)) = (mode, cwd) {
+        if let Some(template_path) =
+            crate::spaces::resolve_space_template_file(settings, space_mode, dir)
+        {
+            args.push("--system-prompt-template".to_string());
+            args.push(template_path.to_string_lossy().into_owned());
+        }
     }
     // Visualize skill plugin: loaded for app sessions unless the user opted
     // out (§settings.visualize_enabled). Registers the `visualize` skill +
@@ -942,9 +957,12 @@ pub fn prompt_shape_args(
 }
 
 fn build_command(opts: &StartOpts, settings: &Settings) -> Result<tokio::process::Command, String> {
+    let effective_mode = opts.mode.clone().unwrap_or_default();
+    let space_cfg = crate::spaces::find_space(settings, &effective_mode);
     let approval_mode = opts
         .approval_mode
         .clone()
+        .or_else(|| space_cfg.and_then(|s| s.default_approval_mode.clone()))
         .unwrap_or_else(|| settings.default_approval_mode.clone());
     let mut cmd = tokio::process::Command::new(&settings.omp_binary);
     cmd.kill_on_drop(true);
@@ -962,12 +980,32 @@ fn build_command(opts: &StartOpts, settings: &Settings) -> Result<tokio::process
         if opts.resume_file.is_some() {
             return None;
         }
+        let space_model = space_cfg
+            .and_then(|s| s.default_model.as_deref())
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if space_model.is_some() {
+            return space_model;
+        }
         let m = settings.new_session_model.as_deref()?.trim();
-        if m.is_empty() { None } else { Some(m) }
+        if m.is_empty() {
+            None
+        } else {
+            Some(m)
+        }
     });
     if let Some(model) = effective_model {
         cmd.arg("--model")
             .arg(crate::todos::omp::normalize_model_selector(model));
+    }
+    if opts.resume_file.is_none() {
+        if let Some(thinking) = space_cfg
+            .and_then(|s| s.default_thinking.as_deref())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            cmd.arg("--thinking").arg(thinking);
+        }
     }
     if let Some(file) = &opts.fork_file {
         cmd.arg("--fork").arg(file);
@@ -976,6 +1014,8 @@ fn build_command(opts: &StartOpts, settings: &Settings) -> Result<tokio::process
         opts.resume_file.as_deref(),
         opts.fork_file.as_deref(),
         opts.append_system_prompt.as_deref(),
+        Some(&effective_mode),
+        Some(&opts.cwd),
         settings,
     ));
     if let Some(file) = &opts.resume_file {
@@ -3031,7 +3071,7 @@ mod tests {
                 visualize_enabled,
                 ..Settings::default()
             };
-            let shape = prompt_shape_args(Some(&file), None, None, &s);
+            let shape = prompt_shape_args(Some(&file), None, None, None, None, &s);
             let pos = shape
                 .iter()
                 .position(|a| a == "--prompt-cache-key")

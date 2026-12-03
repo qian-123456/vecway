@@ -22,6 +22,7 @@ import {
 	Check,
 	ChevronDown,
 	ChevronRight,
+	HelpCircle,
 	Clock,
 	Folder,
 	FolderGit2,
@@ -106,8 +107,8 @@ import {
 } from "./grouping";
 import { visibleCut } from "./paging";
 import {
-	SPACE_MODE_META,
-	SPACE_MODES,
+	getConfiguredSpaces,
+	getSpaceMeta,
 	modeGlobalWorkspace,
 	modeHasProjects,
 } from "./modes";
@@ -460,17 +461,24 @@ export function SessionSidebar() {
 	}, [compactThreshold]);
 	// Persistent sidebar store state (survives Cmd+B)
 	const activeMode = useSidebarStore((s) => s.activeMode);
+	const configuredSpaces = useSettings((s) => s.settings?.spaces);
+	const spaces = useMemo(
+		() => getConfiguredSpaces(configuredSpaces),
+		[configuredSpaces],
+	);
 	const modeActivity = useModeActivity();
 	const otherActivity = useMemo(() => {
 		let badge = 0;
 		let running = 0;
-		for (const mode of SPACE_MODES) {
-			if (mode === activeMode) continue;
-			badge += modeActivity[mode].badge;
-			running += modeActivity[mode].running;
+		for (const space of spaces) {
+			if (space.id === activeMode) continue;
+			const act = modeActivity[space.id];
+			if (!act) continue;
+			badge += act.badge;
+			running += act.running;
 		}
 		return badge > 0 || running > 0 ? { badge, running } : null;
-	}, [modeActivity, activeMode]);
+	}, [modeActivity, activeMode, spaces]);
 	const appUpdateInfo = useAppUpdate((s) => s.updateInfo);
 	const appLastSeenVersion = useAppUpdate((s) => s.lastSeenVersion);
 	const markUpdateSeen = useAppUpdate((s) => s.markUpdateSeen);
@@ -572,8 +580,8 @@ export function SessionSidebar() {
 	}, [loadSessions]);
 
 	const globalWs = useMemo(
-		() => modeGlobalWorkspace(workspaces, activeMode),
-		[workspaces, activeMode],
+		() => modeGlobalWorkspace(workspaces, activeMode, spaces),
+		[workspaces, activeMode, spaces],
 	);
 
 	const modeGroups = useMemo(
@@ -582,10 +590,10 @@ export function SessionSidebar() {
 	);
 
 
-	// Each space shows one list: 通用对话 → global sessions + groups; project
-	// modes → project directories. Search stays scoped to the active space.
-	const showLoose = !modeHasProjects(activeMode);
-	const showProjects = modeHasProjects(activeMode);
+	// Each space shows one list: project-less spaces → global sessions + groups; project
+	// spaces → project directories. Search stays scoped to the active space.
+	const showLoose = !modeHasProjects(activeMode, spaces);
+	const showProjects = modeHasProjects(activeMode, spaces);
 
 	useEffect(() => {
 		if (!showProjects) {
@@ -1376,7 +1384,7 @@ export function SessionSidebar() {
 
 	// Shared header controls, rendered in one row (fullscreen / non-mac) or
 	// split across two rows (windowed macOS — traffic lights need row one).
-	const modeMeta = SPACE_MODE_META[activeMode];
+	const modeMeta = getSpaceMeta(activeMode, spaces);
 	const ModeSwitcherIcon = modeMeta.icon;
 	const modeSwitcherButton = (
 		<button
@@ -1625,20 +1633,41 @@ export function SessionSidebar() {
 						onClose={() => setModeMenuOpen(false)}
 						triggerRef={modeSwitcherRef}
 					>
-						<div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.02em] text-neutral-500 whitespace-nowrap">
-							{t("sidebar.switchMode")}
+						<div className="flex items-center justify-between gap-3 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.02em] text-neutral-500 whitespace-nowrap">
+							<span>{t("sidebar.switchMode")}</span>
+							<div className="flex items-center gap-1">
+								<span
+									title={t("sidebar.modeHelp")}
+									aria-label={t("sidebar.modeHelp")}
+									className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded text-neutral-400/80 transition-colors hover:text-[var(--text-muted)]"
+								>
+									<HelpCircle size={12} />
+								</span>
+								<button
+									type="button"
+									title={t("sidebar.manageSpaces")}
+									aria-label={t("sidebar.manageSpaces")}
+									onClick={() => {
+										setModeMenuOpen(false);
+										useUi.getState().openSettings("spaces");
+									}}
+									className="inline-flex h-5 w-5 items-center justify-center rounded text-neutral-400/80 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+								>
+									<SettingsIcon size={12} />
+								</button>
+							</div>
 						</div>
-						{SPACE_MODES.map((mode) => {
-							const meta = SPACE_MODE_META[mode];
+						{spaces.map((space) => {
+							const meta = getSpaceMeta(space.id, spaces);
 							const ModeIcon = meta.icon;
-							const isSelected = mode === activeMode;
+							const isSelected = space.id === activeMode;
 							return (
 								<button
-									key={mode}
+									key={space.id}
 									type="button"
 									role="menuitem"
 									onClick={() => {
-										switchSpaceMode(mode);
+										switchSpaceMode(space.id);
 										setModeMenuOpen(false);
 									}}
 									className={clsx(
@@ -1660,14 +1689,11 @@ export function SessionSidebar() {
 									{isSelected ? (
 										<Check size={13} className="text-indigo-400" />
 									) : (
-										<ModeActivityDot activity={modeActivity[mode]} />
+										<ModeActivityDot activity={modeActivity[space.id] ?? { badge: 0, running: 0 }} />
 									)}
 								</button>
 							);
 						})}
-						<div className="px-2 pt-1.5 pb-0.5 text-[10px] leading-4 text-neutral-600">
-							{t("sidebar.modeHelp")}
-						</div>
 					</MenuContainer>
 				</FloatingLayer>
 				)}

@@ -275,7 +275,8 @@ pub enum PendingKind { Approval, Question, Review, Error, Interrupted }
 /// across modes (same tables/code paths, `mode` is only a discriminator).
 /// Code is the default; pre-existing rows and external sessions with no
 /// `session_meta` row are Code (except global-dir sessions → chat).
-pub enum SpaceMode { Code, Work, Study, Research, Chat } // lowercase serde; unknown/blank strings degrade to Code
+pub enum SpaceMode { Code, Work, Study, Research, Chat, Custom(String) } // lowercase serde; blank degrades to Code; non-empty custom slugs map to Custom(id)
+pub struct SpaceConfig { pub id: String, pub name: String, pub icon: String, pub builtin: bool, pub has_projects: bool, pub use_default_prompt: bool, pub prompt_header: String, pub engineering_footer: bool, pub prompt_footer: String, pub default_model: Option<String>, pub default_thinking: Option<String>, pub default_approval_mode: Option<String> } // stored in Settings::spaces; 3-part prompt templates rendered to ~/.vecway/space-templates/<id>-<hash>.md and passed via --system-prompt-template when no project/global SYSTEM.md or SYSTEM_TEMPLATE.md overrides it
 pub const GLOBAL_WORKSPACE_ID: &str = "global";  // the single global workspace row; belongs to Chat
 
 pub struct GitBadge { pub branch: Option<String>, pub dirty: u32, pub worktree: Option<String> }

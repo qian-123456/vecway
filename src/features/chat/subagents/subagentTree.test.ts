@@ -210,6 +210,7 @@ import { cleanTitle, roleTone, statusSummary, subagentTitle } from "./subagentTr
 describe("titles and summary", () => {
 	it("cleans markdown header noise", () => {
 		expect(cleanTitle("# Target 只读分析 `/Users/a/b/` 下的源码。 # Goal x")).toBe("只读分析 b 下的源码");
+		expect(cleanTitle("- src/stores/keyInput.ts - src-tauri/src/commands.rs")).toBe("src/stores/keyInput.ts - src-tauri/src/commands.rs");
 		expect(cleanTitle("Complete assignment thoroughly: ## Goal\nFind the bug. Then more")).toBe("Find the bug");
 		expect(cleanTitle("")).toBe("");
 	});

@@ -1257,11 +1257,11 @@ mod tests {
 
     #[tokio::test]
     async fn probe_does_not_follow_redirects_with_credentials() {
-        use axum::{Router, response::Redirect, routing::get};
+        use axum::{response::Redirect, routing::get, Router};
         use std::future::IntoFuture;
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
         let hits = Arc::new(AtomicUsize::new(0));
         let target_hits = hits.clone();

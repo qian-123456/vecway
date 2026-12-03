@@ -278,8 +278,12 @@ pub async fn add_workspace(
     mode: Option<SpaceMode>,
 ) -> Result<Workspace, String> {
     let mode = mode.unwrap_or_default();
-    if mode == SpaceMode::Chat {
-        return Err("通用对话不能添加项目目录".to_string());
+    let allows_projects = {
+        let settings = state.settings.read();
+        crate::spaces::space_has_projects(&settings, &mode)
+    };
+    if !allows_projects {
+        return Err("当前空间不包含项目目录".to_string());
     }
     let (ws, relocated) = tokio::task::spawn_blocking({
         let st = state.inner().clone();
@@ -1058,13 +1062,11 @@ mod tests {
             "MODEL_CATALOG_SPAWN_FAILED"
         );
         std::fs::write(&exe, "#!/bin/sh\nprintf '[]'\n").unwrap();
-        assert!(
-            read_model_catalog(&exe, "", false)
-                .await
-                .unwrap()
-                .models
-                .is_empty()
-        );
+        assert!(read_model_catalog(&exe, "", false)
+            .await
+            .unwrap()
+            .models
+            .is_empty());
         std::fs::remove_file(&exe).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

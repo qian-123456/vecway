@@ -14,6 +14,9 @@ pub const DIAGNOSE: &str = include_str!("../prompts/diagnose.md");
 pub const BACKLOG_DISPATCH: &str = include_str!("../prompts/backlog_dispatch.md");
 pub const VISUALIZE_HINT: &str = include_str!("../prompts/visualize_hint.md");
 pub const AUTOMATION_AUTHOR: &str = include_str!("../prompts/automation_author.md");
+pub const SPACE_MIDDLE_SKELETON: &str = include_str!("../prompts/space_middle_skeleton.md");
+pub const SPACE_ENGINEERING_FOOTER: &str = include_str!("../prompts/space_engineering_footer.md");
+pub const SPACE_GENERAL_FOOTER: &str = include_str!("../prompts/space_general_footer.md");
 pub const AUTOMATION_HINT: &str = "Automations & scheduled tasks in Vecway: when the user asks to create, schedule, or monitor a recurring task or background workflow, ALWAYS use the `vecway_automation` tool to stage check scripts inside Vecway's managed automations directory and surface an interactive Automation Draft Card in chat. NEVER directly modify OS `crontab` or `~/Library/LaunchAgents`.";
 
 pub fn render(template: &str, vars: &HashMap<&str, String>) -> String {

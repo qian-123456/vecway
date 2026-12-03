@@ -260,6 +260,8 @@ pub async fn term_open_session(
                 Some(&meta.file),
                 None,
                 None,
+                Some(&meta.mode),
+                Some(&meta.cwd),
                 &settings,
             ));
             argv
@@ -339,7 +341,14 @@ pub async fn session_resume_command(
         .ok_or_else(|| format!("找不到会话 {session_id}"))?;
     let _ = extension::install_to(&crate::paths::extension_path());
     let settings = state.settings.read().clone();
-    let shape = crate::rpc::prompt_shape_args(Some(&meta.file), None, None, &settings);
+    let shape = crate::rpc::prompt_shape_args(
+        Some(&meta.file),
+        None,
+        None,
+        Some(&meta.mode),
+        Some(&meta.cwd),
+        &settings,
+    );
     let env: Vec<(String, String)> = crate::privacy::spawn_env();
     Ok(resume_command_line(
         &meta.cwd,

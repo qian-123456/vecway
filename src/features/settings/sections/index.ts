@@ -31,6 +31,7 @@ import { ProvidersSection } from "./ProvidersSection";
 import { RolesSection } from "./RolesSection";
 import { SessionsSection } from "./SessionsSection";
 import { ShortcutsSection } from "./ShortcutsSection";
+import { SpacesSection } from "./SpacesSection";
 import { StorageSection } from "./StorageSection";
 
 export const SECTION_COMPONENTS: Record<string, ComponentType> = {
@@ -48,6 +49,7 @@ export const SECTION_COMPONENTS: Record<string, ComponentType> = {
 	"helper-models": HelperModelsSection,
 	"model-fallback": FallbackSection,
 	"context-window": ContextWindowSection,
+	spaces: SpacesSection,
 	sessions: SessionsSection,
 	automations: AutomationSection,
 	inbox: InboxSection,

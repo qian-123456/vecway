@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{oneshot, Mutex};
 
 use crate::contracts::OauthUiEvent;
 
@@ -888,10 +888,14 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(
-            logout_credentials_conn(&mut conn, "devin", Some("u@x.com"), Some("user-1"), false)
-                .is_err()
-        );
+        assert!(logout_credentials_conn(
+            &mut conn,
+            "devin",
+            Some("u@x.com"),
+            Some("user-1"),
+            false
+        )
+        .is_err());
         assert_eq!(active(&conn), 4);
         assert_eq!(
             logout_credentials_conn(&mut conn, "devin", None, None, true),

@@ -925,7 +925,7 @@ async fn allowed_dirs_db(
             label: w.name.clone(),
             kind: if global { "global" } else { "workspace" },
             workspace_id: w.id.clone(),
-            mode: w.mode,
+            mode: w.mode.clone(),
             canon: std::fs::canonicalize(&w.path).unwrap_or_else(|_| PathBuf::from(&w.path)),
         });
         if global {
@@ -948,7 +948,7 @@ async fn allowed_dirs_db(
                     label,
                     kind: "worktree",
                     workspace_id: w.id.clone(),
-                    mode: w.mode,
+                    mode: w.mode.clone(),
                 });
             }
         }
@@ -1119,7 +1119,7 @@ async fn new_session<B: Backend>(
     let mode = if entry.kind == "global" {
         SpaceMode::Chat
     } else {
-        entry.mode
+        entry.mode.clone()
     };
     {
         let _mutation = crate::catalog::session_mutation_lock().lock().await;
@@ -1175,9 +1175,10 @@ async fn add_workspace<B: Backend>(
         return Err(bad_request("该目录下没有会话"));
     };
     let state = st.app.state::<AppState>();
-    let ws = crate::catalog::commands::add_workspace(state, src.cwd.clone(), Some(src.mode))
-        .await
-        .map_err(bad_gateway)?;
+    let ws =
+        crate::catalog::commands::add_workspace(state, src.cwd.clone(), Some(src.mode.clone()))
+            .await
+            .map_err(bad_gateway)?;
     Ok(Json(ws))
 }
 
@@ -1381,7 +1382,7 @@ fn search_sessions(
         .collect();
     let candidates: Vec<&SessionMeta> = metas
         .iter()
-        .filter(|s| mode.is_none_or(|m| s.mode == m))
+        .filter(|s| mode.as_ref().is_none_or(|m| &s.mode == m))
         .filter(|s| !is_empty_side_chat(s))
         .filter(|s| include_archived || !is_archived_cascaded(s, &by_id))
         .collect();

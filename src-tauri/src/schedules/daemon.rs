@@ -333,7 +333,8 @@ fn record_headless_session_meta(
 ) {
     let label = format!("⏰ {}", schedule.name);
     let _ = crate::catalog::store::mark_created_by_app(conn, session_id);
-    let _ = crate::catalog::store::set_mode_group(conn, session_id, Some(schedule.mode), None);
+    let _ =
+        crate::catalog::store::set_mode_group(conn, session_id, Some(schedule.mode.clone()), None);
     let _ = conn.execute(
         "UPDATE session_meta
          SET file_path = COALESCE(?2, file_path),
@@ -837,6 +838,8 @@ async fn run_headless_omp_turn(
 
     cmd.args(crate::rpc::prompt_shape_args(
         resume_file,
+        None,
+        None,
         None,
         None,
         settings,

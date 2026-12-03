@@ -7,11 +7,10 @@ use serde::{Deserialize, Serialize};
 pub const GLOBAL_WORKSPACE_ID: &str = "global";
 
 /// Sidebar space ("mode"): visually independent spaces; nothing is shared
-/// across modes (§4). Sessions record their mode at creation. `Chat` (通用对话)
-/// is the project-less space: it owns the single global workspace and all
-/// session groups; the other modes hold only project workspaces.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// across spaces (§4). Sessions record their space at creation. Built-in spaces
+/// (`code`, `work`, `study`, `research`, `chat`) serialize as their lowercase
+/// slugs; user-created spaces serialize as their custom slug id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum SpaceMode {
     #[default]
     Code,
@@ -19,31 +18,116 @@ pub enum SpaceMode {
     Study,
     Research,
     Chat,
+    Custom(String),
 }
 
 impl SpaceMode {
     /// DB/serde representation.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Code => "code",
             Self::Work => "work",
             Self::Study => "study",
             Self::Research => "research",
             Self::Chat => "chat",
+            Self::Custom(id) => id.as_str(),
         }
     }
 
     /// Unknown/blank strings degrade to Code (pre-migration rows, external
-    /// sessions without a session_meta row).
+    /// sessions without a session_meta row). Non-empty custom slugs map to
+    /// `SpaceMode::Custom`.
     pub fn from_str_lossy(s: &str) -> Self {
-        match s {
+        let trimmed = s.trim();
+        match trimmed {
+            "" | "code" => Self::Code,
             "work" => Self::Work,
             "study" => Self::Study,
             "research" => Self::Research,
             "chat" => Self::Chat,
-            _ => Self::Code,
+            other => Self::Custom(other.to_string()),
         }
     }
+
+    pub fn is_builtin(&self) -> bool {
+        !matches!(self, Self::Custom(_))
+    }
+}
+
+impl Serialize for SpaceMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SpaceMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_lossy(&raw))
+    }
+}
+
+/// Configurable space definition stored in `Settings::spaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceConfig {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default = "default_true")]
+    pub has_projects: bool,
+    #[serde(default)]
+    pub use_default_prompt: bool,
+    #[serde(default)]
+    pub prompt_header: String,
+    #[serde(default)]
+    pub engineering_footer: bool,
+    #[serde(default)]
+    pub prompt_footer: String,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_thinking: Option<String>,
+    #[serde(default)]
+    pub default_approval_mode: Option<String>,
+}
+
+/// One detected custom prompt file that takes precedence over a space template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacePromptConflict {
+    pub scope: String, // "global" | "project"
+    pub path: String,
+    pub kind: String, // "SYSTEM.md" | "SYSTEM_TEMPLATE.md"
+    pub workspace_id: Option<String>,
+    pub workspace_name: Option<String>,
+}
+
+/// Conflict report returned to the Spaces settings UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacePromptConflictReport {
+    pub global_conflict: Option<SpacePromptConflict>,
+    pub project_conflicts: Vec<SpacePromptConflict>,
+}
+
+/// Static / default parts of the 3-part space system prompt template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceTemplateParts {
+    pub middle_skeleton: String,
+    pub engineering_footer: String,
+    pub general_footer: String,
+    pub general_subagent_handoff: String,
+    pub default_spaces: Vec<SpaceConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1213,6 +1297,9 @@ pub struct Settings {
     /// Editable prefill template for "Ask AI to adjust" on an automation draft card.
     #[serde(default)]
     pub automation_prompt_adjust: Option<String>,
+    /// User-configurable spaces (built-in 5 + custom spaces) with 3-part prompt templates and optional defaults.
+    #[serde(default = "crate::spaces::default_spaces")]
+    pub spaces: Vec<SpaceConfig>,
 }
 
 fn default_true() -> bool {
@@ -1321,6 +1408,7 @@ impl Default for Settings {
             automation_prompt_real_once_test: None,
             automation_prompt_real_loop_test: None,
             automation_prompt_adjust: None,
+            spaces: crate::spaces::default_spaces(),
         }
     }
 }

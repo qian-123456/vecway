@@ -22,9 +22,7 @@ const SKILL_MD: &str =
 
 /// `~/.vecway/plugins/vecway-visualize/`
 pub fn plugin_dir() -> PathBuf {
-    paths::data_dir()
-        .join("plugins")
-        .join("vecway-visualize")
+    paths::data_dir().join("plugins").join("vecway-visualize")
 }
 
 /// Write `content` to `path` when missing or different (atomic temp + rename).

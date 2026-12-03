@@ -358,7 +358,7 @@ pub(super) fn unassigned_code_owner(
     let mut owners = [SpaceMode::Work, SpaceMode::Study, SpaceMode::Research]
         .into_iter()
         .filter(|mode| {
-            resolve_workspace(None, *mode, workspaces, repo_root, cwd, global_dir).is_some()
+            resolve_workspace(None, mode.clone(), workspaces, repo_root, cwd, global_dir).is_some()
         });
     let owner = owners.next()?;
     owners.next().is_none().then_some(owner)
@@ -420,10 +420,10 @@ pub fn build_meta_with_aliases(
     let global_dir = crate::paths::global_dir().to_string_lossy().to_string();
     let raw_cwd = effective_cwd(&s.head, row);
     let mode = derived_mode(raw_cwd, row, &global_dir);
-    let cwd = remap_cwd_with_aliases(raw_cwd, mode, workspaces, aliases);
+    let cwd = remap_cwd_with_aliases(raw_cwd, mode.clone(), workspaces, aliases);
     let workspace_id = resolve_workspace_with_aliases(
         row.workspace_id.as_deref(),
-        mode,
+        mode.clone(),
         workspaces,
         aliases,
         git.repo_root.as_deref(),
@@ -465,11 +465,15 @@ pub fn build_meta_with_aliases(
 
 fn derived_mode(cwd: &str, row: &MetaRow, global_dir: &str) -> SpaceMode {
     if path_within(cwd, global_dir) {
-        SpaceMode::Chat
+        if row.mode.is_builtin() {
+            SpaceMode::Chat
+        } else {
+            row.mode.clone()
+        }
     } else if row.mode == SpaceMode::Chat {
         SpaceMode::Code
     } else {
-        row.mode
+        row.mode.clone()
     }
 }
 

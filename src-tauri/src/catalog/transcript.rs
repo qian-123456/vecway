@@ -439,8 +439,7 @@ fn tool_output_images(content: Option<&Value>) -> Vec<ToolOutputImage> {
             };
             let data = block.get("data").and_then(Value::as_str)?;
             if let Some(hash) = data.strip_prefix("blob:sha256:") {
-                if hash.len() != 64
-                    || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                 {
                     return None;
                 }
@@ -802,7 +801,10 @@ mod tests {
         assert_eq!(item.ts, "2026-01-01T00:01:00Z");
         assert_eq!(item.user_submitted_at, Some(1_767_225_600_000));
         let wire = serde_json::to_value(item).unwrap();
-        assert_eq!(wire["userSubmittedAt"], serde_json::json!(1_767_225_600_000_i64));
+        assert_eq!(
+            wire["userSubmittedAt"],
+            serde_json::json!(1_767_225_600_000_i64)
+        );
     }
 
     #[test]
@@ -1094,7 +1096,8 @@ mod tests {
 
     #[test]
     fn tool_result_images_bound_inline_bytes_and_slots() {
-        let image = |data: String| serde_json::json!({"type":"image","mimeType":"image/webp","data":data});
+        let image =
+            |data: String| serde_json::json!({"type":"image","mimeType":"image/webp","data":data});
         let mut blocks = vec![
             image("A".repeat(MAX_INLINE_TOOL_OUTPUT_BYTES - 4)),
             image("A".repeat(8)),
@@ -1209,7 +1212,6 @@ mod tests {
             }))
         );
     }
-
 
     #[test]
     fn preserves_error_message_even_when_partial_text_streamed() {

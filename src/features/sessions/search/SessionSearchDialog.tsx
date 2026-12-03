@@ -11,7 +11,8 @@ import { isBlankDraft } from "../../../lib/createSession";
 import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
 import { sideChatTitle } from "../../sidechat/sideChatTitle";
-import { SPACE_MODE_META } from "../modes";
+import { getSpaceMeta } from "../modes";
+import { useSettings } from "../../settings/store";
 import { useSidebarStore } from "../sidebarStore";
 import { HighlightedSnippet } from "./HighlightedSnippet";
 import { openSearchRow } from "./openSearchRow";
@@ -444,7 +445,7 @@ function SessionRowBody({
 				)}
 				{session.mode !== activeMode && (
 					<span className="shrink-0 whitespace-nowrap rounded bg-indigo-500/15 px-1.5 text-[10px] leading-4 text-indigo-300">
-						{SPACE_MODE_META[session.mode].label}
+						{getSpaceMeta(session.mode, useSettings.getState().settings?.spaces).label}
 					</span>
 				)}
 				<span

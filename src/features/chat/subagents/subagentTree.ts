@@ -352,8 +352,8 @@ export function cleanTitle(raw: string | undefined): string {
 	const cleaned = line
 		.replace(/^(Target|Goal|Task|Context)\s*[:：]?\s+/i, "")
 		.replace(/`/g, "")
-		// Absolute paths make poor titles: keep the last segment only.
-		.replace(/(?:\/[^\s/]+){2,}\/?/g, (p) => `…/${p.replace(/\/$/, "").split("/").pop()}`.replace("…/", ""));
+		// Absolute paths make poor titles: keep the last segment only (require start/whitespace so relative paths stay intact).
+		.replace(/(^|\s)((?:\/[^\s/]+){2,}\/?)/g, (_m, lead: string, p: string) => `${lead}${p.replace(/\/$/, "").split("/").pop() ?? ""}`);
 	const m = cleaned.match(/^.*?[。！？!?;；]|^.*?\.(?=\s|$)/);
 	return (m ? m[0] : cleaned).replace(/[。.;；\s]+$/, "").trim();
 }

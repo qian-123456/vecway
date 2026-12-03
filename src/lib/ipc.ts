@@ -87,6 +87,8 @@ import type {
 	SkillUsageReport,
 	StartOpts,
 	SpaceMode,
+	SpacePromptConflictReport,
+	SpaceTemplateParts,
 	SubagentSummary,
 	SubagentTranscript,
 	SwitchResult,
@@ -115,6 +117,18 @@ export const saveSettings = (settings: Settings) =>
 
 export const patchSettings = (patch: Partial<Settings>) =>
 	invoke<Settings>("patch_settings", { patch });
+
+export const spaceTemplateParts = () =>
+	invoke<SpaceTemplateParts>("space_template_parts");
+
+export const inspectSpacePromptConflicts = (spaceId: string) =>
+	invoke<SpacePromptConflictReport>("inspect_space_prompt_conflicts", { spaceId });
+
+export const migrateGlobalPromptToSpace = (targetSpaceId: string) =>
+	invoke<Settings>("migrate_global_prompt_to_space_cmd", { targetSpaceId });
+
+export const deleteCustomSpace = (spaceId: string) =>
+	invoke<Settings>("delete_custom_space_cmd", { spaceId });
 
 export const appPaths = () => invoke<AppPaths>("app_paths");
 export const appRelaunch = () => invoke<void>("app_relaunch");

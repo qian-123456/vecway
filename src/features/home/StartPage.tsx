@@ -15,6 +15,7 @@ import { useUi } from "../../stores/ui";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useSidebarStore } from "../sessions/sidebarStore";
 import { resolveNewSessionTargetWorkspace } from "../sessions/modes";
+import { useSettings } from "../settings/store";
 import { startNewSession, startSessionInDir } from "../sessions/newSession";
 
 /** Auto-launch tries per failure streak before the launcher shows a retry button. */
@@ -47,7 +48,8 @@ function LaunchComposer({
 	const creating = useSidebarStore((s) => s.creatingKey !== null);
 	const workspaces = useSessions((s) => s.workspaces);
 	const sessions = useSessions((s) => s.sessions);
-	const target = resolveNewSessionTargetWorkspace(activeMode, null, sessions, workspaces);
+	const spaces = useSettings((s) => s.settings?.spaces);
+	const target = resolveNewSessionTargetWorkspace(activeMode, null, sessions, workspaces, spaces);
 	const ref = useRef<HTMLTextAreaElement>(null);
 	useEffect(() => {
 		ref.current?.focus();

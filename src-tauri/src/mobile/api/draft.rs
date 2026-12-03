@@ -143,7 +143,7 @@ pub async fn meta(id: &str) -> Option<SessionMeta> {
         updated_at: d.created_at.clone(),
         status: SessionStatus::Idle,
         live,
-        mode: d.mode,
+        mode: d.mode.clone(),
         group_id: d.group_id.clone(),
         workspace_id: d.workspace_id.clone(),
         created_by_app: true,
@@ -240,7 +240,7 @@ async fn spawn<B: Backend>(ctx: &Ctx<B>, entry: &Entry) -> Result<LiveSessionInf
         (
             StartOpts {
                 cwd: d.cwd.clone(),
-                mode: Some(d.mode),
+                mode: Some(d.mode.clone()),
                 group_id: d.group_id.clone(),
                 append_system_prompt: d.append_system_prompt.clone(),
                 ..Default::default()

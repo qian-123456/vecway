@@ -135,6 +135,7 @@ export async function startNewSession(): Promise<void> {
 		useUi.getState().selectedSessionId,
 		sessions,
 		workspaces,
+		useSettings.getState().settings?.spaces,
 	);
 	if (!ws) {
 		closeForkDraft();

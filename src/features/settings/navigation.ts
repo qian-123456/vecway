@@ -74,6 +74,7 @@ export const NAV_GROUPS: NavGroup[] = [
 	{
 		id: "sessions",
 		items: [
+			{ id: "spaces", icon: Layers },
 			{ id: "sessions", icon: Bot },
 			{ id: "automations", icon: Clock },
 			{ id: "inbox", icon: Sparkles },

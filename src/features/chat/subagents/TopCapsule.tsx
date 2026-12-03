@@ -149,10 +149,7 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 				const act = activityText(info, row, n.state);
 				const role = info.agent || row?.agent;
 				const name = subagentName(n.id, role);
-				const desc = subagentTitle(n.id, info, row);
-				// Named job: name is primary, description wraps beneath it.
-				const title = name || desc;
-				const detail = name && desc !== n.id && desc !== name ? desc : "";
+				const title = name || subagentTitle(n.id, info, row);
 				const model = formatShortModel(row?.model ?? info.progress?.resolvedModel);
 				const sub =
 					n.state === "failed" ? act.text : "";
@@ -188,11 +185,6 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 								>
 									{title}
 								</div>
-								{detail && (
-									<div className="whitespace-pre-wrap break-words text-[11px] leading-snug text-[var(--text-40)]">
-										{detail}
-									</div>
-								)}
 							</div>
 							{role && (
 								<span

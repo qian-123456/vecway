@@ -4,11 +4,48 @@
  */
 
 /**
- * Sidebar space ("mode"): visually independent spaces, nothing shared across them.
- * `chat` (通用对话) is the project-less space: it owns the single global workspace
- * and the SessionGroups; the other modes only hold project directories.
+ * Sidebar space: visually independent spaces, nothing shared across them.
+ * Built-in spaces are `code`, `work`, `study`, `research`, and `chat` (Universal);
+ * user-created spaces use custom slug ids.
  */
-export type SpaceMode = "code" | "work" | "study" | "research" | "chat";
+export type BuiltinSpaceMode = "code" | "work" | "study" | "research" | "chat";
+export type SpaceMode = BuiltinSpaceMode | (string & {});
+
+export interface SpaceConfig {
+	id: string;
+	name: string;
+	icon: string;
+	builtin: boolean;
+	hasProjects: boolean;
+	useDefaultPrompt: boolean;
+	promptHeader: string;
+	engineeringFooter: boolean;
+	promptFooter: string;
+	defaultModel: string | null;
+	defaultThinking: string | null;
+	defaultApprovalMode: string | null;
+}
+
+export interface SpacePromptConflict {
+	scope: "global" | "project" | string;
+	path: string;
+	kind: string;
+	workspaceId: string | null;
+	workspaceName: string | null;
+}
+
+export interface SpacePromptConflictReport {
+	globalConflict: SpacePromptConflict | null;
+	projectConflicts: SpacePromptConflict[];
+}
+
+export interface SpaceTemplateParts {
+	middleSkeleton: string;
+	engineeringFooter: string;
+	generalFooter: string;
+	generalSubagentHandoff: string;
+	defaultSpaces: SpaceConfig[];
+}
 
 
 export type SessionStatus =
@@ -825,6 +862,7 @@ export interface Settings {
 	automationPromptRealLoopTest?: string | null;
 	/** Editable prefill template for "Ask AI to adjust" on an automation draft card (`{{name}}`). */
 	automationPromptAdjust?: string | null;
+	spaces?: SpaceConfig[];
 }
 
 /** Privacy placeholder risk tier (§4 [P]). */

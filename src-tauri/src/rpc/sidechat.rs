@@ -63,7 +63,7 @@ pub async fn create(
             // `--append-system-prompt`: a changed system prompt invalidates
             // the whole forked prefix in the provider's prompt cache.
             // Side chats live in the parent's space.
-            mode: Some(parent.as_ref().map(|m| m.mode).unwrap_or_default()),
+            mode: Some(parent.as_ref().map(|m| m.mode.clone()).unwrap_or_default()),
             ..Default::default()
         },
     )
@@ -492,11 +492,9 @@ mod tests {
             .decode(cmd["images"][0]["data"].as_str().unwrap())
             .unwrap();
         assert_eq!(sent, bytes);
-        assert!(
-            rpc::prompt_command("x", Vec::new(), None)
-                .get("images")
-                .is_none()
-        );
+        assert!(rpc::prompt_command("x", Vec::new(), None)
+            .get("images")
+            .is_none());
         assert_eq!(
             rpc::prompt_command("x", Vec::new(), None)["streamingBehavior"],
             "followUp"

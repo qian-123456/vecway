@@ -779,7 +779,7 @@ async fn execute_run_with_existing_run(
         approval_mode: schedule.approval_mode.clone(),
         label: Some(label),
         mode: if resume_file.is_none() {
-            Some(schedule.mode)
+            Some(schedule.mode.clone())
         } else {
             None
         },
@@ -799,7 +799,7 @@ async fn execute_run_with_existing_run(
                 schedule.id
             );
             opts.resume_file = None;
-            opts.mode = Some(schedule.mode);
+            opts.mode = Some(schedule.mode.clone());
             match crate::rpc::start(&state, &opts).await {
                 Ok(info) => info,
                 Err(e) => {

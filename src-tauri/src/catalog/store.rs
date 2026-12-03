@@ -667,7 +667,7 @@ pub fn relocate_workspace_tx_preprobed(
                 new_path,
                 old_name: old_name.clone(),
                 new_name: old_name,
-                mode,
+                mode: ws.mode.clone(),
             },
             workspace: ws,
             migrated_old_paths: Vec::new(),
@@ -740,7 +740,7 @@ pub fn relocate_workspace_tx_preprobed(
             new_path,
             old_name,
             new_name,
-            mode,
+            mode: ws.mode.clone(),
         },
         workspace: ws,
         migrated_old_paths: vec![old_path],
@@ -816,22 +816,23 @@ fn probe_workspace_relocations(rows: Vec<ReconcileRow>) -> ReconcilePlan {
         let Some(stored) = row.identity else {
             continue;
         };
-        let target =
-            if let Some((dup_id, dup_path)) = live_by_id.get(&(row.mode, stored.dev, stored.ino)) {
-                if dup_id == &row.id {
-                    continue;
-                }
-                Some(Path::new(dup_path).to_path_buf())
-            } else {
-                fs_id::resolve_moved_dir(Path::new(&row.path), stored)
-            };
+        let target = if let Some((dup_id, dup_path)) =
+            live_by_id.get(&(row.mode.clone(), stored.dev, stored.ino))
+        {
+            if dup_id == &row.id {
+                continue;
+            }
+            Some(Path::new(dup_path).to_path_buf())
+        } else {
+            fs_id::resolve_moved_dir(Path::new(&row.path), stored)
+        };
         let Some(new_path) = target else {
             continue;
         };
         let new_str = normalize_path(&new_path.to_string_lossy());
         let new_id = fs_id::read_dir_identity(Path::new(&new_str));
         live_by_id.insert(
-            (row.mode, stored.dev, stored.ino),
+            (row.mode.clone(), stored.dev, stored.ino),
             (row.id.clone(), new_str.clone()),
         );
         relocations.push((row.id, row.path, new_str, new_id));
@@ -910,7 +911,7 @@ pub fn reconcile_workspaces(conn: &Connection) -> Vec<RelocateOutcome> {
 fn find_workspace_by_path_mode(
     conn: &Connection,
     path: &str,
-    mode: SpaceMode,
+    mode: &SpaceMode,
     path_missing: bool,
 ) -> rusqlite::Result<Option<Workspace>> {
     conn.query_row(
@@ -966,7 +967,7 @@ fn insert_project_workspace(
             ws.path,
             ws.name,
             ws.sort,
-            mode.as_str(),
+            ws.mode.as_str(),
             dev,
             ino,
             now()
@@ -975,7 +976,7 @@ fn insert_project_workspace(
     if table_exists(conn, "workspace_aliases")? {
         conn.execute(
             "DELETE FROM workspace_aliases WHERE old_path = ?1 AND mode = ?2",
-            params![ws.path, mode.as_str()],
+            params![ws.path, ws.mode.as_str()],
         )?;
     }
     Ok(ws)
@@ -993,7 +994,7 @@ pub fn add_workspace_with_reconcile_unlocked(
 
     let candidates: Vec<(String, String)> = {
         let conn = db.lock();
-        if let Some(ws) = find_workspace_by_path_mode(&conn, &path, mode, path_missing)? {
+        if let Some(ws) = find_workspace_by_path_mode(&conn, &path, &mode, path_missing)? {
             if let Some(id_now) = incoming_id {
                 let (dev, ino) = identity_params(Some(id_now));
                 let _ = conn.execute(
@@ -1027,7 +1028,7 @@ pub fn add_workspace_with_reconcile_unlocked(
         .find(|(_, old_p)| !Path::new(old_p).is_dir());
 
     let conn = db.lock();
-    if let Some(ws) = find_workspace_by_path_mode(&conn, &path, mode, path_missing)? {
+    if let Some(ws) = find_workspace_by_path_mode(&conn, &path, &mode, path_missing)? {
         if let Some(id_now) = incoming_id {
             let (dev, ino) = identity_params(Some(id_now));
             let _ = conn.execute(
@@ -1072,7 +1073,7 @@ pub fn add_workspace_with_reconcile(
     let path = normalize_path(path);
     let incoming_id = fs_id::read_dir_identity(Path::new(&path));
     let path_missing = compute_path_missing(WorkspaceKind::Project, &path);
-    if let Some(ws) = find_workspace_by_path_mode(conn, &path, mode, path_missing)? {
+    if let Some(ws) = find_workspace_by_path_mode(conn, &path, &mode, path_missing)? {
         if let Some(id_now) = incoming_id {
             let (dev, ino) = identity_params(Some(id_now));
             let _ = conn.execute(
@@ -1214,7 +1215,7 @@ pub fn create_session_group(
         .map_err(|e| e.to_string())?;
     let group = SessionGroup {
         id: uuid::Uuid::new_v4().to_string(),
-        mode,
+        mode: mode.clone(),
         name: name.to_string(),
         sort,
     };
