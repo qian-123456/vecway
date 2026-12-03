@@ -135,6 +135,7 @@ describe("SelectionToolbar comment box", () => {
 		render(<Host />);
 		const ta = openCommentBox();
 		expect(ta.tagName).toBe("TEXTAREA");
+		expect(ta.hasAttribute("title")).toBe(false);
 
 		fireEvent.change(ta, { target: { value: "第一行" } });
 		fireEvent.keyDown(ta, { key: "Enter", shiftKey: true });

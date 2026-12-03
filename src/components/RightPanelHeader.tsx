@@ -16,6 +16,7 @@ import {
 	Cpu,
 	Folder,
 	GitBranch,
+	HelpCircle,
 	Maximize2,
 	Minimize2,
 	MessageSquare,
@@ -81,6 +82,7 @@ const PRIMARY_TABS: { id: RightTab; icon: IconType; iconColor: string }[] = [
 	{ id: "terminal", icon: SquareTerminal, iconColor: "text-emerald-400" },
 	{ id: "plan", icon: NotebookPen, iconColor: "text-amber-400" },
 	{ id: "automation", icon: Clock, iconColor: "text-amber-400" },
+	{ id: "ask", icon: HelpCircle, iconColor: "text-amber-400" },
 	{ id: "files", icon: FileText, iconColor: "text-sky-400" },
 ];
 
@@ -335,6 +337,12 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 			closeRightTab("automation");
 		}
 	}, [selectedId, automationState, hasAutomationDrafts, automationOpen, closeRightTab]);
+	const hasActiveAsk = tabBadges.ask > 0;
+	const askOpen = openRightTabs.includes("ask");
+	useEffect(() => {
+		if (askOpen && (!selectedId || !hasActiveAsk) &&
+			useUi.getState().selectedSessionId === selectedId) closeRightTab("ask");
+	}, [selectedId, hasActiveAsk, askOpen, closeRightTab]);
 	const parentTabs = useSideChatView((s) => (selectedId ? s.openTabs[selectedId] : undefined));
 	const storedSideTab = useSideChatView((s) => (selectedId ? s.openChild[selectedId] : undefined));
 	const activeSideTab = resolveActiveTab(parentTabs, storedSideTab);
@@ -797,7 +805,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 						<span>{t("rightPanel.newTerminal")}</span>
 					</button>
 					<div className="my-1 border-t border-[var(--border-divider)]" />
-					{PRIMARY_TABS.filter((tab) => tab.id !== "files" && (tab.id !== "plan" || planAvailable) && (tab.id !== "automation" || hasAutomationDrafts)).map((tab) => {
+					{PRIMARY_TABS.filter((tab) => tab.id !== "files" && (tab.id !== "plan" || planAvailable) && (tab.id !== "automation" || hasAutomationDrafts) && (tab.id !== "ask" || hasActiveAsk)).map((tab) => {
 						const Icon = tab.icon;
 						const badge = tabBadges[tab.id] ?? 0;
 						const isOpen = openRightTabs.includes(tab.id) && tab.id !== "sidechat";

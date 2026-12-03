@@ -14,6 +14,7 @@ import {
 	Terminal,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Markdown } from "../../components/Markdown";
 import type {
 	AutomationAuthorResult,
 	ProbeTestResult,
@@ -653,9 +654,9 @@ export function AutomationOverviewTab({
 							</h2>
 						</div>
 						{latestRun?.summary?.trim() && (
-							<p className="select-text whitespace-pre-wrap break-words text-[12px] leading-relaxed text-[var(--text-60)]">
-								{latestRun.summary}
-							</p>
+							<div className="select-text break-words text-[var(--text-60)] [--chat-font-size:12px] [--chat-line-height:1.625] [--chat-code-font-size:11px] [&_[data-md-root]]:text-[var(--text-60)] [&_[data-md-root]_p]:my-0.5 [&_[data-md-root]_ul]:my-1 [&_[data-md-root]_ol]:my-1 [&_[data-md-root]_h1]:text-[12.5px] [&_[data-md-root]_h2]:text-[12px] [&_[data-md-root]_h3]:text-[11.5px]">
+								<Markdown text={latestRun.summary} cwd={schedule.cwd} />
+							</div>
 						)}
 					</div>
 
@@ -1097,9 +1098,12 @@ export function AutomationOverviewTab({
 													</span>
 												</div>
 												{formatRunSummaryDisplay(r.summary, locale) && (
-													<p className="select-text whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-60)]">
-														{formatRunSummaryDisplay(r.summary, locale)}
-													</p>
+													<div className="select-text break-words text-[var(--text-60)] [--chat-font-size:11.5px] [--chat-line-height:1.625] [--chat-code-font-size:10.5px] [&_[data-md-root]]:text-[var(--text-60)] [&_[data-md-root]_p]:my-0.5 [&_[data-md-root]_ul]:my-1 [&_[data-md-root]_ol]:my-1 [&_[data-md-root]_h1]:text-[12.5px] [&_[data-md-root]_h2]:text-[12px] [&_[data-md-root]_h3]:text-[11.5px]">
+														<Markdown
+															text={formatRunSummaryDisplay(r.summary, locale)!}
+															cwd={schedule.cwd}
+														/>
+													</div>
 												)}
 											</div>
 										</div>

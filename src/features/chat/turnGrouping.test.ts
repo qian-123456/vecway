@@ -84,6 +84,30 @@ describe("turnGrouping", () => {
 		expect(formatShortModel("unknown-model")).toBe("unknown-model");
 	});
 
+	it.each([
+		["magpie/agy-cli/gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+		["agy-cli/gemini-4-neon", "Gemini 4 Neon"],
+		["google/gemini-2.5-flash", "Gemini 2.5 Flash"],
+		["google/gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"],
+		["gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"],
+		["google/gemini-2.5-pro-preview-05-06", "Gemini 2.5 Pro Preview"],
+		["gemini-4", "Gemini 4"],
+		["gemini-pro", "Gemini Pro"],
+		["GEMINI_2.5_FLASH_LITE", "Gemini 2.5 Flash Lite"],
+		["gemini-2.5-pro-preview-2025-05-06", "Gemini 2.5 Pro Preview"],
+		["gemini_2.5_pro_preview_2025_05_06", "Gemini 2.5 Pro Preview"],
+		["gemini_2.5_pro_preview_05_06", "Gemini 2.5 Pro Preview"],
+		["gemini-2.5-flash-20250506", "Gemini 2.5 Flash"],
+		["gemini-2.5-flash-lite-001", "Gemini 2.5 Flash Lite"],
+		["gemini-pro-001", "Gemini Pro"],
+		["gemini-4-001", "Gemini 4"],
+		["gemini-2.5-exp-1234", "Gemini 2.5 Exp"],
+		["gemini-2.5-pro-2", "Gemini 2.5 Pro 2"],
+		["gemini-100", "Gemini 100"],
+	])("formats Gemini model %s as %s", (model, expected) => {
+		expect(formatShortModel(model)).toBe(expected);
+	});
+
 	it("computes duration in milliseconds correctly", () => {
 		expect(
 			computeDurationMs(

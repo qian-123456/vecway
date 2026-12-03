@@ -732,6 +732,41 @@ describe("SchedulesPage 2-column Home & Unified 2-Tab Workspace", () => {
 		expect(await screen.findByText("关闭 Vecway 后继续运行")).toBeTruthy();
 	});
 
+	it("renders Markdown summaries in the error banner and compact run history", async () => {
+		const run: ScheduleRun = {
+			id: "markdown-run",
+			scheduleId: sampleSchedule.id,
+			sessionId: null,
+			startedAt: "2026-11-17T18:30:00Z",
+			finishedAt: "2026-11-17T18:30:01Z",
+			status: "error",
+			phase: "agent",
+			summary: "**加粗**\n\n1. 检查 `pnpm` 命令\n2. 重试运行\n\n- 保留日志",
+		};
+		ipcMocks.listScheduleRuns.mockResolvedValue([run]);
+		useSchedulesStore.setState({ runs: { [sampleSchedule.id]: [run] } });
+
+		const { container } = render(
+			<AutomationOverviewTab
+				schedule={{ ...sampleSchedule, runMode: "local" }}
+				attention={null}
+				onSwitchToConfig={() => {}}
+			/>,
+		);
+
+		await waitFor(() => {
+			const summaries = container.querySelectorAll("[data-md-root]");
+			expect(summaries).toHaveLength(2);
+			for (const summary of summaries) {
+				expect(summary.querySelector("strong")?.textContent).toBe("加粗");
+				expect(summary.querySelectorAll("ol > li")).toHaveLength(2);
+				expect(summary.querySelector("ol > li code")?.textContent).toBe("pnpm");
+				expect(summary.querySelector("ul > li")?.textContent).toBe("保留日志");
+				expect(summary.textContent).not.toContain("**");
+			}
+		});
+	});
+
 	it("requires explicit confirmation before releasing an unpaged awaiting run", async () => {
 		const waiting: ScheduleRun = {
 			id: "old-wait", scheduleId: "sched-1", sessionId: "session-1",

@@ -290,6 +290,7 @@ export default function App() {
 	const { t } = useT();
 	useStartupImageGc();
 	const rightOpen = useUi((s) => s.rightOpen);
+	const rightTab = useUi((s) => s.rightTab);
 	const rightWidth = useUi((s) => s.rightWidth);
 	const rightMaximized = useUi((s) => s.rightMaximized);
 	const toggleRight = useUi((s) => s.toggleRight);
@@ -319,9 +320,10 @@ export default function App() {
 		previousCenterView,
 		lastNonSettingsCenterView.current,
 	);
-	// Full-width views drop the right dock entirely; the persisted `rightOpen`
-	// preference stays untouched so it is restored on the next normal view.
-	const rightVisible = rightOpen && !CENTER_WITHOUT_RIGHT_PANEL.has(effectiveCenterView);
+	// Full-width views and narrow ask docks hide the aside without changing panel
+	// memory, so returning to a normal/wide view restores the user's open tab.
+	const rightVisible = rightOpen && !CENTER_WITHOUT_RIGHT_PANEL.has(effectiveCenterView) &&
+		(rightTab !== "ask" || viewportWidth >= 860);
 	const isRightMaximized = rightVisible && rightMaximized;
 	const viewedSessionId = centerView === "session" && !isRightMaximized ? selectedSessionId : null;
 	useEffect(() => {

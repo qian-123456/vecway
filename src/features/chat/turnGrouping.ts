@@ -241,11 +241,14 @@ export function formatShortModel(model?: string | null): string {
 	if (lower.includes("o3-mini")) return "o3-mini";
 	if (lower.includes("deepseek-r1")) return "DeepSeek R1";
 	if (lower.includes("deepseek-v3")) return "DeepSeek V3";
-	const geminiMatch = lower.match(/gemini[_-]?(\d+(?:\.\d+)?)?[_-]?(flash|pro)?/);
-	if (geminiMatch && (geminiMatch[1] || geminiMatch[2])) {
-		const ver = geminiMatch[1] ?? "";
-		const kind = geminiMatch[2] ? geminiMatch[2].charAt(0).toUpperCase() + geminiMatch[2].slice(1) : "";
-		return `Gemini ${ver} ${kind}`.trim();
+	const geminiMatch = lower.match(/gemini[_-]?([a-z0-9]+(?:\.\d+)?(?:[_-][a-z0-9]+)*)$/);
+	if (geminiMatch) {
+		const variant = geminiMatch[1]
+			.replace(/[_-](?:(?:\d{4}[_-])?\d{2}[_-]\d{2}|\d{3,})$/, "")
+			.split(/[_-]/)
+			.map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+			.join(" ");
+		return `Gemini ${variant}`;
 	}
 	return raw;
 }

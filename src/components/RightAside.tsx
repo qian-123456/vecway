@@ -6,6 +6,9 @@ import { RightPanelEmptyState } from "./RightPanelEmptyState";
 import { tNow } from "../stores/language";
 import { captureDiagnosticError } from "../lib/diagnostics";
 // Only the active tab is mounted, so each panel (xterm, git, …) loads on first open.
+const RightAskPanel = lazy(() =>
+	import("../features/chat/ask/AskPanel").then((m) => ({ default: m.RightAskPanel })),
+);
 const FileExplorer = lazy(() =>
 	import("../features/explorer/FileExplorer").then((m) => ({ default: m.FileExplorer })),
 );
@@ -83,6 +86,8 @@ function RightPanelBody({ tab }: { tab: RightTab }) {
 			return <PlanPanel />;
 		case "automation":
 			return <AutomationDraftsPanel />;
+		case "ask":
+			return <RightAskPanel />;
 		case "files":
 			return <FilePreviewPanel />;
 	}
@@ -113,7 +118,7 @@ export const RightAside = React.memo(function RightAside({
 			{rightTab ? (
 				<>
 					<RightPanelHeader activeTab={rightTab} tabBadges={tabBadges} />
-					<div className="min-h-0 flex-1 overflow-y-auto">
+					<div className={rightTab === "ask" ? "min-h-0 flex-1 overflow-hidden flex flex-col" : "min-h-0 flex-1 overflow-y-auto"}>
 						<ErrorBoundary label={tNow("rightPanel.panelTitle")}>
 							<Suspense fallback={null}>
 								<RightPanelBody tab={rightTab} />

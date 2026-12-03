@@ -35,6 +35,8 @@ vi.mock("./subagents/TopCapsule", () => ({ TopCapsule: () => null }));
 vi.mock("./ask/AskPanel", () => ({
 	AskPanel: () => null,
 	useAskRouting: () => ({ route: null, awaiting: false, submit: () => {}, cancel: () => {} }),
+	useCanDockAskAside: () => false,
+	useAskPanelLifecycle: () => {},
 }));
 
 import { SessionView } from "./SessionView";

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingUiRequest } from "../../../lib/contracts";
 import { emptySessionLive, useLive } from "../../../stores/live";
 import { tNow } from "../../../stores/language";
+import { useUi } from "../../../stores/ui";
 import { OTHER_OPTION, parseAskArgs, type AskAnswer } from "./askDriver";
 
 const rpcUiRespond = vi.fn();
@@ -12,7 +13,7 @@ vi.mock("../../../lib/ipc", () => ({
 }));
 vi.mock("../../../lib/toast", () => ({ toast: { error: vi.fn() } }));
 
-import { AskPanel, pruneAskState, useAskRouting } from "./AskPanel";
+import { AskPanel, pruneAskState, useAskRouting, useAskPanelLifecycle, useCanDockAskAside } from "./AskPanel";
 
 const SID = "ask-recovery";
 const req = {
@@ -57,6 +58,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("useAskRouting", () => {
+	it("shares submission progress between the stream and aside without duplicate RPC responses", async () => {
+		rpcUiRespond.mockResolvedValue(undefined);
+		const stream = renderHook(() => useAskRouting(SID, [req]));
+		const aside = renderHook(() => useAskRouting(SID, [req]));
+		act(() => aside.result.current.submit([{ selected: ["Red"], custom: "" }]));
+		expect(stream.result.current.awaiting).toBe(true);
+		expect(aside.result.current.awaiting).toBe(true);
+		expect(rpcUiRespond).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(stream.result.current.awaiting).toBe(false));
+		expect(aside.result.current.awaiting).toBe(false);
+		expect(rpcUiRespond).toHaveBeenCalledTimes(1);
+	});
+
 	it("recovers after a failed submit so the next submit is sent again", async () => {
 		rpcUiRespond.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);
 		const { result } = renderHook(() => useAskRouting(SID, [req]));
@@ -440,8 +454,9 @@ describe("AskPanel", () => {
 		const textarea = screen.getByRole("textbox");
 		expect(textarea.className).toContain("max-h-[180px]");
 		const panel = textarea.closest("[tabindex]") as HTMLElement;
-		expect(panel.className).toContain("max-h-[min(45vh,380px)]");
-		expect(panel.className).toContain("overflow-y-auto");
+		expect(panel.style.maxHeight).toBe("min(68vh, 560px)");
+		expect(panel.className).toContain("overflow-hidden");
+		expect(textarea.closest('[data-ask-region="body"]')?.className).toContain("overflow-y-auto");
 
 		fireEvent.click(screen.getByRole("button", { name: tNow("chat.ask.collapse") }));
 		expect(screen.queryByRole("textbox")).toBeNull();
@@ -449,5 +464,121 @@ describe("AskPanel", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: tNow("ask.expandToAnswer") }));
 		expect(screen.getByRole("textbox")).toBeTruthy();
+	});
+
+	it("keeps aside options and footer pinned outside the question/context scroll region", () => {
+		const context = "Full context. ".repeat(30);
+		const spec = parseAskArgs("aside-structure", { html: `<form><fieldset><legend>Choose storage</legend><p>${context}</p><label><input type="radio" name="db" value="sqlite">SQLite</label><label><input type="radio" name="db" value="pg">Postgres</label></fieldset></form>` })!;
+		render(<AskPanel variant="aside" spec={spec} startIndex={0} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+		const panel = screen.getByText("Choose storage").closest('[data-ask-variant="aside"]')!;
+		const body = panel.querySelector('[data-ask-region="body"]')!;
+		const options = panel.querySelector('[data-ask-region="options"]')!;
+		const footer = panel.querySelector('[data-ask-region="footer"]')!;
+		expect(body.contains(screen.getByText(context.trim()))).toBe(true);
+		expect(screen.getByText(context.trim()).className).not.toContain("line-clamp");
+		expect(body.contains(options)).toBe(false);
+		expect(options.contains(screen.getByText("SQLite"))).toBe(true);
+		expect(options.parentElement).toBe(panel);
+		expect(options.className).toContain("max-h-[55%]");
+		expect(footer.parentElement).toBe(panel);
+		expect(footer.contains(screen.getByRole("button", { name: "提交" }))).toBe(true);
+		expect(panel.querySelector('[data-ask-region="header"]')?.className).toContain("shrink-0");
+		expect(screen.queryByRole("separator")).toBeNull();
+	});
+
+	it("keeps dock content unified with fixed actions, a quiet resize handle, and expandable context", () => {
+		const context = "Long background. ".repeat(30);
+		const spec = parseAskArgs("dock-structure", { html: `<form><fieldset><legend>Choose storage</legend><p>${context}</p><label><input type="radio" name="db" value="sqlite">SQLite</label></fieldset></form>` })!;
+		render(<AskPanel spec={spec} startIndex={0} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+		const handle = screen.getByRole("separator", { name: tNow("ask.resizeHandleAria") });
+		expect(handle.textContent).toBe("");
+		expect(handle.className).toContain("cursor-ns-resize");
+		const panel = handle.parentElement!;
+		const body = panel.querySelector('[data-ask-region="body"]')!;
+		expect(body.contains(screen.getByText("Choose storage"))).toBe(true);
+		expect(body.contains(screen.getByText("SQLite"))).toBe(true);
+		expect(body.className).toContain("overflow-y-auto");
+		for (const region of ["header", "footer"]) {
+			const fixed = panel.querySelector(`[data-ask-region="${region}"]`)!;
+			expect(fixed.parentElement).toBe(panel);
+			expect(fixed.className).toContain("shrink-0");
+		}
+		expect(screen.getByText(context.trim()).className).toContain("line-clamp-3");
+		fireEvent.click(screen.getByRole("button", { name: tNow("ask.expandContext") }));
+		expect(screen.getByText(context.trim()).className).not.toContain("line-clamp-3");
+		fireEvent.click(screen.getByRole("button", { name: tNow("ask.collapseContext") }));
+		expect(screen.getByText(context.trim()).className).toContain("line-clamp-3");
+		vi.spyOn(panel, "getBoundingClientRect").mockReturnValue({ height: 320 } as DOMRect);
+		fireEvent.keyDown(handle, { key: "ArrowUp" });
+		expect(panel.style.height).toBe("344px");
+	});
+
+	it("preserves selections, notes, text, question progress and dock state across layout remounts", () => {
+		const spec = parseAskArgs("persistent-layout", { html: `<form><fieldset><legend>Choose storage</legend><p>${"Context. ".repeat(30)}</p><label><input type="radio" name="db" value="sqlite">SQLite</label><label><input type="radio" name="db" value="pg">Postgres</label></fieldset><label>Explain<textarea name="explain"></textarea></label></form>` })!;
+		const props = { sessionId: SID, spec, startIndex: 0, busy: false, onSubmit: vi.fn(), onCancel: vi.fn() };
+		let view = render(<AskPanel {...props} variant="aside" />);
+		fireEvent.click(screen.getByText("SQLite"));
+		fireEvent.change(screen.getByLabelText("SQLite 补充说明"), { target: { value: "Use WAL" } });
+		view.unmount();
+		view = render(<AskPanel {...props} variant="dock" />);
+		expect((screen.getByLabelText("SQLite 补充说明") as HTMLInputElement).value).toBe("Use WAL");
+		fireEvent.click(screen.getByRole("button", { name: tNow("ask.expandContext") }));
+		view.unmount();
+		view = render(<AskPanel {...props} variant="dock" />);
+		expect(screen.getByRole("button", { name: tNow("ask.collapseContext") })).toBeTruthy();
+		vi.spyOn(screen.getByRole("separator").parentElement!, "getBoundingClientRect").mockReturnValue({ height: 320 } as DOMRect);
+		fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowUp" });
+		fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+		fireEvent.change(screen.getByPlaceholderText("请输入回答"), { target: { value: "Local first" } });
+		view.unmount();
+		view = render(<AskPanel {...props} variant="aside" />);
+		expect((screen.getByPlaceholderText("请输入回答") as HTMLTextAreaElement).value).toBe("Local first");
+		fireEvent.click(screen.getByRole("button", { name: "上一步" }));
+		expect((screen.getByLabelText("SQLite 补充说明") as HTMLInputElement).value).toBe("Use WAL");
+		view.unmount();
+		view = render(<AskPanel {...props} variant="dock" />);
+		expect(screen.getByRole("separator").parentElement?.style.height).toBe("344px");
+		fireEvent.click(screen.getByRole("button", { name: tNow("chat.ask.collapse") }));
+		view.unmount();
+		render(<AskPanel {...props} variant="aside" />);
+		expect(screen.getByRole("button", { name: "展开继续回答" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "展开继续回答" }));
+		fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+		fireEvent.click(screen.getByRole("button", { name: "提交" }));
+		expect(props.onSubmit).toHaveBeenCalledWith([
+			{ selected: ["SQLite"], custom: "", notes: { SQLite: "Use WAL" } },
+			{ selected: [], custom: "", text: "Local first" },
+		]);
+	});
+
+	it("auto-opens each selected-session request only once and respects manual tab changes", () => {
+		useUi.setState({ selectedSessionId: SID, rightOpen: false, rightTab: null, openRightTabs: [] });
+		const view = renderHook(({ request, wide }) => useAskPanelLifecycle(SID, request, wide), {
+			initialProps: { request: "tool:request-1", wide: false },
+		});
+		expect(useUi.getState().rightOpen).toBe(false);
+		view.rerender({ request: "tool:request-1", wide: true });
+		expect(useUi.getState().rightTab).toBe("ask");
+		act(() => useUi.getState().setRightTab("git"));
+		view.rerender({ request: "tool:request-1", wide: false });
+		view.rerender({ request: "tool:request-1", wide: true });
+		expect(useUi.getState().rightTab).toBe("git");
+		view.rerender({ request: "tool:request-2", wide: true });
+		expect(useUi.getState().rightTab).toBe("ask");
+		act(() => useUi.getState().closeRightTab("ask"));
+		view.rerender({ request: "tool:request-2", wide: true });
+		expect(useUi.getState().rightTab).toBe("git");
+	});
+
+	it("uses the dock below 860px and for compact chats regardless of viewport", () => {
+		const originalWidth = window.innerWidth;
+		Object.defineProperty(window, "innerWidth", { configurable: true, value: 859, writable: true });
+		const view = renderHook(({ compact }) => useCanDockAskAside(compact), { initialProps: { compact: false } });
+		expect(view.result.current).toBe(false);
+		act(() => { window.innerWidth = 860; window.dispatchEvent(new Event("resize")); });
+		expect(view.result.current).toBe(true);
+		view.rerender({ compact: true });
+		expect(view.result.current).toBe(false);
+		window.innerWidth = originalWidth;
 	});
 });

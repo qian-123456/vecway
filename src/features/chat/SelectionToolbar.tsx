@@ -533,7 +533,6 @@ export function SelectionToolbar({
 						onPaste={imageInput.onPaste}
 						placeholder={t("chatView.selection.annotateAria")}
 						aria-label={t("chatView.selection.annotateAria")}
-						title={t("chatView.selection.annotateKeyHint")}
 						className="w-60 min-w-0 resize-none overflow-x-hidden rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none !outline-none focus:outline-none focus:ring-0 placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))]"
 					/>
 					<div className="flex shrink-0 items-center gap-1 pb-1">

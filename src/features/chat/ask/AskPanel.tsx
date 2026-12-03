@@ -1,10 +1,10 @@
-/** [B] Codex-style panel for the agent's `ask` tool, docked in place of the
- * composer. omp drives ask over plain select/editor UI requests; the routing
- * hook matches those to the ask tool-call arguments and replays the user's
- * answer as the RPC response sequence (see askDriver.ts). */
+/** Shared UI for the agent's `ask` tool: desktop aside or resizable bottom dock.
+ * omp drives ask over plain select/editor UI requests; the routing hook matches
+ * those to the tool-call arguments and replays the user's answers as an RPC
+ * response sequence (see askDriver.ts). */
 
 import { Check, ChevronDown, Loader2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PendingUiRequest } from "../../../lib/contracts";
 import { errMsg } from "../../../lib/dialogs";
 import { isComposing } from "../../../lib/hooks";
@@ -12,6 +12,8 @@ import { rpcUiRespond } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { tNow, useT } from "../../../stores/language";
 import { useLive } from "../../../stores/live";
+import { useUi } from "../../../stores/ui";
+import { useComposer } from "../../../stores/composer";
 import {
 	type AskAnswer,
 	type AskDriverState,
@@ -40,6 +42,35 @@ const activeQuestionIndices = new Map<string, number>();
 /** Request ids already answered by the driver, keyed `sessionId:id` (ids may be
  * reused across sessions; guards double responses). */
 const respondedIds = new Set<string>();
+/** Per-ask drafts and presentation survive moving between the dock and aside. */
+interface AskUiState {
+	current: number;
+	drafts: (Draft | undefined)[];
+	collapsed: boolean;
+	contextExpanded: boolean;
+	dockHeight?: number;
+}
+const askUiStates = new Map<string, AskUiState>();
+const openedAskKeys = new Set<string>();
+const askUiListeners = new Set<() => void>();
+const routingListeners = new Set<() => void>();
+const awaitingSessions = new Set<string>();
+let routingVersion = 0;
+
+function subscribeAskUi(listener: () => void) {
+	askUiListeners.add(listener);
+	return () => { askUiListeners.delete(listener); };
+}
+
+function subscribeRouting(listener: () => void) {
+	routingListeners.add(listener);
+	return () => { routingListeners.delete(listener); };
+}
+
+function bumpRouting() {
+	routingVersion++;
+	for (const listener of routingListeners) listener();
+}
 export const respondedKey = (sessionId: string, id: string): string => `${sessionId}:${id}`;
 
 /** Forget driver progress and answered ids of removed sessions (keys are `sessionId:...`). */
@@ -50,6 +81,10 @@ export function pruneAskState(sessionIds: readonly string[]): void {
 	for (const k of [...formSubmissions.keys()]) if (hit(k)) formSubmissions.delete(k);
 	for (const k of [...activeQuestionIndices.keys()]) if (hit(k)) activeQuestionIndices.delete(k);
 	for (const k of [...respondedIds]) if (hit(k)) respondedIds.delete(k);
+	for (const k of askUiStates.keys()) if (hit(k)) askUiStates.delete(k);
+	for (const k of openedAskKeys) if (hit(k)) openedAskKeys.delete(k);
+	for (const sessionId of sessionIds) awaitingSessions.delete(sessionId);
+	bumpRouting();
 }
 
 export interface AskRoute {
@@ -87,8 +122,15 @@ export function useAskRouting(sessionId: string, pendingUi: PendingUiRequest[]) 
 	const tools = useLive((s) => s.sessions[sessionId]?.tools);
 	const items = useLive((s) => s.sessions[sessionId]?.items);
 	const dismissUi = useLive((s) => s.dismissUi);
-	const [version, bump] = useReducer((x: number) => x + 1, 0);
-	const [awaiting, setAwaiting] = useState(false);
+	const version = useSyncExternalStore(subscribeRouting, () => routingVersion);
+	const bump = bumpRouting;
+	const awaiting = awaitingSessions.has(sessionId);
+	const setAwaiting = useCallback((value: boolean) => {
+		if (awaitingSessions.has(sessionId) === value) return;
+		if (value) awaitingSessions.add(sessionId);
+		else awaitingSessions.delete(sessionId);
+		bumpRouting();
+	}, [sessionId]);
 
 	const route = useMemo<AskRoute | null>(() => {
 		void version;
@@ -204,6 +246,7 @@ export function useAskRouting(sessionId: string, pendingUi: PendingUiRequest[]) 
 	const submit = useCallback(
 		(answers: readonly (AskAnswer | undefined)[]) => {
 			if (!route) return;
+			askUiStates.delete(`${sessionId}:${route.spec.toolCallId}`);
 			if (route.match.method === "form") {
 				formSubmissions.set(`${sessionId}:${route.spec.toolCallId}`, answers);
 			} else {
@@ -227,6 +270,7 @@ export function useAskRouting(sessionId: string, pendingUi: PendingUiRequest[]) 
 		respondedIds.add(respondedKey(sessionId, id));
 		try {
 			await rpcUiRespond(sessionId, { id, cancelled: true });
+			askUiStates.delete(`${sessionId}:${route.spec.toolCallId}`);
 			dismissUi(sessionId, id);
 		} catch (err) {
 			respondedIds.delete(respondedKey(sessionId, id));
@@ -312,7 +356,75 @@ const TEXT_INPUT_TYPES: Record<string, "text" | "number" | "email" | "url" | "da
 	date: "date",
 };
 
-/** All questions of one ask; navigation is local, only 提交 talks to omp. */
+/** Compact side chats always retain their own bottom dock. */
+export function useCanDockAskAside(compact = false): boolean {
+	const [wide, setWide] = useState(() => window.innerWidth >= 860);
+	useEffect(() => {
+		if (compact) return;
+		const resize = () => setWide(window.innerWidth >= 860);
+		resize();
+		window.addEventListener("resize", resize);
+		return () => window.removeEventListener("resize", resize);
+	}, [compact]);
+	return !compact && wide;
+}
+
+/** Open each request once, without undoing a user's later tab switch or closure. */
+export function useAskPanelLifecycle(sessionId: string, askKey: string | null | undefined, canUseAside: boolean): void {
+	const selectedId = useUi((s) => s.selectedSessionId);
+	useEffect(() => {
+		if (!canUseAside || selectedId !== sessionId || !askKey) return;
+		const key = `${sessionId}:${askKey}`;
+		if (openedAskKeys.has(key)) return;
+		openedAskKeys.add(key);
+		useUi.getState().setRightTab("ask");
+	}, [sessionId, askKey, canUseAside, selectedId]);
+}
+
+const EMPTY_PENDING_UI: PendingUiRequest[] = [];
+
+export function RightAskPanel() {
+	const sessionId = useUi((s) => s.selectedSessionId);
+	const canUseAside = useCanDockAskAside();
+	if (!canUseAside) return null;
+	return sessionId ? <SessionAskPanel key={sessionId} sessionId={sessionId} /> : <AskEmptyState />;
+}
+
+function AskEmptyState() {
+	const { t } = useT();
+	return <div className="p-3.5 text-xs text-[var(--text-40)]">{t("rightPanel.ask")}: 0</div>;
+}
+
+function SessionAskPanel({ sessionId }: { sessionId: string }) {
+	const { t } = useT();
+	const pendingUi = useLive((s) => s.sessions[sessionId]?.pendingUi ?? EMPTY_PENDING_UI);
+	const ask = useAskRouting(sessionId, pendingUi);
+	const hasComposerDraft = useComposer((s) =>
+		(s.drafts[sessionId] ?? "").trim().length > 0 ||
+		(s.images[sessionId]?.length ?? 0) > 0 || (s.files[sessionId]?.length ?? 0) > 0,
+	);
+	if (ask.route) return (
+		<AskPanel
+			key={ask.route.spec.toolCallId}
+			sessionId={sessionId}
+			variant="aside"
+			spec={ask.route.spec}
+			startIndex={ask.route.match.qIndex}
+			busy={ask.route.resolution.kind === "auto" || ask.route.resolution.kind === "autoForm"}
+			hasComposerDraft={hasComposerDraft}
+			onSubmit={ask.submit}
+			onCancel={ask.cancel}
+		/>
+	);
+	if (ask.awaiting) return (
+		<div className="flex items-center gap-2 px-3.5 py-3 text-xs text-[var(--text-40)]">
+			<Loader2 size={12} className="animate-spin" />
+			{t("chatView.sessionView.submittingAnswer")}
+		</div>
+	);
+	return <AskEmptyState />;
+}
+
 export function AskPanel({
 	spec,
 	startIndex,
@@ -320,6 +432,9 @@ export function AskPanel({
 	onSubmit,
 	onCancel,
 	hasComposerDraft = false,
+	sessionId,
+	variant = "dock",
+	compact = false,
 }: {
 	spec: AskSpec;
 	/** First question omp still waits for (earlier ones are already answered). */
@@ -328,20 +443,45 @@ export function AskPanel({
 	onSubmit: (answers: readonly (AskAnswer | undefined)[]) => void;
 	onCancel: () => void;
 	hasComposerDraft?: boolean;
+	sessionId?: string;
+	variant?: "dock" | "aside";
+	compact?: boolean;
 }) {
 	const { t, locale } = useT();
 	const total = spec.questions.length;
-	const [collapsed, setCollapsed] = useState(false);
-	const [current, setCurrent] = useState(startIndex);
-	// Drafts exist once a question is visited, so an unvisited multi-select
-	// still counts as unanswered.
-	const [drafts, setDrafts] = useState<(Draft | undefined)[]>(() => {
-		const d: (Draft | undefined)[] = [];
-		d[startIndex] = initialDraft(spec.questions[startIndex]);
-		return d;
-	});
+	const stateKey = sessionId ? `${sessionId}:${spec.toolCallId}` : undefined;
+	const localState = useRef<AskUiState | null>(null);
+	if (!localState.current) {
+		const saved = stateKey ? askUiStates.get(stateKey) : undefined;
+		const drafts: (Draft | undefined)[] = [];
+		if (!saved) drafts[startIndex] = initialDraft(spec.questions[startIndex]);
+		localState.current = saved ?? { current: startIndex, drafts, collapsed: false, contextExpanded: false };
+	}
+	const uiState = useSyncExternalStore(subscribeAskUi, () =>
+		(stateKey ? askUiStates.get(stateKey) : undefined) ?? localState.current!,
+	);
+	const setUiState = (update: (state: AskUiState) => AskUiState) => {
+		const previous = (stateKey ? askUiStates.get(stateKey) : undefined) ?? localState.current!;
+		const next = update(previous);
+		localState.current = next;
+		if (stateKey) askUiStates.set(stateKey, next);
+		for (const listener of askUiListeners) listener();
+	};
+	const { drafts, collapsed, contextExpanded, dockHeight } = uiState;
+	const current = Math.max(startIndex, uiState.current);
+	const setCollapsed = (collapsed: boolean) => setUiState((s) => ({ ...s, collapsed }));
+	const setDrafts = (update: (drafts: AskUiState["drafts"]) => AskUiState["drafts"]) =>
+		setUiState((s) => ({ ...s, drafts: update(s.drafts) }));
+	const cancel = () => {
+		if (stateKey) askUiStates.delete(stateKey);
+		onCancel();
+	};
 	const [focusNoteLabel, setFocusNoteLabel] = useState<string | null>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
+	const dragRef = useRef<{ pointerId: number; y: number; height: number } | null>(null);
+	const resizeDock = (height: number) => setUiState((s) => ({
+		...s, dockHeight: Math.min(Math.max(180, height), Math.max(180, window.innerHeight * 0.85)),
+	}));
 	const otherInputRef = useRef<HTMLInputElement>(null);
 	const textInputRef = useRef<HTMLInputElement>(null);
 	const textAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -392,13 +532,16 @@ export function AskPanel({
 			next[i] = initialDraft(spec.questions[i]);
 			return next;
 		});
-		setCurrent(i);
+		setUiState((s) => ({ ...s, current: i, contextExpanded: false }));
 	};
 
 	const submitAll = () => {
 		if (busy) return;
 		if (missing.length) goTo(missing[0]);
-		else onSubmit(answers);
+		else {
+			if (stateKey) askUiStates.delete(stateKey);
+			onSubmit(answers);
+		}
 	};
 
 	const activate = (i: number) => {
@@ -552,7 +695,7 @@ export function AskPanel({
 
 	if (collapsed) {
 		return (
-			<div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]">
+			<div className={variant === "aside" ? "m-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]" : "my-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]"}>
 				<div className="min-w-0 flex-1">
 					<div className="truncate text-xs font-medium">{question.question}</div>
 					<div className="text-[11px] text-[var(--text-40)]">
@@ -560,7 +703,7 @@ export function AskPanel({
 					</div>
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
-					<button type="button" disabled={busy} onClick={onCancel} className={ghostBtn}>
+					<button type="button" disabled={busy} onClick={cancel} className={ghostBtn}>
 						{t("ask.skip")}
 					</button>
 					<button type="button" onClick={() => setCollapsed(false)} className={primaryBtn}>
@@ -571,24 +714,16 @@ export function AskPanel({
 		);
 	}
 
-	return (
-		<div
-			ref={panelRef}
-			tabIndex={-1}
-			onKeyDown={onKeyDown}
-			className="my-2 max-h-[min(45vh,380px)] overflow-y-auto rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-3 text-[var(--text)] outline-none"
-		>
-			<div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-40)]">
+	const header = (
+		<div data-ask-region="header" className="shrink-0 border-b border-[var(--border-divider)] px-3.5 py-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-40)]">
 				{question.header && question.header !== question.question && (
 					<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
 						{question.header}
 					</span>
 				)}
-				{total > 1 && (
-					<span className="whitespace-nowrap tabular-nums">
-						{t("ask.questionProgress", { current: current + 1, total })}
-					</span>
-				)}
+				<span className="whitespace-nowrap tabular-nums">
+					{t("ask.questionProgress", { current: current + 1, total })}
+				</span>
 				{!isText && multi && <span className="whitespace-nowrap">{t("ask.multiSelect")}</span>}
 				{question.required && (
 					<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
@@ -637,13 +772,22 @@ export function AskPanel({
 					</button>
 				</div>
 			</div>
+	);
+	const longContext = Boolean(question.context && (question.context.length > 180 || question.context.split("\n").length > 3));
+	const questionBody = (
+		<>
 			<div className="mt-1.5 whitespace-pre-wrap text-[13px] font-medium">
 				{question.question}
 			</div>
 			{question.context && (
-				<div className="mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-[var(--text-60)]">
+				<div className={`mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-[var(--text-60)] ${variant === "dock" && longContext && !contextExpanded ? "line-clamp-3" : ""}`}>
 					{question.context}
 				</div>
+			)}
+			{variant === "dock" && longContext && (
+				<button type="button" aria-expanded={contextExpanded} onClick={() => setUiState((s) => ({ ...s, contextExpanded: !s.contextExpanded }))} className="mt-1 text-[11px] text-[var(--text-40)] hover:text-[var(--text)]">
+					{t(contextExpanded ? "ask.collapseContext" : "ask.expandContext")}
+				</button>
 			)}
 			{isText ? (
 				question.multiline ? (
@@ -667,8 +811,13 @@ export function AskPanel({
 						className="mt-2 w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-1.5 text-[13px] text-[var(--text)] outline-none transition-colors focus:border-[var(--text-40)] placeholder:text-[var(--text-40)]"
 					/>
 				)
-			) : (
-				<div className="mt-2 flex flex-col gap-1">
+			) : null}
+		</>
+	);
+	const optionsBody = (!isText || hasComposerDraft) && (
+		<div data-ask-region="options" className={variant === "aside" ? "shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5 max-h-[55%] overflow-y-auto" : "mt-2"}>
+			{!isText && (
+				<div className={variant === "aside" ? "flex flex-col gap-1" : "mt-2 flex flex-col gap-1"}>
 					{options.map((o, i) => {
 						const on = draft.selected.includes(o.label) && (multi || !draft.custom.trim());
 						const noteVal = draft.notes?.[o.label] ?? "";
@@ -799,7 +948,10 @@ export function AskPanel({
 					{t("ask.draftPreservedHint")}
 				</div>
 			)}
-			<div className="mt-2.5 flex items-center gap-2">
+		</div>
+	);
+	const footer = (
+		<div data-ask-region="footer" className="shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5 flex flex-wrap items-center gap-2">
 				<span className="min-w-0 flex-1 text-[11px] text-[var(--text-40)]">
 					{isLast && missing.length > 0
 						? t("ask.unanswered", {
@@ -809,7 +961,7 @@ export function AskPanel({
 							})
 						: hintLine}
 				</span>
-				<button type="button" disabled={busy} onClick={onCancel} className={ghostBtn}>
+				<button type="button" disabled={busy} onClick={cancel} className={ghostBtn}>
 					{t("ask.skip")}
 				</button>
 				{total > 1 && (
@@ -838,6 +990,59 @@ export function AskPanel({
 					</button>
 				)}
 			</div>
+	);
+	return (
+		<div
+			ref={panelRef}
+			tabIndex={-1}
+			onKeyDown={onKeyDown}
+			data-ask-variant={variant}
+			style={variant === "dock" ? {
+				height: dockHeight,
+				maxHeight: dockHeight ? "85vh" : compact ? "min(60vh, 460px)" : "min(68vh, 560px)",
+			} : undefined}
+			className={variant === "aside"
+				? "flex h-full min-h-0 flex-col overflow-hidden text-[var(--text)] outline-none"
+				: "my-2 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] text-[var(--text)] outline-none"}
+		>
+			{variant === "dock" && (
+				<div
+					role="separator"
+					tabIndex={0}
+					aria-orientation="horizontal"
+					aria-label={t("ask.resizeHandleAria")}
+					aria-valuenow={dockHeight ? Math.round(dockHeight) : undefined}
+					onPointerDown={(e) => {
+						if (dragRef.current || e.button !== 0) return;
+						e.preventDefault();
+						dragRef.current = { pointerId: e.pointerId, y: e.clientY, height: panelRef.current?.getBoundingClientRect().height ?? 300 };
+						e.currentTarget.setPointerCapture?.(e.pointerId);
+					}}
+					onPointerMove={(e) => {
+						const drag = dragRef.current;
+						if (drag?.pointerId === e.pointerId) resizeDock(drag.height + drag.y - e.clientY);
+					}}
+					onPointerUp={() => { dragRef.current = null; }}
+					onPointerCancel={() => { dragRef.current = null; }}
+					onLostPointerCapture={() => { dragRef.current = null; }}
+					onKeyDown={(e) => {
+						if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+						e.preventDefault();
+						e.stopPropagation();
+						resizeDock((panelRef.current?.getBoundingClientRect().height ?? 300) + (e.key === "ArrowUp" ? 24 : -24));
+					}}
+					className="h-3.5 shrink-0 flex items-center justify-center cursor-ns-resize touch-none outline-none focus-visible:bg-[var(--ghost-hover)]"
+				>
+					<span className="h-1 w-9 rounded-full bg-[var(--text-20)]" />
+				</div>
+			)}
+			{header}
+			<div data-ask-region="body" className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+				{questionBody}
+				{variant === "dock" && optionsBody}
+			</div>
+			{variant === "aside" && optionsBody}
+			{footer}
 		</div>
 	);
 }

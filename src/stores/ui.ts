@@ -21,6 +21,7 @@ export type RightTab =
 	| "terminal"
 	| "plan"
 	| "automation"
+	| "ask"
 	| "files";
 
 export const MIN_SIDEBAR_WIDTH = 188;
@@ -53,6 +54,7 @@ const RIGHT_TABS: readonly RightTab[] = [
 	"terminal",
 	"plan",
 	"automation",
+	"ask",
 	"files",
 ];
 
@@ -82,7 +84,7 @@ interface RightPanelMemo extends RightPanelState {
  * at launch (file previews, per-session side chats): restoring the group
  * would leave a ghost tab with nothing behind it.
  */
-const INSTANCE_TABS: Partial<Record<RightTab, true>> = { files: true, sidechat: true };
+const INSTANCE_TABS: Partial<Record<RightTab, true>> = { files: true, sidechat: true, ask: true };
 
 /** A never-visited session: panel closed, nothing open (the tab picker shows once opened). */
 function defaultRightMemo(): RightPanelState {

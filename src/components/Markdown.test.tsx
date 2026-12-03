@@ -72,6 +72,25 @@ describe("Markdown list markers", () => {
 	});
 });
 
+describe("Markdown tables", () => {
+	it("keeps short CJK columns readable and wide tables horizontally scrollable", () => {
+		const { container } = render(<Markdown text={"| 主题 | Description |\n| --- | --- |\n| 布局 | A long description that should wrap without crushing the short first column. |"} />);
+		const table = container.querySelector("table");
+		expect(table).not.toBeNull();
+		expect(table?.parentElement?.classList.contains("overflow-x-auto")).toBe(true);
+		const root = table?.closest("[data-md-root]");
+		for (const className of [
+			"[&_table]:[overflow-wrap:normal]",
+			"[&_th]:min-w-[6em]",
+			"[&_th]:align-top",
+			"[&_td]:min-w-[8.5em]",
+			"[&_td]:align-top",
+		]) {
+			expect(root?.classList.contains(className)).toBe(true);
+		}
+	});
+});
+
 describe("Markdown context menus", () => {
 	it("preserves native link and image context menus", () => {
 		const root = document.createElement("div");

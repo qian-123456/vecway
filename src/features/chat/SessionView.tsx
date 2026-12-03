@@ -36,7 +36,7 @@ import { StopTimeoutBanner } from "./StopTimeoutBanner";
 import { useQueueAutoSend } from "./QueuedBar";
 import { MessageList } from "./MessageList";
 import { PendingUiCard } from "./PendingUiCard";
-import { AskPanel, useAskRouting } from "./ask/AskPanel";
+import { AskPanel, useAskRouting, useCanDockAskAside, useAskPanelLifecycle } from "./ask/AskPanel";
 import { SelectionToolbar } from "./SelectionToolbar";
 import { ShareSelectionBar } from "./share/ShareSelectionBar";
 import { useShareSelection } from "./share/shareStore";
@@ -88,6 +88,11 @@ export function SessionView({
 	const pendingUi = useLive((s) => s.sessions[sessionId]?.pendingUi ?? EMPTY_PENDING_UI);
 	const setPendingUi = useLive((s) => s.setPendingUi);
 	const ask = useAskRouting(sessionId, pendingUi);
+	const canUseAside = useCanDockAskAside(compact);
+	const askKey = ask.route ? `${ask.route.spec.toolCallId}:${ask.route.match.requestId}` : null;
+	useAskPanelLifecycle(sessionId, askKey, canUseAside);
+	const rightOpen = useUi((s) => s.rightOpen);
+	const rightTab = useUi((s) => s.rightTab);
 	const askReq = ask.route?.req;
 	const hasAskDraft = useComposer((s) => Boolean(askReq) && (
 		(s.drafts[sessionId] ?? "").trim().length > 0 ||
@@ -370,9 +375,13 @@ export function SessionView({
 					{/* Pending dialogs at the stream bottom. */}
 					<div
 						className={
-							centered
-								? "mx-auto max-h-[min(56vh,520px)] w-full max-w-[780px] shrink-0 overflow-y-auto px-6"
-								: "mx-auto max-h-[min(56vh,520px)] w-full shrink-0 overflow-y-auto @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
+							ask.route && !canUseAside
+								? centered
+									? "mx-auto w-full max-w-[780px] shrink-0 px-6"
+									: "mx-auto w-full shrink-0 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
+								: centered
+									? "mx-auto max-h-[min(56vh,520px)] w-full max-w-[780px] shrink-0 overflow-y-auto px-6"
+									: "mx-auto max-h-[min(56vh,520px)] w-full shrink-0 overflow-y-auto @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
 						}
 					>
 						{otherPendingUi.length > 0 && (
@@ -386,10 +395,21 @@ export function SessionView({
 								))}
 							</div>
 						)}
-						{ask.route ? (
+						{canUseAside ? (
+							askActive && (!rightOpen || rightTab !== "ask") && (
+								<div className="flex items-center gap-2 border-t border-[var(--border-divider)] px-3 py-2 text-xs text-[var(--text-60)]">
+									<span className="min-w-0 flex-1 truncate">{t("ask.pendingQuestion")}</span>
+									<button type="button" disabled={!ask.route || ask.awaiting} onClick={ask.cancel} className="shrink-0 whitespace-nowrap hover:text-[var(--text)] disabled:opacity-50">{t("ask.skip")}</button>
+									<button type="button" onClick={() => useUi.getState().setRightTab("ask")} className="shrink-0 whitespace-nowrap font-medium text-[var(--text)]">{t("ask.openInRightPanel")}</button>
+								</div>
+							)
+						) : ask.route ? (
 							<div className="shrink-0 px-3">
 								<AskPanel
-									key={ask.route.spec.toolCallId}
+									key={`${sessionId}:${ask.route.spec.toolCallId}`}
+									sessionId={sessionId}
+									variant="dock"
+									compact={compact}
 									spec={ask.route.spec}
 									startIndex={ask.route.match.qIndex}
 									busy={ask.route.resolution.kind === "auto" || ask.route.resolution.kind === "autoForm"}

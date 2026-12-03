@@ -42,6 +42,8 @@ vi.mock("./subagents/TopCapsule", () => ({ TopCapsule: () => null }));
 vi.mock("./ask/AskPanel", () => ({
 	AskPanel: () => null,
 	useAskRouting: () => ({ route: null, awaiting: false, submit: () => {}, cancel: () => {} }),
+	useCanDockAskAside: () => false,
+	useAskPanelLifecycle: () => {},
 }));
 
 vi.mock("./send", async (importOriginal) => ({ ...(await importOriginal<typeof SendModule>()), abortTurn: h.abortTurn }));

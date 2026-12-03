@@ -7,6 +7,7 @@ import type { SessionMeta } from "../../lib/contracts";
 import type { RightTab } from "../../stores/ui";
 import { useDrawerStore, countLiveCommandTabs } from "../terminal/drawerStore";
 import { useTerminalScope } from "../terminal/terminalTarget";
+import { findOpenAsks } from "../chat/ask/askDriver";
 
 export function computeSidechatBadge(
 	sessions: Record<string, SessionMeta>,
@@ -163,6 +164,15 @@ export function useTabBadges(
 	const sidechatCount = useSidechatBadge(selectedSessionId);
 	const heatmapCount = useHeatmapBadge(selectedSessionId);
 	const automationCount = useAutomationDraftsBadge(selectedSessionId);
+	const askCount = useLive(useCallback((s) => {
+		const live = selectedSessionId ? s.sessions[selectedSessionId] : undefined;
+		if (!live) return 0;
+		const open = findOpenAsks(Object.values(live.tools), live.items).length;
+		const hasPendingForm = live.pendingUi.some(({ request }) =>
+			typeof request === "object" && request !== null && "method" in request && request.method === "form",
+		);
+		return Math.max(open, hasPendingForm ? 1 : 0);
+	}, [selectedSessionId]));
 	const { scope: terminalScope } = useTerminalScope();
 	const terminalCount = useDrawerStore((s) => countLiveCommandTabs(s.tabs.filter((tab) => tab.scope === terminalScope)));
 
@@ -176,8 +186,9 @@ export function useTabBadges(
 			terminal: terminalCount,
 			plan: 0,
 			automation: automationCount,
+			ask: askCount,
 			files: 0,
 		}),
-		[gitDirtyCount, servicesCount, sidechatCount, heatmapCount, automationCount, terminalCount],
+		[gitDirtyCount, servicesCount, sidechatCount, heatmapCount, automationCount, terminalCount, askCount],
 	);
 }
