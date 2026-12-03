@@ -110,6 +110,22 @@ const CATALOG_ACTION =
 
 const ROW_HI = "bg-[var(--bg-hover)] text-[var(--text)]";
 
+function scrollChildIntoPane(pane: HTMLElement | null, child: HTMLElement | null | undefined) {
+	if (!pane || !child) return;
+	const paneRect = pane.getBoundingClientRect();
+	const childRect = child.getBoundingClientRect();
+	if (paneRect.bottom <= paneRect.top || childRect.bottom <= childRect.top) return;
+	if (childRect.top < paneRect.top) pane.scrollTop += childRect.top - paneRect.top;
+	else if (childRect.bottom > paneRect.bottom) pane.scrollTop += childRect.bottom - paneRect.bottom;
+}
+
+function findPaneRow(pane: HTMLElement | null, attribute: "data-model-group" | "data-model-key", value: string) {
+	for (const row of pane?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? []) {
+		if (row.getAttribute(attribute) === value) return row;
+	}
+	return null;
+}
+
 /**
  * Two-pane model picker. Left column: ★ 常用 (plain extras + recent models),
  * 角色 (role extras, when the caller passes any), then one tab per provider.
@@ -134,7 +150,15 @@ export function ModelMenuContent({
 	const [group, setGroup] = useState<GroupId | null>(null);
 	const [hi, setHi] = useState(-1);
 	const [undo, setUndo] = useState<{ key: string; prev: string[] } | null>(null);
-	const rootRef = useRef<HTMLDivElement>(null);
+	const leftPaneRef = useRef<HTMLDivElement>(null);
+	const rightPaneRef = useRef<HTMLDivElement>(null);
+	const keyboardGroupRef = useRef<GroupId | null>(null);
+	const revealStateRef = useRef({
+		group: null as GroupId | null,
+		searching: false,
+		hasShownGroup: false,
+		hasLoadedModels: false,
+	});
 	const roleExtras = useMemo(() => (extras ?? []).filter((x) => roleIdOf(parseSelection(x.value).selector)), [extras]);
 	const plainExtras = useMemo(() => (extras ?? []).filter((x) => !roleIdOf(parseSelection(x.value).selector)), [extras]);
 	const effectiveValue = localSelection ?? currentValue;
@@ -241,15 +265,32 @@ export function ModelMenuContent({
 	const searchHits = searching ? (models ?? []).filter(matchesQuery) : [];
 	const unavailableHits = searching ? unavailableModels.filter(matchesQuery) : [];
 	const unavailableKeys = new Set(unavailableModels.map((m) => toModelKey(m.provider, m.id)));
-    useEffect(() => {
-        if (searching || !rootRef.current) return;
-        const left = Array.from(rootRef.current.querySelectorAll<HTMLElement>("[data-model-group]"))
-            .find((el) => el.dataset.modelGroup === effectiveGroup);
-        left?.scrollIntoView?.({ block: "nearest" });
-        const right = Array.from(rootRef.current.querySelectorAll<HTMLElement>("[data-model-key]"))
-            .find((el) => el.dataset.modelKey === selectedKey);
-        right?.scrollIntoView?.({ block: "nearest" });
-    }, [effectiveGroup, models, searching, selectedKey]);
+	const hasModels = Boolean(models?.length);
+	useEffect(() => {
+		const previous = revealStateRef.current;
+		const keyboardGroup = keyboardGroupRef.current;
+		keyboardGroupRef.current = null;
+		const firstGroup = !previous.hasShownGroup && !searching && effectiveGroup !== null;
+		const firstModels = !previous.hasLoadedModels && hasModels;
+		const exitedSearch = previous.searching && !searching;
+		const changedGroup = previous.group !== effectiveGroup;
+		revealStateRef.current = {
+			group: effectiveGroup,
+			searching,
+			hasShownGroup: previous.hasShownGroup || firstGroup,
+			hasLoadedModels: previous.hasLoadedModels || hasModels,
+		};
+
+		if (searching) return;
+		if (effectiveGroup !== null && (firstGroup || (firstModels && group === null) || exitedSearch || (changedGroup && keyboardGroup === effectiveGroup))) {
+			const pane = leftPaneRef.current;
+			scrollChildIntoPane(pane, findPaneRow(pane, "data-model-group", effectiveGroup));
+		}
+		if (firstGroup || firstModels || exitedSearch || changedGroup) {
+			const pane = rightPaneRef.current;
+			scrollChildIntoPane(pane, findPaneRow(pane, "data-model-key", selectedKey));
+		}
+	}, [effectiveGroup, hasModels, searching, selectedKey]);
 	// Resolve only picker availability here; shared role/default semantics stay in resolveRole.
 	const selectionState = (value: string) => {
 		const parsed = parseSelection(value);
@@ -327,7 +368,8 @@ export function ModelMenuContent({
 		setHi(searching ? 0 : -1);
 	}, [searching, q, effectiveGroup, models, unavailableModels]);
 	useEffect(() => {
-		rootRef.current?.querySelector('[data-hi="true"]')?.scrollIntoView?.({ block: "nearest" });
+		const pane = rightPaneRef.current;
+		scrollChildIntoPane(pane, pane?.querySelector<HTMLElement>('[data-hi="true"]'));
 	}, [hi]);
 
 	const activate = (e: Entry) => {
@@ -341,7 +383,9 @@ export function ModelMenuContent({
 	const stepGroup = (delta: number) => {
 		if (groupIds.length === 0 || effectiveGroup === null) return;
 		const i = groupIds.indexOf(effectiveGroup);
-		setGroup(groupIds[Math.min(groupIds.length - 1, Math.max(0, i + delta))] ?? null);
+		const nextGroup = groupIds[Math.min(groupIds.length - 1, Math.max(0, i + delta))] ?? null;
+		if (nextGroup !== effectiveGroup) keyboardGroupRef.current = nextGroup;
+		setGroup(nextGroup);
 	};
 
 	const onKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
@@ -573,7 +617,7 @@ export function ModelMenuContent({
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: key handling for the whole picker
-		<div ref={rootRef} className="flex min-h-0 flex-1 flex-col outline-none" onKeyDown={onKeyDown} tabIndex={-1}>
+		<div className="flex min-h-0 flex-1 flex-col outline-none" onKeyDown={onKeyDown} tabIndex={-1}>
 			{caption && (
 				<div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-0.5 pt-2.5 text-[11px] font-medium text-[var(--text-60)]">
 					<span className="break-all">{caption}</span>
@@ -630,13 +674,13 @@ export function ModelMenuContent({
 			{/* Fixed height so the popover never jumps between groups. */}
 			<div className="flex h-[280px] min-h-0 shrink">
 				{!searching && groupIds.length > 0 && (
-					<div className="w-[40%] min-w-40 max-w-64 shrink-0 space-y-0.5 overflow-y-auto border-r border-[var(--border-divider)] p-1.5">
+					<div ref={leftPaneRef} className="w-[40%] min-w-40 max-w-64 shrink-0 space-y-0.5 overflow-y-auto overscroll-contain [overflow-anchor:none] border-r border-[var(--border-divider)] p-1.5">
 						{hasCommon && groupButton(GROUP_COMMON, t("models.commonGroup"), plainExtras.length + recentModels.length)}
 						{hasRoles && groupButton(GROUP_ROLES, t("models.rolesGroup"), roleExtras.length)}
 						{providers.map(([p, list]) => groupButton(providerGroup(p), p, list.length))}
 					</div>
 				)}
-				<div className="min-w-0 flex-1 overflow-y-auto p-1.5">
+				<div ref={rightPaneRef} className="min-w-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] p-1.5">
 					{providerWarnings.map((warning) => {
 						if (!("provider" in warning)) return null;
 						return (

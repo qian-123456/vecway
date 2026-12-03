@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FloatingLayer } from "./FloatingLayer";
 
 // jsdom lacks ResizeObserver, which FloatingLayer uses for positioning.
@@ -58,4 +58,36 @@ describe("FloatingLayer placement is immune to caller position classes", () => {
 			expect(document.body.textContent).not.toContain("hovercard");
 		});
 	});
+});
+
+it("repositions on external scroll but not when a pane inside the layer scrolls", () => {
+	const scroller = document.createElement("div");
+	const anchor = document.createElement("button");
+	scroller.appendChild(anchor);
+	document.body.appendChild(scroller);
+	const measure = vi.spyOn(anchor, "getBoundingClientRect");
+	const { getByRole } = render(
+		<FloatingLayer anchor={anchor}>
+			<div role="listbox" className="overflow-y-auto" />
+		</FloatingLayer>,
+	);
+	const pane = getByRole("listbox");
+	measure.mockClear();
+
+	fireEvent.scroll(pane);
+	expect(measure).not.toHaveBeenCalled();
+
+	fireEvent.scroll(scroller);
+	expect(measure).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the layer itself from scrolling when the caller hides overflow", () => {
+	render(
+		<FloatingLayer anchor={{ x: 10, y: 10 }} className="overflow-hidden flex">
+			<span>popover</span>
+		</FloatingLayer>,
+	);
+	const el = document.querySelector<HTMLElement>('[data-layer="popover"]')!;
+	expect(el.classList.contains("overflow-hidden")).toBe(true);
+	expect(el.classList.contains("overflow-y-auto")).toBe(false);
 });

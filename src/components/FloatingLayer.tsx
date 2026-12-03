@@ -248,13 +248,26 @@ export function useAnchoredPosition(
 	useEffect(() => {
 		if (!anchor) return;
 		const el = floatingRef.current;
+		const onScroll = (e: Event) => {
+			const layer = floatingRef.current;
+			const target = e.target;
+			// Scrolling a pane inside the layer cannot move an external anchor.
+			if (
+				layer &&
+				target instanceof Node &&
+				target !== layer &&
+				layer.contains(target) &&
+				!(anchor instanceof Node && layer.contains(anchor))
+			) return;
+			update();
+		};
 		window.addEventListener("resize", update);
-		window.addEventListener("scroll", update, true);
+		window.addEventListener("scroll", onScroll, true);
 		const ro = el ? new ResizeObserver(update) : null;
 		if (el && ro) ro.observe(el);
 		return () => {
 			window.removeEventListener("resize", update);
-			window.removeEventListener("scroll", update, true);
+			window.removeEventListener("scroll", onScroll, true);
 			ro?.disconnect();
 		};
 	}, [anchor, floatingRef, update]);
@@ -400,6 +413,8 @@ export function FloatingLayer({
 		const onDown = (e: MouseEvent) => {
 			const t = e.target as Node;
 			if (t instanceof Element && t.closest(LIGHTBOX_SELECTOR)) return;
+			// Scroll pills are portaled to the body, even for scrollers inside this layer.
+			if (t instanceof Element && t.closest(".scroll-pill")) return;
 			// Interacting with a modal stacked above (e.g. a confirm spawned from this popover) must not dismiss it.
 			if (modalAbove(ref.current)) return;
 			// A click inside a floating layer mounted after this one (a picker spawned from it) is not "outside".
@@ -460,7 +475,8 @@ export function FloatingLayer({
 			aria-hidden={exiting || undefined}
 			inert={exiting}
 			className={clsx(
-				"fixed overflow-y-auto rounded-xl border border-[var(--border-divider)] vibrancy-popover shadow-apple-modal backdrop-blur-2xl",
+				"fixed rounded-xl border border-[var(--border-divider)] vibrancy-popover shadow-apple-modal backdrop-blur-2xl",
+				!/(?:^|\s)overflow-hidden(?:\s|$)/.test(className ?? "") && "overflow-y-auto",
 				surfaceMotion === "popover" && "apple-popover-surface",
 				surfaceMotion === "tooltip" && "apple-tooltip-surface",
 				exiting && "pointer-events-none",

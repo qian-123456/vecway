@@ -28,6 +28,24 @@ function mountModalAbove(onEscape: () => void): HTMLElement {
 	return modal;
 }
 
+it("does not dismiss when a portaled scroll pill is pressed", () => {
+	const onDismiss = vi.fn();
+	render(
+		<FloatingLayer anchor={{ x: 10, y: 10 }} onDismiss={onDismiss}>
+			<span>popover</span>
+		</FloatingLayer>,
+	);
+	const pill = document.createElement("div");
+	pill.className = "scroll-pill";
+	document.body.appendChild(pill);
+
+	fireEvent.mouseDown(pill);
+	expect(onDismiss).not.toHaveBeenCalled();
+
+	fireEvent.mouseDown(document.body);
+	expect(onDismiss).toHaveBeenCalledTimes(1);
+});
+
 describe("FloatingLayer dismissal with a modal stacked above", () => {
 	it("lets the modal own Escape and clicks, then dismisses again once the modal is gone", () => {
 		const onDismiss = vi.fn();

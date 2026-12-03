@@ -415,6 +415,111 @@ it("keeps the search input and caption stable across catalog loading", () => {
     expect(screen.getByPlaceholderText(/搜索模型/)).toBe(input);
 });
 
+describe("ModelMenuContent pane scrolling", () => {
+	const scrollIntoView = vi.fn();
+	const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+	const rowOffsets: Record<string, number> = {
+		"p:anthropic": 10,
+		"p:openai": 120,
+		"p:deepseek": 240,
+		"openai/gpt-5": 10,
+		"openai/gpt-5-mini": 120,
+	};
+
+	beforeEach(() => {
+		scrollIntoView.mockClear();
+		Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+			if (this.classList.contains("overflow-y-auto")) return new DOMRect(0, 100, 200, 100);
+			const offset = rowOffsets[this.getAttribute("data-model-group") ?? this.getAttribute("data-model-key") ?? ""];
+			if (offset === undefined) return new DOMRect();
+			const pane = this.closest<HTMLElement>(".overflow-y-auto")!;
+			return new DOMRect(0, 100 + offset - pane.scrollTop, 200, 20);
+		});
+	});
+
+	afterEach(() => {
+		if (originalScrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+		else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+	});
+
+	it("preserves scroll on an in-place catalog refresh, selection change, and provider click", () => {
+		const onSelect = vi.fn();
+		const { rerender } = render(
+			<ModelMenuContent models={MODELS} currentValue="openai/gpt-5-mini" onSelect={onSelect} />,
+		);
+		const leftPane = screen.getByText("openai").closest<HTMLElement>(".overflow-y-auto")!;
+		const rightPane = screen.getByRole("button", { name: "gpt-5-mini" }).closest<HTMLElement>(".overflow-y-auto")!;
+		leftPane.scrollTop = 150;
+		rightPane.scrollTop = 0;
+
+		const refreshed = [...MODELS, model("openai", "gpt-new")];
+		rerender(<ModelMenuContent models={refreshed} currentValue="openai/gpt-5-mini" onSelect={onSelect} />);
+		expect(screen.getByRole("button", { name: "gpt-new" })).toBeTruthy();
+		expect(leftPane.scrollTop).toBe(150);
+		expect(rightPane.scrollTop).toBe(0);
+
+		rightPane.scrollTop = 50;
+		rerender(<ModelMenuContent models={refreshed} currentValue="openai/gpt-5" onSelect={onSelect} />);
+		expect(leftPane.scrollTop).toBe(150);
+		expect(rightPane.scrollTop).toBe(50);
+
+		fireEvent.click(screen.getByText("deepseek"));
+		expect(screen.getByRole("button", { name: "deepseek-pro" })).toBeTruthy();
+		expect(leftPane.scrollTop).toBe(150);
+
+		leftPane.scrollTop = 130;
+		fireEvent.click(screen.getByText("openai"));
+		expect(rightPane.scrollTop).toBe(10);
+		expect(leftPane.scrollTop).toBe(130);
+		expect(scrollIntoView).not.toHaveBeenCalled();
+	});
+
+	it("reveals the current model and group within their panes on open and after search", () => {
+		render(<ModelMenuContent models={MODELS} currentValue="openai/gpt-5-mini" onSelect={vi.fn()} />);
+		const leftPane = screen.getByText("openai").closest<HTMLElement>(".overflow-y-auto")!;
+		const rightPane = screen.getByRole("button", { name: "gpt-5-mini" }).closest<HTMLElement>(".overflow-y-auto")!;
+		for (const pane of [leftPane, rightPane]) {
+			expect(pane.classList.contains("overscroll-contain")).toBe(true);
+			expect(pane.classList.contains("[overflow-anchor:none]")).toBe(true);
+			expect(pane.scrollTop).toBe(40);
+		}
+
+		const box = screen.getByPlaceholderText(/搜索模型/);
+		fireEvent.change(box, { target: { value: "gpt" } });
+		expect(rightPane.scrollTop).toBe(10);
+		fireEvent.keyDown(box, { key: "ArrowDown" });
+		expect(rightPane.scrollTop).toBe(40);
+		rightPane.scrollTop = 0;
+
+		fireEvent.change(box, { target: { value: "" } });
+		const reopenedLeftPane = screen.getByText("openai").closest<HTMLElement>(".overflow-y-auto")!;
+		expect(reopenedLeftPane.scrollTop).toBe(40);
+		expect(rightPane.scrollTop).toBe(40);
+		expect(scrollIntoView).not.toHaveBeenCalled();
+	});
+
+	it("reveals the first loaded group and follows horizontal keyboard navigation", () => {
+		const onSelect = vi.fn();
+		const { rerender } = render(
+			<ModelMenuContent models={null} currentValue="openai/gpt-5-mini" onSelect={onSelect} />,
+		);
+		rerender(<ModelMenuContent models={MODELS} currentValue="openai/gpt-5-mini" onSelect={onSelect} />);
+		const leftPane = screen.getByText("openai").closest<HTMLElement>(".overflow-y-auto")!;
+		expect(leftPane.scrollTop).toBe(40);
+
+		const box = screen.getByPlaceholderText(/搜索模型/);
+		fireEvent.keyDown(box, { key: "ArrowRight" });
+		expect(screen.getByRole("button", { name: "deepseek-pro" })).toBeTruthy();
+		expect(leftPane.scrollTop).toBe(160);
+
+		fireEvent.keyDown(box, { key: "ArrowLeft" });
+		expect(screen.getByRole("button", { name: "gpt-5-mini" })).toBeTruthy();
+		expect(leftPane.scrollTop).toBe(120);
+		expect(scrollIntoView).not.toHaveBeenCalled();
+	});
+});
+
 describe("ModelMenuContent keyboard", () => {
 	it("moves the highlight with arrows and picks with Enter", () => {
 		const onSelect = vi.fn();
