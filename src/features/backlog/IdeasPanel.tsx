@@ -318,8 +318,8 @@ export function IdeasPanel({
 						const n = ids.filter((id) => selected.includes(id)).length;
 						return (
 							<section key={g.project ?? "__global"} className="mt-4 pt-1 first:mt-0">
-								<h3 className="sticky top-0 z-10 mb-1 bg-[var(--bg-panel)]">
-									<label title={g.project ?? g.label} className="flex cursor-pointer select-none items-center gap-2 border-b border-[var(--border-divider)] px-2 py-2 hover:bg-[var(--bg-hover)]">
+								<h3 className="sticky top-0 z-10 mb-1 rounded-xl bg-[var(--bg-panel)]">
+									<label title={g.project ?? g.label} className="flex cursor-pointer select-none items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--text)_6.5%,var(--popover-glass,var(--bg-panel)))] px-2 py-1.5 transition-colors hover:bg-[color-mix(in_oklab,var(--text)_10%,var(--popover-glass,var(--bg-panel)))]">
 										<input
 											type="checkbox"
 											checked={n === ids.length}
