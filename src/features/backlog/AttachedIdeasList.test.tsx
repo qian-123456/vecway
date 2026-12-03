@@ -12,6 +12,7 @@ vi.mock("../../lib/ipc", () => ({
 
 import { tNow } from "../../stores/language";
 import { AttachedIdeasList } from "./AttachedIdeasList";
+import { CHIP, KIND_META } from "./ideaStyles";
 import {
 	backlogItemToAttachedIdea,
 	collectAttachedIdeaImages,
@@ -183,10 +184,10 @@ describe("attachedIdeaUtils", () => {
 });
 
 describe("AttachedIdeasList", () => {
-	it("respects defaultVisibleCount and expands/collapses cleanly", () => {
+	it("respects defaultVisibleCount, renders numeric indices and kind chips, and places the toggle below the list", () => {
 		const items = [
-			makeAttached("1", "First item"),
-			makeAttached("2", "Second item"),
+			makeAttached("1", "First item", { kind: "bug" }),
+			makeAttached("2", "Second item", { kind: "idea" }),
 			makeAttached("3", "Third item"),
 			makeAttached("4", "Fourth item"),
 		];
@@ -200,18 +201,42 @@ describe("AttachedIdeasList", () => {
 			/>,
 		);
 
+		expect(screen.getByText("1.")).toBeTruthy();
+		expect(screen.getByText("2.")).toBeTruthy();
+		expect(screen.queryByText("3.")).toBeNull();
 		expect(screen.getByText("First item")).toBeTruthy();
 		expect(screen.getByText("Second item")).toBeTruthy();
 		expect(screen.queryByText("Third item")).toBeNull();
 
+		const bugChip = screen.getByText(tNow("backlog.kindBug"));
+		expect(bugChip.className).toContain(CHIP);
+		expect(bugChip.className).toContain(KIND_META.bug.tone);
+		expect(bugChip.querySelector("svg")).not.toBeNull();
+
+		const ideaChip = screen.getByText(tNow("backlog.kindIdea"));
+		expect(ideaChip.className).toContain(CHIP);
+		expect(ideaChip.className).toContain(KIND_META.idea.tone);
+		expect(ideaChip.querySelector("svg")).not.toBeNull();
+
 		const expandBtn = screen.getByRole("button", {
 			name: tNow("backlog.expandAllAttached", { count: 4 }),
 		});
+		expect(
+			screen.getByText("Second item").compareDocumentPosition(expandBtn) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
 		fireEvent.click(expandBtn);
+		expect(screen.getByText("3.")).toBeTruthy();
+		expect(screen.getByText("4.")).toBeTruthy();
 		expect(screen.getByText("Third item")).toBeTruthy();
 		expect(screen.getByText("Fourth item")).toBeTruthy();
 
 		const collapseBtn = screen.getByRole("button", { name: tNow("backlog.collapseAttached") });
+		expect(
+			screen.getByText("Fourth item").compareDocumentPosition(collapseBtn) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
 		fireEvent.click(collapseBtn);
 		expect(screen.queryByText("Third item")).toBeNull();
 	});
@@ -368,6 +393,10 @@ describe("AttachedIdeasList", () => {
 		const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
 		expect(textarea.value).toBe("原始文案");
 
+		expect(screen.getByText("1.")).toBeTruthy();
+		const editBugChip = screen.getByText(tNow("backlog.kindIdea"));
+		expect(editBugChip.className).toContain(CHIP);
+		expect(editBugChip.querySelector("svg")).not.toBeNull();
 		fireEvent.change(textarea, { target: { value: "完全重写的内容" } });
 		fireEvent.keyDown(textarea, { key: "Enter" });
 

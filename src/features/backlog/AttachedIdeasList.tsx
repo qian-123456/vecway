@@ -11,7 +11,7 @@ import { AttachmentThumb } from "../chat/ImageChips";
 import { renderHighlightedText } from "../chat/composerTextTokens";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
 import { AddImageButton, useImageAttach } from "./IdeaImages";
-import { KIND_META } from "./ideaStyles";
+import { CHIP, KIND_META } from "./ideaStyles";
 import { ensureTokens, insertImages, reconcileDoc, removeImage, type TokenDoc } from "./ideaTokens";
 import {
 	collectAttachedIdeaImages,
@@ -25,11 +25,18 @@ const EMPTY_SLOT_MAP: ReadonlyMap<string, number> = new Map();
 const ICON_BTN =
 	"inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
 
-/** Quiet inline kind color matching KIND_META without pill background. */
-const KIND_TEXT_TONE: Record<BacklogKind, string> = {
-	bug: "text-[var(--status-error)]",
-	idea: "text-[var(--status-warning)]",
-};
+/** Kind badge matching IdeaRow in the Ideas popup. */
+function KindChip({ kind }: { kind: BacklogKind }) {
+	const { t } = useT();
+	const meta = KIND_META[kind];
+	const KindIcon = meta.icon;
+	return (
+		<span className={clsx(CHIP, meta.tone, "whitespace-nowrap")}>
+			<KindIcon className="h-3 w-3 shrink-0" />
+			{t(meta.labelKey)}
+		</span>
+	);
+}
 
 function hasOpenOverlayAbove(root: HTMLElement | null): boolean {
 	if (document.querySelector(LIGHTBOX_SELECTOR)) return true;
@@ -71,11 +78,13 @@ interface PreviewState {
 
 function AttachedIdeaEditRow({
 	item,
+	index,
 	onSave,
 	onCancel,
 	onOpenPreview,
 }: {
 	item: AttachedIdeaItem;
+	index: number;
 	onSave: (next: AttachedIdeaItem) => void;
 	onCancel: () => void;
 	onOpenPreview: (images: string[], index: number) => void;
@@ -171,9 +180,10 @@ function AttachedIdeaEditRow({
 
 			<div className="flex items-center justify-between gap-2">
 				<div className="flex items-center gap-1.5">
-					<span className={clsx("shrink-0 whitespace-nowrap text-[11px] font-medium", KIND_TEXT_TONE[item.kind])}>
-						{t(KIND_META[item.kind].labelKey)}
+					<span className="shrink-0 whitespace-nowrap text-[11px] font-medium tabular-nums text-[var(--text-dim)]">
+						{index}.
 					</span>
+					<KindChip kind={item.kind} />
 					<AddImageButton onClick={attach.pick} className={ICON_BTN} />
 					{attach.fileInput}
 				</div>
@@ -269,31 +279,17 @@ export function AttachedIdeasList({
 	return (
 		<section className={clsx("min-w-0", compact ? "space-y-1" : "space-y-1.5")}>
 			{items.length > 0 && (
-				<div className="flex items-center justify-between gap-2">
-					<div className="flex min-w-0 items-center gap-1.5">
-						<span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
-							{title ?? t("backlog.attachedIdeasTitle")}
+				<div className="flex min-w-0 items-center gap-1.5">
+					<span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
+						{title ?? t("backlog.attachedIdeasTitle")}
+					</span>
+					<span className="shrink-0 text-[11px] tabular-nums text-[var(--text-dim)]">
+						{items.length}
+					</span>
+					{subtitle && (
+						<span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]">
+							{subtitle}
 						</span>
-						<span className="shrink-0 text-[11px] tabular-nums text-[var(--text-dim)]">
-							{items.length}
-						</span>
-						{subtitle && (
-							<span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]">
-								{subtitle}
-							</span>
-						)}
-					</div>
-					{hasCap && (
-						<button
-							type="button"
-							onClick={toggleExpanded}
-							className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
-						>
-							{expanded
-								? t("backlog.collapseAttached")
-								: t("backlog.expandAllAttached", { count: items.length })}
-							{expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-						</button>
 					)}
 				</div>
 			)}
@@ -352,6 +348,7 @@ export function AttachedIdeasList({
 							{editingId === item.id ? (
 								<AttachedIdeaEditRow
 									item={item}
+									index={index + 1}
 									onSave={(next) => {
 										onUpdate(item.id, next);
 										setEditingId(null);
@@ -371,15 +368,11 @@ export function AttachedIdeasList({
 								<div className="flex items-start gap-2">
 									<div className="min-w-0 flex-1">
 										<div className="flex items-start gap-1.5">
-											<span
-												className={clsx(
-													"shrink-0 whitespace-nowrap text-[11px] font-medium leading-[1.45]",
-													KIND_TEXT_TONE[item.kind],
-												)}
-											>
-												{t(KIND_META[item.kind].labelKey)}
+											<span className="shrink-0 whitespace-nowrap text-[11px] font-medium leading-[19px] tabular-nums text-[var(--text-dim)]">
+												{index + 1}.
 											</span>
-											<div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-[1.45] text-[var(--text)]">
+											<KindChip kind={item.kind} />
+											<div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-[19px] text-[var(--text)]">
 												{renderHighlightedText(
 													remapIdeaTextTokensForDisplay(item, activeSlotByPath),
 													{
@@ -419,6 +412,21 @@ export function AttachedIdeasList({
 							)}
 						</div>
 					))}
+				</div>
+			)}
+			{hasCap && (
+				<div className={clsx("border-t border-[var(--line)]", compact ? "pt-1" : "pt-1.5")}>
+					<button
+						type="button"
+						onClick={toggleExpanded}
+						aria-expanded={expanded}
+						className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+					>
+						{expanded
+							? t("backlog.collapseAttached")
+							: t("backlog.expandAllAttached", { count: items.length })}
+						{expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+					</button>
 				</div>
 			)}
 
