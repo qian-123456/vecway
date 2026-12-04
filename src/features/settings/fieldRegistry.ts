@@ -79,6 +79,11 @@ export const FIELD_REGISTRY: FieldDefinition[] = [
 		keywords: ["git", "delivery", "pr", "pull request", "merge", "main", "主干", "交付", "推送"],
 	},
 	{
+		id: "ideasExportDir",
+		sectionId: "general",
+		keywords: ["ideas", "backlog", "export", "markdown", "md", "path", "directory", "folder", "想法", "导出", "目录", "路径"],
+	},
+	{
 		id: "ideasDispatchPresets",
 		sectionId: "general",
 		keywords: ["ideas", "bug", "dispatch", "preset", "prompt", "confirm", "wrapper", "想法", "缺陷", "派发", "要求", "预设", "提示词", "确认"],

@@ -477,6 +477,7 @@ export function FloatingLayer({
 			className={clsx(
 				"fixed rounded-xl border border-[var(--border-divider)] vibrancy-popover shadow-apple-modal backdrop-blur-2xl",
 				!/(?:^|\s)overflow-hidden(?:\s|$)/.test(className ?? "") && "overflow-y-auto",
+				!/(?:^|\s)!?max-w-/.test(className ?? "") && "max-w-[calc(100vw-16px)]",
 				surfaceMotion === "popover" && "apple-popover-surface",
 				surfaceMotion === "tooltip" && "apple-tooltip-surface",
 				exiting && "pointer-events-none",

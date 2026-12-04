@@ -332,7 +332,7 @@ export function NewAgentForm({
 						closeOnSelect
 						direction="down"
 						align="start"
-						widthClass="w-[360px]"
+						widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
 						label={model === null ? t("agentDefs.form.selectModel") : parseSelection(model).selector}
 						buttonClass={clsx(MODEL_PICKER_BUTTON_CLASS, model === null && "italic text-[var(--text-muted)]")}
 						models={models}

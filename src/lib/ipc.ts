@@ -12,6 +12,8 @@ import type { ServiceConfigChanges, ServiceConfigSnapshot } from "./serviceConfi
 import type {
 	ActivityUsage,
 	AppPaths,
+	BacklogExportAsset,
+	BacklogExportResult,
 	BacklogItem,
 	BacklogKind,
 	BacklogPatch,
@@ -640,6 +642,19 @@ export const backlogPurge = (ids: string[]) =>
 
 export const backlogBuildPrompt = (ids: string[]) =>
 	invoke<string>("backlog_build_prompt", { ids });
+
+export const backlogExportMarkdown = (
+	path: string,
+	content: string,
+	overwrite: boolean,
+	assets: BacklogExportAsset[],
+) =>
+	invoke<BacklogExportResult>("backlog_export_markdown", {
+		path,
+		content,
+		overwrite,
+		assets,
+	});
 
 // ---- D — notify ----
 

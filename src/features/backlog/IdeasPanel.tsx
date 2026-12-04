@@ -12,6 +12,7 @@ import { useT } from "../../stores/language";
 import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useBacklog } from "./backlogStore";
+import { exportIdeasToMarkdown } from "./exportIdeas";
 import { bufferDoc } from "./IdeaEditBox";
 import { fillIdeasIntoComposer } from "./fillComposer";
 import { IdeaCaptureBox } from "./IdeaCaptureBox";
@@ -135,6 +136,7 @@ export function IdeasPanel({
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key !== "Escape" || isComposing(e)) return;
 			if (document.querySelector(MODAL_SELECTOR)) return;
+			if (document.querySelector('[data-layer="menu"]')) return;
 			const t = e.target as HTMLElement | null;
 			const inSearch = !!t?.hasAttribute?.("data-idea-search");
 			const editing =
@@ -238,6 +240,10 @@ export function IdeasPanel({
 		await run();
 		clearSelection();
 	};
+	const exportBatch = async (targets: BacklogItem[], clearAfter = false) => {
+		const ok = await exportIdeasToMarkdown(targets, { currentProject, sessions });
+		if (ok && clearAfter) clearSelection();
+	};
 
 	const renderRow = (item: BacklogItem) => (
 		<IdeaRow
@@ -261,6 +267,7 @@ export function IdeasPanel({
 			onCancelEdit={cancelEdit}
 			onFill={() => fill([item])}
 			onOpenInNewSession={() => void onOpenInNewSession([item])}
+			onExport={() => void exportBatch([item])}
 			onOpenSession={selectSession}
 		/>
 	);
@@ -268,7 +275,7 @@ export function IdeasPanel({
 	const trashed = items.filter((i) => i.deletedAt);
 
 	return (
-		<div ref={panelRef} className="flex max-h-[min(640px,calc(100vh-8rem))] flex-col text-xs">
+		<div ref={panelRef} className="flex min-w-0 max-h-[min(640px,calc(100vh-8rem))] flex-col text-xs">
 			<div className="flex shrink-0 flex-col gap-2 pb-2">
 				<IdeaCaptureBox variant="panel" />
 				<StatusTabs
@@ -285,7 +292,7 @@ export function IdeasPanel({
 				{searchOpen && <IdeaSearchBar inputRef={searchInputRef} search={search} onChange={setSearch} onClose={closeSearch} />}
 			</div>
 
-			<div className="min-h-24 flex-1 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
+			<div className="min-h-24 flex-1 overflow-y-auto">
 				{activePhase === "trash" && trashed.length > 0 && (
 					<div className="flex justify-end pb-1">
 						<button
@@ -368,6 +375,7 @@ export function IdeasPanel({
 							if (ok) clearSelection();
 						});
 					}}
+					onExport={() => void exportBatch(selectedItems, true)}
 					onRestore={() => void afterBatch(() => restoreIdeas(selectedIds))}
 					onPurge={() =>
 						void purgeIdeas(selectedIds, t("backlog.purge"), t("backlog.purgeConfirmMultiple", { count: selectedIds.length })).then(

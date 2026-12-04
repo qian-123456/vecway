@@ -1,5 +1,6 @@
-import { Check, CornerDownLeft, MessageCircle, Pencil, RotateCcw, Trash2, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { Check, CornerDownLeft, Download, MessageCircle, MoreHorizontal, Pencil, RotateCcw, Trash2, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { FloatingLayer } from "../../components/FloatingLayer";
 import type { BacklogItem, BacklogKind, SessionMeta } from "../../lib/contracts";
 import { sessionDisplayName } from "../../lib/sessionName";
 import { useT } from "../../stores/language";
@@ -22,12 +23,15 @@ import {
 const ICON_BTN =
 	"inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
 
+const MENU_ITEM_BTN =
+	"flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap";
+
 export interface IdeaRowProps {
 	item: BacklogItem;
 	phase: IdeaPhase;
 	linked: SessionMeta | undefined;
 	checked: boolean;
-	/** Any row is checked: per-item draft actions hide in favour of the dock. */
+	/** Any row is checked: per-item draft actions and overflow menu hide in favour of the dock. */
 	selecting: boolean;
 	editing: boolean;
 	editingKind: BacklogKind;
@@ -44,16 +48,24 @@ export interface IdeaRowProps {
 	onCancelEdit: () => void;
 	onFill: () => void;
 	onOpenInNewSession: () => void;
+	onExport: () => void;
 	onOpenSession: (sessionId: string) => void;
 }
 
-/** One idea: content with quiet edit controls, then metadata and per-status actions. */
+/** One idea: content with a single quiet overflow trigger, then metadata and primary actions. */
 export function IdeaRow(p: IdeaRowProps) {
 	const { t } = useT();
 	const { item, phase, linked } = p;
 	const meta = KIND_META[item.kind];
 	const KindIcon = meta.icon;
 	const [expanded, setExpanded] = useState(false);
+	const [menuOpen, setMenuOpen] = useState(false);
+	const moreBtnRef = useRef<HTMLButtonElement>(null);
+
+	useEffect(() => {
+		if (p.selecting || p.editing) setMenuOpen(false);
+	}, [p.selecting, p.editing]);
+
 	const at = item.createdAt || item.updatedAt;
 	const id = [item.id];
 	const sessionLink =
@@ -115,33 +127,130 @@ export function IdeaRow(p: IdeaRowProps) {
 								/>
 							</div>
 							{phase !== "trash" && (
-								<span className="flex w-11 shrink-0 items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-									<button
-										type="button"
-										onClick={(e) => {
-											e.stopPropagation();
-											p.onStartEdit();
-										}}
-										className={ICON_BTN}
-										title={t("common.edit")}
-										aria-label={t("common.edit")}
-									>
-										<Pencil className="h-3.5 w-3.5" />
-									</button>
-									{!p.selecting && (
+								<span
+									className={`flex w-6 shrink-0 items-center justify-end transition-opacity ${
+										menuOpen
+											? "opacity-100"
+											: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+									}`}
+								>
+									{p.selecting ? (
 										<button
 											type="button"
-											onClick={() => void deleteIdeas(id)}
-											className={`${ICON_BTN} hover:text-[var(--status-error)]`}
-											title={t("common.delete")}
-											aria-label={t("common.delete")}
+											onClick={(e) => {
+												e.stopPropagation();
+												p.onStartEdit();
+											}}
+											className={ICON_BTN}
+											title={t("common.edit")}
+											aria-label={t("common.edit")}
 										>
-											<Trash2 className="h-3.5 w-3.5" />
+											<Pencil className="h-3.5 w-3.5" />
+										</button>
+									) : (
+										<button
+											ref={moreBtnRef}
+											type="button"
+											onClick={(e) => {
+												e.stopPropagation();
+												setMenuOpen((v) => !v);
+											}}
+											className={`${ICON_BTN} ${menuOpen ? "bg-[var(--bg-hover)] text-[var(--text)]" : ""}`}
+											title={t("backlog.moreActions")}
+											aria-label={t("backlog.moreActions")}
+											aria-haspopup="menu"
+											aria-expanded={menuOpen}
+										>
+											<MoreHorizontal className="h-3.5 w-3.5" />
 										</button>
 									)}
 								</span>
 							)}
 						</div>
+
+						{!p.selecting && phase !== "trash" && (
+							<FloatingLayer
+								open={menuOpen}
+								anchor={menuOpen ? moreBtnRef.current : null}
+								placement="bottom-end"
+								offset={4}
+								layer="menu"
+								role="menu"
+								aria-label={t("backlog.moreActions")}
+								onDismiss={() => setMenuOpen(false)}
+								ignoreRefs={[moreBtnRef]}
+								className="min-w-[164px] rounded-xl p-1 shadow-apple-modal hairline"
+							>
+								<div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-0.5">
+									<button
+										type="button"
+										role="menuitem"
+										onClick={() => {
+											setMenuOpen(false);
+											p.onStartEdit();
+										}}
+										className={MENU_ITEM_BTN}
+									>
+										<Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
+										{t("common.edit")}
+									</button>
+									<button
+										type="button"
+										role="menuitem"
+										onClick={() => {
+											setMenuOpen(false);
+											p.onExport();
+										}}
+										className={MENU_ITEM_BTN}
+									>
+										<Download className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
+										{t("backlog.exportMarkdown")}
+									</button>
+									{(phase === "pending" || phase === "review") && (
+										<button
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setMenuOpen(false);
+												void setIdeasStatus(id, "done");
+											}}
+											className={MENU_ITEM_BTN}
+										>
+											<Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+											{t("backlog.markDone")}
+										</button>
+									)}
+									{(phase === "review" || phase === "finished") && (
+										<button
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setMenuOpen(false);
+												void setIdeasStatus(id, "inbox");
+											}}
+											className={MENU_ITEM_BTN}
+										>
+											<RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
+											{t("backlog.putBackToPending")}
+										</button>
+									)}
+									<div className="my-1 border-t border-[var(--border-divider)]" />
+									<button
+										type="button"
+										role="menuitem"
+										onClick={() => {
+											setMenuOpen(false);
+											void deleteIdeas(id);
+										}}
+										className={`${MENU_ITEM_BTN} text-[var(--status-error)]`}
+									>
+										<Trash2 className="h-3.5 w-3.5 shrink-0" />
+										{t("backlog.moveToTrash")}
+									</button>
+								</div>
+							</FloatingLayer>
+						)}
+
 						<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 							<span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 								<span className={`${CHIP} ${meta.tone}`}>
@@ -183,34 +292,34 @@ export function IdeaRow(p: IdeaRowProps) {
 										</button>
 									</span>
 								)}
-								{phase === "review" && (
+								{!p.selecting && phase === "review" && (
 									<>
-										<button type="button" onClick={() => void setIdeasStatus(id, "inbox")} className={PILL_OUTLINE} title={t("backlog.putBackToPending")}>
+										<button type="button" onClick={() => void setIdeasStatus(id, "inbox")} className={`${PILL_OUTLINE} whitespace-nowrap`} title={t("backlog.putBackToPending")}>
 											<RotateCcw className="h-3 w-3" />
 											{t("backlog.putBack")}
 										</button>
-										<button type="button" onClick={() => void setIdeasStatus(id, "done")} className={PILL_SUCCESS}>
+										<button type="button" onClick={() => void setIdeasStatus(id, "done")} className={`${PILL_SUCCESS} whitespace-nowrap`}>
 											<Check className="h-3 w-3" />
 											{t("common.finish")}
 										</button>
 									</>
 								)}
-								{phase === "finished" && (
-									<button type="button" onClick={() => void setIdeasStatus(id, "inbox")} className={PILL_OUTLINE} title={t("backlog.putBackToPending")}>
+								{!p.selecting && phase === "finished" && (
+									<button type="button" onClick={() => void setIdeasStatus(id, "inbox")} className={`${PILL_OUTLINE} whitespace-nowrap`} title={t("backlog.putBackToPending")}>
 										<RotateCcw className="h-3 w-3" />
 										{t("backlog.putBack")}
 									</button>
 								)}
-								{phase === "trash" && (
+								{!p.selecting && phase === "trash" && (
 									<>
-										<button type="button" onClick={() => void restoreIdeas(id)} className={PILL_OUTLINE}>
+										<button type="button" onClick={() => void restoreIdeas(id)} className={`${PILL_OUTLINE} whitespace-nowrap`}>
 											<Undo2 className="h-3 w-3" />
 											{t("backlog.restore")}
 										</button>
 										<button
 											type="button"
 											onClick={() => void purgeIdeas(id, t("backlog.purge"), t("backlog.purgeConfirmSingle"))}
-											className={PILL_DANGER}
+											className={`${PILL_DANGER} whitespace-nowrap`}
 										>
 											<Trash2 className="h-3 w-3" />
 											{t("backlog.purge")}

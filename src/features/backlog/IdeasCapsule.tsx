@@ -87,7 +87,7 @@ export function IdeasCapsule() {
 				layer="popover"
 				onDismiss={() => setOpen(false)}
 				ignoreRefs={[triggerRef]}
-				className="w-[420px] rounded-[18px] p-3 shadow-apple-modal"
+				className="w-[456px] max-w-[calc(100vw-16px)] rounded-[18px] p-3 shadow-apple-modal"
 			>
 				<IdeasPanel
 					items={items}

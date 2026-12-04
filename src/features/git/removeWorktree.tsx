@@ -37,7 +37,7 @@ function RemoveWorktreeModal({ wt, onResolve }: ModalProps) {
 			}}
 		>
 			<div
-				className="w-[440px] rounded-2xl bg-[var(--bg-panel)] p-5 text-neutral-300 shadow-apple-modal hairline"
+				className="w-[440px] max-w-full rounded-2xl bg-[var(--bg-panel)] p-5 text-neutral-300 shadow-apple-modal hairline"
 				onMouseDown={(e) => e.stopPropagation()}
 			>
 				<div className="mb-3 flex items-center justify-between border-b border-[var(--border-divider)] pb-2">

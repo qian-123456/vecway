@@ -1252,14 +1252,18 @@ describe("discrete attachedIdeas and whole-composer collapse", () => {
 
 		expect(screen.getByText(/Idea A/)).toBeTruthy();
 		expect(document.querySelectorAll("img")).toHaveLength(2);
+		// Bottom toolbar does not render a collapse/expand chevron button.
+		expect(screen.queryByRole("button", { name: tNow("chat.composer.collapse") })).toBeNull();
+		expect(screen.queryByRole("button", { name: tNow("chat.composer.expand") })).toBeNull();
 
-		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		act(() => {
+			useComposer.getState().setCollapsed(SESSION, true);
+		});
 
 		// Normal-height collapsed state keeps textarea & bottom toolbar controls rendered.
 		expect(document.querySelector(`textarea[data-composer="${SESSION}"]`)).not.toBeNull();
 		expect(ta().value).toBe("Hello world");
 		expect(screen.getByRole("button", { name: tNow("composer.send") })).toBeTruthy();
-		expect(screen.getByRole("button", { name: tNow("chat.composer.expand") })).toBeTruthy();
 		expect(screen.getByRole("button", { name: tNow("chat.addMenu.add") })).toBeTruthy();
 
 		// Top extras are hidden and replaced by one slim summary bar (no char count).
@@ -1280,15 +1284,10 @@ describe("discrete attachedIdeas and whole-composer collapse", () => {
 		expect(screen.getByText(/Idea A/)).toBeTruthy();
 		expect(document.querySelectorAll("img")).toHaveLength(2);
 
-		// Collapsing again and toggling via bottom toolbar expand button restores too.
-		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
-		expect(useComposer.getState().collapsed[SESSION]).toBe(true);
-		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.expand") }));
-		expect(Boolean(useComposer.getState().collapsed[SESSION])).toBe(false);
-		expect(screen.getByText(/Idea A/)).toBeTruthy();
-
 		// Adding an annotation auto-expands a collapsed composer.
-		fireEvent.click(screen.getByRole("button", { name: tNow("chat.composer.collapse") }));
+		act(() => {
+			useComposer.getState().setCollapsed(SESSION, true);
+		});
 		expect(useComposer.getState().collapsed[SESSION]).toBe(true);
 		act(() => {
 			useComposer.getState().addAnnotation(SESSION, { source: "message", text: "second quote" });
@@ -1303,17 +1302,18 @@ describe("discrete attachedIdeas and whole-composer collapse", () => {
 			useComposer.getState().addAttachedIdeas(SESSION, [idea]);
 		});
 
-		const h = await renderComposer();
-		const trigger = screen.getByRole("button", { name: /先确认再动手/ });
-		fireEvent.click(trigger);
-
+		// Default preset ("先确认再动手") wraps outgoing idea prompt.
+		fireEvent.click(screen.getByRole("button", { name: /先确认再动手/ }));
 		fireEvent.click(screen.getByRole("button", { name: "设置派发预设" }));
-		expect(useUi.getState().settingsOpen).toBe(true);
+		// Verify Settings opened on general section focused on ideasDispatchPresets.
+		const { useUi } = await import("../../stores/ui");
+		expect(useUi.getState().centerView).toBe("settings");
 		expect(useUi.getState().settingsSection).toBe("general");
-		expect(useUi.getState().settingsFocus?.key).toBe("ideasDispatchPresets");
+		expect(useUi.getState().settingsFocus).toBe("ideasDispatchPresets");
+		act(() => useUi.getState().closeSettings());
 
-		// Switch to "不加要求" so send leaves item content unwrapped
-		fireEvent.click(trigger);
+		// Switch preset to "不加要求" for this session, then send.
+		fireEvent.click(screen.getByRole("button", { name: /先确认再动手/ }));
 		fireEvent.click(screen.getByRole("menuitemradio", { name: /不加要求/ }));
 
 		h.rpcSend.mockResolvedValueOnce({});

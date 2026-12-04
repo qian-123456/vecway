@@ -287,6 +287,11 @@ fn apply_to_stores(
         settings.ideas_dispatch_presets,
         &mut settings.ideas_dispatch_preset_id,
     );
+    settings.ideas_export_dir = settings
+        .ideas_export_dir
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     validate(&settings)?;
 
     // Persist to database; scoped to ensure parking_lot MutexGuard is dropped immediately.
@@ -563,7 +568,20 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
         }
     }
 
-    // 15. Ideas dispatch prompt presets.
+    // 15. Ideas Markdown export directory.
+    if let Some(dir) = &settings.ideas_export_dir {
+        if has_nul_or_newline(dir) {
+            return Err("想法导出目录不能包含空字符 (NUL) 或换行符".to_string());
+        }
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let resolved = crate::services::files::resolve(trimmed)
+                .map_err(|_| "想法导出目录需要使用绝对路径（支持 ~ 开头）".to_string())?;
+            crate::services::files::ensure_not_protected(&resolved)?;
+        }
+    }
+
+    // 15b. Ideas dispatch prompt presets.
     let mut preset_ids = std::collections::HashSet::new();
     for preset in &settings.ideas_dispatch_presets {
         let id = preset.id.trim();
@@ -1274,6 +1292,26 @@ mod tests {
         let parsed: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(parsed.send_shortcut, "enter");
         assert_eq!(parsed.follow_up_behavior, "steer");
+    }
+
+    #[test]
+    fn test_ideas_export_settings_validation_and_defaults() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.ideas_export_dir, None);
+        assert!(validate(&settings).is_ok());
+
+        settings.ideas_export_dir = Some("~/Documents/AgentTasks".to_string());
+        assert!(validate(&settings).is_ok());
+
+        settings.ideas_export_dir = Some("relative/path".to_string());
+        let err = validate(&settings).unwrap_err();
+        assert!(err.contains("绝对路径"), "{err}");
+
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let map = value.as_object_mut().unwrap();
+        map.remove("ideasExportDir");
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.ideas_export_dir, None);
     }
 
     #[test]

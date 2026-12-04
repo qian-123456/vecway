@@ -362,6 +362,17 @@ export function validateSettingsShape(input: unknown): ValidationResult {
 		out.automationOverlapPolicy = value;
 	}
 
+	if ("ideasExportDir" in raw) {
+		const value = raw.ideasExportDir;
+		if (value !== null && typeof value !== "string") {
+			return { ok: false, error: tNow("settingsCore.validation.ideasExportDirStringOrNull") };
+		}
+		if (typeof value === "string" && /[\0\r\n]/.test(value)) {
+			return { ok: false, error: tNow("settingsCore.validation.ideasExportDirNoNull") };
+		}
+		out.ideasExportDir = typeof value === "string" && value.trim() === "" ? null : (value as string | null);
+	}
+
 	if ("ideasDispatchPresetId" in raw) {
 		if (typeof raw.ideasDispatchPresetId !== "string" || !raw.ideasDispatchPresetId.trim()) {
 			return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetIdInvalid") };

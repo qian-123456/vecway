@@ -91,3 +91,23 @@ it("keeps the layer itself from scrolling when the caller hides overflow", () =>
 	expect(el.classList.contains("overflow-hidden")).toBe(true);
 	expect(el.classList.contains("overflow-y-auto")).toBe(false);
 });
+
+it("caps width to the usable viewport unless the caller specifies a max-width", () => {
+	render(
+		<FloatingLayer anchor={{ x: 10, y: 10 }} className="w-[360px]">
+			<span>default-cap</span>
+		</FloatingLayer>,
+	);
+	const capped = document.querySelector<HTMLElement>('[data-layer="popover"]')!;
+	expect(capped.classList.contains("max-w-[calc(100vw-16px)]")).toBe(true);
+
+	cleanup();
+	render(
+		<FloatingLayer anchor={{ x: 10, y: 10 }} className="w-max max-w-[260px]">
+			<span>custom-cap</span>
+		</FloatingLayer>,
+	);
+	const custom = document.querySelector<HTMLElement>('[data-layer="popover"]')!;
+	expect(custom.classList.contains("max-w-[260px]")).toBe(true);
+	expect(custom.classList.contains("max-w-[calc(100vw-16px)]")).toBe(false);
+});

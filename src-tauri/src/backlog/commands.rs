@@ -1,7 +1,9 @@
 //! [D] Tauri commands: backlog (docs/ARCHITECTURE.md §7).
 
-use super::{notify_changed, store};
-use crate::contracts::{BacklogItem, BacklogKind, BacklogPatch, BacklogRef};
+use super::{export, notify_changed, store};
+use crate::contracts::{
+    BacklogExportAsset, BacklogExportResult, BacklogItem, BacklogKind, BacklogPatch, BacklogRef,
+};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -79,4 +81,18 @@ pub async fn backlog_build_prompt(
         return Err("请选择要派发的条目".to_string());
     }
     Ok(super::prompt::build_batch(&state, &items).await)
+}
+
+#[tauri::command]
+pub async fn backlog_export_markdown(
+    path: String,
+    content: String,
+    overwrite: bool,
+    assets: Vec<BacklogExportAsset>,
+) -> Result<BacklogExportResult, String> {
+    tokio::task::spawn_blocking(move || {
+        export::export_markdown(&path, &content, overwrite, &assets)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

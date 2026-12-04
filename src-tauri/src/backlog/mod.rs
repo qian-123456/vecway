@@ -1,6 +1,7 @@
 //! [D] Backlog store + prompt assembly + quick-capture shortcut.
 
 pub mod commands;
+pub mod export;
 pub mod images;
 pub mod prompt;
 pub mod shortcut;

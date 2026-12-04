@@ -6,7 +6,6 @@ import { caretVisualLines } from "./caretLine";
 import { useTreeEditPending } from "./treeNav";
 import {
 	ArrowUp,
-	ChevronDown,
 	ChevronUp,
 	Clock,
 	CornerDownRight,
@@ -3485,18 +3484,6 @@ export function Composer({
 
 						{/* Send / streaming controls (Codex circular button) */}
 						<div className="flex items-center gap-1.5">
-							<button
-								type="button"
-								onClick={() => {
-									if (!isCollapsed) setPreviewImageIndex(null);
-									setCollapsed(sessionId, !isCollapsed);
-								}}
-								aria-label={isCollapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
-								title={isCollapsed ? t("chat.composer.expand") : t("chat.composer.collapse")}
-								className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-40)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--ghost-hover,var(--bg-hover))] hover:text-[var(--text)] active:scale-[0.97]"
-							>
-								{isCollapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-							</button>
 							{!readonly && (
 								<button
 									type="button"

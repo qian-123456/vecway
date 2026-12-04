@@ -2,12 +2,16 @@
  * Settings ▸ 通用 (`general`): new-session defaults, automation, UI switches,
  * Git delivery, plus the omp 系统 section (sleep prevention).
  */
-import { AlertTriangle, ChevronRight } from "lucide-react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { AlertTriangle, ChevronRight, FolderOpen, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { SUPPORTED_LOCALES, type Locale } from "../../../lib/i18n";
 import { useT } from "../../../stores/language";
 import { Segmented } from "../../../components/Segmented";
+import { errMsg } from "../../../lib/dialogs";
 import { macosPermissionsStatus, ompConfigSet, type MacosPermissionsStatus } from "../../../lib/ipc";
+import { toast } from "../../../lib/toast";
 import { toModelKey } from "../../../lib/models";
 import { formatShortModel } from "../../chat/turnGrouping";
 import { asRecord, roleValue, splitRoleValue } from "../modelRoles";
@@ -19,6 +23,7 @@ import { OmpSections } from "../OmpSettingsList";
 import {
 	Button,
 	Chip,
+	CommitInput,
 	SectionHeader,
 	SettingRow,
 	SettingsCard,
@@ -40,6 +45,7 @@ export function GeneralSection() {
 	const { navigate } = useSettingsNav();
 	const approvalSave = useSaveStatus();
 	const overlapSave = useSaveStatus();
+	const ideasDirSave = useSaveStatus();
 	const ideasDispatchSave = useSaveStatus();
 	const ompEntries = useOmpConfigStore((s) => s.entries);
 	const ompLoaded = useOmpConfigStore((s) => s.loaded);
@@ -273,6 +279,82 @@ export function GeneralSection() {
 			</SettingsCard>
 
 			<SettingsCard jump={t("settingsSections.general.jumpIdeas")} title={t("settingsSections.general.titleIdeas")}>
+				<SettingRow
+					fieldId="ideasExportDir"
+					label={t("settingsSections.general.ideasExportDirLabel")}
+					infoTip={t("settingsSections.general.ideasExportDirDesc")}
+					stacked
+					status={ideasDirSave.status}
+					statusError={ideasDirSave.error}
+					control={
+						<div className="flex w-full flex-wrap items-start gap-2">
+							<CommitInput
+								aria-label={t("settingsSections.general.ideasExportDirLabel")}
+								value={settings?.ideasExportDir ?? ""}
+								placeholder={t("settingsSections.general.ideasExportDirPlaceholder")}
+								mono
+								className="min-w-[260px] flex-1"
+								normalize={(raw) => raw.trim()}
+								validate={(val) => {
+									if (!val) return null;
+									if (/[\0\r\n]/.test(val)) return t("settingsCore.validation.ideasExportDirNoNull");
+									if (val.startsWith("/") || val === "~" || val.startsWith("~/")) return null;
+									return t("settingsSections.general.ideasExportDirInvalid");
+								}}
+								onCommit={(val) => save({ ideasExportDir: val || null })}
+							/>
+							<div className="flex shrink-0 flex-wrap items-center gap-1.5">
+								<Button
+									size="sm"
+									icon={FolderOpen}
+									disabled={!settings || ideasDirSave.status === "saving"}
+									onClick={async () => {
+										try {
+											const picked = await openDialog({
+												directory: true,
+												multiple: false,
+												defaultPath: settings?.ideasExportDir || undefined,
+												title: t("settingsSections.general.ideasExportDirPickTitle"),
+											});
+											if (typeof picked === "string" && picked.trim()) {
+												await ideasDirSave.run(() => save({ ideasExportDir: picked.trim() }));
+											}
+										} catch (err) {
+											toast.error(errMsg(err));
+										}
+									}}
+								>
+									{t("settingsSections.general.ideasExportDirPick")}
+								</Button>
+								{settings?.ideasExportDir && (
+									<>
+										<Button
+											size="sm"
+											variant="ghost"
+											onClick={() => {
+												if (!settings.ideasExportDir) return;
+												void revealItemInDir(settings.ideasExportDir).catch((err) => {
+													toast.error(errMsg(err));
+												});
+											}}
+										>
+											{t("settingsSections.general.ideasExportDirReveal")}
+										</Button>
+										<Button
+											size="sm"
+											variant="ghost"
+											icon={RotateCcw}
+											disabled={ideasDirSave.status === "saving"}
+											onClick={() => void ideasDirSave.run(() => save({ ideasExportDir: null }))}
+										>
+											{t("settingsSections.general.ideasExportDirReset")}
+										</Button>
+									</>
+								)}
+							</div>
+						</div>
+					}
+				/>
 				<SettingRow
 					fieldId="ideasDispatchPresets"
 					label={t("settingsSections.general.ideasDispatchLabel")}

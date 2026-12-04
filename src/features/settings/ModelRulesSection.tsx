@@ -242,7 +242,7 @@ export function ModelRulesSection({
 							allowCustom
 							direction="down"
 							align="start"
-							widthClass="w-[380px]"
+							widthClass="w-[380px] max-w-[calc(100vw-2rem)]"
 							label={t("settingsModels.selectModelForRule")}
 							buttonClass={PICKER_BUTTON_CLASS}
 							models={models}

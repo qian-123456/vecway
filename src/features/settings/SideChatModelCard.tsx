@@ -55,7 +55,7 @@ export function SideChatModelCard() {
 						<ModelSelect
 							catalogManaged
 							direction="up"
-							widthClass="w-[360px]"
+							widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
 							label={label}
 							buttonClass={MODEL_PICKER_BUTTON_CLASS}
 							models={models}

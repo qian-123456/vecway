@@ -126,7 +126,7 @@ function ModelTargetPicker({ current, disabled, onPick }: { current: string; dis
 			closeOnSelect
 			allowCustom
 			align="start"
-			widthClass="w-[360px]"
+			widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
 			label={selector || t("settingsCore.ompList.selectModelOrRole")}
 			buttonClass={MODEL_PICKER_BUTTON_CLASS}
 			models={models}

@@ -761,6 +761,7 @@ pub fn run() {
             backlog::commands::backlog_restore,
             backlog::commands::backlog_purge,
             backlog::commands::backlog_build_prompt,
+            backlog::commands::backlog_export_markdown,
             // D — notify
             notify::commands::notify_test,
             notify::commands::notify_set_viewed_session,

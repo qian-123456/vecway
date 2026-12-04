@@ -708,6 +708,24 @@ pub struct BacklogItem {
     pub deleted_at: Option<String>,
 }
 
+/// One image asset to copy into `<stem>-assets/` during Markdown export (§7 `backlog_export_markdown`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BacklogExportAsset {
+    pub placeholder: String,
+    pub source_path: String,
+    pub file_name: String,
+}
+
+/// Result of exporting backlog items to a Markdown file (§7 `backlog_export_markdown`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BacklogExportResult {
+    pub path: String,
+    pub copied_images: usize,
+    pub missing_images: usize,
+}
+
 /// Patch for `backlog_update` (§7 D).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1303,6 +1321,9 @@ pub struct Settings {
     /// Editable prefill template for "Ask AI to adjust" on an automation draft card.
     #[serde(default)]
     pub automation_prompt_adjust: Option<String>,
+    /// Optional fixed directory for exporting ideas as Markdown files. None = follow the item's project dir.
+    #[serde(default)]
+    pub ideas_export_dir: Option<String>,
     /// Active global dispatch prompt preset ID when sending or automating attached ideas/bugs.
     #[serde(default = "default_ideas_dispatch_preset_id")]
     pub ideas_dispatch_preset_id: String,
@@ -1438,6 +1459,7 @@ impl Default for Settings {
             automation_prompt_real_once_test: None,
             automation_prompt_real_loop_test: None,
             automation_prompt_adjust: None,
+            ideas_export_dir: None,
             ideas_dispatch_preset_id: default_ideas_dispatch_preset_id(),
             ideas_dispatch_presets: crate::backlog::prompt::default_dispatch_presets(),
             spaces: crate::spaces::default_spaces(),

@@ -112,7 +112,7 @@ export function AddRoleForm({
 					closeOnSelect
 					direction="down"
 					align="start"
-					widthClass="w-[360px]"
+					widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
 					label={value === null ? t("settingsModels.selectModelBtn") : parseSelection(value).selector}
 					buttonClass={`${MODEL_PICKER_BUTTON_CLASS} ${value === null ? "italic text-[var(--text-muted)]" : ""}`}
 					models={ctx.models}

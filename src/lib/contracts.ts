@@ -459,6 +459,18 @@ export interface BacklogItem {
 	deletedAt: string | null;
 }
 
+export interface BacklogExportAsset {
+	placeholder: string;
+	sourcePath: string;
+	fileName: string;
+}
+
+export interface BacklogExportResult {
+	path: string;
+	copiedImages: number;
+	missingImages: number;
+}
+
 /** Patch for `backlog_update`. */
 export interface BacklogPatch {
 	text?: string;
@@ -865,6 +877,8 @@ export interface Settings {
 	automationPromptRealLoopTest?: string | null;
 	/** Editable prefill template for "Ask AI to adjust" on an automation draft card (`{{name}}`). */
 	automationPromptAdjust?: string | null;
+	/** Optional fixed directory for exporting ideas as Markdown files. null = follow the item's project dir. */
+	ideasExportDir?: string | null;
 	/** Active global dispatch prompt preset ID when sending or automating attached ideas/bugs. */
 	ideasDispatchPresetId?: string;
 	/** Built-in and custom dispatch prompt presets configurable in Settings. */

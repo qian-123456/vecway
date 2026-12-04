@@ -1,6 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+beforeAll(() => {
+	if (typeof globalThis.ResizeObserver === "undefined") {
+		globalThis.ResizeObserver = class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		} as unknown as typeof ResizeObserver;
+	}
+});
 
 vi.mock("./IdeaEditor", () => ({ IdeaTextView: () => <div>idea text</div> }));
 vi.mock("./IdeaEditBox", () => ({ IdeaEditBox: () => <div>edit box</div> }));
@@ -12,6 +22,7 @@ vi.mock("./ideasActions", () => ({
 }));
 
 import type { BacklogItem } from "../../lib/contracts";
+import { deleteIdeas, setIdeasStatus } from "./ideasActions";
 import { IdeaRow, type IdeaRowProps } from "./IdeaRow";
 
 const item: BacklogItem = {
@@ -48,27 +59,47 @@ function props(over: Partial<IdeaRowProps> = {}): IdeaRowProps {
 		onCancelEdit: vi.fn(),
 		onFill: vi.fn(),
 		onOpenInNewSession: vi.fn(),
+		onExport: vi.fn(),
 		onOpenSession: vi.fn(),
 		...over,
 	};
 }
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+});
 
-describe("IdeaRow while multi-selecting", () => {
-	it("keeps the edit button, starts editing without toggling the checkbox, and hides delete", () => {
+describe("IdeaRow overflow menu and multi-selecting", () => {
+	it("while multi-selecting, keeps only edit, starts editing without toggling, and hides overflow/export/delete", () => {
 		const p = props();
 		render(<IdeaRow {...p} />);
 		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
 		expect(p.onStartEdit).toHaveBeenCalledTimes(1);
 		expect(p.onToggle).not.toHaveBeenCalled();
+		expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: "导出为 Markdown" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
 	});
 
-	it("still offers delete when nothing is selected", () => {
-		render(<IdeaRow {...props({ selecting: false, checked: false })} />);
-		expect(screen.getByRole("button", { name: "编辑" })).toBeTruthy();
-		expect(screen.getByRole("button", { name: "删除" })).toBeTruthy();
+	it("when nothing is selected, tucks edit, export, mark-done, and delete inside the overflow menu", () => {
+		const p = props({ selecting: false, checked: false });
+		render(<IdeaRow {...p} />);
+		const moreBtn = screen.getByRole("button", { name: "更多操作" });
+		fireEvent.click(moreBtn);
+
+		fireEvent.click(screen.getByRole("menuitem", { name: "导出为 Markdown" }));
+		expect(p.onExport).toHaveBeenCalledTimes(1);
+		expect(p.onToggle).not.toHaveBeenCalled();
+
+		fireEvent.click(moreBtn);
+		fireEvent.click(screen.getByRole("menuitem", { name: "标记为已完成" }));
+		expect(setIdeasStatus).toHaveBeenCalledWith(["i1"], "done");
+
+		fireEvent.click(moreBtn);
+		fireEvent.click(screen.getByRole("menuitem", { name: "移到废纸篓" }));
+		expect(deleteIdeas).toHaveBeenCalledWith(["i1"]);
+		expect(p.onToggle).not.toHaveBeenCalled();
 	});
 
 	it("keeps compact draft actions together and disables only new conversation while opening", () => {

@@ -115,7 +115,7 @@ export function DoctorSection() {
 						<ModelSelect
 							catalogManaged
 							direction="down"
-							widthClass="w-[360px]"
+							widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
 							label={doctorLabel}
 							buttonClass={MODEL_PICKER_BUTTON_CLASS}
 							models={models}

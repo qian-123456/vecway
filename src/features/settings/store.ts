@@ -57,6 +57,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	followUpBehavior: "steer",
 	automationBackgroundEnabled: true,
 	automationOverlapPolicy: "skip",
+	ideasExportDir: null,
 	ideasDispatchPresetId: "confirm",
 	ideasDispatchPresets: defaultDispatchPresets(),
 };
