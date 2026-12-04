@@ -460,6 +460,8 @@ pub struct Settings {
   pub automation_prompt_real_once_test: Option<String>, // default None; single-shot real-test prompt template
   pub automation_prompt_real_loop_test: Option<String>, // default None; iterative real-test prompt template
   pub automation_prompt_adjust: Option<String>, // default None; "ask AI to adjust" prompt template
+  pub ideas_dispatch_preset_id: String,         // default "confirm"; active global dispatch prompt preset ID
+  pub ideas_dispatch_presets: Vec<IdeaDispatchPreset>, // built-in (confirm/execute/plain) + custom presets
 }
 
 // Schedules (自动化 / Automations)
@@ -486,6 +488,7 @@ pub enum ScheduleNotify { All, Important, None }        // lowercase; inbox poli
 pub struct Schedule {
   pub id: String, pub name: String, pub prompt: String, pub cwd: String,
   pub attached_ideas: Vec<AttachedIdeaItem>, // attachedIdeas on the wire; consumed only when waking an agent
+  pub ideas_dispatch_preset_id: Option<String>, // optional preset override for attached ideas (None = follow global)
   pub mode: SpaceMode,                 // serde default serializes as "code"; distinct from run_mode
   pub run_mode: ScheduleRunMode, pub cadence: ScheduleCadence,
   pub model: Option<String>, pub thinking: Option<String>, pub approval_mode: Option<String>,
@@ -656,7 +659,7 @@ Frontend events (`app.emit`), names are exact:
 
 An unexpected `rpc:process` exit during an active turn preserves unfinished output, records a system-disconnection warning without inventing a cause, enables manual Continue, and pauses queued auto-send; it never automatically retries. Deliberate stop/restart intent is not presented as an unknown disconnection.
 
-## 6. SQLite schema (`db.rs`, migrations v1 → … → v33)
+## 6. SQLite schema (`db.rs`, migrations v1 → … → v34)
 
 ```sql
 CREATE TABLE workspaces(id TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'code', dir_dev INTEGER, dir_ino INTEGER, created_at TEXT NOT NULL, UNIQUE(path, mode));  -- v10 rebuilt: uniqueness moved from path to (path, mode); v29 adds dir_dev/dir_ino for Layer 2 relocation tracking
@@ -695,6 +698,7 @@ CREATE TABLE schedules(
   mode TEXT NOT NULL DEFAULT 'code',         -- v23: ordinary sidebar space; independent of run_mode
   run_mode TEXT NOT NULL DEFAULT 'local', cadence TEXT NOT NULL,
   attached_ideas TEXT NOT NULL DEFAULT '[]', -- v33: JSON array of editable idea snapshots; also retains queued image files
+  ideas_dispatch_preset_id TEXT,             -- v34: optional per-automation dispatch prompt preset ID
   model TEXT, thinking TEXT, approval_mode TEXT,
   enabled INTEGER NOT NULL DEFAULT 1, next_run_at TEXT, last_run_at TEXT,
   end_at TEXT,                              -- v7: recurring stop instant (RFC3339); NULL = never

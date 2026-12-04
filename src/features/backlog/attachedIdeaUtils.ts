@@ -1,4 +1,5 @@
-import type { AttachedIdeaItem, BacklogItem, BacklogKind } from "../../lib/contracts";
+import type { AttachedIdeaItem, BacklogItem, BacklogKind, IdeaDispatchPreset } from "../../lib/contracts";
+import { applyDispatchPreset } from "./dispatchPresets";
 import { imageToken, imageTokenRegex, refImagePaths, removeImage, storedToDoc, type TokenDoc } from "./ideaTokens";
 
 const STORED_IMAGE_TAG = /\[图片:\s*([^\]]+?)\s*\]/g;
@@ -149,9 +150,14 @@ export interface SerializedAttachedIdeas {
  * Inline `🖼️ #N` placeholders and legacy `[图片: path]` tags are expanded to `[Image #M: path]`
  * where `M` continues after `baseImages.length` (reusing an existing slot if a path is already present).
  */
+export interface SerializeAttachedIdeasOptions {
+	preset?: Pick<IdeaDispatchPreset, "prefix" | "suffix"> | null;
+}
+
 export function serializeAttachedIdeasForPrompt(
 	items: readonly AttachedIdeaItem[],
 	baseImages: readonly { path: string }[] = [],
+	options?: SerializeAttachedIdeasOptions,
 ): SerializedAttachedIdeas {
 	if (items.length === 0) return { text: "", images: [], ideaIds: [] };
 
@@ -214,9 +220,10 @@ export function serializeAttachedIdeasForPrompt(
 		].join("\n");
 	};
 
-	const text = entries.length === 1
+	const bodyText = entries.length === 1
 		? formatEntry(entries[0], "")
 		: entries.map((entry, idx) => formatEntry(entry, `${idx + 1}. `)).join("\n");
+	const text = options?.preset ? applyDispatchPreset(bodyText, options.preset) : bodyText;
 
 	return { text, images: addedImages, ideaIds };
 }

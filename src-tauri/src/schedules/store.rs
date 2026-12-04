@@ -426,6 +426,7 @@ fn row_to_schedule(r: &Row) -> rusqlite::Result<Schedule> {
         result_mode: parse_result_mode(&r.get::<_, String>(26)?),
         invokes_external_model: r.get::<_, i32>(27)? != 0,
         attached_ideas: read_attached_ideas(r, 28)?,
+        ideas_dispatch_preset_id: r.get(29)?,
     };
     let lifecycle = derive_lifecycle(&schedule, false, Local::now());
     Ok(Schedule {
@@ -469,7 +470,7 @@ const SCHEDULE_SELECT: &str = "\
            s.enabled, s.next_run_at, s.last_run_at, s.created_at, s.updated_at, s.end_at, \
            lr.status, s.notify, s.new_chat_each_run, s.max_runs, s.runs_done, s.mode, \
            s.probe_command, s.probe_description, s.agent_trigger, \
-           lr.phase, lr.session_id, s.result_mode, s.invokes_external_model, s.attached_ideas \
+           lr.phase, lr.session_id, s.result_mode, s.invokes_external_model, s.attached_ideas, s.ideas_dispatch_preset_id \
     FROM schedules s \
     LEFT JOIN schedule_runs lr ON lr.id = (\
         SELECT r.id FROM schedule_runs r WHERE r.schedule_id = s.id ORDER BY r.started_at DESC LIMIT 1\
@@ -572,10 +573,20 @@ pub fn take_attached_ideas(
     Ok(items)
 }
 
+#[cfg(test)]
 pub fn build_schedule_execution_prompt(
     prompt: &str,
     probe_context: Option<&str>,
     attached: &[AttachedIdeaItem],
+) -> (String, Vec<String>, Vec<String>) {
+    build_schedule_execution_prompt_with_preset(prompt, probe_context, attached, None)
+}
+
+pub fn build_schedule_execution_prompt_with_preset(
+    prompt: &str,
+    probe_context: Option<&str>,
+    attached: &[AttachedIdeaItem],
+    dispatch_preset: Option<&crate::contracts::IdeaDispatchPreset>,
 ) -> (String, Vec<String>, Vec<String>) {
     static IMAGE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
@@ -602,6 +613,7 @@ pub fn build_schedule_execution_prompt(
         format!("[Image #{number}: {path}]")
     };
     let mut ids = Vec::with_capacity(attached.len());
+    let mut idea_parts = Vec::with_capacity(attached.len());
     for item in attached {
         let tag = match item.kind {
             BacklogKind::Bug => "[缺陷]",
@@ -640,7 +652,14 @@ pub fn build_schedule_execution_prompt(
                 part.push_str(&label(path));
             }
         }
-        parts.push(part);
+        idea_parts.push(part);
+    }
+    if !idea_parts.is_empty() {
+        let joined_ideas = idea_parts.join("\n\n");
+        parts.push(crate::backlog::prompt::apply_dispatch_preset(
+            &joined_ideas,
+            dispatch_preset,
+        ));
     }
     if parts.is_empty() {
         parts.push("请根据自动化触发上下文执行检查并汇报结果。".to_owned());
@@ -691,6 +710,7 @@ struct PreparedScheduleFields {
     agent_trigger_str: &'static str,
     result_mode_str: &'static str,
     invokes_external_model_int: i32,
+    ideas_dispatch_preset_id: Option<String>,
 }
 
 fn prepare_schedule_fields(draft: &ScheduleDraft, now: DateTime<Local>) -> PreparedScheduleFields {
@@ -740,6 +760,12 @@ fn prepare_schedule_fields(draft: &ScheduleDraft, now: DateTime<Local>) -> Prepa
         agent_trigger_str: agent_trigger_as_str(draft.agent_trigger),
         result_mode_str: result_mode_as_str(draft.result_mode),
         invokes_external_model_int: draft.invokes_external_model as i32,
+        ideas_dispatch_preset_id: draft
+            .ideas_dispatch_preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     }
 }
 
@@ -766,8 +792,8 @@ fn insert_schedule_row(
     let enabled = (draft.enabled && next_run_at.is_some()) as i32;
 
     conn.execute(
-        "INSERT INTO schedules(id, name, prompt, cwd, run_mode, cadence, model, thinking, approval_mode, enabled, next_run_at, last_run_at, end_at, notify, new_chat_each_run, max_runs, created_at, updated_at, mode, probe_command, probe_description, agent_trigger, result_mode, invokes_external_model, attached_ideas)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+        "INSERT INTO schedules(id, name, prompt, cwd, run_mode, cadence, model, thinking, approval_mode, enabled, next_run_at, last_run_at, end_at, notify, new_chat_each_run, max_runs, created_at, updated_at, mode, probe_command, probe_description, agent_trigger, result_mode, invokes_external_model, attached_ideas, ideas_dispatch_preset_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14, ?15, ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         params![
             id,
             draft.name,
@@ -792,6 +818,7 @@ fn insert_schedule_row(
             fields.result_mode_str,
             fields.invokes_external_model_int,
             serde_json::to_string(&draft.attached_ideas).map_err(|e| e.to_string())?,
+            fields.ideas_dispatch_preset_id,
         ],
     )
     .map_err(|e| match &e {
@@ -903,7 +930,8 @@ fn update_existing_schedule(
              notify = ?14, new_chat_each_run = ?15, max_runs = ?16,
              last_run_at = CASE WHEN ?17 THEN NULL ELSE last_run_at END, mode = ?18,
              probe_command = ?19, probe_description = ?20, agent_trigger = ?21,
-             result_mode = ?22, invokes_external_model = ?23, attached_ideas = ?24
+             result_mode = ?22, invokes_external_model = ?23, attached_ideas = ?24,
+             ideas_dispatch_preset_id = ?25
          WHERE id = ?1",
         params![
             id,
@@ -930,6 +958,7 @@ fn update_existing_schedule(
             fields.result_mode_str,
             fields.invokes_external_model_int,
             serde_json::to_string(&draft.attached_ideas).map_err(|e| e.to_string())?,
+            fields.ideas_dispatch_preset_id,
         ],
     )
     .map_err(|e| e.to_string())?;

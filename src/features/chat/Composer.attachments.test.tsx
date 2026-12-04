@@ -1296,4 +1296,34 @@ describe("discrete attachedIdeas and whole-composer collapse", () => {
 		expect(useComposer.getState().collapsed[SESSION]).toBe(false);
 		expect(screen.getByText(/Idea A/)).toBeTruthy();
 	});
+
+	it("applies dispatch prompt preset override on send and opens Settings via gear button", async () => {
+		const idea = sampleIdea("idea-preset", "Respect dispatch preset");
+		act(() => {
+			useComposer.getState().addAttachedIdeas(SESSION, [idea]);
+		});
+
+		const h = await renderComposer();
+		const trigger = screen.getByRole("button", { name: /先确认再动手/ });
+		fireEvent.click(trigger);
+
+		fireEvent.click(screen.getByRole("button", { name: "设置派发预设" }));
+		expect(useUi.getState().settingsOpen).toBe(true);
+		expect(useUi.getState().settingsSection).toBe("general");
+		expect(useUi.getState().settingsFocus?.key).toBe("ideasDispatchPresets");
+
+		// Switch to "不加要求" so send leaves item content unwrapped
+		fireEvent.click(trigger);
+		fireEvent.click(screen.getByRole("menuitemradio", { name: /不加要求/ }));
+
+		h.rpcSend.mockResolvedValueOnce({});
+		fireEvent.click(screen.getByRole("button", { name: tNow("composer.send") }));
+		await waitFor(() => expect(useComposer.getState().attachedIdeas[SESSION]).toBeUndefined());
+
+		const promptCalls = h.rpcSend.mock.calls.filter(
+			([, cmd]) => cmd && typeof cmd === "object" && "type" in cmd && cmd.type === "prompt",
+		);
+		const lastMsg = (promptCalls[promptCalls.length - 1]?.[1] as { message?: string })?.message;
+		expect(lastMsg).toBe("[想法] Respect dispatch preset");
+	});
 });

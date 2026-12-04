@@ -12,10 +12,11 @@ use crate::contracts::{
 use crate::schedules::probe::{classify_probe, execute_probe, ProbeOutcome};
 use crate::schedules::runner::should_create_inbox_todo;
 use crate::schedules::store::{
-    advance_after_run, build_schedule_execution_prompt, claim_run, create_run, delete,
-    derive_lifecycle, from_local_result, get, has_active_run, last_run_session_file, list,
-    list_runs, next_run, next_run_bounded, now_rfc3339, record_run_start, recover_stale_runs,
-    set_enabled, take_attached_ideas, update_run, update_run_with_phase, upsert,
+    advance_after_run, build_schedule_execution_prompt,
+    build_schedule_execution_prompt_with_preset, claim_run, create_run, delete, derive_lifecycle,
+    from_local_result, get, has_active_run, last_run_session_file, list, list_runs, next_run,
+    next_run_bounded, now_rfc3339, record_run_start, recover_stale_runs, set_enabled,
+    take_attached_ideas, update_run, update_run_with_phase, upsert,
 };
 
 fn make_local(year: i32, month: u32, day: u32, hour: u32, min: u32) -> DateTime<Local> {
@@ -237,6 +238,7 @@ fn setup_test_db() -> Connection {
            name TEXT NOT NULL,
            prompt TEXT NOT NULL,
            attached_ideas TEXT NOT NULL DEFAULT '[]',
+           ideas_dispatch_preset_id TEXT,
            cwd TEXT NOT NULL,
            run_mode TEXT NOT NULL DEFAULT 'local',
            mode TEXT NOT NULL DEFAULT 'code',
@@ -304,6 +306,7 @@ fn test_store_crud() {
         name: "每日代码总结".to_string(),
         prompt: "总结今日代码提交".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Work,
         run_mode: ScheduleRunMode::Local,
@@ -349,6 +352,7 @@ fn test_store_crud() {
         name: "工作日代码总结 (已更新)".to_string(),
         prompt: "更新后的提示词".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Work,
         run_mode: ScheduleRunMode::Worktree,
@@ -435,6 +439,7 @@ fn recover_stale_runs_settles_leftover_running_rows() {
         name: "清理遗留运行".to_string(),
         prompt: "p".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp/project".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -495,6 +500,7 @@ fn once_draft(at: &str, enabled: bool) -> ScheduleDraft {
         name: "一次性".to_string(),
         prompt: "run".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -521,6 +527,7 @@ fn daily_draft(end_at: Option<String>, enabled: bool) -> ScheduleDraft {
         name: "每日".to_string(),
         prompt: "run".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,
@@ -621,6 +628,29 @@ fn execution_prompt_numbers_images_across_items_and_appends_unreferenced_images(
 }
 
 #[test]
+fn execution_prompt_applies_dispatch_preset_only_to_attached_ideas() {
+    let items = [attached_idea("a1", BacklogKind::Idea, "检查导出脚本", &[])];
+    let confirm = crate::backlog::prompt::default_dispatch_preset("confirm").unwrap();
+    let plain = crate::backlog::prompt::default_dispatch_preset("plain").unwrap();
+
+    let (wrapped, _, _) =
+        build_schedule_execution_prompt_with_preset("基础指令", None, &items, Some(&confirm));
+    assert_eq!(
+        wrapped,
+        format!("基础指令\n\n{}\n\n[想法] 检查导出脚本", confirm.prefix)
+    );
+
+    let (as_is, _, _) =
+        build_schedule_execution_prompt_with_preset("基础指令", None, &items, Some(&plain));
+    assert_eq!(as_is, "基础指令\n\n[想法] 检查导出脚本");
+
+    // Empty attached list ignores dispatch preset completely.
+    let (no_ideas, _, _) =
+        build_schedule_execution_prompt_with_preset("基础指令", None, &[], Some(&confirm));
+    assert_eq!(no_ideas, "基础指令");
+}
+
+#[test]
 fn test_validation_errors() {
     let conn = setup_test_db();
     let future = (chrono::Utc::now() + Duration::days(1)).to_rfc3339();
@@ -714,6 +744,7 @@ fn test_derive_lifecycle_states() {
         name: "n".to_string(),
         prompt: "p".to_string(),
         attached_ideas: vec![],
+        ideas_dispatch_preset_id: None,
         cwd: "/tmp".to_string(),
         mode: crate::contracts::SpaceMode::Code,
         run_mode: ScheduleRunMode::Local,

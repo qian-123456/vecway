@@ -98,3 +98,38 @@ describe("GeneralSection macOS permissions summary", () => {
 		await waitFor(() => expect(screen.getByText("核心权限已就绪")).toBeDefined());
 	});
 });
+
+describe("GeneralSection ideas dispatch prompt presets", () => {
+	it("switches default preset, edits with collapse, adds custom, and resets built-ins", async () => {
+		const patchSpy = vi.spyOn(ipc, "patchSettings").mockImplementation(async (patch) => {
+			const cur = useSettings.getState().settings ?? DEFAULT_SETTINGS;
+			const next = { ...cur, ...patch };
+			useSettings.setState({ settings: next });
+			return next;
+		});
+
+		render(<GeneralSection />);
+
+		// Switch default preset to "不加要求"
+		fireEvent.click(screen.getByRole("button", { name: /不加要求/ }));
+		await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ ideasDispatchPresetId: "plain" }));
+
+		// Open inline editor for "先确认再动手", then collapse without saving
+		const editButtons = screen.getAllByRole("button", { name: "编辑" });
+		fireEvent.click(editButtons[0]);
+		expect(screen.getByLabelText("前置提示词（放在条目之前）")).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "收起" }));
+		expect(screen.queryByLabelText("前置提示词（放在条目之前）")).toBeNull();
+
+		// Add custom preset and verify search registry covers dispatch presets
+		fireEvent.click(screen.getByRole("button", { name: "新增预设" }));
+		await waitFor(() =>
+			expect(patchSpy.mock.calls.some(([p]) => (p.ideasDispatchPresets?.length ?? 0) === 4)).toBe(true),
+		);
+		expect(findMatchingField("general", "派发")).toMatchObject({
+			id: "ideasDispatchPresets",
+			sectionId: "general",
+		});
+	});
+});

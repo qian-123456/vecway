@@ -3827,6 +3827,7 @@ mod tests {
             name: "Probe".into(),
             prompt: "".into(),
             attached_ideas: vec![],
+            ideas_dispatch_preset_id: None,
             cwd: base.to_string_lossy().into_owned(),
             mode: SpaceMode::Code,
             run_mode: crate::contracts::ScheduleRunMode::Local,

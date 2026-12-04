@@ -43,7 +43,14 @@ import { basename, trimTrailingSlash } from "../../lib/paths";
 import { useT } from "../../stores/language";
 import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { useSessions } from "../../stores/sessions";
+import { useUi } from "../../stores/ui";
 import { AttachedIdeasList } from "../backlog/AttachedIdeasList";
+import {
+	getDispatchPresetLabel,
+	normalizeDispatchPresets,
+	resolveDispatchPreset,
+} from "../backlog/dispatchPresets";
+import { useSettings } from "../settings/store";
 import {
 	backlogItemToAttachedIdea,
 	mergeAttachedIdeas,
@@ -172,6 +179,8 @@ export const AutomationConfigTab = forwardRef<
 	ref,
 ) {
 	const { t, locale } = useT();
+	const ideasDispatchPresetId = useSettings((s) => s.settings?.ideasDispatchPresetId);
+	const ideasDispatchPresets = useSettings((s) => s.settings?.ideasDispatchPresets);
 	const baseId = useId();
 	const cwdErrId = `${baseId}-cwd-err`;
 	const cadenceErrId = `${baseId}-cadence-err`;
@@ -221,6 +230,22 @@ export const AutomationConfigTab = forwardRef<
 	const set = <K extends keyof EditorForm>(key: K, value: EditorForm[K]) =>
 		setForm((f) => ({ ...f, [key]: value }));
 
+	const dispatchPresetCatalog = useMemo(
+		() => normalizeDispatchPresets(ideasDispatchPresets, ideasDispatchPresetId),
+		[ideasDispatchPresets, ideasDispatchPresetId],
+	);
+	const globalDispatchPreset = useMemo(
+		() => resolveDispatchPreset({ ideasDispatchPresetId, ideasDispatchPresets }, null),
+		[ideasDispatchPresetId, ideasDispatchPresets],
+	);
+	const resolvedSchedulePreset = useMemo(
+		() =>
+			resolveDispatchPreset(
+				{ ideasDispatchPresetId, ideasDispatchPresets },
+				form.ideasDispatchPresetId,
+			),
+		[ideasDispatchPresetId, ideasDispatchPresets, form.ideasDispatchPresetId],
+	);
 	const hasAgentPrompt = form.agentTrigger !== "never";
 	const promptCwd = form.cwd.trim();
 	useLayoutEffect(() => {
@@ -1201,6 +1226,17 @@ export const AutomationConfigTab = forwardRef<
 								onUpdate={handleUpdateAttachedIdea}
 								onRemove={handleRemoveAttachedIdea}
 								compact
+								dispatchPresetControl={{
+									presets: dispatchPresetCatalog.presets,
+									activeId: form.ideasDispatchPresetId,
+									resolvedPreset: resolvedSchedulePreset,
+									followGlobalLabel: t("backlog.dispatchPromptFollowGlobal", {
+										label: getDispatchPresetLabel(globalDispatchPreset, locale),
+									}),
+									onSelectPreset: (id) => set("ideasDispatchPresetId", id),
+									onOpenSettings: () =>
+										useUi.getState().openSettings("general", { focusKey: "ideasDispatchPresets" }),
+								}}
 							/>
 						</div>
 					)}

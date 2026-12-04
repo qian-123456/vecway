@@ -76,6 +76,7 @@ export default defineMessages({
 			defaultApprovalMode: { label: "审批模式", description: "AI 改文件或执行命令前是否先征得你同意（每步都问 / 改动前问 / 全自动）" },
 			automationOverlapPolicy: { label: "运行重合策略", description: "所有自动化统一使用：跳过、合并等待一次、每次排队或同时运行；立即用于后续触发，当前执行不中断，已有队列保留" },
 			gitDeliveryMode: { label: "主干交付模式", description: "从功能分支交付到 main 主干时的默认行为方式（GitHub Pull Request / 本地直接合并并推送到 main）" },
+			ideasDispatchPresets: { label: "想法与缺陷派发要求", description: "把收集的想法/缺陷发给 AI 或交给自动化处理时，默认附加的要求与预设模板" },
 			capsuleVisible: { label: "顶部子代理胶囊", description: "对话派生并发子代理（Subagents）时，在窗口顶部显示胶囊指示条与进度" },
 			windowWorktreeTitle: { label: "窗口标题显示分支名", description: "在系统窗口标题中附加当前工作树的 Git 分支，便于区分同时打开的多个实例" },
 			smartContextRouting: { label: "自动关联项目", description: "新开对话时自动识别所在项目，并把最近的相关工作告诉 AI" },
@@ -367,6 +368,8 @@ export default defineMessages({
 			sendShortcutInvalid: "发送快捷键必须为 enter 或 mod-enter",
 			followUpBehaviorInvalid: "任务进行中发送方式必须为 steer、queue 或 interrupt",
 			automationOverlapPolicyInvalid: "自动化重合策略必须为 skip、coalesce、queue 或 parallel",
+			ideasDispatchPresetIdInvalid: "默认派发预设 ID 无效",
+			ideasDispatchPresetsInvalid: "派发预设格式无效",
 		},
 		ui: {
 			saving: "保存中",
@@ -468,6 +471,7 @@ export default defineMessages({
 			defaultApprovalMode: { label: "Default Approval Mode", description: "Whether AI asks for permission before modifying files or executing commands" },
 			automationOverlapPolicy: { label: "Overlap policy", description: "Global automation policy: skip, coalesce, queue or run in parallel. Applies to future triggers without interrupting active runs or discarding accepted queued runs" },
 			gitDeliveryMode: { label: "Main Branch Delivery Mode", description: "Default behavior when delivering changes to main branch" },
+			ideasDispatchPresets: { label: "Idea & Bug Dispatch Prompts", description: "Default prompt wrapper and editable presets when sending ideas/bugs to chat or automations" },
 			capsuleVisible: { label: "Subagent Capsule in Top Bar", description: "Show subagent progress indicator in the top bar during parallel runs" },
 			windowWorktreeTitle: { label: "Show Git Branch in Window Title", description: "Append current worktree branch to window title" },
 			smartContextRouting: { label: "Auto-link Projects", description: "Automatically identify active project and supply recent context" },
@@ -759,6 +763,8 @@ export default defineMessages({
 			sendShortcutInvalid: "Send shortcut must be enter or mod-enter",
 			followUpBehaviorInvalid: "In-progress message behavior must be steer, queue, or interrupt",
 			automationOverlapPolicyInvalid: "Automation overlap policy must be skip, coalesce, queue, or parallel",
+			ideasDispatchPresetIdInvalid: "Default dispatch preset ID is invalid",
+			ideasDispatchPresetsInvalid: "Invalid dispatch preset configuration",
 		},
 		ui: {
 			saving: "Saving…",

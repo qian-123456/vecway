@@ -106,6 +106,9 @@ export interface ComposerState {
 	removeAttachedIdea(sessionId: string, id: string): void;
 	restoreAttachedIdea(sessionId: string, item: AttachedIdeaItem, index: number): void;
 	setAttachedIdeas(sessionId: string, items: AttachedIdeaItem[]): void;
+	/** Optional per-session override for the attached-ideas dispatch prompt preset ID. */
+	ideaDispatchPresetId: Record<string, string>;
+	setIdeaDispatchPreset(sessionId: string, presetId: string | null): void;
 	/** Whole-composer collapse state per session (session-local, not persisted). */
 	collapsed: Record<string, boolean>;
 	setCollapsed(sessionId: string, collapsed: boolean): void;
@@ -627,6 +630,15 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			if (items.length > 0) attachedIdeas[sessionId] = items;
 			else delete attachedIdeas[sessionId];
 			return { attachedIdeas };
+		}),
+	ideaDispatchPresetId: {},
+	setIdeaDispatchPreset: (sessionId, presetId) =>
+		set((s) => {
+			const next = { ...s.ideaDispatchPresetId };
+			const trimmed = presetId?.trim();
+			if (trimmed) next[sessionId] = trimmed;
+			else delete next[sessionId];
+			return { ideaDispatchPresetId: next };
 		}),
 	collapsed: {},
 	setCollapsed: (sessionId, collapsed) =>

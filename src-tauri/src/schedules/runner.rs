@@ -862,10 +862,18 @@ async fn execute_run_with_existing_run(
         if !attached.is_empty() {
             crate::state::emit_schedules_changed(&state);
         }
-        let (prompt, image_paths, idea_ids) = store::build_schedule_execution_prompt(
+        let dispatch_preset = {
+            let settings = state.settings.read();
+            crate::backlog::prompt::resolve_dispatch_preset(
+                &settings,
+                schedule.ideas_dispatch_preset_id.as_deref(),
+            )
+        };
+        let (prompt, image_paths, idea_ids) = store::build_schedule_execution_prompt_with_preset(
             &schedule.prompt,
             probe_context.as_deref(),
             &attached,
+            dispatch_preset.as_ref(),
         );
         let images = crate::rpc::image_blocks_from_paths(&image_paths)?;
         if !idea_ids.is_empty() {

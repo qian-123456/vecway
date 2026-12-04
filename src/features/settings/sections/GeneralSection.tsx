@@ -27,6 +27,7 @@ import {
 } from "../ui";
 import { SectionJumpBar } from "../SectionJumpBar";
 import { MacosPermissionsDialog } from "../MacosPermissionsDialog";
+import { IdeasDispatchPromptsControl } from "./IdeasDispatchPromptsControl";
 
 type ApprovalMode = "always-ask" | "write" | "yolo";
 const AUTOMATION_OVERLAP_POLICIES = ["skip", "coalesce", "queue", "parallel"] as const;
@@ -39,6 +40,7 @@ export function GeneralSection() {
 	const { navigate } = useSettingsNav();
 	const approvalSave = useSaveStatus();
 	const overlapSave = useSaveStatus();
+	const ideasDispatchSave = useSaveStatus();
 	const ompEntries = useOmpConfigStore((s) => s.entries);
 	const ompLoaded = useOmpConfigStore((s) => s.loaded);
 	const loadOmp = useOmpConfigStore((s) => s.load);
@@ -267,6 +269,23 @@ export function GeneralSection() {
 					infoTip={t("settingsSections.general.smartContextRoutingDesc")}
 					checked={settings?.smartContextRouting ?? true}
 					onChange={(v) => save({ smartContextRouting: v })}
+				/>
+			</SettingsCard>
+
+			<SettingsCard jump={t("settingsSections.general.jumpIdeas")} title={t("settingsSections.general.titleIdeas")}>
+				<SettingRow
+					fieldId="ideasDispatchPresets"
+					label={t("settingsSections.general.ideasDispatchLabel")}
+					stacked
+					status={ideasDispatchSave.status}
+					statusError={ideasDispatchSave.error}
+					control={
+						<IdeasDispatchPromptsControl
+							settings={settings}
+							save={save}
+							onStatus={ideasDispatchSave.run}
+						/>
+					}
 				/>
 			</SettingsCard>
 

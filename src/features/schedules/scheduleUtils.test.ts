@@ -585,6 +585,12 @@ describe("formFromSchedule", () => {
 		expect(draftFromSchedule(withIdeas).attachedIdeas).toEqual(attachedIdeas);
 		expect(renameDraft(withIdeas, "新名称").attachedIdeas).toEqual(attachedIdeas);
 		expect(formFromTemplate(withIdeas, "/x").attachedIdeas).toEqual([]);
+		const withPreset: Schedule = { ...withIdeas, ideasDispatchPresetId: "execute" };
+		const presetForm = formFromSchedule(withPreset);
+		expect(presetForm.ideasDispatchPresetId).toBe("execute");
+		expect(buildDraft(presetForm, withPreset.cadence, null, undefined, withPreset.id).ideasDispatchPresetId).toBe("execute");
+		expect(draftFromSchedule(withPreset).ideasDispatchPresetId).toBe("execute");
+		expect(formFromTemplate(withPreset, "/x").ideasDispatchPresetId).toBe("execute");
 	});
 });
 

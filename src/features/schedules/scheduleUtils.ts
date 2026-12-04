@@ -220,6 +220,8 @@ export interface EditorForm {
 	prompt: string;
 	/** Discrete backlog items to process on the next agent run only. */
 	attachedIdeas: AttachedIdeaItem[];
+	/** Optional dispatch prompt preset override (null = follow global setting). */
+	ideasDispatchPresetId: string | null;
 	cwd: string;
 	runMode: ScheduleRunMode;
 	/** Which finished runs create an inbox entry. */
@@ -294,6 +296,7 @@ export function defaultForm(cwd: string): EditorForm {
 		name: "",
 		prompt: "",
 		attachedIdeas: [],
+		ideasDispatchPresetId: null,
 		cwd,
 		runMode: "local",
 		notify: "important",
@@ -367,6 +370,7 @@ export function formFromSchedule(s: Schedule): EditorForm {
 		...item,
 		images: [...item.images],
 	}));
+	base.ideasDispatchPresetId = s.ideasDispatchPresetId ?? null;
 	base.runMode = s.runMode;
 	base.modelSel = composeScheduleModelSelection(s.model ?? "", s.thinking);
 	base.approvalMode = s.approvalMode ?? "write";
@@ -390,6 +394,7 @@ export function formFromTemplate(
 	base.name = template.name ?? "";
 	base.prompt = template.prompt ?? "";
 	base.attachedIdeas = [];
+	base.ideasDispatchPresetId = template.ideasDispatchPresetId ?? null;
 	base.runMode = template.runMode ?? "local";
 	base.modelSel = composeScheduleModelSelection(template.model ?? "", template.thinking ?? null);
 	base.approvalMode = template.approvalMode ?? "write";
@@ -610,6 +615,7 @@ export function buildDraft(
 			),
 		prompt: form.prompt.trim(),
 		attachedIdeas,
+		ideasDispatchPresetId: form.ideasDispatchPresetId?.trim() || null,
 		cwd: form.cwd.trim(),
 		runMode,
 		cadence,
@@ -637,6 +643,7 @@ export function draftFromSchedule(s: Schedule): ScheduleDraft {
 			...item,
 			images: [...item.images],
 		})),
+		ideasDispatchPresetId: s.ideasDispatchPresetId ?? null,
 		cwd: s.cwd,
 		mode: s.mode,
 		runMode: s.runMode,

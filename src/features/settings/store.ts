@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import type { Settings } from "../../lib/contracts";
+import { defaultDispatchPresets } from "../backlog/dispatchPresets";
 import { onSettingsChanged } from "../../lib/events";
 import { getSettings, patchSettings } from "../../lib/ipc";
 import { setDiagnosticsEnabled } from "../../lib/diagnostics";
@@ -56,6 +57,8 @@ export const DEFAULT_SETTINGS: Settings = {
 	followUpBehavior: "steer",
 	automationBackgroundEnabled: true,
 	automationOverlapPolicy: "skip",
+	ideasDispatchPresetId: "confirm",
+	ideasDispatchPresets: defaultDispatchPresets(),
 };
 
 export interface SettingsState {

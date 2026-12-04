@@ -362,5 +362,31 @@ export function validateSettingsShape(input: unknown): ValidationResult {
 		out.automationOverlapPolicy = value;
 	}
 
+	if ("ideasDispatchPresetId" in raw) {
+		if (typeof raw.ideasDispatchPresetId !== "string" || !raw.ideasDispatchPresetId.trim()) {
+			return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetIdInvalid") };
+		}
+		out.ideasDispatchPresetId = raw.ideasDispatchPresetId.trim();
+	}
+
+	if ("ideasDispatchPresets" in raw) {
+		if (!Array.isArray(raw.ideasDispatchPresets)) {
+			return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetsInvalid") };
+		}
+		for (const item of raw.ideasDispatchPresets) {
+			if (!item || typeof item !== "object") {
+				return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetsInvalid") };
+			}
+			const rec = item as Record<string, unknown>;
+			if (typeof rec.id !== "string" || !rec.id.trim() || typeof rec.label !== "string" || !rec.label.trim()) {
+				return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetsInvalid") };
+			}
+			if (typeof rec.prefix !== "string" || typeof rec.suffix !== "string" || /[\0]/.test(rec.prefix) || /[\0]/.test(rec.suffix)) {
+				return { ok: false, error: tNow("settingsCore.validation.ideasDispatchPresetsInvalid") };
+			}
+		}
+		out.ideasDispatchPresets = raw.ideasDispatchPresets as Settings["ideasDispatchPresets"];
+	}
+
 	return { ok: true, value: out };
 }

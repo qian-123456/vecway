@@ -685,6 +685,21 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             Ok(())
         })?;
     }
+    if version < 34 {
+        step_with(conn, 34, |tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('schedules') WHERE name = 'ideas_dispatch_preset_id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute_batch(
+                    "ALTER TABLE schedules ADD COLUMN ideas_dispatch_preset_id TEXT;",
+                )?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -712,7 +727,12 @@ pub fn load_settings(conn: &Connection) -> Settings {
             stored_map.entry(key).or_insert(default_value);
         }
     }
-    serde_json::from_value(value).unwrap_or_default()
+    let mut loaded: Settings = serde_json::from_value(value).unwrap_or_default();
+    loaded.ideas_dispatch_presets = crate::backlog::prompt::normalize_dispatch_presets(
+        loaded.ideas_dispatch_presets,
+        &mut loaded.ideas_dispatch_preset_id,
+    );
+    loaded
 }
 
 /// Read the authoritative preference inside the same transaction as a claim.
@@ -1028,7 +1048,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 33);
+        assert_eq!(version, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(session_meta)")
             .unwrap()
@@ -1051,7 +1071,7 @@ mod tests {
         let v3: u32 = fresh
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v3, 33);
+        assert_eq!(v3, 34);
     }
 
     #[test]
@@ -1061,7 +1081,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         let count: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('schedules', 'schedule_runs')",
@@ -1088,7 +1108,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(schedules)")
             .unwrap()
@@ -1163,7 +1183,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         // Pre-existing row inherits the documented defaults.
         let (notify, new_chat): (String, i64) = conn
             .query_row(
@@ -1264,7 +1284,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         // Pre-existing row: NULL cap, zero runs.
         let (max_runs, runs_done): (Option<i64>, i64) = conn
             .query_row(
@@ -1325,7 +1345,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         let schedule_mode: String = conn
             .query_row("SELECT mode FROM schedules WHERE id='scheduled'", [], |r| {
                 r.get(0)
@@ -1476,7 +1496,7 @@ mod tests {
         let v: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 33);
+        assert_eq!(v, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(model_replace_log)")
             .unwrap()
@@ -1850,7 +1870,7 @@ mod backlog_v19_tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 33);
+        assert_eq!(version, 34);
 
         for idx in [
             "idx_session_meta_seq",
@@ -1911,7 +1931,7 @@ mod backlog_v19_tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 33);
+        assert_eq!(version, 34);
         for col in ["worktree_repo_root", "worktree_path", "worktree_branch"] {
             let exists: bool = conn
                 .query_row(
@@ -1944,6 +1964,31 @@ mod backlog_v19_tests {
             )
             .unwrap();
         assert_eq!(row, ("dispatched".to_string(), None));
+    }
+
+    #[test]
+    fn migrate_v34_adds_ideas_dispatch_preset_id_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE schedules DROP COLUMN ideas_dispatch_preset_id;")
+            .unwrap();
+        conn.pragma_update(None, "user_version", 33).unwrap();
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 34);
+        let exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('schedules') WHERE name = 'ideas_dispatch_preset_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(exists, "missing column ideas_dispatch_preset_id");
     }
 
     #[test]

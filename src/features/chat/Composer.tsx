@@ -38,6 +38,8 @@ import { AtFileMenu, useAtFileMenu } from "./AtFileMenu";
 import { ComposerAttachmentStrip, type ComposerImageItem } from "./ComposerAttachmentStrip";
 import { AttachedIdeasList } from "../backlog/AttachedIdeasList";
 import { collectAttachedIdeaImages, mergeAttachedIdeas, removeImagePathFromIdea, serializeAttachedIdeasForPrompt } from "../backlog/attachedIdeaUtils";
+import { normalizeDispatchPresets, resolveDispatchPreset } from "../backlog/dispatchPresets";
+import { useUi } from "../../stores/ui";
 import { ComposerFastMode, ComposerFastModeIndicator, useFastModeActive } from "./ComposerFastMode";
 import { ComposerModelControls } from "./ComposerModelControls";
 import {
@@ -885,6 +887,22 @@ export function Composer({
 	}, [text, slashToken, chip]);
 
 	const visualizeEnabled = useSettings((s) => s.settings?.visualizeEnabled !== false);
+	const ideasDispatchPresetId = useSettings((s) => s.settings?.ideasDispatchPresetId);
+	const ideasDispatchPresets = useSettings((s) => s.settings?.ideasDispatchPresets);
+	const sessionIdeaPresetOverride = useComposer((s) => s.ideaDispatchPresetId[sessionId] ?? null);
+	const setIdeaDispatchPreset = useComposer((s) => s.setIdeaDispatchPreset);
+	const dispatchPresetCatalog = useMemo(
+		() => normalizeDispatchPresets(ideasDispatchPresets, ideasDispatchPresetId),
+		[ideasDispatchPresets, ideasDispatchPresetId],
+	);
+	const resolvedIdeaPreset = useMemo(
+		() =>
+			resolveDispatchPreset(
+				{ ideasDispatchPresetId, ideasDispatchPresets },
+				sessionIdeaPresetOverride,
+			),
+		[ideasDispatchPresetId, ideasDispatchPresets, sessionIdeaPresetOverride],
+	);
 	useEffect(ensureSettings, []);
 	const slashSections = useMemo(() => {
 		if (!slashToken) return [];
@@ -1909,7 +1927,12 @@ export function Composer({
 				width: img.width,
 				height: img.height,
 			}));
-			const serializedIdeas = serializeAttachedIdeasForPrompt(currentAttachedIdeas, currentSessionImages);
+			const currentSettings = useSettings.getState().settings;
+			const sendIdeaPresetOverride = useComposer.getState().ideaDispatchPresetId[inputOwner] ?? null;
+			const activeIdeaPreset = resolveDispatchPreset(currentSettings, sendIdeaPresetOverride);
+			const serializedIdeas = serializeAttachedIdeasForPrompt(currentAttachedIdeas, currentSessionImages, {
+				preset: activeIdeaPreset,
+			});
 			const attachedIdeaImages: ImageAttachment[] = serializedIdeas.images.map((path, i) => ({
 				id: `ideaimg-${i + 1}-${path}`,
 				path,
@@ -3056,6 +3079,14 @@ export function Composer({
 							imageSlotByPath={ideaImageIndex.slotByPath}
 							externalImageCount={unifiedStripImages.length}
 							onOpenExternalImage={setPreviewImageIndex}
+							dispatchPresetControl={{
+								presets: dispatchPresetCatalog.presets,
+								activeId: resolvedIdeaPreset.id,
+								resolvedPreset: resolvedIdeaPreset,
+								onSelectPreset: (id) => setIdeaDispatchPreset(sessionId, id),
+								onOpenSettings: () =>
+									useUi.getState().openSettings("general", { focusKey: "ideasDispatchPresets" }),
+							}}
 						/>
 					</div>
 				)}

@@ -12,6 +12,7 @@ vi.mock("../../lib/ipc", () => ({
 
 import { tNow } from "../../stores/language";
 import { AttachedIdeasList } from "./AttachedIdeasList";
+import { defaultDispatchPreset, defaultDispatchPresets } from "./dispatchPresets";
 import { CHIP, KIND_META } from "./ideaStyles";
 import {
 	backlogItemToAttachedIdea,
@@ -180,6 +181,22 @@ describe("attachedIdeaUtils", () => {
 			text: "主图  副图 🖼️ #1 重复",
 			images: ["/keep.png"],
 		});
+	});
+
+	it("wraps serialized items with preset prefix/suffix and leaves body bare for plain preset", () => {
+		const items = [makeAttached("p1", "Check sidebar", { kind: "idea" })];
+		const confirm = defaultDispatchPreset("confirm");
+		const execute = defaultDispatchPreset("execute");
+		const plain = defaultDispatchPreset("plain");
+
+		const wrapped = serializeAttachedIdeasForPrompt(items, [], { preset: confirm });
+		expect(wrapped.text).toBe(`${confirm.prefix}\n\n[想法] Check sidebar`);
+
+		const execWrapped = serializeAttachedIdeasForPrompt(items, [], { preset: execute });
+		expect(execWrapped.text).toBe(`${execute.prefix}\n\n[想法] Check sidebar\n\n${execute.suffix}`);
+
+		const bare = serializeAttachedIdeasForPrompt(items, [], { preset: plain });
+		expect(bare.text).toBe("[想法] Check sidebar");
 	});
 });
 
@@ -467,5 +484,38 @@ describe("AttachedIdeasList", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: tNow("backlog.dismissUndoAttached") }));
 		expect(onDismissUndo).toHaveBeenCalledTimes(1);
+	});
+
+	it("renders dispatch preset trigger, switches presets, and opens settings via gear icon", () => {
+		const presets = defaultDispatchPresets();
+		const onSelectPreset = vi.fn();
+		const onOpenSettings = vi.fn();
+
+		render(
+			<AttachedIdeasList
+				items={[makeAttached("d1", "Confirm behavior")]}
+				onUpdate={vi.fn()}
+				onRemove={vi.fn()}
+				dispatchPresetControl={{
+					presets,
+					activeId: "confirm",
+					resolvedPreset: presets[0],
+					onSelectPreset,
+					onOpenSettings,
+				}}
+			/>,
+		);
+
+		const trigger = screen.getByRole("button", { name: /先确认再动手/ });
+		fireEvent.click(trigger);
+
+		const plainOption = screen.getByRole("menuitemradio", { name: /不加要求/ });
+		fireEvent.click(plainOption);
+		expect(onSelectPreset).toHaveBeenCalledWith("plain");
+
+		// Re-open and click the Settings gear icon
+		fireEvent.click(trigger);
+		fireEvent.click(screen.getByRole("button", { name: "设置派发预设" }));
+		expect(onOpenSettings).toHaveBeenCalledTimes(1);
 	});
 });

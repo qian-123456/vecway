@@ -1,9 +1,10 @@
 import clsx from "clsx";
-import { ChevronDown, ChevronUp, Pencil, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Pencil, Settings as SettingsIcon, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LIGHTBOX_SELECTOR, MODAL_SELECTOR } from "../../components/FloatingLayer";
+import { FloatingLayer, LIGHTBOX_SELECTOR, MODAL_SELECTOR } from "../../components/FloatingLayer";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
-import type { AttachedIdeaItem, BacklogKind } from "../../lib/contracts";
+import type { AttachedIdeaItem, BacklogKind, IdeaDispatchPreset } from "../../lib/contracts";
+import { getDispatchPresetLabel } from "./dispatchPresets";
 import { claimEscape, isEscapeClaimed } from "../../lib/escapeClaim";
 import { isComposing } from "../../lib/hooks";
 import { useT } from "../../stores/language";
@@ -50,6 +51,15 @@ function hasOpenOverlayAbove(root: HTMLElement | null): boolean {
 	return false;
 }
 
+export interface AttachedIdeasDispatchPresetControl {
+	presets: readonly IdeaDispatchPreset[];
+	activeId: string | null;
+	resolvedPreset: IdeaDispatchPreset;
+	followGlobalLabel?: string;
+	onSelectPreset: (presetId: string | null) => void;
+	onOpenSettings: () => void;
+}
+
 export interface AttachedIdeasListProps {
 	items: readonly AttachedIdeaItem[];
 	title?: string;
@@ -69,6 +79,8 @@ export interface AttachedIdeasListProps {
 	externalImageCount?: number;
 	/** Opens parent's unified ImagePreviewModal at 0-based image index when an inline token is clicked. */
 	onOpenExternalImage?: (index0Based: number) => void;
+	/** Optional compact preset switcher + Settings gear icon rendered in the header. */
+	dispatchPresetControl?: AttachedIdeasDispatchPresetControl;
 }
 
 interface PreviewState {
@@ -228,11 +240,14 @@ export function AttachedIdeasList({
 	imageSlotByPath,
 	externalImageCount,
 	onOpenExternalImage,
+	dispatchPresetControl,
 }: AttachedIdeasListProps) {
-	const { t } = useT();
+	const { t, locale } = useT();
 	const [expanded, setExpanded] = useState(false);
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [preview, setPreview] = useState<PreviewState | null>(null);
+	const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+	const presetBtnRef = useRef<HTMLButtonElement>(null);
 
 	useEffect(() => {
 		if (editingId && !items.some((item) => item.id === editingId)) {
@@ -279,19 +294,128 @@ export function AttachedIdeasList({
 	return (
 		<section className={clsx("min-w-0", compact ? "space-y-1" : "space-y-1.5")}>
 			{items.length > 0 && (
-				<div className="flex min-w-0 items-center gap-1.5">
-					<span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
-						{title ?? t("backlog.attachedIdeasTitle")}
-					</span>
-					<span className="shrink-0 text-[11px] tabular-nums text-[var(--text-dim)]">
-						{items.length}
-					</span>
-					{subtitle && (
-						<span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]">
-							{subtitle}
+				<div className="flex min-w-0 items-center justify-between gap-2">
+					<div className="flex min-w-0 items-center gap-1.5">
+						<span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
+							{title ?? t("backlog.attachedIdeasTitle")}
 						</span>
+						<span className="shrink-0 text-[11px] tabular-nums text-[var(--text-dim)]">
+							{items.length}
+						</span>
+						{subtitle && (
+							<span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]">
+								{subtitle}
+							</span>
+						)}
+					</div>
+					{dispatchPresetControl && (
+						<button
+							ref={presetBtnRef}
+							type="button"
+							onClick={() => setPresetMenuOpen((v) => !v)}
+							aria-haspopup="menu"
+							aria-expanded={presetMenuOpen}
+							title={t("backlog.dispatchPromptTitle")}
+							className="inline-flex max-w-[280px] min-w-0 shrink items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+						>
+							<span className="truncate">
+								{dispatchPresetControl.followGlobalLabel && dispatchPresetControl.activeId == null
+									? dispatchPresetControl.followGlobalLabel
+									: getDispatchPresetLabel(dispatchPresetControl.resolvedPreset, locale)}
+							</span>
+							<ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+						</button>
 					)}
 				</div>
+			)}
+
+			{dispatchPresetControl && presetMenuOpen && presetBtnRef.current && (
+				<FloatingLayer
+					anchor={presetBtnRef.current}
+					placement="top-end"
+					offset={4}
+					layer="popover"
+					ignoreRefs={[presetBtnRef]}
+					onDismiss={() => setPresetMenuOpen(false)}
+					className="max-h-[60vh] w-[280px] max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-xs"
+				>
+					<div role="menu" aria-label={t("backlog.dispatchPromptTitle")}>
+						<div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.02em] text-neutral-500 whitespace-nowrap">
+							<span>{t("backlog.dispatchPromptTitle")}</span>
+							<button
+								type="button"
+								title={t("backlog.dispatchPromptManage")}
+								aria-label={t("backlog.dispatchPromptManage")}
+								onClick={() => {
+									setPresetMenuOpen(false);
+									dispatchPresetControl.onOpenSettings();
+								}}
+								className="inline-flex h-5 w-5 items-center justify-center rounded text-neutral-400/80 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+							>
+								<SettingsIcon size={12} />
+							</button>
+						</div>
+						{dispatchPresetControl.followGlobalLabel && (
+							<button
+								type="button"
+								role="menuitemradio"
+								aria-checked={dispatchPresetControl.activeId == null}
+								onClick={() => {
+									dispatchPresetControl.onSelectPreset(null);
+									setPresetMenuOpen(false);
+								}}
+								className={clsx(
+									"flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+									dispatchPresetControl.activeId == null
+										? "bg-[var(--bg-hover)] font-medium text-[var(--text)]"
+										: "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text)]",
+								)}
+							>
+								<span className="truncate">{dispatchPresetControl.followGlobalLabel}</span>
+								{dispatchPresetControl.activeId == null && (
+									<Check size={13} className="shrink-0 text-[var(--accent)]" />
+								)}
+							</button>
+						)}
+						{dispatchPresetControl.presets.map((preset) => {
+							const selected = dispatchPresetControl.followGlobalLabel
+								? dispatchPresetControl.activeId === preset.id
+								: dispatchPresetControl.resolvedPreset.id === preset.id;
+							const preview =
+								preset.prefix.trim() ||
+								preset.suffix.trim() ||
+								t("backlog.dispatchPromptPlainHint");
+							return (
+								<button
+									key={preset.id}
+									type="button"
+									role="menuitemradio"
+									aria-checked={selected}
+									onClick={() => {
+										dispatchPresetControl.onSelectPreset(preset.id);
+										setPresetMenuOpen(false);
+									}}
+									className={clsx(
+										"flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+										selected
+											? "bg-[var(--bg-hover)] font-medium text-[var(--text)]"
+											: "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text)]",
+									)}
+								>
+									<span className="min-w-0 flex-1">
+										<span className="block truncate">{getDispatchPresetLabel(preset, locale)}</span>
+										<span className="line-clamp-2 whitespace-normal break-words text-[10.5px] font-normal text-[var(--text-dim)]">
+											{preview}
+										</span>
+									</span>
+									{selected && (
+										<Check size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />
+									)}
+								</button>
+							);
+						})}
+					</div>
+				</FloatingLayer>
 			)}
 
 			{removedNotice && (

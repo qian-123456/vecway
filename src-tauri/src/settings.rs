@@ -283,6 +283,10 @@ fn apply_to_stores(
     mut settings: Settings,
 ) -> Result<Settings, String> {
     settings.spaces = crate::spaces::normalize_spaces(settings.spaces);
+    settings.ideas_dispatch_presets = crate::backlog::prompt::normalize_dispatch_presets(
+        settings.ideas_dispatch_presets,
+        &mut settings.ideas_dispatch_preset_id,
+    );
     validate(&settings)?;
 
     // Persist to database; scoped to ensure parking_lot MutexGuard is dropped immediately.
@@ -559,7 +563,46 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
         }
     }
 
-    // 15. Space configurations.
+    // 15. Ideas dispatch prompt presets.
+    let mut preset_ids = std::collections::HashSet::new();
+    for preset in &settings.ideas_dispatch_presets {
+        let id = preset.id.trim();
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("无效的派发预设标识 \"{id}\""));
+        }
+        if !preset_ids.insert(id.to_string()) {
+            return Err(format!("存在重复的派发预设标识 \"{id}\""));
+        }
+        let label = preset.label.trim();
+        if label.is_empty() || label.chars().count() > 64 || has_nul_or_newline(label) {
+            return Err("派发预设名称不能为空且长度不能超过 64 个字符".to_string());
+        }
+        for (field_label, text) in [
+            ("前置提示词", &preset.prefix),
+            ("后置提示词", &preset.suffix),
+        ] {
+            if text.bytes().any(|b| b == 0) {
+                return Err(format!(
+                    "派发预设「{label}」的{field_label}不能包含空字符 (NUL)"
+                ));
+            }
+            if text.len() > 8 * 1024 {
+                return Err(format!(
+                    "派发预设「{label}」的{field_label}长度不能超过 8 KiB"
+                ));
+            }
+        }
+    }
+    if !preset_ids.contains(settings.ideas_dispatch_preset_id.trim()) {
+        return Err("默认派发预设不存在".to_string());
+    }
+
+    // 16. Space configurations.
     for space in &settings.spaces {
         let id = space.id.trim();
         if id.is_empty()
@@ -2466,5 +2509,18 @@ mod window_title_tests {
         assert_eq!(worktree_identity(&dir).as_deref(), Some(want.as_str()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ideas_dispatch_presets_validation_rejects_missing_default_and_nul() {
+        let mut settings = Settings::default();
+        assert!(validate(&settings).is_ok());
+
+        settings.ideas_dispatch_preset_id = "nonexistent".to_string();
+        assert!(validate(&settings).is_err());
+
+        settings.ideas_dispatch_preset_id = "confirm".to_string();
+        settings.ideas_dispatch_presets[0].prefix = "bad\0prefix".to_string();
+        assert!(validate(&settings).is_err());
     }
 }

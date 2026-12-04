@@ -865,7 +865,19 @@ export interface Settings {
 	automationPromptRealLoopTest?: string | null;
 	/** Editable prefill template for "Ask AI to adjust" on an automation draft card (`{{name}}`). */
 	automationPromptAdjust?: string | null;
+	/** Active global dispatch prompt preset ID when sending or automating attached ideas/bugs. */
+	ideasDispatchPresetId?: string;
+	/** Built-in and custom dispatch prompt presets configurable in Settings. */
+	ideasDispatchPresets?: IdeaDispatchPreset[];
 	spaces?: SpaceConfig[];
+}
+
+export interface IdeaDispatchPreset {
+	id: string;
+	label: string;
+	prefix: string;
+	suffix: string;
+	builtin?: boolean;
 }
 
 /** Privacy placeholder risk tier (§4 [P]). */
@@ -1716,6 +1728,8 @@ export interface Schedule {
 	lastRunSessionId?: string | null;
 	/** Discrete ideas/bugs attached to this automation (copied at attach time). */
 	attachedIdeas?: AttachedIdeaItem[];
+	/** Optional per-automation dispatch preset ID overriding global settings (null = follow global). */
+	ideasDispatchPresetId?: string | null;
 }
 
 export interface ScheduleDraft {
@@ -1745,6 +1759,8 @@ export interface ScheduleDraft {
 	invokesExternalModel?: boolean;
 	/** Discrete ideas/bugs attached to this automation (copied at attach time). */
 	attachedIdeas?: AttachedIdeaItem[];
+	/** Optional per-automation dispatch preset ID overriding global settings (null = follow global). */
+	ideasDispatchPresetId?: string | null;
 }
 
 export interface ScheduleRun {

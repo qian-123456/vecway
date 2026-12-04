@@ -1303,9 +1303,33 @@ pub struct Settings {
     /// Editable prefill template for "Ask AI to adjust" on an automation draft card.
     #[serde(default)]
     pub automation_prompt_adjust: Option<String>,
+    /// Active global dispatch prompt preset ID when sending or automating attached ideas/bugs.
+    #[serde(default = "default_ideas_dispatch_preset_id")]
+    pub ideas_dispatch_preset_id: String,
+    /// Built-in and custom dispatch prompt presets configurable in Settings.
+    #[serde(default = "crate::backlog::prompt::default_dispatch_presets")]
+    pub ideas_dispatch_presets: Vec<IdeaDispatchPreset>,
     /// User-configurable spaces (built-in 5 + custom spaces) with 3-part prompt templates and optional defaults.
     #[serde(default = "crate::spaces::default_spaces")]
     pub spaces: Vec<SpaceConfig>,
+}
+
+/// Configurable prompt wrapper preset applied when dispatching ideas/bugs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaDispatchPreset {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+fn default_ideas_dispatch_preset_id() -> String {
+    "confirm".to_string()
 }
 
 fn default_true() -> bool {
@@ -1414,6 +1438,8 @@ impl Default for Settings {
             automation_prompt_real_once_test: None,
             automation_prompt_real_loop_test: None,
             automation_prompt_adjust: None,
+            ideas_dispatch_preset_id: default_ideas_dispatch_preset_id(),
+            ideas_dispatch_presets: crate::backlog::prompt::default_dispatch_presets(),
             spaces: crate::spaces::default_spaces(),
         }
     }
@@ -1905,6 +1931,9 @@ pub struct Schedule {
     pub prompt: String,
     #[serde(default)]
     pub attached_ideas: Vec<AttachedIdeaItem>,
+    /// Optional per-automation dispatch preset ID overriding global settings (`None` = follow global).
+    #[serde(default)]
+    pub ideas_dispatch_preset_id: Option<String>,
     pub cwd: String,
     #[serde(default)]
     pub mode: SpaceMode,
@@ -1958,6 +1987,8 @@ pub struct ScheduleDraft {
     pub prompt: String,
     #[serde(default)]
     pub attached_ideas: Vec<AttachedIdeaItem>,
+    #[serde(default)]
+    pub ideas_dispatch_preset_id: Option<String>,
     pub cwd: String,
     #[serde(default)]
     pub mode: SpaceMode,

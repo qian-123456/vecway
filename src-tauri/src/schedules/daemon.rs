@@ -949,8 +949,16 @@ async fn run_headless_omp_turn(
 
     let prepare = || -> Result<_, String> {
         let attached = store::take_attached_ideas(conn, &schedule.id).map_err(|e| e.to_string())?;
-        let (prompt, image_paths, idea_ids) =
-            store::build_schedule_execution_prompt(&schedule.prompt, probe_context, &attached);
+        let dispatch_preset = crate::backlog::prompt::resolve_dispatch_preset(
+            settings,
+            schedule.ideas_dispatch_preset_id.as_deref(),
+        );
+        let (prompt, image_paths, idea_ids) = store::build_schedule_execution_prompt_with_preset(
+            &schedule.prompt,
+            probe_context,
+            &attached,
+            dispatch_preset.as_ref(),
+        );
         let images = crate::rpc::image_blocks_from_paths(&image_paths)?;
         if let Some(sid) = session_id.as_deref().filter(|_| !idea_ids.is_empty()) {
             crate::backlog::store::begin_prompt(conn, &idea_ids, sid, run_id)
