@@ -4,6 +4,20 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.0] - 2026-12-04
+
+### 新特性 / Features
+- **可配置空间 / Configurable Spaces**：空间不再固定，可自定义名称、图标、提示词模板与默认模型，并支持在内置提示词段落上按需开启编辑、让 AI 生成、展开、保存与重置。 / Spaces are now user-configurable with custom prompt templates and per-space defaults, and built-in prompt sections can be edited, AI-drafted, expanded, saved, or reset on demand.
+- **灵感导出 Markdown / Ideas Markdown Export**：灵感可一键导出为 Markdown，按项目汇总、附带图片资源，并可在设置中指定保存目录；同名文件自动避让为 `-2.md`，不覆盖已有内容。 / Added one-click Markdown export for ideas with image asset bundling, a configurable save directory, and non-colliding `-2.md` file names instead of overwriting.
+- **灵感附件与派发预设 / Idea Attachments & Dispatch Presets**：对话与定时任务可挂载离散灵感条目，定时任务唤醒时才读取快照；Bug 与灵感派发提示词改为可配置预设。 / Attached discrete ideas to chats and schedules (read only when a schedule wakes an agent), and made bug and idea dispatch prompts configurable presets.
+- **终端登录与供应商兼容 / Terminal Login & Provider Compatibility**：需要输入密钥的 OAuth 供应商（如 antigravity-cli）改为走 omp 终端登录流程并实时解析输出；支持 antigravity-cli 与从环境变量发现模型。 / Routed secret-input OAuth providers through the omp terminal login flow with live output parsing, and added antigravity-cli plus environment-based model discovery.
+- **macOS 权限引导 / macOS Permissions Guide**：重新设计权限弹窗，为每项权限提供唯一明确的操作入口、实时状态轮询与分步引导。 / Redesigned the permissions dialog with one clear action per permission, live status polling, and step-by-step guidance.
+- **隔离验收沙盒 / Isolated Acceptance Sandbox**：新增 `scripts/test-bundle.mjs`，构建并启动带独立 Bundle ID 与数据目录的临时 macOS `.app`，结束后自动清理权限授权。 / Added a scripted isolated macOS `.app` acceptance sandbox with distinct bundle IDs, isolated data directories, and post-run TCC cleanup.
+
+### 修复与性能 / Fixes & Performance
+- **输入与面板体验 / Input & Panel Polish**：修复输入法回车/退格转义误触、模型选择器左侧滚动跳动、Mermaid 预览与批注焦点问题，并把定时日期字段换为应用内日历。 / Guarded IME Enter/Esc, stabilized model picker scrolling, repaired Mermaid previews and annotation focus, and replaced native scheduling date fields with in-app calendar pickers.
+- **对话与布局 / Chat & Layout**：折叠输入框与侧边对话保持正常高度并汇总溢出内容，灵感缩略图统一编号去重，长文件路径在内容区完整可读。 / Kept collapsed composer and side chat at normal height with summarized overflow, unified numbered idea thumbnails, and made long file paths readable in content.
+
 ## [v0.3.1] - 2026-12-01
 
 ### 新特性 / Features

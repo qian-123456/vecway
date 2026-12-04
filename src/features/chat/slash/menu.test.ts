@@ -111,7 +111,7 @@ describe("slash menu — buildSlashSections", () => {
 		expect(items[0].registry).toBe(true);
 		expect(items[0].group).toBe("skill");
 		expect(items[0].title).toBe("Visualize");
-		expect(items[0].description).toBe("创建可视化和交互工具");
+		expect(items[0].description).toBe("在对话中预览图表、动画和交互演示");
 		expect(items[0].argHint).toBeTruthy();
 		// `/visualize` alias resolves to the same registry entry.
 		const alias = flattenSections(buildSlashSections("visualize", [], false));
