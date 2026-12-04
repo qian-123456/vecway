@@ -176,6 +176,53 @@ describe("SpacesSection optional built-in prompt editing", () => {
 			patchSpy.mock.calls[1][0].spaces?.find((s) => s.id === "code")?.promptEngineeringFooter,
 		).toBe("Custom verify step");
 	});
+
+	it("allows collapsing open or customized prompt editors without resetting saved edits", async () => {
+		const patchSpy = vi
+			.spyOn(ipc, "patchSettings")
+			.mockImplementation(async (patch) => {
+				const cur = useSettings.getState().settings ?? DEFAULT_SETTINGS;
+				const next = { ...cur, ...patch };
+				useSettings.setState({ settings: next });
+				return next;
+			});
+
+		// Pre-customized Work space should start collapsed rather than force-expanding middle
+		useSettings.setState({
+			settings: {
+				...DEFAULT_SETTINGS,
+				spaces: [
+					BUILTIN_CODE,
+					{ ...BUILTIN_WORK, promptMiddle: "Saved custom middle" },
+				],
+			},
+		});
+
+		render(<SpacesSection />);
+		fireEvent.click(await screen.findByText("Work"));
+
+		await waitFor(() => {
+			expect(screen.getByText("已自定义")).toBeTruthy();
+		});
+		// Collapsed by default: custom middle textarea is not open until requested
+		expect(screen.queryByDisplayValue("Saved custom middle")).toBeNull();
+
+		// Open via 编辑模板, then collapse via 收起 without triggering Reset
+		fireEvent.click(screen.getByRole("button", { name: "编辑模板" }));
+		expect(screen.getByDisplayValue("Saved custom middle")).toBeTruthy();
+
+		const collapseButtons = screen.getAllByRole("button", { name: "收起" });
+		// collapseButtons: [header, middle, footer]
+		fireEvent.click(collapseButtons[1]);
+		expect(screen.queryByDisplayValue("Saved custom middle")).toBeNull();
+		expect(patchSpy).not.toHaveBeenCalled();
+
+		// Collapse header as well, then re-expand it
+		fireEvent.click(screen.getAllByRole("button", { name: "收起" })[0]);
+		expect(screen.queryByDisplayValue("Work header")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "展开" }));
+		expect(screen.getByDisplayValue("Work header")).toBeTruthy();
+	});
 });
 
 describe("buildSpacePromptAssistDraft", () => {

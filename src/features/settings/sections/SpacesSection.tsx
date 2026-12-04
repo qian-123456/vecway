@@ -15,6 +15,7 @@ import {
 	ArrowRight,
 	ChevronDown,
 	ChevronRight,
+	ChevronUp,
 	Info,
 	Lock,
 	Maximize2,
@@ -192,6 +193,8 @@ export function SpacesSection() {
 	const [engFooterRawOpen, setEngFooterRawOpen] = useState(false);
 	const [generalFooterRawOpen, setGeneralFooterRawOpen] = useState(false);
 	const [fieldHelpOpen, setFieldHelpOpen] = useState(false);
+	const [headerCollapsed, setHeaderCollapsed] = useState(false);
+	const [footerCollapsed, setFooterCollapsed] = useState(false);
 	const [editingMiddle, setEditingMiddle] = useState(false);
 	const [editingEngFooter, setEditingEngFooter] = useState(false);
 	const [editingSubagentHandoff, setEditingSubagentHandoff] = useState(false);
@@ -277,9 +280,11 @@ export function SpacesSection() {
 			setSubagentHandoffDraft(
 				selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "",
 			);
-			setEditingMiddle(selectedSpace.promptMiddle != null);
-			setEditingEngFooter(selectedSpace.promptEngineeringFooter != null);
-			setEditingSubagentHandoff(selectedSpace.promptSubagentHandoff != null);
+			setHeaderCollapsed(false);
+			setFooterCollapsed(false);
+			setEditingMiddle(false);
+			setEditingEngFooter(false);
+			setEditingSubagentHandoff(false);
 			setConfirmDelete(false);
 			setSkeletonView("closed");
 			setEngFooterRawOpen(false);
@@ -298,9 +303,6 @@ export function SpacesSection() {
 			(parts !== prev.parts && selectedSpace.promptMiddle == null)
 		) {
 			setMiddleDraft(selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? "");
-			if (selectedSpace.promptMiddle !== prev.space?.promptMiddle) {
-				setEditingMiddle(selectedSpace.promptMiddle != null);
-			}
 		}
 		if (
 			selectedSpace.promptEngineeringFooter !== prev.space?.promptEngineeringFooter ||
@@ -309,9 +311,6 @@ export function SpacesSection() {
 			setEngFooterDraft(
 				selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? "",
 			);
-			if (selectedSpace.promptEngineeringFooter !== prev.space?.promptEngineeringFooter) {
-				setEditingEngFooter(selectedSpace.promptEngineeringFooter != null);
-			}
 		}
 		if (selectedSpace.promptFooter !== prev.space?.promptFooter) {
 			setFooterDraft(selectedSpace.promptFooter);
@@ -323,9 +322,6 @@ export function SpacesSection() {
 			setSubagentHandoffDraft(
 				selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "",
 			);
-			if (selectedSpace.promptSubagentHandoff !== prev.space?.promptSubagentHandoff) {
-				setEditingSubagentHandoff(selectedSpace.promptSubagentHandoff != null);
-			}
 		}
 	}, [selectedSpace, parts]);
 
@@ -755,8 +751,20 @@ export function SpacesSection() {
 		resetLabel?: string;
 		onReset: () => void;
 		onSave: () => void;
+		onCollapse?: () => void;
 	}) => (
 		<div className="flex flex-wrap items-center gap-1.5">
+			{opts.onCollapse && (
+				<Button
+					size="sm"
+					variant="ghost"
+					onClick={opts.onCollapse}
+					title={zh ? "收起编辑区" : "Collapse editor"}
+				>
+					<ChevronUp size={12} />
+					<span className="whitespace-nowrap">{zh ? "收起" : "Collapse"}</span>
+				</Button>
+			)}
 			<Button
 				size="sm"
 				variant="ghost"
@@ -994,36 +1002,50 @@ export function SpacesSection() {
 								<span className="text-xs font-medium text-[var(--text)]">
 									{zh ? "1 · 头部（角色与工作原则）" : "1 · Header (Role & Principles)"}
 								</span>
-								{renderPromptActions({
-									target: "header",
-									dirty: headerDirty,
-									resetVisible: Boolean(defaultForSelected),
-									onReset: () => {
-										if (!defaultForSelected) return;
-										setHeaderDraft(defaultForSelected.promptHeader);
-										void updateSelectedSpace(
-											{ promptHeader: defaultForSelected.promptHeader },
-											zh ? "已恢复默认头部" : "Restored default header",
-										);
-									},
-									onSave: () =>
-										void updateSelectedSpace(
-											{ promptHeader: headerDraft },
-											zh ? "已保存头部提示词" : "Saved header prompt",
-										),
-								})}
+								{headerCollapsed ? (
+									<Button
+										size="sm"
+										variant="ghost"
+										onClick={() => setHeaderCollapsed(false)}
+									>
+										<ChevronDown size={12} />
+										<span className="whitespace-nowrap">{zh ? "展开" : "Expand"}</span>
+									</Button>
+								) : (
+									renderPromptActions({
+										target: "header",
+										dirty: headerDirty,
+										resetVisible: Boolean(defaultForSelected),
+										onCollapse: () => setHeaderCollapsed(true),
+										onReset: () => {
+											if (!defaultForSelected) return;
+											setHeaderDraft(defaultForSelected.promptHeader);
+											void updateSelectedSpace(
+												{ promptHeader: defaultForSelected.promptHeader },
+												zh ? "已恢复默认头部" : "Restored default header",
+											);
+										},
+										onSave: () =>
+											void updateSelectedSpace(
+												{ promptHeader: headerDraft },
+												zh ? "已保存头部提示词" : "Saved header prompt",
+											),
+									})
+								)}
 							</div>
-							<AutoGrowTextarea
-								value={headerDraft}
-								onChange={setHeaderDraft}
-								minHeight={130}
-								maxHeight={380}
-								placeholder={
-									zh
-										? "描述该空间下助手的角色、核心目标与工作方式"
-										: "Describe the assistant's role, priorities, and working principles"
-								}
-							/>
+							{!headerCollapsed && (
+								<AutoGrowTextarea
+									value={headerDraft}
+									onChange={setHeaderDraft}
+									minHeight={130}
+									maxHeight={380}
+									placeholder={
+										zh
+											? "描述该空间下助手的角色、核心目标与工作方式"
+											: "Describe the assistant's role, priorities, and working principles"
+									}
+								/>
+							)}
 						</div>
 
 						{/* Part 2: Middle Skeleton (built-in by default, optionally editable) */}
@@ -1056,14 +1078,8 @@ export function SpacesSection() {
 									renderPromptActions({
 										target: "middle",
 										dirty: middleDirty,
-										resetVisible: true,
-										resetLabel: middleIsCustom
-											? zh
-												? "恢复默认"
-												: "Reset"
-											: zh
-												? "取消编辑"
-												: "Cancel",
+										resetVisible: middleIsCustom,
+										onCollapse: () => setEditingMiddle(false),
 										onReset: () => {
 											setMiddleDraft(parts?.middleSkeleton ?? "");
 											setEditingMiddle(false);
@@ -1132,19 +1148,37 @@ export function SpacesSection() {
 												<ChevronRight size={12} />
 											)}
 										</button>
+										{middleIsCustom && (
+											<Button
+												size="sm"
+												variant="ghost"
+												onClick={() => {
+													setMiddleDraft(parts?.middleSkeleton ?? "");
+													void updateSelectedSpace(
+														{ promptMiddle: null },
+														zh ? "已恢复默认中部骨架" : "Restored built-in middle skeleton",
+													);
+												}}
+											>
+												<RotateCcw size={12} />
+												<span className="whitespace-nowrap">{zh ? "恢复默认" : "Reset"}</span>
+											</Button>
+										)}
 										<Button
 											size="sm"
 											variant="ghost"
 											disabled={!parts}
 											onClick={() => {
-												setMiddleDraft(parts?.middleSkeleton ?? "");
+												if (!middleDraft) {
+													setMiddleDraft(selectedSpace.promptMiddle ?? parts?.middleSkeleton ?? "");
+												}
 												setSkeletonView("closed");
 												setEditingMiddle(true);
 											}}
 										>
 											<Pencil size={12} />
 											<span className="whitespace-nowrap">
-												{zh ? "自定义编辑" : "Edit Template"}
+												{middleIsCustom ? (zh ? "编辑模板" : "Edit") : (zh ? "自定义编辑" : "Edit Template")}
 											</span>
 										</Button>
 									</div>
@@ -1196,13 +1230,14 @@ export function SpacesSection() {
 										<div className="space-y-2">
 											{templateFieldNote}
 											<pre className="max-h-64 overflow-auto rounded-lg border border-[var(--border)]/70 bg-[var(--bg)] p-3 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-												{parts
-													? parts.middleSkeleton
-													: partsError
-														? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
-														: zh
-															? "正在加载原始模板…"
-															: "Loading raw template..."}
+												{selectedSpace.promptMiddle ??
+													(parts
+														? parts.middleSkeleton
+														: partsError
+															? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
+															: zh
+																? "正在加载原始模板…"
+																: "Loading raw template...")}
 											</pre>
 										</div>
 									)}
@@ -1216,7 +1251,8 @@ export function SpacesSection() {
 								<span className="text-xs font-medium text-[var(--text)]">
 									{zh ? "3 · 尾部（验证与交付纪律）" : "3 · Footer (Verification & Delivery)"}
 								</span>
-								<Segmented
+								<div className="flex flex-wrap items-center gap-2">
+									<Segmented
 									value={selectedSpace.engineeringFooter ? "engineering" : "general"}
 									onChange={(v) =>
 										void updateSelectedSpace({
@@ -1228,9 +1264,20 @@ export function SpacesSection() {
 										{ value: "engineering", label: zh ? "软件工程验证" : "Engineering" },
 									]}
 								/>
+									<Button
+										size="sm"
+										variant="ghost"
+										onClick={() => setFooterCollapsed((v) => !v)}
+									>
+										{footerCollapsed ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
+										<span className="whitespace-nowrap">
+											{footerCollapsed ? (zh ? "展开" : "Expand") : (zh ? "收起" : "Collapse")}
+										</span>
+									</Button>
+								</div>
 							</div>
 
-							{selectedSpace.engineeringFooter ? (
+							{!footerCollapsed && (selectedSpace.engineeringFooter ? (
 								editingEngFooter ? (
 									<div className="space-y-2">
 										<div className="flex flex-wrap items-center justify-between gap-2">
@@ -1248,14 +1295,8 @@ export function SpacesSection() {
 											{renderPromptActions({
 												target: "engineeringFooter",
 												dirty: engFooterDirty,
-												resetVisible: true,
-												resetLabel: engFooterIsCustom
-													? zh
-														? "恢复默认"
-														: "Reset"
-													: zh
-														? "取消编辑"
-														: "Cancel",
+												resetVisible: engFooterIsCustom,
+												onCollapse: () => setEditingEngFooter(false),
 												onReset: () => {
 													setEngFooterDraft(parts?.engineeringFooter ?? "");
 													setEditingEngFooter(false);
@@ -1291,12 +1332,16 @@ export function SpacesSection() {
 										<div className="flex flex-wrap items-center justify-between gap-2">
 											<span className="flex items-center gap-2 font-medium text-[var(--text)]">
 												<span>
-													{zh
-														? "OMP 标准软件工程验证与清理"
-														: "OMP Standard Engineering Verification"}
+													{engFooterIsCustom
+														? zh
+															? "工程验证尾部模板"
+															: "Engineering Verification Footer"
+														: zh
+															? "OMP 标准软件工程验证与清理"
+															: "OMP Standard Engineering Verification"}
 												</span>
 												<span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-													{zh ? "内置默认" : "Built-in"}
+													{engFooterIsCustom ? (zh ? "已自定义" : "Customized") : (zh ? "内置默认" : "Built-in")}
 												</span>
 											</span>
 											<div className="flex flex-wrap items-center gap-3">
@@ -1320,26 +1365,45 @@ export function SpacesSection() {
 														<ChevronRight size={12} />
 													)}
 												</button>
+												{engFooterIsCustom && (
+													<Button
+														size="sm"
+														variant="ghost"
+														onClick={() => {
+															setEngFooterDraft(parts?.engineeringFooter ?? "");
+															void updateSelectedSpace(
+																{ promptEngineeringFooter: null },
+																zh ? "已恢复默认工程验证尾部" : "Restored built-in engineering footer",
+															);
+														}}
+													>
+														<RotateCcw size={12} />
+														<span className="whitespace-nowrap">{zh ? "恢复默认" : "Reset"}</span>
+													</Button>
+												)}
 												<Button
 													size="sm"
 													variant="ghost"
 													disabled={!parts}
 													onClick={() => {
-														setEngFooterDraft(
-															parts?.engineeringFooter ?? "",
-														);
+														if (!engFooterDraft) {
+															setEngFooterDraft(
+																selectedSpace.promptEngineeringFooter ?? parts?.engineeringFooter ?? "",
+															);
+														}
 														setEngFooterRawOpen(false);
 														setEditingEngFooter(true);
 													}}
 												>
 													<Pencil size={12} />
 													<span className="whitespace-nowrap">
-														{zh ? "自定义编辑" : "Edit Template"}
+														{engFooterIsCustom ? (zh ? "编辑模板" : "Edit") : (zh ? "自定义编辑" : "Edit Template")}
 													</span>
 												</Button>
 											</div>
 										</div>
-										<ul className="list-disc space-y-1 pl-4 leading-5">
+										{!engFooterIsCustom && (
+											<ul className="list-disc space-y-1 pl-4 leading-5">
 											<li>
 												{zh
 													? "修改代码前先核对既有模式与调用引用，避免引入第二套约定"
@@ -1356,17 +1420,19 @@ export function SpacesSection() {
 													: "Cleans up throwaway scripts and delivers complete, verified changes without stubs or fabricated output"}
 											</li>
 										</ul>
+										)}
 										{engFooterRawOpen && (
 											<div className="space-y-2">
 												{templateFieldNote}
 												<pre className="max-h-56 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-													{parts
-														? parts.engineeringFooter
-														: partsError
-															? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
-															: zh
-																? "正在加载原始模板…"
-																: "Loading raw template..."}
+													{selectedSpace.promptEngineeringFooter ??
+														(parts
+															? parts.engineeringFooter
+															: partsError
+																? `${zh ? "加载原始模板失败：" : "Failed to load template: "}${partsError}`
+																: zh
+																	? "正在加载原始模板…"
+																	: "Loading raw template...")}
 												</pre>
 											</div>
 										)}
@@ -1439,14 +1505,8 @@ export function SpacesSection() {
 												renderPromptActions({
 													target: "subagentHandoff",
 													dirty: handoffDirty,
-													resetVisible: true,
-													resetLabel: handoffIsCustom
-														? zh
-															? "恢复默认"
-															: "Reset"
-														: zh
-															? "取消编辑"
-															: "Cancel",
+													resetVisible: handoffIsCustom,
+													onCollapse: () => setEditingSubagentHandoff(false),
 													onReset: () => {
 														setSubagentHandoffDraft(
 															parts?.generalSubagentHandoff ?? "",
@@ -1496,21 +1556,39 @@ export function SpacesSection() {
 															<ChevronRight size={12} />
 														)}
 													</button>
+													{handoffIsCustom && (
+														<Button
+															size="sm"
+															variant="ghost"
+															onClick={() => {
+																setSubagentHandoffDraft(parts?.generalSubagentHandoff ?? "");
+																void updateSelectedSpace(
+																	{ promptSubagentHandoff: null },
+																	zh ? "已恢复默认子代理交接分支" : "Restored built-in subagent hand-off",
+																);
+															}}
+														>
+															<RotateCcw size={12} />
+															<span className="whitespace-nowrap">{zh ? "恢复默认" : "Reset"}</span>
+														</Button>
+													)}
 													<Button
 														size="sm"
 														variant="ghost"
 														disabled={!parts}
 														onClick={() => {
-															setSubagentHandoffDraft(
-																parts?.generalSubagentHandoff ?? "",
-															);
+															if (!subagentHandoffDraft) {
+																setSubagentHandoffDraft(
+																	selectedSpace.promptSubagentHandoff ?? parts?.generalSubagentHandoff ?? "",
+																);
+															}
 															setGeneralFooterRawOpen(false);
 															setEditingSubagentHandoff(true);
 														}}
 													>
 														<Pencil size={12} />
 														<span className="whitespace-nowrap">
-															{zh ? "自定义编辑" : "Edit Template"}
+															{handoffIsCustom ? (zh ? "编辑模板" : "Edit") : (zh ? "自定义编辑" : "Edit Template")}
 														</span>
 													</Button>
 												</div>
@@ -1532,7 +1610,8 @@ export function SpacesSection() {
 												<div className="space-y-2 pt-1">
 													{templateFieldNote}
 													<pre className="max-h-48 overflow-auto rounded-md border border-[var(--border)]/70 bg-[var(--bg-hover)]/25 p-2.5 font-mono text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-words">
-														{parts?.generalSubagentHandoff ??
+														{selectedSpace.promptSubagentHandoff ??
+															parts?.generalSubagentHandoff ??
 															"{% if subagent %}\n# Subagent Hand-off\n- Focus strictly on your assigned slice and return concise, verified findings or artifacts to the main agent; leave final user-facing wrap-up to the main agent.\n{% endif %}"}
 													</pre>
 												</div>
@@ -1540,7 +1619,7 @@ export function SpacesSection() {
 										)}
 									</div>
 								</div>
-							)}
+							))}
 						</div>
 					</div>
 				)}
