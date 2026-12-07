@@ -4,7 +4,7 @@
  * 「正在处理」 header, and a session switch never paints the previous
  * session's held live frame.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
@@ -94,6 +94,73 @@ beforeEach(() => {
 	useSessions.setState({ sessions: {} });
 });
 afterEach(cleanup);
+
+describe("live turn request summaries", () => {
+	const usage = (input: number, output: number, cacheRead = 0) => ({
+		input, output, cacheRead, cacheWrite: 0, totalTokens: input + output + cacheRead, cost: null,
+	});
+	const completeRequest = (sessionId: string, id: string, completedAt: number, input: number, output: number, cacheRead = 0) => {
+		useLive.getState().reduceFrame({ sessionId, frame: {
+			type: "message_end",
+			message: {
+				role: "assistant", id, completedAt, duration: 1000, stopReason: "toolUse",
+				usage: usage(input, output, cacheRead),
+				content: [{ type: "toolCall", id, name: "bash", arguments: { command: `echo ${id}` } }],
+			},
+		} });
+	};
+
+	it.each([false, true])("merges persisted and completed live requests without duplication (holding=%s)", (holding) => {
+		const sid = "merged-turn-summary";
+		const items = persisted();
+		items[1] = { ...items[1], completedAt: 2000, duration: 1000, usage: usage(100, 20) };
+		useLive.getState().setItems(sid, items, 3);
+		useLive.getState().reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+		completeRequest(sid, "c1", 2000, 100, 20);
+		// A bridge-split cache-only request must still contribute to the summary.
+		completeRequest(sid, "cache-only", 3000, 0, 0, 73_000);
+		const { container } = mount(sid);
+		const summary = () => within(container.querySelector("dl")!);
+		expect(summary().getByText(/2\s*次/)).toBeTruthy();
+		expect(summary().getByText("💾73K")).toBeTruthy();
+		act(() => completeRequest(sid, "c3", 4000, 200, 40));
+		expect(summary().getByText(/3\s*次/)).toBeTruthy();
+		expect(summary().getByText("↘300")).toBeTruthy();
+		expect(summary().getByText("↗60")).toBeTruthy();
+		expect(summary().getByText("💾73K")).toBeTruthy();
+		expect(screen.getByRole("button", { name: /正在处理/ })).toBeTruthy();
+		if (holding) {
+			act(() => useLive.getState().reduceFrame({ sessionId: sid, frame: { type: "agent_end" } }));
+			expect(useLive.getState().sessions[sid].liveRequests).toHaveLength(0);
+			expect(container.querySelector("#msg-live")).not.toBeNull();
+			expect(summary().getByText(/3\s*次/)).toBeTruthy();
+			expect(summary().getByText("↘300")).toBeTruthy();
+			expect(summary().getByText("↗60")).toBeTruthy();
+			expect(summary().getByText("💾73K")).toBeTruthy();
+		}
+	});
+
+	it("starts a pure-live summary only after completion and updates it with later requests", () => {
+		const sid = "pure-live-summary";
+		useLive.getState().reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+		useLive.getState().reduceFrame({ sessionId: sid, frame: {
+			type: "message_update", message: streamingMessage("Planning the request"),
+		} });
+		const { container } = mount(sid);
+		expect(container.querySelector("dl")).toBeNull();
+		act(() => completeRequest(sid, "first", 2000, 0, 0, 73_000));
+		const summary = () => within(container.querySelector("dl")!);
+		expect(summary().getByText(/1\s*次/)).toBeTruthy();
+		expect(summary().getByText("↘0")).toBeTruthy();
+		expect(summary().getByText("↗0")).toBeTruthy();
+		expect(summary().getByText("💾73K")).toBeTruthy();
+		act(() => completeRequest(sid, "second", 3000, 200, 40));
+		expect(summary().getByText(/2\s*次/)).toBeTruthy();
+		expect(summary().getByText("↘200")).toBeTruthy();
+		expect(summary().getByText("↗40")).toBeTruthy();
+		expect(summary().getByText("💾73K")).toBeTruthy();
+	});
+});
 
 it("keeps the session transcript visible after submitting an Ask and finishing the turn", async () => {
 	const sid = "ask-completion";

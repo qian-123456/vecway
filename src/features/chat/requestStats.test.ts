@@ -5,6 +5,7 @@ import {
 	aggregateRequestStats,
 	formatFailedRequest,
 	formatRequestStat,
+	mergeTurnRequestStats,
 	type RequestStat,
 	requestStatFromItem,
 	requestStatFromMessage,
@@ -35,6 +36,56 @@ const text = (stat: RequestStat, fields = ALL_FIELDS) =>
 	formatRequestStat(stat, fields).map((p) => `${p.glyph}${p.text}`);
 
 describe("requestStats", () => {
+	it("merges persisted and live usage, including cache-only bridge requests", () => {
+		const persisted = requestStatFromMessage({
+			completedAt: 1000, duration: 1000,
+			usage: { input: 10, output: 20, cacheRead: 100, cacheWrite: 0 },
+		}, 0);
+		const live = requestStatFromMessage({
+			completedAt: 3000, duration: 2000,
+			usage: { input: 30, output: 60, cacheRead: 200, cacheWrite: 0 },
+		}, 0);
+		const cacheOnly = requestStatFromMessage({
+			completedAt: 4000, duration: 1000,
+			usage: { input: 0, output: 0, cacheRead: 300, cacheWrite: 0 },
+		}, 0);
+		const liveRequests = [
+			{ id: "live", toolCallIds: [], stat: live },
+			{ id: "cache-only", toolCallIds: [], stat: cacheOnly },
+		];
+		const merged = mergeTurnRequestStats([persisted], liveRequests, new Set(), new Set());
+		expect(merged).toEqual([persisted, live, cacheOnly]);
+		expect(aggregateRequestStats(merged)).toMatchObject({
+			count: 3, input: 40, output: 80, cacheRead: 600, avgTps: 20,
+		});
+		expect(aggregateRequestStats(
+			mergeTurnRequestStats([], liveRequests, new Set(), new Set()),
+		)).toMatchObject({ count: 2, input: 30, output: 60, cacheRead: 500, avgTps: 20 });
+	});
+
+	it.each(["toolCallIds", "requestDedupeKey", "completedAt"])(
+		"does not double-count a persisted live request matched by %s",
+		(match) => {
+			const persisted = requestStatFromMessage({
+				completedAt: 2000, duration: 1000,
+				usage: { input: 10, output: 20, cacheRead: 100, cacheWrite: 0 },
+			}, 0);
+			const live = match === "requestDedupeKey"
+				? { ...persisted }
+				: { ...persisted, startedAt: 500, completedAt: 3000, durationMs: 2500 };
+			const merged = mergeTurnRequestStats(
+				[persisted],
+				[{ id: "live", toolCallIds: ["other", "persisted-tool"], stat: live }],
+				new Set(match === "toolCallIds" ? ["persisted-tool"] : []),
+				new Set(match === "completedAt" ? [3000] : []),
+			);
+			expect(merged).toEqual([persisted]);
+			expect(aggregateRequestStats(merged)).toMatchObject({
+				count: 1, input: 10, output: 20, cacheRead: 100, avgTps: 20,
+			});
+		},
+	);
+
 	it("preserves output-only and known zero without inventing other fields", () => {
 		const stat = requestStatFromMessage({ usage: { output: 0 }, duration: 1000 }, 0);
 		expect(stat.usage).toMatchObject({ input: null, output: 0, cacheRead: null, cacheWrite: null, totalTokens: null, cost: null });

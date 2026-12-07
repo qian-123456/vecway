@@ -22,6 +22,47 @@ export interface RequestStat {
 	error: string | null;
 }
 
+export interface LiveRequestLike {
+	id: string;
+	toolCallIds: readonly string[];
+	stat: RequestStat;
+}
+
+/** Identity of one request for de-duplicating live entries already in the transcript. */
+export function requestDedupeKey(stat: RequestStat): string {
+	return [stat.startedAt, stat.completedAt, stat.durationMs, stat.usage?.output].join("/");
+}
+
+/** Live requests not yet covered by persisted steps. */
+export function uncoveredLiveRequests<T extends LiveRequestLike>(
+	liveRequests: readonly T[],
+	persistedCallIds: ReadonlySet<string>,
+	persistedRequestTimes: ReadonlySet<number>,
+	persistedKeys?: ReadonlySet<string>,
+): T[] {
+	return liveRequests.filter((request) => !(
+		request.toolCallIds.some((id) => persistedCallIds.has(id)) ||
+		persistedKeys?.has(requestDedupeKey(request.stat)) ||
+		(request.stat.completedAt !== null && persistedRequestTimes.has(request.stat.completedAt))
+	));
+}
+
+/** Combine persisted turn stats with uncovered completed live requests of the active turn. */
+export function mergeTurnRequestStats(
+	persisted: readonly RequestStat[],
+	liveRequests: readonly LiveRequestLike[],
+	persistedCallIds: ReadonlySet<string>,
+	persistedRequestTimes: ReadonlySet<number>,
+): RequestStat[] {
+	const persistedKeys = new Set(persisted.map(requestDedupeKey));
+	const uncovered = uncoveredLiveRequests(
+		liveRequests, persistedCallIds, persistedRequestTimes, persistedKeys,
+	);
+	return uncovered.length === 0
+		? (persisted as RequestStat[])
+		: [...persisted, ...uncovered.map((request) => request.stat)];
+}
+
 /** Field metadata: TUI glyph plus the Chinese explanation shown in the hover/tap card. */
 export const REQUEST_STAT_FIELDS: Record<
 	RequestStatField,

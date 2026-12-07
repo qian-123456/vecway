@@ -94,7 +94,7 @@ import type { RetryNotice } from "../../stores/retryNotice";
 import { isRetryItem, withRetryEpisodes } from "./retryEpisodes";
 import { isLocalRowItem, withLocalRows } from "./localRows";
 import { RequestStatsLine } from "./RequestStatsLine";
-import { type RequestStat, requestStatFromItem } from "./requestStats";
+import { mergeTurnRequestStats, uncoveredLiveRequests, type RequestStat, requestStatFromItem } from "./requestStats";
 import {
 	formatDurationCompact,
 	formatMessageTimestamp,
@@ -827,6 +827,32 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 		() => requests.map((r) => r.stat),
 		[requests],
 	);
+	const liveRequests = useLive((s) =>
+		isLatestTurn && block.ownsFirstFold && !block.turn.answerItem && streamingThisTurn
+			? (s.sessions[sessionId]?.liveRequests ?? EMPTY_REQUESTS)
+			: EMPTY_REQUESTS,
+	);
+	const mergeLiveStats =
+		isLatestTurn && block.ownsFirstFold && !block.turn.answerItem &&
+		block.turn.intermediateSteps.length > 0 && (streamingThisTurn || holdingLiveTurn);
+	const liveMergedTurnStats = useMemo(() => {
+		if (!mergeLiveStats) return turnStats;
+		const persistedCallIds = new Set<string>();
+		for (const step of block.turn.intermediateSteps) {
+			if (step.kind === "tool") persistedCallIds.add(step.call.id);
+		}
+		const persistedTimes = new Set<number>();
+		for (const stat of turnStats) {
+			if (stat.completedAt !== null) persistedTimes.add(stat.completedAt);
+		}
+		return mergeTurnRequestStats(turnStats, liveRequests, persistedCallIds, persistedTimes);
+	}, [mergeLiveStats, turnStats, liveRequests, block.turn.intermediateSteps]);
+	const holdingTurnStats = mergeLiveStats && holdingLiveTurn && !streamingThisTurn;
+	const frozenTurnStatsRef = useRef(liveMergedTurnStats);
+	useLayoutEffect(() => {
+		if (!holdingTurnStats) frozenTurnStatsRef.current = liveMergedTurnStats;
+	}, [holdingTurnStats, liveMergedTurnStats]);
+	const effectiveTurnStats = holdingTurnStats ? frozenTurnStatsRef.current : liveMergedTurnStats;
 	const answerStat = useMemo(() => {
 		if (!answerRequestId) return null;
 		return requests.find((r) => r.id === answerRequestId)?.stat ?? null;
@@ -984,7 +1010,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								toolResultsByCallId={toolResultsByCallId}
 								highlightedStepId={hasHighlightedStep ? highlightedId : null}
 								statsPlan={statsPlan}
-								turnStats={isFirst ? turnStats : undefined}
+								turnStats={isFirst ? effectiveTurnStats : undefined}
 							/>
 						)}
 						{/* Interim assistant prose stays on the thread column right after
@@ -1630,14 +1656,9 @@ const StreamingRow = React.memo(function StreamingRow({
 	const liveVisible = useMemo(() => {
 		const plan = liveRequests.length > 0 ? statsPlan : undefined;
 		if (persistedCallIds.size === 0 && persistedRequestTimes.size === 0) return { visibleSteps: steps, visiblePlan: plan };
-		const covered = new Set(
-			liveRequests
-				.filter((r) =>
-					r.toolCallIds.some((id) => persistedCallIds.has(id)) ||
-					(r.stat.completedAt !== null && persistedRequestTimes.has(r.stat.completedAt)),
-				)
-				.map((r) => r.id),
-		);
+		const uncovered = uncoveredLiveRequests(liveRequests, persistedCallIds, persistedRequestTimes);
+		const uncoveredIds = new Set(uncovered.map((r) => r.id));
+		const covered = new Set(liveRequests.filter((r) => !uncoveredIds.has(r.id)).map((r) => r.id));
 		const visibleSteps = steps.filter((s) => {
 			if (s.kind === "tool" && persistedCallIds.has(s.call.id)) return false;
 			return !("requestId" in s && s.requestId && covered.has(s.requestId));
@@ -1677,6 +1698,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	const frozenRef = useRef(liveVisible);
 	if (!holding) frozenRef.current = liveVisible;
 	const { visibleSteps, visiblePlan } = holding ? frozenRef.current : liveVisible;
+	const liveTurnStats = useMemo(() => visiblePlan?.requests.map((r) => r.stat), [visiblePlan]);
 	const frozenToolsRef = useRef(liveTools);
 	if (!holding) frozenToolsRef.current = liveTools;
 	const effectiveLiveTools = holding ? frozenToolsRef.current : liveTools;
@@ -1739,6 +1761,7 @@ const StreamingRow = React.memo(function StreamingRow({
 					durationMs={heldDurationMs}
 					toolResultsByCallId={toolResultsByCallId}
 					statsPlan={stepsPlan}
+					turnStats={liveTurnStats}
 				/>,
 			);
 		} else {
@@ -1804,6 +1827,7 @@ const StreamingRow = React.memo(function StreamingRow({
 							durationMs={heldDurationMs}
 							toolResultsByCallId={toolResultsByCallId}
 							statsPlan={stepsPlan}
+							turnStats={liveTurnStats}
 						/>,
 					);
 				} else {

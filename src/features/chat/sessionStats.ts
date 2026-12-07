@@ -1,6 +1,6 @@
 import type { TranscriptItem } from "../../lib/contracts";
 import type { LiveRequest, SessionLive } from "../../stores/live";
-import { type RequestStat, requestStatFromItem } from "./requestStats";
+import { type RequestStat, requestDedupeKey, requestStatFromItem } from "./requestStats";
 import { tNow } from "../../stores/language";
 
 export interface ComputedSessionStats {
@@ -25,12 +25,6 @@ export interface ComputedSessionStats {
 	hasData: boolean;
 }
 
-/** Identity of one request for de-duplicating live entries the transcript
- * already carries (same message, same completion, same output). */
-function requestKey(stat: RequestStat): string {
-	return [stat.startedAt, stat.completedAt, stat.durationMs, stat.usage?.output].join("/");
-}
-
 /** Real stats of every model request in the session: transcript items first,
  * then the live requests of the current turn not yet in the transcript. */
 export function sessionRequestStats(
@@ -40,7 +34,7 @@ export function sessionRequestStats(
 	const stats: RequestStat[] = [];
 	const seen = new Set<string>();
 	const push = (stat: RequestStat) => {
-		const key = requestKey(stat);
+		const key = requestDedupeKey(stat);
 		if (seen.has(key)) return;
 		seen.add(key);
 		stats.push(stat);
@@ -60,11 +54,11 @@ function newLiveRequests(items: TranscriptItem[], live?: SessionLive): LiveReque
 	const persisted = new Set<string>();
 	for (const item of items) {
 		const stat = requestStatFromItem(item);
-		if (stat) persisted.add(requestKey(stat));
+		if (stat) persisted.add(requestDedupeKey(stat));
 	}
 	const out: LiveRequest[] = [];
 	for (const req of live.liveRequests) {
-		const key = requestKey(req.stat);
+		const key = requestDedupeKey(req.stat);
 		if (persisted.has(key)) continue;
 		persisted.add(key);
 		out.push(req);

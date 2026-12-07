@@ -943,6 +943,7 @@ export function LiveDisclosure({
 	forceExpanded,
 	toolResultsByCallId,
 	statsPlan,
+	turnStats,
 }: {
 	sessionId: string;
 	/** Steps the body shows: every live step while working, activity once folded. */
@@ -955,6 +956,7 @@ export function LiveDisclosure({
 	forceExpanded?: boolean | null;
 	toolResultsByCallId?: Map<string, ToolResultInfo>;
 	statsPlan?: TurnStatsPlan;
+	turnStats?: RequestStat[];
 }) {
 	// null = follow the phase (open while working, folded after); a click pins it.
 	const { t } = useT();
@@ -979,6 +981,7 @@ export function LiveDisclosure({
 			/>
 			<CollapsingRegion open={open && steps.length > 0}>
 				<div className={folded ? "pt-1.5 pb-1" : "pt-0.5"}>
+					<TurnSummaryRows stats={turnStats ?? []} durationMs={live ? undefined : durationMs} />
 					<TurnSteps
 						sessionId={sessionId}
 						steps={steps}

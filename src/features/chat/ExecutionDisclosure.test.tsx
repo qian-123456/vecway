@@ -7,8 +7,9 @@ vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, invok
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import type { ToolResultInfo, TranscriptItem } from "../../lib/contracts";
-import { TurnSteps } from "./ExecutionDisclosure";
+import { LiveDisclosure, TurnSteps } from "./ExecutionDisclosure";
 import type { TurnStep } from "./turnGrouping";
+import type { RequestStat } from "./requestStats";
 
 afterEach(cleanup);
 
@@ -111,5 +112,28 @@ describe("TurnSteps forceExpanded", () => {
 		);
 		expect(screen.getByText("two-out")).toBeTruthy();
 		expect(screen.queryByText("one-out")).toBeNull();
+	});
+});
+
+describe("LiveDisclosure turn summary", () => {
+	it("omits summary rows until a live request completes, then shows request and cache totals", () => {
+		const props = {
+			sessionId: "live-summary",
+			steps: [toolStep("summary-call", "bash")],
+			folded: false,
+			live: true,
+			startedAt: Date.now(),
+			durationMs: 1000,
+		};
+		const { container, rerender } = render(<LiveDisclosure {...props} turnStats={[]} />);
+		expect(container.querySelector("dl")).toBeNull();
+		const stat: RequestStat = {
+			startedAt: 1000, completedAt: 2000, durationMs: 1000, ttftMs: null, error: null,
+			usage: { input: 0, output: 0, cacheRead: 73_000, cacheWrite: 0, totalTokens: 73_000, cost: null },
+		};
+		rerender(<LiveDisclosure {...props} turnStats={[stat]} />);
+		const summary = within(container.querySelector("dl")!);
+		expect(summary.getByText(/1\s*次/)).toBeTruthy();
+		expect(summary.getByText("💾73K")).toBeTruthy();
 	});
 });
