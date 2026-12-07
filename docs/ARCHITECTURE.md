@@ -392,6 +392,7 @@ pub struct GitHistory { pub commits: Vec<GitCommit>, pub fork_point: Option<Stri
 pub struct WorktreeInfo { pub path: String, pub branch: Option<String>, pub head: String, pub dirty: u32 /* uncommitted change count */, pub session_ids: Vec<String>,
   pub ahead: u32, pub behind: u32 /* vs local base main/master via `base...HEAD`; 0 for the base checkout or when no base */ }
 pub struct BaseSyncResult { pub merged_from_base: u32, pub fast_forwarded: u32 }
+pub struct DiffFileStat { pub path: String, pub added: u32, pub deleted: u32, pub binary: bool }
 pub struct TurnFile { pub path: String, pub status: String /* A M D */ }
 pub struct TurnCheckpoint { pub turn_id: String, pub session_id: String, pub user_item_id: Option<String>, pub prompt: String,
   pub before: String, pub after: String, pub head_before: Option<String>, pub head_after: Option<String>,
@@ -830,7 +831,7 @@ Plugin-SDK internal IPC and mobile are outside this capture boundary.
 - `fork_session(parent_id: String, entry_id: Option<String>, model: Option<String>) -> LiveSessionInfo` — full-session fork (never sends a prompt). Writes a cut copy of the parent's session file (`rpc/forkcut.rs`, shared with side chats: `Cut::LastCompleteTurn` = last assistant message without tool call, in-flight turn dropped; `Cut::AfterEntry(entry_id)` = exactly after the pinned answer, unknown id is an error) and starts omp with `--fork <cut file>` (temp file removed after start); no depth limit, no boundary prompt, all tools. Registers `session_meta` with `kind='fork'`, `parent_session_id`, `fork_depth 0`, `custom_name` `分支：<parent title>` (autotitle skips sessions with a parentSession header), inherits privacy placeholders; records the parent's space; model = explicit, else the parent's `provider/id`. Errors (missing file, held by a terminal) are returned in full. Mobile `/fork <消息>` = `fork_session` + send; mobile `/btw` stays a side chat; `GET /sessions/{id}/sidechats` and the empty-stub/archive-cascade rules only treat `kind='side'` as side chats (forks never cascade-archive)
 
 **C — git / services:**
-- `git_summary(cwd) -> GitSummary`, `git_log(cwd, limit: u32) -> GitHistory` (commits + `fork_point`/`base` for the timeline's "inherited from base" divider), `git_diff(cwd, path: Option<String>, sha: Option<String>) -> String`
+- `git_summary(cwd) -> GitSummary`, `git_log(cwd, limit: u32) -> GitHistory` (commits + `fork_point`/`base` for the timeline's "inherited from base" divider), `git_diff(cwd, path: Option<String>, sha: Option<String>) -> String`, `git_diff_stats(cwd, sha, base_sha: Option<String>) -> Vec<DiffFileStat>`
 - `git_create_worktree(repo, name, branch: Option<String>, base: Option<String>) -> WorktreeInfo` — `name` becomes the
   `.worktrees/<slug>` directory; `branch` (default `omp/<slug>`) is checked out when it exists, else created from `base`
   (default: current HEAD), `git_list_worktrees(repo) -> Vec<WorktreeInfo>`, `git_remove_worktree(repo, path, delete_branch: bool, force: bool, orphan_only?: bool)`. Orphan reclamation passes `orphan_only=true` and rechecks current session references; all removal paths reject active RPC/time-machine worktrees.

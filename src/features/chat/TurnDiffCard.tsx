@@ -3,11 +3,11 @@
 
 import clsx from "clsx";
 import { ChevronRight, ExternalLink, FileDiff } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
-import type { ToolResultInfo, TurnCheckpoint } from "../../lib/contracts";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import type { DiffFileStat, ToolResultInfo, TurnCheckpoint } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { useHomeDir } from "../../lib/hooks";
-import { gitDiff } from "../../lib/ipc";
+import { gitDiff, gitDiffStats } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { openFileLink } from "../../stores/filePreview";
 import { useT } from "../../stores/language";
@@ -16,7 +16,7 @@ import type { StepShape } from "./ExecutionDisclosure";
 import {
 	collectTurnDiffSummary,
 	normalizeTurnFilePath,
-	splitToolDiffByFile,
+	isLocalFilePath,
 	type TurnDiffStatus,
 } from "./turnDiffs";
 
@@ -26,8 +26,10 @@ const STATUS_CHIP_STYLE: Record<TurnDiffStatus, string> = {
 	D: "bg-[color-mix(in_oklab,var(--status-error)_14%,transparent)] text-[var(--status-error)]",
 };
 
-function openableFile(path: string): boolean {
-	return !/^(?!file:)[a-z][a-z0-9+.-]*:\/\//i.test(path);
+const turnDiffStatsCache = new Map<string, Record<string, DiffFileStat>>();
+
+export function clearTurnDiffStatsCacheForTest(): void {
+	turnDiffStatsCache.clear();
 }
 
 interface FetchedFileDiff {
@@ -37,6 +39,7 @@ interface FetchedFileDiff {
 	adds: number;
 	dels: number;
 	hasCounts: boolean;
+	sourceKey: string;
 }
 
 export const TurnDiffCard = memo(function TurnDiffCard({
@@ -46,7 +49,6 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 	liveTools,
 	turnCheckpoint,
 	sessionCwd = "",
-	isLatestTurn = false,
 }: {
 	sessionId: string;
 	steps: readonly StepShape[];
@@ -74,84 +76,80 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 	const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
 	const [fetchedByPath, setFetchedByPath] = useState<Record<string, FetchedFileDiff>>({});
 
-	const commitSha = turnCheckpoint?.commits?.[0];
-	const canFetchFromGit =
-		Boolean(sessionCwd) && (Boolean(commitSha) || (isLatestTurn && !turnCheckpoint?.undone));
-
-	// When an archived commit exists and some checkpoint files lack tool diffs (e.g. bash edits),
-	// hydrate their patches in one background git_diff call without altering collapsed card height.
-	const missingCommitDiffKey = useMemo(() => {
-		if (!sessionCwd || !commitSha) return "";
-		const missing = summary.files.filter((f) => f.diff === null).map((f) => f.path);
-		return missing.length > 0 ? `${sessionCwd}:${commitSha}:${missing.join("|")}` : "";
-	}, [sessionCwd, commitSha, summary.files]);
+	const statsSource = sessionCwd && turnCheckpoint?.restorable && turnCheckpoint.before && turnCheckpoint.after
+		? { sha: turnCheckpoint.after, baseSha: turnCheckpoint.before }
+		: sessionCwd && turnCheckpoint?.commits?.[0]
+			? { sha: turnCheckpoint.commits[0], baseSha: undefined }
+			: null;
+	const sha = statsSource?.sha;
+	const baseSha = statsSource?.baseSha;
+	const statsKey = sha ? `${sessionCwd}:${baseSha ?? ""}:${sha}` : "";
+	const [statsState, setStatsState] = useState<{
+		key: string;
+		byPath?: Record<string, DiffFileStat>;
+	}>({ key: "" });
+	const statsByPath = turnDiffStatsCache.get(statsKey) ?? (statsState.key === statsKey ? statsState.byPath : undefined);
+	const statsLoading = Boolean(statsKey && !statsByPath && statsState.key !== statsKey);
 
 	useEffect(() => {
-		if (!missingCommitDiffKey || !commitSha || !sessionCwd) return;
+		if (!sha || turnDiffStatsCache.has(statsKey)) return;
 		let cancelled = false;
-		gitDiff(sessionCwd, undefined, commitSha)
-			.then((patch) => {
-				if (cancelled || !patch.trim()) return;
-				const sections = splitToolDiffByFile(patch, []);
-				if (sections.length === 0) return;
-				setFetchedByPath((prev) => {
-					const next = { ...prev };
-					for (const sec of sections) {
-						const norm = normalizeTurnFilePath(sec.rawPath, sessionCwd);
-						const counts = diffCounts(parseDiff(sec.diff));
-						next[norm] = {
-							loading: false,
-							diff: sec.diff,
-							error: null,
-							adds: counts.adds,
-							dels: counts.dels,
-							hasCounts: true,
-						};
-					}
-					return next;
-				});
+		void gitDiffStats(sessionCwd, sha, baseSha)
+			.then((stats) => {
+				const byPath: Record<string, DiffFileStat> = Object.create(null);
+				for (const stat of stats) {
+					if (isLocalFilePath(stat.path)) byPath[normalizeTurnFilePath(stat.path, sessionCwd)] = stat;
+				}
+				if (turnDiffStatsCache.size >= 64) {
+					const oldestKey = turnDiffStatsCache.keys().next().value;
+					if (oldestKey !== undefined) turnDiffStatsCache.delete(oldestKey);
+				}
+				turnDiffStatsCache.set(statsKey, byPath);
+				if (!cancelled) setStatsState({ key: statsKey, byPath });
 			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, [missingCommitDiffKey, sessionCwd, commitSha]);
-
-	if (summary.files.length === 0) return null;
+			.catch(() => {
+				if (!cancelled) setStatsState({ key: statsKey });
+			});
+		return () => { cancelled = true; };
+	}, [statsKey, sessionCwd, sha, baseSha]);
 
 	const mergedFiles = summary.files.map((f) => {
-		const fetched = fetchedByPath[f.path];
-		if (f.diff !== null || !fetched) return { ...f, loading: false, error: null as string | null };
+		const fetched = fetchedByPath[f.path]?.sourceKey === statsKey ? fetchedByPath[f.path] : undefined;
+		const stat = statsByPath?.[f.path];
+		const fromAuthoritativeGit = stat !== undefined;
 		return {
 			...f,
-			diff: fetched.diff,
-			adds: fetched.hasCounts ? fetched.adds : f.adds,
-			dels: fetched.hasCounts ? fetched.dels : f.dels,
-			hasCounts: fetched.hasCounts || f.hasCounts,
-			loading: fetched.loading,
-			error: fetched.error,
+			diff: statsSource ? fetched?.diff ?? null : f.diff,
+			adds: stat ? stat.added : fetched?.hasCounts ? fetched.adds : f.adds,
+			dels: stat ? stat.deleted : fetched?.hasCounts ? fetched.dels : f.dels,
+			binary: stat?.binary ?? f.binary,
+			hasCounts: stat ? !stat.binary : fetched?.hasCounts || f.hasCounts,
+			fromAuthoritativeGit,
+			loading: fetched?.loading ?? false,
+			error: fetched?.error ?? null,
 		};
 	});
 
 	let totalAdds = 0;
 	let totalDels = 0;
-	let hasAnyCounts = false;
+	const allCountsKnown = mergedFiles.every((f) => f.binary || f.hasCounts);
+	const hasTextFiles = mergedFiles.some((f) => !f.binary);
 	for (const f of mergedFiles) {
-		if (f.hasCounts) {
+		if (!f.binary && f.hasCounts) {
 			totalAdds += f.adds;
 			totalDels += f.dels;
-			hasAnyCounts = true;
 		}
 	}
 
-	const loadSingleFileDiff = (path: string) => {
-		if (!canFetchFromGit) return;
+	const loadSingleFileDiff = useCallback((path: string) => {
+		if (!sha || statsByPath?.[path]?.binary) return;
 		const cur = fetchedByPath[path];
-		if (cur?.loading || cur?.diff !== undefined && cur.diff !== null) return;
+		if (cur?.sourceKey === statsKey) return;
 		setFetchedByPath((prev) => ({
 			...prev,
 			[path]: {
 				loading: true,
+				sourceKey: statsKey,
 				diff: null,
 				error: null,
 				adds: 0,
@@ -159,13 +157,14 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 				hasCounts: false,
 			},
 		}));
-		void gitDiff(sessionCwd, path, commitSha)
+		void gitDiff(sessionCwd, path, sha)
 			.then((patch) => {
 				const trimmed = patch.trim() ? patch : null;
 				const counts = trimmed ? diffCounts(parseDiff(trimmed)) : { adds: 0, dels: 0 };
 				setFetchedByPath((prev) => ({
 					...prev,
 					[path]: {
+						sourceKey: statsKey,
 						loading: false,
 						diff: trimmed,
 						error: null,
@@ -179,6 +178,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 				setFetchedByPath((prev) => ({
 					...prev,
 					[path]: {
+						sourceKey: statsKey,
 						loading: false,
 						diff: null,
 						error: errMsg(e),
@@ -188,7 +188,15 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 					},
 				}));
 			});
-	};
+	}, [sha, statsKey, statsByPath, fetchedByPath, sessionCwd]);
+
+	// Wait for binary metadata before requesting patches, including rows opened while stats load.
+	useEffect(() => {
+		if (statsLoading) return;
+		for (const path of expandedPaths) loadSingleFileDiff(path);
+	}, [expandedPaths, statsLoading, loadSingleFileDiff]);
+
+	if (summary.files.length === 0) return null;
 
 	const toggleCard = () => {
 		const nextOpen = !open;
@@ -196,18 +204,16 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 		if (nextOpen && mergedFiles.length === 1 && expandedPaths.size === 0) {
 			const only = mergedFiles[0];
 			setExpandedPaths(new Set([only.path]));
-			if (only.diff === null) loadSingleFileDiff(only.path);
 		}
 	};
 
-	const toggleFile = (path: string, hasInlineDiff: boolean) => {
+	const toggleFile = (path: string) => {
 		setExpandedPaths((prev) => {
 			const next = new Set(prev);
 			if (next.has(path)) {
 				next.delete(path);
 			} else {
 				next.add(path);
-				if (!hasInlineDiff) loadSingleFileDiff(path);
 			}
 			return next;
 		});
@@ -224,7 +230,6 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 		const next = new Set<string>();
 		for (const f of mergedFiles) {
 			next.add(f.path);
-			if (f.diff === null) loadSingleFileDiff(f.path);
 		}
 		setExpandedPaths(next);
 	};
@@ -262,7 +267,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 					<span className="whitespace-nowrap text-[12px] font-medium text-[var(--text)]">
 						{headerCountLabel}
 					</span>
-					{hasAnyCounts && (
+					{!statsLoading && allCountsKnown && hasTextFiles && (
 						<span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[12px] font-medium tabular-nums">
 							<span className="text-[var(--status-success)]">+{totalAdds}</span>
 							<span className="text-[var(--status-error)]">−{totalDels}</span>
@@ -307,13 +312,13 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 				>
 					{mergedFiles.map((f) => {
 						const fileOpen = expandedPaths.has(f.path);
-						const canOpenInEditor = openableFile(f.openPath) && f.status !== "D";
+						const canOpenInEditor = isLocalFilePath(f.openPath) && f.status !== "D";
 						return (
 							<div key={f.path} className="flex flex-col">
 								<div className="flex items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-[var(--ghost-hover)]">
 									<button
 										type="button"
-										onClick={() => toggleFile(f.path, f.diff !== null)}
+										onClick={() => toggleFile(f.path)}
 										aria-expanded={fileOpen}
 										className="flex min-w-0 flex-1 items-center gap-2 text-left"
 									>
@@ -340,7 +345,11 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 										>
 											{f.path}
 										</span>
-										{f.hasCounts && (
+										{f.binary ? (
+											<span className="whitespace-nowrap font-mono text-[11px] text-[var(--text-40)]">
+												{t("chat.turnDiff.binary")}
+											</span>
+										) : f.hasCounts && (
 											<span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums">
 												<span className="text-[var(--status-success)]">+{f.adds}</span>
 												<span className="text-[var(--status-error)]">−{f.dels}</span>
@@ -372,7 +381,9 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 
 								{fileOpen && (
 									<div className="border-t border-[var(--line)] bg-[var(--well-bg)]/50 px-3 py-2.5">
-										{f.diff !== null && f.diff.trim().length > 0 ? (
+										{f.binary ? (
+											<p className="text-[12px] text-[var(--text-40)]">{t("chat.turnDiff.noInlineDiff")}</p>
+										) : f.diff !== null && f.diff.trim().length > 0 ? (
 											<DiffView diff={f.diff} file={f.path} sessionId={sessionId} />
 										) : f.loading ? (
 											<p className="text-[12px] text-[var(--text-40)]">

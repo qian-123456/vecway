@@ -574,6 +574,13 @@ export interface PrUrlInfo {
 	isGithub: boolean;
 }
 
+export interface DiffFileStat {
+	path: string;
+	added: number;
+	deleted: number;
+	binary: boolean;
+}
+
 /** One file changed during an agent turn. */
 export interface TurnFile {
 	path: string;

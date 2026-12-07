@@ -22,6 +22,7 @@ export interface TurnDiffFileEntry {
 	diff: string | null;
 	/** True when `adds` / `dels` come from parsed diff lines rather than an unparsed status-only entry. */
 	hasCounts: boolean;
+	binary: boolean;
 }
 
 export interface TurnDiffSummary {
@@ -29,6 +30,7 @@ export interface TurnDiffSummary {
 	totalAdds: number;
 	totalDels: number;
 	hasAnyCounts: boolean;
+	allCountsKnown: boolean;
 	undone: boolean;
 }
 
@@ -37,6 +39,11 @@ const EDIT_LIKE_TOOLS = new Set(["edit", "edit_file", "ast_edit", "write", "writ
 
 const asObj = (v: unknown): Record<string, unknown> =>
 	typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+
+export function isLocalFilePath(rawPath: string): boolean {
+	const path = rawPath.trim();
+	return path.length > 0 && !/^(?!file:)[a-z][a-z0-9+.-]*:\/\//i.test(path);
+}
 
 /** Normalize a tool or Git path relative to `cwd` so both sources merge cleanly. */
 export function normalizeTurnFilePath(rawPath: string, cwd?: string): string {
@@ -129,7 +136,7 @@ export function splitToolDiffByFile(
 export function hasTurnEditedFiles(steps: readonly { kind: string; call?: { name: string; args: unknown } }[]): boolean {
 	for (const step of steps) {
 		if (step.kind !== "tool" || !step.call) continue;
-		if (EDIT_LIKE_TOOLS.has(step.call.name.toLowerCase()) && toolFilePaths(step.call.args).length > 0) {
+		if (EDIT_LIKE_TOOLS.has(step.call.name.toLowerCase()) && toolFilePaths(step.call.args).some(isLocalFilePath)) {
 			return true;
 		}
 	}
@@ -153,6 +160,7 @@ export function collectTurnDiffSummary({
 	const checkpointMap = new Map<string, TurnChangedFile>();
 	if (turnCheckpoint) {
 		for (const cf of turnCheckpoint.files) {
+			if (!isLocalFilePath(cf.path)) continue;
 			checkpointMap.set(normalizeTurnFilePath(cf.path, cwd), cf);
 		}
 	}
@@ -203,6 +211,7 @@ export function collectTurnDiffSummary({
 			const sections = splitToolDiffByFile(rawDiff, fallbackPaths);
 			const covered = new Set<string>();
 			for (const sec of sections) {
+				if (!isLocalFilePath(sec.rawPath)) continue;
 				const initialStatus: TurnDiffStatus = sec.inferredDeleted
 					? "D"
 					: sec.inferredAdded || WRITE_TOOLS.has(toolName)
@@ -219,6 +228,7 @@ export function collectTurnDiffSummary({
 			// Multi-file tool call whose diff did not split cleanly still lists remaining target files.
 			if (EDIT_LIKE_TOOLS.has(toolName)) {
 				for (const extra of rawPaths) {
+					if (!isLocalFilePath(extra)) continue;
 					const norm = normalizeTurnFilePath(extra, cwd);
 					if (!covered.has(norm)) {
 						ensure(extra, WRITE_TOOLS.has(toolName) ? "A" : "M");
@@ -229,7 +239,7 @@ export function collectTurnDiffSummary({
 		}
 
 		// `write` / `write_file` without `details.diff` (e.g. creating a brand-new file).
-		if (WRITE_TOOLS.has(toolName) && rawPaths.length > 0 && (res !== undefined || live?.status === "done" || step.item !== undefined)) {
+		if (WRITE_TOOLS.has(toolName) && rawPaths.length > 0 && isLocalFilePath(rawPaths[0]) && (res !== undefined || live?.status === "done" || step.item !== undefined)) {
 			const content = asObj(step.call.args).content;
 			const entry = ensure(rawPaths[0], "A");
 			if (typeof content === "string") {
@@ -285,6 +295,7 @@ export function collectTurnDiffSummary({
 			dels: entry.dels,
 			diff,
 			hasCounts: entry.hasCounts,
+			binary: false,
 		});
 	}
 
@@ -293,6 +304,7 @@ export function collectTurnDiffSummary({
 		totalAdds,
 		totalDels,
 		hasAnyCounts,
+		allCountsKnown: files.every((f) => f.binary || f.hasCounts),
 		undone: Boolean(turnCheckpoint?.undone),
 	};
 }

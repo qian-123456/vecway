@@ -689,6 +689,7 @@ pub fn run() {
             git::commands::git_repo_root,
             git::commands::git_log,
             git::commands::git_diff,
+            git::commands::git_diff_stats,
             git::commands::git_create_worktree,
             git::commands::git_list_worktrees,
             git::commands::git_remove_worktree,

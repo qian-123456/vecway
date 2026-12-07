@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::cmd::{git, git_ok};
 use super::status::{diff_base, status};
-use crate::contracts::{GitCommit, GitHistory};
+use crate::contracts::{DiffFileStat, GitCommit, GitHistory};
 
 /// Max diff size returned to the UI.
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
@@ -194,6 +194,78 @@ pub fn diff(dir: &Path, path: Option<&str>, sha: Option<&str>) -> Result<String,
     Ok(cap(out))
 }
 
+/// Parse `git diff --numstat -z` / `git show --numstat -z --format=` output.
+pub fn parse_diff_stats(raw: &[u8]) -> Vec<DiffFileStat> {
+    let text = String::from_utf8_lossy(raw);
+    let mut stats = Vec::new();
+    let mut fields = text.split('\0');
+    while let Some(field) = fields.next() {
+        let field = field.trim_start_matches(['\r', '\n']);
+        if field.is_empty() {
+            continue;
+        }
+        let mut parts = field.splitn(3, '\t');
+        let (Some(a), Some(d), Some(p)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = if p.is_empty() {
+            // Defensive handling for rename format: `a\td\t\0old\0new\0`.
+            let _old = fields.next();
+            let Some(new_path) = fields.next() else {
+                continue;
+            };
+            if new_path.is_empty() {
+                continue;
+            }
+            new_path.to_string()
+        } else {
+            p.to_string()
+        };
+        let (binary, added, deleted) = if a == "-" && d == "-" {
+            (true, 0, 0)
+        } else {
+            (false, a.parse().unwrap_or(0), d.parse().unwrap_or(0))
+        };
+        stats.push(DiffFileStat {
+            path,
+            added,
+            deleted,
+            binary,
+        });
+    }
+    stats
+}
+
+/// Per-file line stats for a single commit (`base_sha = None`) or commit range (`base_sha..sha`).
+pub fn diff_stats(
+    dir: &Path,
+    sha: &str,
+    base_sha: Option<&str>,
+) -> Result<Vec<DiffFileStat>, String> {
+    if !valid_sha(sha) {
+        return Err("invalid commit id".into());
+    }
+    if let Some(base) = base_sha {
+        if !valid_sha(base) {
+            return Err("invalid commit id".into());
+        }
+    }
+    let top = git_ok(dir, &["rev-parse", "--show-toplevel"])?;
+    let top = Path::new(top.trim());
+    let out = if let Some(base) = base_sha {
+        git(top, &["diff", "--numstat", "-z", "--no-renames", base, sha])?
+    } else {
+        git(
+            top,
+            &["show", "--numstat", "-z", "--no-renames", "--format=", sha],
+        )?
+    };
+    if !out.ok() {
+        return Err(out.err_msg());
+    }
+    Ok(parse_diff_stats(&out.stdout))
+}
+
 /// `git reset --soft|--hard <sha>`.
 pub fn reset_to(dir: &Path, sha: &str, mode: &str) -> Result<(), String> {
     if !valid_sha(sha) {
@@ -228,5 +300,147 @@ mod tests {
         assert!(!valid_sha("--hard"));
         assert!(!valid_sha("abc"));
         assert!(!valid_sha("HEAD~1"));
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_repo(tag: &str) -> TempDirGuard {
+        let dir =
+            std::env::temp_dir().join(format!("vecway-git-history-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git_ok(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git_ok(&dir, &["config", "user.name", "Test"]).unwrap();
+        git_ok(&dir, &["config", "user.email", "t@example.com"]).unwrap();
+        git_ok(&dir, &["config", "commit.gpgsign", "false"]).unwrap();
+        TempDirGuard(dir)
+    }
+
+    #[test]
+    fn parse_diff_stats_handles_text_binary_empty_and_rename() {
+        assert!(parse_diff_stats(b"").is_empty());
+        assert!(parse_diff_stats(b"\n\0").is_empty());
+
+        let raw = b"12\t3\tsrc/main.rs\0-\t-\tassets/logo.png\x004\t1\t\0old.txt\0new.txt\0";
+        let stats = parse_diff_stats(raw);
+        assert_eq!(
+            stats,
+            vec![
+                DiffFileStat {
+                    path: "src/main.rs".into(),
+                    added: 12,
+                    deleted: 3,
+                    binary: false,
+                },
+                DiffFileStat {
+                    path: "assets/logo.png".into(),
+                    added: 0,
+                    deleted: 0,
+                    binary: true,
+                },
+                DiffFileStat {
+                    path: "new.txt".into(),
+                    added: 4,
+                    deleted: 1,
+                    binary: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_stats_commit_range_and_single_commit() {
+        let repo = temp_repo("diff-stats");
+        let dir = &repo.0;
+
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("keep.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("drop.txt"), "bye1\nbye2\n").unwrap();
+        git_ok(dir, &["add", "-A"]).unwrap();
+        git_ok(dir, &["commit", "-q", "-m", "root"]).unwrap();
+        let c1 = git_ok(dir, &["rev-parse", "HEAD"]).unwrap();
+        let c1 = c1.trim().to_string();
+
+        // Single-commit on root commit.
+        let root_stats = diff_stats(dir, &c1, None).unwrap();
+        assert_eq!(
+            root_stats,
+            vec![
+                DiffFileStat {
+                    path: "drop.txt".into(),
+                    added: 2,
+                    deleted: 0,
+                    binary: false,
+                },
+                DiffFileStat {
+                    path: "keep.txt".into(),
+                    added: 3,
+                    deleted: 0,
+                    binary: false,
+                },
+            ]
+        );
+
+        // Second commit: modify, delete, add text, add binary.
+        std::fs::write(dir.join("keep.txt"), "one\ntwo-edited\nthree\nfour\n").unwrap();
+        std::fs::remove_file(dir.join("drop.txt")).unwrap();
+        std::fs::write(dir.join("sub/added.txt"), "a\nb\nc\nd\n").unwrap();
+        std::fs::write(dir.join("image.bin"), b"\x00\x01\x02\x03\x89PNG\r\n\x1a\n").unwrap();
+        git_ok(dir, &["add", "-A"]).unwrap();
+        git_ok(dir, &["commit", "-q", "-m", "second"]).unwrap();
+        let c2 = git_ok(dir, &["rev-parse", "HEAD"]).unwrap();
+        let c2 = c2.trim().to_string();
+
+        let expected = vec![
+            DiffFileStat {
+                path: "drop.txt".into(),
+                added: 0,
+                deleted: 2,
+                binary: false,
+            },
+            DiffFileStat {
+                path: "image.bin".into(),
+                added: 0,
+                deleted: 0,
+                binary: true,
+            },
+            DiffFileStat {
+                path: "keep.txt".into(),
+                added: 2,
+                deleted: 1,
+                binary: false,
+            },
+            DiffFileStat {
+                path: "sub/added.txt".into(),
+                added: 4,
+                deleted: 0,
+                binary: false,
+            },
+        ];
+
+        // Range diff from subdirectory resolves repo toplevel.
+        assert_eq!(
+            diff_stats(&dir.join("sub"), &c2, Some(&c1)).unwrap(),
+            expected
+        );
+        // Single-commit diff matches when parent is c1.
+        assert_eq!(diff_stats(dir, &c2, None).unwrap(), expected);
+    }
+
+    #[test]
+    fn diff_stats_rejects_invalid_sha() {
+        let repo = temp_repo("diff-stats-invalid");
+        let dir = &repo.0;
+
+        assert!(diff_stats(dir, "--stat", None).is_err());
+        assert!(diff_stats(dir, "abc", None).is_err());
+        assert!(diff_stats(dir, "HEAD~1", None).is_err());
+        assert!(diff_stats(dir, "deadbeef", Some("--no-index")).is_err());
+        assert!(diff_stats(dir, "deadbeef", Some("bad")).is_err());
     }
 }

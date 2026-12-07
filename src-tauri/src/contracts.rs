@@ -861,6 +861,15 @@ pub struct PrUrlInfo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DiffFileStat {
+    pub path: String,
+    pub added: u32,
+    pub deleted: u32,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TurnFile {
     pub path: String,
     /// "A" created during the turn, "M" modified, "D" deleted.

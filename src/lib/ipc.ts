@@ -21,6 +21,7 @@ import type {
 	BaseSyncResult,
 	BranchInfo,
 	DdnsStatus,
+	DiffFileStat,
 	DiscoveredModel,
 	DirEntry,
 	GitHistory,
@@ -370,6 +371,13 @@ export const gitDiff = (cwd: string, path?: string, sha?: string) =>
 		cwd,
 		path: path ?? null,
 		sha: sha ?? null,
+	});
+
+export const gitDiffStats = (cwd: string, sha: string, baseSha?: string) =>
+	invoke<DiffFileStat[]>("git_diff_stats", {
+		cwd,
+		sha,
+		baseSha: baseSha ?? null,
 	});
 
 export const gitCreateWorktree = (

@@ -9,8 +9,8 @@ use tauri::Emitter;
 
 use super::{badge, base_sync, checkpoints_ext, history, status, tm, turns, worktree};
 use crate::contracts::{
-    BaseSyncResult, BranchInfo, GitBadge, GitHistory, GitSummary, MergePreview, PrUrlInfo, TmRun,
-    TurnCheckpoint, TurnUndoResult, WorktreeInfo,
+    BaseSyncResult, BranchInfo, DiffFileStat, GitBadge, GitHistory, GitSummary, MergePreview,
+    PrUrlInfo, TmRun, TurnCheckpoint, TurnUndoResult, WorktreeInfo,
 };
 use crate::state::AppState;
 
@@ -272,6 +272,24 @@ pub async fn git_diff(
     sha: Option<String>,
 ) -> Result<String, String> {
     diff_for_cwd(cwd, path, sha).await
+}
+
+pub(crate) async fn diff_stats_for_cwd(
+    cwd: String,
+    sha: String,
+    base_sha: Option<String>,
+) -> Result<Vec<DiffFileStat>, String> {
+    blocking(move || history::diff_stats(&PathBuf::from(cwd), &sha, base_sha.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_diff_stats(
+    _state: tauri::State<'_, AppState>,
+    cwd: String,
+    sha: String,
+    base_sha: Option<String>,
+) -> Result<Vec<DiffFileStat>, String> {
+    diff_stats_for_cwd(cwd, sha, base_sha).await
 }
 
 #[tauri::command]
