@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionMeta, Workspace } from "../../lib/contracts";
 import {
+	DEFAULT_REORDER_THRESHOLD_MS,
 	DELETED_LABEL,
 	UNASSIGNED_LABEL,
 	createSubgroups,
@@ -11,6 +12,7 @@ import {
 	needsAttention,
 	nestSideChats,
 	snapshotOrder,
+	snapshotSidebarOrder,
 } from "./grouping";
 
 function makeSession(partial: Partial<SessionMeta>): SessionMeta {
@@ -907,5 +909,137 @@ describe("nestSideChats", () => {
 	it("nests side chats of side chats", () => {
 		const list = [side("c2", "c1"), makeSession({ id: "p" }), side("c1", "p")];
 		expect(nestSideChats(list).map((s) => s.id)).toEqual(["p", "c1", "c2"]);
+	});
+});
+
+describe("active run stability & reorder threshold", () => {
+	const ws1: Workspace = { id: "p1", name: "P1", path: "/p1", kind: "project", sort: 0, mode: "code" };
+	const ws2: Workspace = { id: "p2", name: "P2", path: "/p2", kind: "project", sort: 1, mode: "code" };
+
+	it("keeps simultaneously running sessions in run-start order even when updatedAt ticks", () => {
+		const a = makeSession({
+			id: "a",
+			workspaceId: "p1",
+			status: "working",
+			updatedAt: "2026-12-07T10:05:00Z",
+		});
+		const b = makeSession({
+			id: "b",
+			workspaceId: "p1",
+			status: "working",
+			updatedAt: "2026-12-07T10:00:20Z",
+		});
+		const runStartedAt = new Map([
+			["a", Date.parse("2026-12-07T10:00:00Z")],
+			["b", Date.parse("2026-12-07T10:00:15Z")],
+		]);
+
+		const first = groupSessions([a, b], [ws1], { runStartedAt });
+		const ids = (r: typeof first) => r.workspaceGroups[0].subgroups[0].sessions.map((s) => s.id);
+		expect(ids(first)).toEqual(["b", "a"]);
+
+		// Even after `a` ticks much newer while `b` is quiet in a long tool call,
+		// both are still running so they stay ordered by run-start time.
+		const prev = snapshotSidebarOrder(first);
+		const aTicked = { ...a, updatedAt: "2026-12-07T10:08:00Z" };
+		const second = groupSessions([aTicked, b], [ws1], {
+			runStartedAt,
+			previousOrder: prev,
+			reorderThresholdMs: DEFAULT_REORDER_THRESHOLD_MS,
+		});
+		expect(ids(second)).toEqual(["b", "a"]);
+	});
+
+	it("prevents a newly finished session from jumping over a still-running session", () => {
+		const a = makeSession({
+			id: "a",
+			workspaceId: "p1",
+			status: "working",
+			updatedAt: "2026-12-07T10:00:00Z",
+		});
+		const b = makeSession({
+			id: "b",
+			workspaceId: "p1",
+			status: "working",
+			updatedAt: "2026-12-07T10:04:58Z",
+		});
+		const runStartedAt = new Map([
+			["a", Date.parse("2026-12-07T10:00:00Z")],
+			["b", Date.parse("2026-12-07T10:00:15Z")],
+		]);
+		const first = groupSessions([a, b], [ws1], { runStartedAt });
+		const prev = snapshotSidebarOrder(first);
+
+		// `a` finishes at 10:05:00 while `b` is still running (updatedAt 10:04:58).
+		const aDone = { ...a, status: "idle" as const, updatedAt: "2026-12-07T10:05:00Z" };
+		const runAfter = new Map([["b", Date.parse("2026-12-07T10:00:15Z")]]);
+		const second = groupSessions([aDone, b], [ws1], {
+			runStartedAt: runAfter,
+			previousOrder: prev,
+			reorderThresholdMs: DEFAULT_REORDER_THRESHOLD_MS,
+		});
+		expect(second.workspaceGroups[0].subgroups[0].sessions.map((s) => s.id)).toEqual(["b", "a"]);
+	});
+
+	it("holds session, project, and unassignedGroup order within reorderThresholdMs and promotes beyond it", () => {
+		const s1 = makeSession({ id: "s1", workspaceId: "p1", updatedAt: "2026-12-07T10:00:10Z" });
+		const s2 = makeSession({ id: "s2", workspaceId: "p2", updatedAt: "2026-12-07T10:00:00Z" });
+		const u1 = makeSession({ id: "u1", workspaceId: null, cwd: "/u1", updatedAt: "2026-12-07T10:00:10Z" });
+		const u2 = makeSession({ id: "u2", workspaceId: null, cwd: "/u2", updatedAt: "2026-12-07T10:00:00Z" });
+
+		const first = groupSessions([s1, s2, u1, u2], [ws1, ws2], { projectSort: "updated" });
+		expect(first.workspaceGroups.map((w) => w.workspace.id)).toEqual(["p1", "p2"]);
+		expect(first.unassignedGroups.map((u) => u.key)).toEqual(["/u1", "/u2"]);
+
+		const prev = snapshotSidebarOrder(first);
+
+		// 20s lead (< 60s threshold): order stays [p1, p2] and [/u1, /u2].
+		const within = groupSessions(
+			[
+				s1,
+				{ ...s2, updatedAt: "2026-12-07T10:00:30Z" },
+				u1,
+				{ ...u2, updatedAt: "2026-12-07T10:00:30Z" },
+			],
+			[ws1, ws2],
+			{ projectSort: "updated", previousOrder: prev, reorderThresholdMs: 60_000 },
+		);
+		expect(within.workspaceGroups.map((w) => w.workspace.id)).toEqual(["p1", "p2"]);
+		expect(within.unassignedGroups.map((u) => u.key)).toEqual(["/u1", "/u2"]);
+
+		// 70s lead (>= 60s threshold): p2 and /u2 overtake p1 and /u1.
+		const beyond = groupSessions(
+			[
+				s1,
+				{ ...s2, updatedAt: "2026-12-07T10:01:20Z" },
+				u1,
+				{ ...u2, updatedAt: "2026-12-07T10:01:20Z" },
+			],
+			[ws1, ws2],
+			{ projectSort: "updated", previousOrder: prev, reorderThresholdMs: 60_000 },
+		);
+		expect(beyond.workspaceGroups.map((w) => w.workspace.id)).toEqual(["p2", "p1"]);
+		expect(beyond.unassignedGroups.map((u) => u.key)).toEqual(["/u2", "/u1"]);
+	});
+
+	it("freezes project and unassignedGroup order when frozenProjectOrder / frozenUnassignedGroupOrder are set", () => {
+		const s1 = makeSession({ id: "s1", workspaceId: "p1", updatedAt: "2026-12-07T10:00:00Z" });
+		const s2 = makeSession({ id: "s2", workspaceId: "p2", updatedAt: "2026-12-07T10:10:00Z" });
+		const u1 = makeSession({ id: "u1", workspaceId: null, cwd: "/u1", updatedAt: "2026-12-07T10:00:00Z" });
+		const u2 = makeSession({ id: "u2", workspaceId: null, cwd: "/u2", updatedAt: "2026-12-07T10:10:00Z" });
+
+		const res = groupSessions([s1, s2, u1, u2], [ws1, ws2], {
+			projectSort: "updated",
+			frozenProjectOrder: new Map([
+				["p1", 0],
+				["p2", 1],
+			]),
+			frozenUnassignedGroupOrder: new Map([
+				["/u1", 0],
+				["/u2", 1],
+			]),
+		});
+		expect(res.workspaceGroups.map((w) => w.workspace.id)).toEqual(["p1", "p2"]);
+		expect(res.unassignedGroups.map((u) => u.key)).toEqual(["/u1", "/u2"]);
 	});
 });

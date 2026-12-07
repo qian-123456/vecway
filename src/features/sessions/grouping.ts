@@ -71,6 +71,28 @@ export interface GroupingOptions {
 	 */
 	frozenOrder?: ReadonlyMap<string, number>;
 	/**
+	 * When set (pointer over list), freeze project & unassigned-group order
+	 * by rank asc; ids absent (new) fall back to normal sort.
+	 */
+	frozenProjectOrder?: ReadonlyMap<string, number>;
+	frozenUnassignedGroupOrder?: ReadonlyMap<string, number>;
+	/**
+	 * Previous render's order used to apply `reorderThresholdMs` when sorting
+	 * by `updatedAt`, preventing active sessions/projects from leapfrogging.
+	 */
+	previousOrder?: PreviousSidebarOrder;
+	/**
+	 * Minimum timestamp lead (ms) required for an existing item to overtake a
+	 * higher-ranked item when sorting by `updatedAt`. Defaults to
+	 * `DEFAULT_REORDER_THRESHOLD_MS` when `previousOrder` is provided; 0 disables.
+	 */
+	reorderThresholdMs?: number;
+	/**
+	 * Run-start timestamps (ms) for active (`needsAttention`) sessions so
+	 * multiple simultaneously running sessions stay ordered by start time.
+	 */
+	runStartedAt?: ReadonlyMap<string, number>;
+	/**
 	 * Default true. When false, every workspace collapses to ONE flat
 	 * `default`/`isMain` subgroup (no worktree/branch split, no deleted-worktree
 	 * folder) and deleted-worktree unassigned sessions join the normal list.
@@ -82,6 +104,18 @@ export interface GroupingOptions {
 	sessionSort?: "updated" | "created" | "title";
 	/** Project workspace sort order. Default "custom". */
 	projectSort?: "custom" | "updated" | "name";
+}
+
+/**
+ * Default timestamp lead (ms) required for an existing session or project to
+ * overtake a higher-ranked item when sorting by `updatedAt`.
+ */
+export const DEFAULT_REORDER_THRESHOLD_MS = 60_000;
+
+export interface PreviousSidebarOrder {
+	sessions: ReadonlyMap<string, number>;
+	projects: ReadonlyMap<string, number>;
+	unassignedGroups: ReadonlyMap<string, number>;
 }
 
 /** Label for the collapsed unassigned bucket (PLAN.md §66 未归档桶). */
@@ -145,6 +179,26 @@ export function snapshotOrder(g: GroupedSessionsResult): Map<string, number> {
 	}
 
 	return order;
+}
+
+/** Rank of every project workspace and unassigned directory group in render order. */
+export function snapshotProjectOrder(g: GroupedSessionsResult): {
+	projects: Map<string, number>;
+	unassignedGroups: Map<string, number>;
+} {
+	const projects = new Map<string, number>();
+	g.workspaceGroups.forEach((wg, i) => projects.set(wg.workspace.id, i));
+	const unassignedGroups = new Map<string, number>();
+	g.unassignedGroups.forEach((ug, i) => unassignedGroups.set(ug.key, i));
+	return { projects, unassignedGroups };
+}
+
+/** Full sidebar order snapshot (sessions, projects, unassigned directory groups). */
+export function snapshotSidebarOrder(g: GroupedSessionsResult): PreviousSidebarOrder {
+	return {
+		sessions: snapshotOrder(g),
+		...snapshotProjectOrder(g),
+	};
 }
 
 function normalizePath(p: string): string {
@@ -334,9 +388,17 @@ function parseTimestamp(ts: string | null | undefined): number {
 function buildSessionTimeMap(
 	sessions: readonly SessionMeta[],
 	sessionSort: GroupingOptions["sessionSort"] = "updated",
+	runStartedAt?: ReadonlyMap<string, number>,
 ): Map<string, number> {
 	const map = new Map<string, number>();
 	for (const s of sessions) {
+		if (sessionSort === "updated" && runStartedAt && needsAttention(s)) {
+			const started = runStartedAt.get(s.id);
+			if (started !== undefined) {
+				map.set(s.id, started);
+				continue;
+			}
+		}
 		const ts =
 			sessionSort === "created"
 				? s.createdAt || s.updatedAt
@@ -344,6 +406,79 @@ function buildSessionTimeMap(
 		map.set(s.id, parseTimestamp(ts));
 	}
 	return map;
+}
+
+/**
+ * Sort `items` newest-first by `getSortTime`, while preserving `prevRank` order
+ * for existing items unless `canOvertake(curr, prev)` holds (by default,
+ * `curr` leads `prev` by at least `thresholdMs`). Fresh items not in `prevRank`
+ * are merged at their `getSortTime` position.
+ */
+export function sortWithThreshold<T>(
+	items: readonly T[],
+	getId: (item: T) => string,
+	getSortTime: (item: T) => number,
+	prevRank: ReadonlyMap<string, number> | undefined,
+	thresholdMs: number,
+	tieBreak?: (a: T, b: T) => number,
+	canOvertake?: (curr: T, prev: T) => boolean,
+): T[] {
+	if (items.length <= 1) return [...items];
+
+	const compareFresh = (a: T, b: T): number => {
+		const diff = getSortTime(b) - getSortTime(a);
+		if (diff !== 0) return diff;
+		return tieBreak ? tieBreak(a, b) : 0;
+	};
+
+	if (!prevRank || prevRank.size === 0 || thresholdMs <= 0) {
+		return [...items].sort(compareFresh);
+	}
+
+	const existing: T[] = [];
+	const fresh: T[] = [];
+	for (const item of items) {
+		if (prevRank.has(getId(item))) {
+			existing.push(item);
+		} else {
+			fresh.push(item);
+		}
+	}
+
+	existing.sort((a, b) => prevRank.get(getId(a))! - prevRank.get(getId(b))!);
+
+	const overtakes =
+		canOvertake ??
+		((curr: T, prev: T) => getSortTime(curr) - getSortTime(prev) >= thresholdMs);
+
+	for (let i = 1; i < existing.length; i++) {
+		const curr = existing[i];
+		let target = i;
+		while (target > 0 && overtakes(curr, existing[target - 1])) {
+			target--;
+		}
+		if (target !== i) {
+			existing.splice(i, 1);
+			existing.splice(target, 0, curr);
+		}
+	}
+
+	if (fresh.length === 0) return existing;
+
+	fresh.sort(compareFresh);
+	const merged: T[] = [];
+	let fi = 0;
+	let ei = 0;
+	while (fi < fresh.length && ei < existing.length) {
+		if (getSortTime(fresh[fi]) >= getSortTime(existing[ei])) {
+			merged.push(fresh[fi++]);
+		} else {
+			merged.push(existing[ei++]);
+		}
+	}
+	while (fi < fresh.length) merged.push(fresh[fi++]);
+	while (ei < existing.length) merged.push(existing[ei++]);
+	return merged;
 }
 
 function createSessionComparator(
@@ -413,14 +548,15 @@ export function createSubgroups(
 	sessions: SessionMeta[],
 	worktrees?: WorktreeInfo[],
 	customCompare?: (a: SessionMeta, b: SessionMeta) => number,
+	sortSessions?: (items: SessionMeta[]) => SessionMeta[],
 ): { subgroups: BranchSubgroup[]; hasMultipleSubgroups: boolean } {
 	if (sessions.length === 0 && (!worktrees || worktrees.length === 0)) {
 		return { subgroups: [], hasMultipleSubgroups: false };
 	}
 
-	const timeMap = customCompare ? null : buildSessionTimeMap(sessions);
-	const compare = customCompare ?? createSessionComparator(timeMap!);
-
+	const timeMap = customCompare || sortSessions ? null : buildSessionTimeMap(sessions);
+	const compare = customCompare ?? (timeMap ? createSessionComparator(timeMap) : undefined);
+	const sortList = sortSessions ?? ((items: SessionMeta[]) => [...items].sort(compare!));
 	const bucketMap = new Map<
 		string,
 		{
@@ -545,7 +681,7 @@ export function createSubgroups(
 				isMain: index === 0,
 				path: wt.path,
 				createCwd: wt.path,
-				sessions: nestSideChats([...(worktreeItems.get(wt.path) ?? [])].sort(compare)),
+				sessions: nestSideChats(sortList(worktreeItems.get(wt.path) ?? [])),
 				totalCount: worktreeItems.get(wt.path)?.length ?? 0,
 			},
 		}));
@@ -564,7 +700,7 @@ export function createSubgroups(
 			deleted: bucket.deleted,
 			isMain: bucket.isMain,
 			createCwd: bucket.items[0]?.cwd,
-			sessions: nestSideChats([...bucket.items].sort(compare)),
+			sessions: nestSideChats(sortList(bucket.items)),
 			totalCount: bucket.items.length,
 		})),
 	);
@@ -614,9 +750,43 @@ export function groupSessions(
 
 	const sessionSort = options.sessionSort ?? "updated";
 	const projectSort = options.projectSort ?? "custom";
-	const timeMap = buildSessionTimeMap(modeSessions, sessionSort);
+	const thresholdMs =
+		options.reorderThresholdMs ??
+		(options.previousOrder ? DEFAULT_REORDER_THRESHOLD_MS : 0);
+	const actualTimeMap = buildSessionTimeMap(modeSessions, sessionSort);
+	const timeMap =
+		sessionSort === "updated" && options.runStartedAt
+			? buildSessionTimeMap(modeSessions, sessionSort, options.runStartedAt)
+			: actualTimeMap;
 	const compare = createSessionComparator(timeMap, options.frozenOrder, sessionSort);
-
+	const sortSessionList = (items: SessionMeta[]): SessionMeta[] => {
+		if (
+			options.frozenOrder ||
+			sessionSort !== "updated" ||
+			!options.previousOrder?.sessions ||
+			thresholdMs <= 0
+		) {
+			return [...items].sort(compare);
+		}
+		const prevSessions = options.previousOrder.sessions;
+		const canOvertake = (curr: SessionMeta, prev: SessionMeta): boolean => {
+			if (needsAttention(curr) && needsAttention(prev)) {
+				return (timeMap.get(curr.id) ?? 0) - (timeMap.get(prev.id) ?? 0) >= thresholdMs;
+			}
+			const currTs = actualTimeMap.get(curr.id) ?? 0;
+			const prevTs = Math.max(actualTimeMap.get(prev.id) ?? 0, timeMap.get(prev.id) ?? 0);
+			return currTs - prevTs >= thresholdMs;
+		};
+		return sortWithThreshold(
+			items,
+			(s) => s.id,
+			(s) => timeMap.get(s.id) ?? 0,
+			prevSessions,
+			thresholdMs,
+			undefined,
+			canOvertake,
+		);
+	};
 	const visibleSessions = filterSessions(modeSessions, options);
 
 	const globalWs = modeWorkspaces.find((w) => w.kind === "global") ?? null;
@@ -644,22 +814,56 @@ export function groupSessions(
 		for (const ws of unsortedProjectWorkspaces) {
 			let newest = 0;
 			for (const s of sessionMap.get(ws.id) ?? []) {
-				const ts = timeMap.get(s.id) ?? 0;
+				const ts = actualTimeMap.get(s.id) ?? 0;
 				if (ts > newest) newest = ts;
 			}
 			projectLatestTime.set(ws.id, newest);
 		}
 	}
-	const projectWorkspaces = [...unsortedProjectWorkspaces].sort((a, b) => {
-		if (projectSort === "name") {
-			return a.name.localeCompare(b.name) || (a.sort - b.sort);
+	const projectTieBreak = (a: Workspace, b: Workspace) =>
+		(a.sort - b.sort) || a.name.localeCompare(b.name);
+	const projectWorkspaces = (() => {
+		if (options.frozenProjectOrder) {
+			const frozen = options.frozenProjectOrder;
+			return [...unsortedProjectWorkspaces].sort((a, b) => {
+				const rA = frozen.get(a.id);
+				const rB = frozen.get(b.id);
+				if (rA !== undefined && rB !== undefined) {
+					return rA !== rB ? rA - rB : projectTieBreak(a, b);
+				}
+				if (rA === undefined && rB !== undefined) return -1;
+				if (rA !== undefined && rB === undefined) return 1;
+				if (projectSort === "name") {
+					return a.name.localeCompare(b.name) || (a.sort - b.sort);
+				}
+				if (projectSort === "updated") {
+					const diff = (projectLatestTime.get(b.id) ?? 0) - (projectLatestTime.get(a.id) ?? 0);
+					if (diff !== 0) return diff;
+				}
+				return projectTieBreak(a, b);
+			});
 		}
-		if (projectSort === "updated") {
-			const diff = (projectLatestTime.get(b.id) ?? 0) - (projectLatestTime.get(a.id) ?? 0);
-			if (diff !== 0) return diff;
+		if (projectSort === "updated" && options.previousOrder?.projects && thresholdMs > 0) {
+			return sortWithThreshold(
+				unsortedProjectWorkspaces,
+				(ws) => ws.id,
+				(ws) => projectLatestTime.get(ws.id) ?? 0,
+				options.previousOrder.projects,
+				thresholdMs,
+				projectTieBreak,
+			);
 		}
-		return (a.sort - b.sort) || a.name.localeCompare(b.name);
-	});
+		return [...unsortedProjectWorkspaces].sort((a, b) => {
+			if (projectSort === "name") {
+				return a.name.localeCompare(b.name) || (a.sort - b.sort);
+			}
+			if (projectSort === "updated") {
+				const diff = (projectLatestTime.get(b.id) ?? 0) - (projectLatestTime.get(a.id) ?? 0);
+				if (diff !== 0) return diff;
+			}
+			return projectTieBreak(a, b);
+		});
+	})();
 
 	// Split unassigned: sessions on deleted worktrees go to a dedicated dimmed
 	// bucket instead of vanishing (or polluting the live list).
@@ -669,11 +873,9 @@ export function groupSessions(
 	const unassignedLive = unassignedSessions.filter((s) => !s.pinned && !isDeletedWt(s));
 	const unassignedDeleted = unassignedSessions.filter((s) => !s.pinned && isDeletedWt(s));
 
-	const pinnedSessions = visibleSessions
-		.filter((s) => s.pinned)
-		.sort(compare);
-	const unassigned = nestSideChats([...unassignedLive].sort(compare));
-	const deletedSessions = nestSideChats([...unassignedDeleted].sort(compare));
+	const pinnedSessions = sortSessionList(visibleSessions.filter((s) => s.pinned));
+	const unassigned = nestSideChats(sortSessionList(unassignedLive));
+	const deletedSessions = nestSideChats(sortSessionList(unassignedDeleted));
 
 	// Group unassigned live sessions by repoRoot ?? cwd (Contract 5 / G15)
 	const unassignedGroupMap = new Map<string, SessionMeta[]>();
@@ -696,10 +898,10 @@ export function groupSessions(
 	}[] = [];
 
 	for (const [cwd, items] of unassignedGroupMap.entries()) {
-		const sorted = nestSideChats([...items].sort(compare));
+		const sorted = nestSideChats(sortSessionList(items));
 		let newest = 0;
 		for (const item of items) {
-			const t = timeMap.get(item.id) ?? 0;
+			const t = actualTimeMap.get(item.id) ?? 0;
 			if (t > newest) newest = t;
 		}
 		rawUnassignedGroups.push({
@@ -712,8 +914,30 @@ export function groupSessions(
 	}
 
 	// Newest group first
-	rawUnassignedGroups.sort((a, b) => b.newestTime - a.newestTime);
-	const unassignedGroups = rawUnassignedGroups.map(({ key, cwd, label, sessions }) => ({
+	const orderedUnassignedGroups = (() => {
+		if (options.frozenUnassignedGroupOrder) {
+			const frozen = options.frozenUnassignedGroupOrder;
+			return [...rawUnassignedGroups].sort((a, b) => {
+				const rA = frozen.get(a.key);
+				const rB = frozen.get(b.key);
+				if (rA !== undefined && rB !== undefined) return rA - rB;
+				if (rA === undefined && rB !== undefined) return -1;
+				if (rA !== undefined && rB === undefined) return 1;
+				return b.newestTime - a.newestTime;
+			});
+		}
+		if (options.previousOrder?.unassignedGroups && thresholdMs > 0) {
+			return sortWithThreshold(
+				rawUnassignedGroups,
+				(g) => g.key,
+				(g) => g.newestTime,
+				options.previousOrder.unassignedGroups,
+				thresholdMs,
+			);
+		}
+		return [...rawUnassignedGroups].sort((a, b) => b.newestTime - a.newestTime);
+	})();
+	const unassignedGroups = orderedUnassignedGroups.map(({ key, cwd, label, sessions }) => ({
 		key,
 		cwd,
 		label,
@@ -751,14 +975,14 @@ export function groupSessions(
 						deleted: false,
 						isMain: true,
 						createCwd: ws.path,
-						sessions: nestSideChats([...items].sort(compare)),
+						sessions: nestSideChats(sortSessionList(items)),
 						totalCount: items.length,
 					},
 				],
 				deleted: [],
 			};
 		}
-		return splitSubgroups(createSubgroups(items, wts, compare).subgroups);
+		return splitSubgroups(createSubgroups(items, wts, compare, sortSessionList).subgroups);
 	};
 
 	const workspaceGroups: WorkspaceGroup[] = projectWorkspaces.map((ws) => {

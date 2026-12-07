@@ -101,9 +101,13 @@ import { GroupHeader } from "./GroupHeader";
 import { chunkSessionsByTime } from "./timeChunking";
 import {
 	type BranchSubgroup,
+	DEFAULT_REORDER_THRESHOLD_MS,
 	groupSessions,
 	inferWorktreeName,
 	needsAttention,
+	type PreviousSidebarOrder,
+	snapshotSidebarOrder,
+	sortWithThreshold,
 } from "./grouping";
 import { visibleCut } from "./paging";
 import {
@@ -747,6 +751,45 @@ export function SessionSidebar() {
 			timeFilter,
 		});
 	}, [hasSessionFilterCriteria, sessionsList, workspaces, filterQuery, statusFilter, timeFilter]);
+	// Track run-start timestamps for active sessions so multiple simultaneously
+	// running sessions stay ordered by start time instead of leapfrogging.
+	const runStartedAtRef = useRef<Map<string, number>>(new Map());
+	const runStartedAt = useMemo(() => {
+		const map = runStartedAtRef.current;
+		const seen = new Set<string>();
+		for (const s of sessionsList) {
+			if (needsAttention(s)) {
+				seen.add(s.id);
+				if (!map.has(s.id)) {
+					const raw = Date.parse(s.updatedAt || s.createdAt || "");
+					map.set(s.id, Number.isNaN(raw) ? Date.now() : raw);
+				}
+			} else {
+				map.delete(s.id);
+			}
+		}
+		for (const id of map.keys()) {
+			if (!seen.has(id)) map.delete(id);
+		}
+		return new Map(map);
+	}, [sessionsList]);
+
+	const sortConfigKey = `${activeMode}|${effectiveGroupBy}|${sessionSort}|${projectSort}|${showArchived}|${archivedOnly}`;
+	const prevSortConfigKeyRef = useRef(sortConfigKey);
+	const previousOrderRef = useRef<PreviousSidebarOrder | null>(null);
+	const previousFlatOrderRef = useRef<Map<string, number> | null>(null);
+	const [frozenSnapshot, setFrozenSnapshot] = useState<PreviousSidebarOrder | null>(null);
+
+	if (prevSortConfigKeyRef.current !== sortConfigKey) {
+		prevSortConfigKeyRef.current = sortConfigKey;
+		previousOrderRef.current = null;
+		previousFlatOrderRef.current = null;
+	}
+
+	useEffect(() => {
+		setFrozenSnapshot(null);
+	}, [sortConfigKey]);
+
 	const grouped = useMemo(() => {
 		return groupSessions(visibleSessionsList, workspaces, {
 			showArchived,
@@ -756,6 +799,12 @@ export function SessionSidebar() {
 			groupByWorktree,
 			sessionSort,
 			projectSort,
+			frozenOrder: frozenSnapshot?.sessions,
+			frozenProjectOrder: frozenSnapshot?.projects,
+			frozenUnassignedGroupOrder: frozenSnapshot?.unassignedGroups,
+			previousOrder: frozenSnapshot ? undefined : (previousOrderRef.current ?? undefined),
+			reorderThresholdMs: DEFAULT_REORDER_THRESHOLD_MS,
+			runStartedAt,
 		});
 	}, [
 		visibleSessionsList,
@@ -767,7 +816,17 @@ export function SessionSidebar() {
 		groupByWorktree,
 		sessionSort,
 		projectSort,
+		frozenSnapshot,
+		runStartedAt,
 	]);
+
+	const latestGroupedRef = useRef(grouped);
+	latestGroupedRef.current = grouped;
+	useEffect(() => {
+		if (!frozenSnapshot) {
+			previousOrderRef.current = snapshotSidebarOrder(grouped);
+		}
+	}, [grouped, frozenSnapshot]);
 	const activeFilterCount = countActiveSidebarFilters({
 		filterQuery,
 		statusFilter,
@@ -794,6 +853,36 @@ export function SessionSidebar() {
 		};
 		const useCreated = sessionSort === "created";
 		const sortByTitle = sessionSort === "title";
+		if (frozenSnapshot?.sessions) {
+			const frozen = frozenSnapshot.sessions;
+			return [...list].sort((a, b) => {
+				const rA = frozen.get(a.id);
+				const rB = frozen.get(b.id);
+				if (rA !== undefined && rB !== undefined) return rA - rB;
+				if (rA === undefined && rB !== undefined) return -1;
+				if (rA !== undefined && rB === undefined) return 1;
+				return parseTs(b.updatedAt || b.createdAt) - parseTs(a.updatedAt || a.createdAt);
+			});
+		}
+		if (sessionSort === "updated") {
+			const actualTs = (s: SessionMeta) => parseTs(s.updatedAt || s.createdAt);
+			const sortTs = (s: SessionMeta) =>
+				needsAttention(s) ? (runStartedAt.get(s.id) ?? actualTs(s)) : actualTs(s);
+			return sortWithThreshold(
+				list,
+				(s) => s.id,
+				sortTs,
+				previousFlatOrderRef.current ?? undefined,
+				DEFAULT_REORDER_THRESHOLD_MS,
+				undefined,
+				(curr, prev) => {
+					if (needsAttention(curr) && needsAttention(prev)) {
+						return sortTs(curr) - sortTs(prev) >= DEFAULT_REORDER_THRESHOLD_MS;
+					}
+					return actualTs(curr) - Math.max(actualTs(prev), sortTs(prev)) >= DEFAULT_REORDER_THRESHOLD_MS;
+				},
+			);
+		}
 		const keyed = list.map((session) => ({
 			session,
 			ts: parseTs(
@@ -809,7 +898,14 @@ export function SessionSidebar() {
 			return b.ts - a.ts;
 		});
 		return keyed.map((entry) => entry.session);
-	}, [effectiveGroupBy, grouped, sessionSort, showUnassigned]);
+	}, [effectiveGroupBy, grouped, sessionSort, showUnassigned, frozenSnapshot, runStartedAt]);
+	useEffect(() => {
+		if (!frozenSnapshot && effectiveGroupBy === "none") {
+			const map = new Map<string, number>();
+			flatSessions.forEach((s, i) => map.set(s.id, i));
+			previousFlatOrderRef.current = map;
+		}
+	}, [flatSessions, frozenSnapshot, effectiveGroupBy]);
 	const displayedWorkspaceGroups = useMemo(() => {
 		if (!hideEmptyProjects && !hasSessionFilterCriteria) {
 			return grouped.workspaceGroups;
@@ -1801,6 +1897,12 @@ export function SessionSidebar() {
 					}
 				}}
 				onKeyDown={handleListKeyDown}
+				onPointerEnter={() => {
+					setFrozenSnapshot((prev) => prev ?? snapshotSidebarOrder(latestGroupedRef.current));
+				}}
+				onPointerLeave={() => {
+					setFrozenSnapshot(null);
+				}}
 				className="group/list flex-1 overflow-y-auto divide-y divide-neutral-800/40 pb-8 outline-none ring-0 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
 			>
 				{loadState === "error" && (
