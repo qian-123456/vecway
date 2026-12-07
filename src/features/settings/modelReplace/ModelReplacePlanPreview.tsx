@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { ModelKindEntry } from "../../../lib/contracts";
 import type { KindGroup } from "./kinds";
 import type { Plan, PlanRow, RowOverride } from "./logic";
-import { levelsForSelector, supportedLevel } from "./logic";
+import { levelsForSelector } from "./logic";
 import { BTN_GHOST, CHECKBOX_CLASS, Chip, LevelSelect, TargetPicker } from "./parts";
 import { useT } from "../../../stores/language";
 
@@ -89,6 +89,17 @@ function PlanRowView({
 					<ArrowRight size={10} className="mt-0.5 shrink-0 text-neutral-600" />
 					<span className="whitespace-pre-wrap break-words text-neutral-200">{row.after}</span>
 				</div>
+				{row.levelFallback && (
+					<p className="mt-1 whitespace-normal break-words text-[10px] text-amber-400">{t("modelReplace.unsupportedInheritedLevel")}</p>
+				)}
+				<LevelSelect
+					value={row.level}
+					levels={levels}
+					allowInherit={row.level === "inherit"}
+					onChange={(level) => onOverride({ ...override, level })}
+					ariaLabel={t("modelReplace.overrideLevelAria", { title: row.title })}
+					containerClassName="mt-2 w-40"
+				/>
 				{open && (
 					<div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-[var(--well-bg)] px-2 py-1.5">
 						<span className="shrink-0 text-[10px] text-neutral-500">{t("modelReplace.overrideRowPrompt")}</span>
@@ -105,16 +116,8 @@ function PlanRowView({
 								onOverride({
 									...override,
 									model,
-									level: supportedLevel(row.level, levelsForSelector(picker.entries, model)),
 								})
 							}
-						/>
-						<LevelSelect
-							value={row.level}
-							levels={levels}
-							onChange={(level) => onOverride({ ...override, level })}
-							ariaLabel={t("modelReplace.overrideLevelAria", { title: row.title })}
-							containerClassName="w-40"
 						/>
 						<button
 							type="button"

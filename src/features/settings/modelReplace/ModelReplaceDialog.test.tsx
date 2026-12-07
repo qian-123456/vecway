@@ -576,18 +576,18 @@ describe("thinking levels follow the target model", () => {
 		return { values: Array.from(select.options).map((o) => o.value), first: select.options[0]?.textContent };
 	};
 
-	it("offers 模型默认 plus exactly the levels the target supports", async () => {
+	it("offers 保持原样, 模型默认 and exactly the supported levels", async () => {
 		await openConfigure();
 		await pickTarget(GPT);
 		expect(optionsOf("思考等级")).toEqual({
-			values: ["", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)],
-			first: "模型默认",
+			values: ["inherit", "", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)],
+			first: "保持原样",
 		});
 		expect(optionsOf("思考等级").values).toContain("max");
 
 		await pickTarget(MINI);
 		const mini = optionsOf("思考等级");
-		expect(mini.values).toEqual(["", ...resolveThinkingLevels(undefined, MINI_LEVELS, null)]);
+		expect(mini.values).toEqual(["inherit", "", ...resolveThinkingLevels(undefined, MINI_LEVELS, null)]);
 		expect(mini.values).not.toContain("max");
 		expect(mini.values).not.toContain("high");
 		const off = (screen.getByLabelText("思考等级") as HTMLSelectElement).querySelector('option[value="off"]');
@@ -647,15 +647,15 @@ describe("thinking levels follow the target model", () => {
 
 		fireEvent.click(screen.getAllByRole("button", { name: "换成别的模型" })[0]);
 		// Still on the shared target: its levels, including max.
-		expect(optionsOf(/的思考等级$/).values).toEqual(["", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)]);
+		expect(optionsOf("「default · 主力模型」的思考等级").values).toEqual(["", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)]);
 
 		await pickTarget(MINI);
-		const row = optionsOf(/的思考等级$/);
+		const row = optionsOf("「default · 主力模型」的思考等级");
 		expect(row.first).toBe("模型默认");
 		expect(row.values).toEqual(["", ...resolveThinkingLevels(undefined, MINI_LEVELS, null)]);
 		expect(row.values).not.toContain("max");
 		// The shared max does not carry over to the row's unsupported target.
-		expect((screen.getByLabelText(/的思考等级$/) as HTMLSelectElement).value).toBe("");
+		expect((screen.getByLabelText("「default · 主力模型」的思考等级") as HTMLSelectElement).value).toBe("");
 		expect(screen.getByText("单独指定")).toBeTruthy();
 		expect(screen.getAllByText(MINI).length).toBeGreaterThan(0);
 		expect(screen.queryByText(`${MINI}:max`)).toBeNull();
@@ -663,6 +663,41 @@ describe("thinking levels follow the target model", () => {
 		fireEvent.click(screen.getByRole("button", { name: "改回统一目标" }));
 		expect(screen.queryByText("单独指定")).toBeNull();
 		expect(screen.getAllByText(`${GPT}:max`).length).toBeGreaterThan(0);
+	});
+
+	it("inherits each location and preserves a row edit across back/forward through apply", async () => {
+		scanMock.mockResolvedValue({
+			...SCAN,
+			refs: [{ ...SCAN.refs[0], value: `${OPUS}:high` }],
+			fallbackChains: { chains: { default: [`${OPUS}:low`, "@smol"] } },
+		});
+		await openConfigure();
+		await pickTarget(GPT);
+		expect((screen.getByLabelText("思考等级") as HTMLSelectElement).value).toBe("inherit");
+		fireEvent.click(screen.getByRole("button", { name: "预览改动" }));
+		const rowLabel = "「default · 主力模型」的思考等级";
+		expect((screen.getByLabelText(rowLabel) as HTMLSelectElement).value).toBe("high");
+		expect((screen.getByLabelText("「default」的思考等级") as HTMLSelectElement).value).toBe("low");
+		fireEvent.change(screen.getByLabelText(rowLabel), { target: { value: "medium" } });
+		fireEvent.click(screen.getByRole("button", { name: "上一步" }));
+		fireEvent.click(screen.getByRole("button", { name: "预览改动" }));
+		expect((screen.getByLabelText(rowLabel) as HTMLSelectElement).value).toBe("medium");
+		fireEvent.click(screen.getByRole("button", { name: "应用 2 项" }));
+		expect(applyMock.mock.calls[0]?.[2]).toEqual([
+			{ ...ROLE_EDIT, before: `${OPUS}:high`, after: `${GPT}:medium` },
+			{ ...CHAIN_EDIT, changes: [{ key: "default", before: [`${OPUS}:low`, "@smol"], after: [`${GPT}:low`, "@smol"] }] },
+		]);
+	});
+
+	it("shows the inherited unsupported-level fallback in the row and applies no suffix", async () => {
+		scanMock.mockResolvedValue({ ...SCAN, refs: [{ ...SCAN.refs[0], value: `${OPUS}:max` }], fallbackChains: null });
+		await openConfigure();
+		await pickTarget(MINI);
+		fireEvent.click(screen.getByRole("button", { name: "预览改动" }));
+		expect(screen.getByText("原思考等级不受目标模型支持，已改用模型默认。")).toBeTruthy();
+		expect((screen.getByLabelText("「default · 主力模型」的思考等级") as HTMLSelectElement).value).toBe("");
+		fireEvent.click(screen.getByRole("button", { name: "应用 1 项" }));
+		expect(applyMock.mock.calls[0]?.[2]).toEqual([{ ...ROLE_EDIT, before: `${OPUS}:max`, after: MINI }]);
 	});
 });
 

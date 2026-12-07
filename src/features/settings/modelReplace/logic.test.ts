@@ -37,7 +37,6 @@ import {
 	sourceMatches,
 	summarizeEdit,
 	levelsForSelector,
-	sanitizeOverrides,
 	supportedLevel,
 	THINKING_LEVELS,
 	withLevel,
@@ -219,24 +218,6 @@ describe("catalog thinking levels", () => {
 		expect(supportedLevel(null, mimo)).toBeNull();
 		expect(supportedLevel("high", [])).toBeNull();
 	});
-
-	it("makes row override levels explicit and valid for the override's own target", () => {
-		const out = sanitizeOverrides(
-			{
-				inherits: { model: MIMO },
-				explicitBad: { model: MIMO, level: "max" },
-				onSharedTarget: { level: "max" },
-				noThinking: { model: "web/exa", level: "high" },
-			},
-			SONNET,
-			"max",
-			entries,
-		);
-		expect(out.inherits?.level).toBeNull();
-		expect(out.explicitBad?.level).toBeNull();
-		expect(out.onSharedTarget?.level).toBe("max");
-		expect(out.noThinking?.level).toBeNull();
-	});
 });
 
 describe("non-model sources", () => {
@@ -380,16 +361,16 @@ describe("buildPlan value rows", () => {
 			group: "schedule",
 			context: "自动化",
 			before: `${OPUS}:low`,
-			after: `${SMOL}:low`,
+			after: SMOL,
 		});
 		expect(schedule.edit).toEqual({
 			kind: "value",
 			location: { kind: "schedule", id: "s1", name: "日报" },
 			before: OPUS,
 			after: SMOL,
-			// No level chosen: the thinking column stays as it was.
+			// Explicit model default clears the thinking column too.
 			thinkingBefore: "low",
-			thinkingAfter: "low",
+			thinkingAfter: null,
 		});
 	});
 
@@ -466,6 +447,61 @@ describe("buildPlan value rows", () => {
 		expect(plan.skippedProjects).toEqual([
 			{ name: "全局配置", path: "/home/u/.omp/agent/config.yml", reason: "第 3 行 YAML 解析失败" },
 		]);
+	});
+
+	it("inherits distinct comma candidates, fallback items and schedule columns", () => {
+		const plan = buildPlan({
+			scan: scanOf([
+				roleRef("default", `${OPUS}:high, ${OPUS}:low, ${GPT}:max`),
+				scheduleRef("s1", "日报", OPUS, "medium"),
+			], { default: [`${OPUS}:high`, `${OPUS}:low`, "@smol"] }),
+			fromModel: OPUS,
+			toModel: GPT,
+			entries: [kindEntry(GPT, ["low", "medium", "high"])],
+		});
+		expect(plan.rows[0]).toMatchObject({ after: `${GPT}:high,${GPT}:low, ${GPT}:max`, level: "inherit", levelFallback: false });
+		expect(plan.rows[1].edit).toMatchObject({ after: GPT, thinkingBefore: "medium", thinkingAfter: "medium" });
+		expect(chainChanges(plan.rows[2].edit)[0].after).toEqual([`${GPT}:high`, `${GPT}:low`, "@smol"]);
+	});
+
+	it("falls back unsupported inherited levels in every storage shape", () => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", `${OPUS}:max,${OPUS}:low`), scheduleRef("s1", "日报", OPUS, "high")], { default: [`${OPUS}:max`, "@smol"] }),
+			fromModel: OPUS,
+			toModel: GPT,
+			entries: [kindEntry(GPT, ["low"])],
+		});
+		expect(plan.rows[0].after).toBe(`${GPT},${GPT}:low`);
+		expect(plan.rows[1].edit).toMatchObject({ after: GPT, thinkingAfter: null });
+		expect(chainChanges(plan.rows[2].edit)[0].after).toEqual([GPT, "@smol"]);
+		expect(plan.rows.every((row) => row.levelFallback)).toBe(true);
+	});
+
+	it.each([null, "medium"])("uniform %s overrides inherited levels while a row choice wins", (level) => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", `${OPUS}:high,${OPUS}:low`), scheduleRef("s1", "日报", OPUS, "high")], { default: [`${OPUS}:high`, "@smol"] }),
+			fromModel: OPUS,
+			toModel: GPT,
+			level,
+			entries: [kindEntry(GPT, ["low", "medium", "high"])],
+			overrides: { "schedule:s1": { level: "low" } },
+		});
+		const value = withLevel(GPT, level);
+		expect(plan.rows[0].after).toBe(`${value},${value}`);
+		expect(plan.rows[1].edit).toMatchObject({ after: GPT, thinkingAfter: "low" });
+		expect(chainChanges(plan.rows[2].edit)[0].after).toEqual([value, "@smol"]);
+	});
+
+	it("retains inheritance when only a row's target model is overridden", () => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", `${OPUS}:high`), roleRef("smol", `${OPUS}:high`)]),
+			fromModel: OPUS,
+			toModel: GPT,
+			entries: [kindEntry(GPT, ["high"]), kindEntry("google/gemini", ["low"])],
+			overrides: { "role:global::smol": { model: "google/gemini" } },
+		});
+		expect(plan.rows[0]).toMatchObject({ after: `${GPT}:high`, levelFallback: false });
+		expect(plan.rows[1]).toMatchObject({ after: "google/gemini", level: null, levelFallback: true });
 	});
 });
 

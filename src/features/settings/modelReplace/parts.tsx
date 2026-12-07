@@ -32,6 +32,7 @@ export function LevelSelect({
 	disabled,
 	ariaLabel,
 	containerClassName,
+	allowInherit = false,
 }: {
 	/** null = 模型默认. */
 	value: string | null;
@@ -41,6 +42,7 @@ export function LevelSelect({
 	disabled?: boolean;
 	ariaLabel: string;
 	containerClassName?: string;
+	allowInherit?: boolean;
 }) {
 	const { t } = useT();
 	if (levels.length === 0) return null;
@@ -53,6 +55,7 @@ export function LevelSelect({
 			containerClassName={containerClassName}
 			className="text-[11px]"
 		>
+			{allowInherit && <option value="inherit">{t("modelReplace.inheritLevel")}</option>}
 			<option value="">{t("modelReplace.modelDefault")}</option>
 			{levels.map((level) => (
 				<option key={level} value={level}>

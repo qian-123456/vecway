@@ -89,6 +89,28 @@ pub async fn mark_seen(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn mark_unread(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionMeta, String> {
+    {
+        let _mutation = crate::catalog::session_mutation_lock().lock().await;
+        let st = state.inner().clone();
+        let sid = session_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = st.db.lock();
+            store::set_unread(&db, &sid, true).map_err(|e| format!("mark_unread {sid}: {e}"))
+        })
+        .await
+        .map_err(|e| format!("mark_unread {session_id}: {e}"))??;
+    }
+    crate::catalog::recompute_async(&state, Some(vec![session_id.clone()])).await;
+    crate::catalog::get(&state, &session_id)
+        .await
+        .ok_or_else(|| format!("session not found after marking unread: {session_id}"))
+}
+
 /// Arm/disarm the quiet-turn flag: the session's next settle (e.g. a side
 /// chat's hand-back summary) must not raise the unread dot or review mark.
 #[tauri::command]

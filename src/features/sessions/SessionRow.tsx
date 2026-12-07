@@ -11,6 +11,7 @@ import {
 	GitBranch,
 	GitFork,
 	Loader2,
+	Mail,
 	MessageSquare,
 	MoreHorizontal,
 	Pencil,
@@ -30,7 +31,7 @@ import { isSessionBusy } from "../../lib/createSession";
 import { sideChatTitle } from "../sidechat/sideChatTitle";
 import { sessionDisplayName } from "../../lib/sessionName";
 import { isComposing } from "../../lib/hooks";
-import { acceptSession, rpcRestart, updateSessionMeta } from "../../lib/ipc";
+import { acceptSession, markUnread, rpcRestart, updateSessionMeta } from "../../lib/ipc";
 import { ensureLive, isResumeCancelled } from "../../lib/ensureLive";
 import { toast } from "../../lib/toast";
 import { tNow, useT } from "../../stores/language";
@@ -507,6 +508,16 @@ function SessionRowComponent({
 			useSessions.getState().upsert([updated]);
 		} catch (err) {
 			toast.error(t("sessions.togglePinFailed", { error: errMsg(err) }));
+		}
+	};
+
+	const handleMarkUnread = async () => {
+		closeMenu(true);
+		try {
+			const updated = await markUnread(session.id);
+			useSessions.getState().upsert([updated]);
+		} catch (err) {
+			toast.error(t("sessions.markUnreadFailed", { error: errMsg(err) }));
 		}
 	};
 
@@ -1047,6 +1058,20 @@ function SessionRowComponent({
 									)}
 									{session.pinned ? t("sessionActions.unpin") : t("sessionActions.pin")}
 								</button>
+
+								{!session.unread && (
+									<button
+										role="menuitem"
+										tabIndex={-1}
+										type="button"
+										disabled={isPrimarySelected}
+										onClick={() => void handleMarkUnread()}
+										className="press-scale flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-hover)] text-left transition-colors disabled:opacity-40 disabled:pointer-events-none"
+									>
+										<Mail size={13} />
+										{t("sessions.markUnread")}
+									</button>
+								)}
 
 								<button
 									role="menuitem"

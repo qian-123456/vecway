@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
 	createSideChat: vi.fn(),
 	sideChatAsk: vi.fn(),
 	addUserEcho: vi.fn(),
+	markSeen: vi.fn(async () => undefined),
 	cameraPhoto: null as null | ((photo: CameraPhoto, isCurrent: () => boolean) => Promise<boolean>),
 }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
@@ -26,6 +27,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 	sideChatAsk: h.sideChatAsk,
 	getTranscript: vi.fn(async (sessionId: string) => ({ sessionId, items: [], nextOffset: 0, reset: false, tailId: null })),
 	acceptSession: vi.fn(async () => undefined),
+	markSeen: h.markSeen,
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke: vi.fn() }));
@@ -140,6 +142,54 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe("SideChatPanel unread replies", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it.each([
+		{ focused: true, hidden: false, closed: false, unread: false },
+		{ focused: true, hidden: false, closed: true, unread: true },
+		{ focused: false, hidden: false, closed: false, unread: true },
+		{ focused: true, hidden: true, closed: false, unread: true },
+	])("keeps unread=$unread when focused=$focused hidden=$hidden closed=$closed", async ({ focused, hidden, closed, unread }) => {
+		vi.spyOn(document, "hasFocus").mockReturnValue(focused);
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+		useSideChatView.getState().setOpenChild("p1", "child-new");
+		const panel = render(<SideChatPanel />);
+		// Finish the initial view RPC before a later reply arrives.
+		await act(async () => {});
+		if (closed) panel.unmount();
+		h.markSeen.mockClear();
+
+		await act(async () => {
+			useSessions.getState().upsert([meta("child-new", {
+				parentId: "p1", forkDepth: 1, kind: "side",
+				unread: true, status: "review", pending: "review",
+			})]);
+		});
+
+		expect(useSessions.getState().sessions["child-new"].unread).toBe(unread);
+		expect(useSessions.getState().sessions["child-new"].pending).toBe(unread ? "review" : null);
+		if (unread) expect(h.markSeen).not.toHaveBeenCalled();
+		else expect(h.markSeen).toHaveBeenCalledWith("child-new");
+	});
+
+	it("records the open reply when focus returns", async () => {
+		const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+		useSideChatView.getState().setOpenChild("p1", "child-new");
+		render(<SideChatPanel />);
+		await act(async () => {
+			useSessions.getState().upsert([meta("child-new", {
+				parentId: "p1", forkDepth: 1, kind: "side", unread: true,
+			})]);
+		});
+		expect(useSessions.getState().sessions["child-new"].unread).toBe(true);
+		focus.mockReturnValue(true);
+		await act(async () => { window.dispatchEvent(new Event("focus")); });
+		expect(useSessions.getState().sessions["child-new"].unread).toBe(false);
+	});
+});
 
 describe("SideChatPanel blank new chat", () => {
 	it("keeps staged annotations and focuses the composer on mount", async () => {

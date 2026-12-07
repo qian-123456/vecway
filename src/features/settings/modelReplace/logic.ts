@@ -66,25 +66,6 @@ export function supportedLevel(level: string | null | undefined, levels: readonl
 	return level && levels.includes(level) ? level : null;
 }
 
-/**
- * Row overrides whose level is made explicit and valid for the override's own target:
- * a level inherited from the shared target that the override model cannot take becomes null.
- */
-export function sanitizeOverrides(
-	overrides: Record<string, RowOverride>,
-	toModel: string,
-	sharedLevel: string | null,
-	entries: readonly ModelKindEntry[] | null,
-): Record<string, RowOverride> {
-	const out: Record<string, RowOverride> = {};
-	for (const [id, override] of Object.entries(overrides)) {
-		const model = override.model?.trim() || toModel;
-		const wanted = override.level !== undefined ? override.level : sharedLevel;
-		out[id] = { ...override, level: supportedLevel(wanted, levelsForSelector(entries, model)) };
-	}
-	return out;
-}
-
 /** Trimmed, non-empty candidates of a stored comma list (omp `split_candidates`). */
 export function listCandidates(value: string): string[] {
 	return value
@@ -452,6 +433,8 @@ export interface PlanRow {
 	/** Effective target of this row (its override, else the dialog's target). */
 	model: string;
 	level: string | null;
+	/** An inherited suffix was unsupported and became the model default. */
+	levelFallback: boolean;
 	/** The edit this row contributes; null while unchecked or when nothing changes. */
 	edit: ModelReplaceEdit | null;
 }
@@ -476,8 +459,10 @@ export interface PlanInput {
 	/** Source model; candidates referring to it are replaced. */
 	fromModel: string;
 	toModel: string;
-	/** Dialog-level thinking level (null = 模型默认, no suffix). */
-	level: string | null;
+	/** Dialog-level level: inherit preserves each candidate, null clears its suffix. */
+	level?: string | null;
+	/** Target capabilities; omitted by callers that already validated explicit levels. */
+	entries?: readonly ModelKindEntry[] | null;
 	/** Per-row target overrides, keyed by row id. */
 	overrides?: Record<string, RowOverride>;
 	/** Row checkboxes; absent = the row's default. */
@@ -515,7 +500,8 @@ export function buildPlan({
 	scan,
 	fromModel,
 	toModel,
-	level,
+	level = "inherit",
+	entries,
 	overrides = {},
 	checked = {},
 	scope = "all",
@@ -523,22 +509,34 @@ export function buildPlan({
 	const names = projectNameMap(scan.projects);
 	const rows: PlanRow[] = [];
 
-	const targetOf = (id: string): { model: string; level: string | null } => {
+	const targetOf = (id: string, originals: (string | null)[]) => {
 		const override = overrides[id];
+		const model = override?.model?.trim() || toModel;
+		const wanted = override?.level !== undefined ? override.level : level;
+		const levels = levelsForSelector(entries ?? null, model);
+		const resolve = (original: string | null) => {
+			const candidate = wanted === "inherit" ? original : wanted;
+			return entries !== undefined || wanted === "inherit" ? supportedLevel(candidate, levels) : candidate;
+		};
+		const resolved = originals.map(resolve);
 		return {
-			model: override?.model?.trim() || toModel,
-			level: override && override.level !== undefined ? override.level : level,
+			model,
+			level: resolved.every((value) => value === resolved[0]) ? (resolved[0] ?? null) : "inherit",
+			levelFallback: wanted === "inherit" && originals.some((original, i) => original !== resolved[i]),
+			replace: (value: string) => withLevel(model, resolve(splitRoleValue(value).thinkingSuffix)),
 		};
 	};
 
 	for (const ref of scan.refs) {
 		if (!locationInScope(ref.location, scope)) continue;
 		const info = locationInfo(ref.location, names);
-		const target = targetOf(info.id);
-		const newValue = withLevel(target.model, target.level);
+		const originals = ref.location.kind === "schedule"
+			? [ref.thinking ?? splitRoleValue(ref.value).thinkingSuffix]
+			: listCandidates(ref.value).filter((value) => sameModel(value, fromModel)).map((value) => splitRoleValue(value).thinkingSuffix);
+		const target = targetOf(info.id, originals);
 		if (ref.location.kind === "schedule") {
 			if (!sameModel(ref.value, fromModel)) continue;
-			const thinkingAfter = target.level ?? ref.thinking;
+			const thinkingAfter = target.level;
 			rows.push({
 				id: info.id,
 				group: info.group,
@@ -552,6 +550,7 @@ export function buildPlan({
 				deduped: false,
 				model: target.model,
 				level: target.level,
+				levelFallback: target.levelFallback,
 				edit: {
 					kind: "value",
 					location: ref.location,
@@ -563,8 +562,13 @@ export function buildPlan({
 			});
 			continue;
 		}
-		const after = replaceValue(ref.value, fromModel, newValue);
-		if (after === null) continue;
+		let matched = false;
+		const after = ref.value.split(",").map((segment) => {
+			if (!sameModel(segment, fromModel)) return segment;
+			matched = true;
+			return target.replace(segment);
+		}).join(",");
+		if (!matched) continue;
 		rows.push({
 			id: info.id,
 			group: info.group,
@@ -578,6 +582,7 @@ export function buildPlan({
 			deduped: false,
 			model: target.model,
 			level: target.level,
+			levelFallback: target.levelFallback,
 			edit: {
 				kind: "value",
 				location: ref.location,
@@ -593,9 +598,8 @@ export function buildPlan({
 	for (const [key, rawItems] of Object.entries(chains)) {
 		const items = rawItems.filter((i): i is string => typeof i === "string");
 		const id = `chain:${key}`;
-		const target = targetOf(id);
-		const newValue = withLevel(target.model, target.level);
-		const replaced = items.map((item) => (sameModel(item, fromModel) ? newValue : item));
+		const target = targetOf(id, items.filter((item) => sameModel(item, fromModel)).map((item) => splitRoleValue(item).thinkingSuffix));
+		const replaced = items.map((item) => (sameModel(item, fromModel) ? target.replace(item) : item));
 		const itemsChanged = replaced.some((item, i) => item !== items[i]);
 		// Chain keys are role ids, `provider/model` or `provider/*` — never `:level`, so a
 		// renamed key is the bare target model; the level only applies to chain items.
@@ -627,6 +631,7 @@ export function buildPlan({
 				deduped: after.length !== combined.length,
 				model: target.model,
 				level: target.level,
+				levelFallback: target.levelFallback,
 				edit: rowChecked ? { kind: "fallbackChain", label: key, changes } : null,
 			});
 			continue;
@@ -648,6 +653,7 @@ export function buildPlan({
 			deduped: after.length !== replaced.length,
 			model: target.model,
 			level: target.level,
+			levelFallback: target.levelFallback,
 			edit: rowChecked ? { kind: "fallbackChain", label: key, changes: [{ key, before: items, after }] } : null,
 		});
 	}

@@ -159,6 +159,9 @@ export const updateSessionMeta = (
 export const markSeen = (sessionId: string) =>
 	invoke<void>("mark_seen", { sessionId });
 
+export const markUnread = (sessionId: string) =>
+	invoke<SessionMeta>("mark_unread", { sessionId });
+
 /** Next settle of `sessionId` leaves no unread/review mark (hand-back summary turn). */
 export const setQuietTurn = (sessionId: string, quiet: boolean) =>
 	invoke<void>("set_quiet_turn", { sessionId, quiet });

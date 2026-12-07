@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import type { SessionMeta } from "../../lib/contracts";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
@@ -27,6 +28,7 @@ const makeSession = (id: string, title?: string): SessionMeta =>
 
 describe("SessionRow right-click and context menu behavior", () => {
 	beforeEach(() => {
+		vi.mocked(invoke).mockReset().mockRejectedValue(new Error("no tauri"));
 		useSessions.setState({
 			sessions: {
 				s1: makeSession("s1", "Session 1"),
@@ -159,5 +161,41 @@ describe("SessionRow right-click and context menu behavior", () => {
 		expect(screen.getByRole("menu")).toBeTruthy();
 		expect(useUi.getState().selectedSessionId).toBe("s1");
 		expect(screen.getByText("批量归档")).toBeTruthy();
+	});
+
+	it("marks an inactive read session unread without selecting it", async () => {
+		const session = useSessions.getState().sessions.s2;
+		vi.mocked(invoke).mockImplementation(async (command) => {
+			if (command === "mark_unread") return { ...session, unread: true };
+			throw new Error("no tauri");
+		});
+		render(<SessionRow session={session} workspaces={[]} onBatchAction={vi.fn()} />);
+		fireEvent.contextMenu(screen.getByText("Session 2"));
+		const item = screen.getByRole("menuitem", { name: "标记为未读" });
+		expect((item as HTMLButtonElement).disabled).toBe(false);
+		fireEvent.click(item);
+		await waitFor(() => expect(useSessions.getState().sessions.s2.unread).toBe(true));
+		expect(invoke).toHaveBeenCalledWith("mark_unread", { sessionId: "s2" }, undefined);
+		expect(useUi.getState().selectedSessionId).toBe("s1");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("hides mark unread for a session that is already unread", () => {
+		const session = { ...useSessions.getState().sessions.s2, unread: true };
+		render(<SessionRow session={session} workspaces={[]} onBatchAction={vi.fn()} />);
+		fireEvent.contextMenu(screen.getByText("Session 2"));
+		expect(screen.getByRole("menu")).toBeTruthy();
+		expect(screen.queryByRole("menuitem", { name: "标记为未读" })).toBeNull();
+	});
+
+	it("disables mark unread for the active session", () => {
+		const session = useSessions.getState().sessions.s1;
+		render(<SessionRow session={session} workspaces={[]} onBatchAction={vi.fn()} />);
+		fireEvent.contextMenu(screen.getByText("Session 1"));
+		const item = screen.getByRole("menuitem", { name: "标记为未读" });
+		expect((item as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.click(item);
+		expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "mark_unread")).toBe(false);
+		expect(useSessions.getState().sessions.s1.unread).toBe(false);
 	});
 });

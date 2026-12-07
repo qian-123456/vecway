@@ -17,7 +17,7 @@ import { type ModelOption, resolveCurrentModel, resolveThinkingLevels, toModelKe
 import { toast } from "../../lib/toast";
 import { type Annotation, type ComposerImage, sideChatAnnKey, useComposer } from "../../stores/composer";
 import { useLive } from "../../stores/live";
-import { useSessions } from "../../stores/sessions";
+import { markSessionSeen, useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
 import { composeSelection, parseSelection, RESOLVABLE_ROLES, roleIdOf } from "../../components/modelSelectLogic";
@@ -105,6 +105,30 @@ function SideChatThread({ childId }: { childId: string }) {
 	const [open, setOpen] = useState(false);
 	const btnRef = useRef<HTMLButtonElement>(null);
 	const handbackMode = useDisplayPrefs((s) => s.sideChatHandback);
+
+	// This thread is read here, without becoming the selected center session.
+	useEffect(() => {
+		const recordView = () => {
+			if (document.visibilityState !== "hidden" && document.hasFocus()) {
+				void markSessionSeen(childId);
+			}
+		};
+		const unsubscribe = useSessions.subscribe((state, previous) => {
+			const session = state.sessions[childId];
+			if (session !== previous.sessions[childId] && session &&
+				(session.unread || session.status === "review" || session.pending === "review")) {
+				recordView();
+			}
+		});
+		recordView();
+		window.addEventListener("focus", recordView);
+		document.addEventListener("visibilitychange", recordView);
+		return () => {
+			unsubscribe();
+			window.removeEventListener("focus", recordView);
+			document.removeEventListener("visibilitychange", recordView);
+		};
+	}, [childId]);
 
 	// Opening / switching to a side-chat thread puts the caret in its composer.
 	useEffect(() => {

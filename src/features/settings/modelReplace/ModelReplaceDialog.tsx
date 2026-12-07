@@ -42,7 +42,6 @@ import {
 	projectNameMap,
 	type RowOverride,
 	type ReplaceScope,
-	sanitizeOverrides,
 	scopeLabel,
 	supportedLevel,
 } from "./logic";
@@ -80,7 +79,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	const [fromGroup, setFromGroup] = useState<KindGroup>("chat");
 	const [fromSources, setFromSources] = useState<OverviewSource[]>([]);
 	const [toModel, setToModel] = useState("");
-	const [level, setLevel] = useState<string | null>(null);
+	const [level, setLevel] = useState<string | null>("inherit");
 	const [overrides, setOverrides] = useState<Record<string, RowOverride>>({});
 	const [checked, setChecked] = useState<Record<string, boolean>>({});
 	const [results, setResults] = useState<ModelReplaceItemResult[]>([]);
@@ -167,23 +166,19 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	// The levels come from the chosen target's catalog entry; none = no level control, no suffix.
 	const levels = useMemo(() => (isChat ? levelsForSelector(kinds.entries, toModel) : []), [isChat, kinds.entries, toModel]);
 	const takesLevel = levels.length > 0;
-	const effectiveLevel = supportedLevel(level, levels);
-	const effectiveOverrides = useMemo(
-		() => sanitizeOverrides(overrides, toModel, effectiveLevel, kinds.entries),
-		[overrides, toModel, effectiveLevel, kinds.entries],
-	);
+	const effectiveLevel = level === "inherit" ? level : supportedLevel(level, levels);
 	const plan = useMemo(
 		() =>
 			scan && fromModel && toModel
-				? buildPlan({ scan, fromModel, toModel, level: effectiveLevel, overrides: effectiveOverrides, checked, scope })
+				? buildPlan({ scan, fromModel, toModel, level: effectiveLevel, overrides, checked, scope, entries: kinds.entries })
 				: null,
-		[scan, fromModel, toModel, effectiveLevel, effectiveOverrides, checked, scope],
+		[scan, fromModel, toModel, effectiveLevel, overrides, checked, scope, kinds.entries],
 	);
 
 	const pickSource = (row: OverviewRow) => {
 		if (row.selector !== fromModel) {
 			setToModel("");
-			setLevel(null);
+			setLevel("inherit");
 			setOverrides({});
 			setChecked({});
 		}
@@ -202,7 +197,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 		const nextGroup = kindGroup(kinds.kindBySelector.get(selector));
 		// Row overrides stay on the target's kind; a level the new target lacks falls back to 模型默认.
 		if (nextGroup !== toGroup) setOverrides({});
-		if (!groupTakesThinkingLevel(nextGroup) || !supportedLevel(level, levelsForSelector(kinds.entries, selector))) setLevel(null);
+		if (level !== "inherit" && (!groupTakesThinkingLevel(nextGroup) || !supportedLevel(level, levelsForSelector(kinds.entries, selector)))) setLevel(null);
 		setToModel(selector);
 	};
 
@@ -304,7 +299,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 		setFromModel("");
 		setFromSources([]);
 		setToModel("");
-		setLevel(null);
+		setLevel("inherit");
 		setOverrides({});
 		setChecked({});
 		setResults([]);
@@ -510,9 +505,9 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 								{takesLevel && (
 									<div className="flex items-center gap-3 px-3 py-2.5">
 										<span className={FIELD_LABEL}>{t("modelReplace.thinkingLevelLabel")}</span>
-										<LevelSelect value={effectiveLevel} levels={levels} onChange={setLevel} ariaLabel={t("modelReplace.thinkingLevelLabel")} containerClassName="w-44" />
+										<LevelSelect value={effectiveLevel} levels={levels} allowInherit onChange={setLevel} ariaLabel={t("modelReplace.thinkingLevelLabel")} containerClassName="w-44" />
 										<span className="min-w-0 break-all text-[10px] text-neutral-500">
-											{effectiveLevel ? t("modelReplace.writeLevelSuffix", { model: toModel, level: effectiveLevel }) : t("modelReplace.defaultNoSuffix")}
+											{effectiveLevel === "inherit" ? t("modelReplace.inheritHint") : effectiveLevel ? t("modelReplace.writeLevelSuffix", { model: toModel, level: effectiveLevel }) : t("modelReplace.defaultNoSuffix")}
 										</span>
 									</div>
 								)}
@@ -551,7 +546,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 							results={results}
 							fromModel={fromModel}
 							toModel={toModel}
-							level={effectiveLevel}
+							level={effectiveLevel === "inherit" ? null : effectiveLevel}
 							liveSwitch={isChat}
 							projectNames={projectNames}
 							retrying={busy}

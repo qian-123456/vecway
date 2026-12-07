@@ -624,6 +624,7 @@ pub fn run() {
             catalog::commands::get_transcript,
             catalog::commands::update_session_meta,
             catalog::commands::mark_seen,
+            catalog::commands::mark_unread,
             catalog::commands::set_quiet_turn,
             catalog::commands::accept_session,
             catalog::commands::list_workspaces,
