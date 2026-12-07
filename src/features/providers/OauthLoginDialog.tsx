@@ -668,7 +668,7 @@ export function OauthLoginDialog({ onClose, initialProviderId, initialProviderQu
 													const target = flowState.launchUrl ?? flowState.url;
 													if (target) void oauthLoginOpenUrl(target);
 												}}
-												className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
+												className="inline-flex items-center gap-1 text-[11px] text-[var(--link)] hover:text-[var(--link-hover)] hover:underline"
 											>
 												<span>{t("providers.oauthOpenInBrowser")}</span>
 												<ExternalLink className="h-3 w-3" />

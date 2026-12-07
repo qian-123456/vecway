@@ -289,7 +289,7 @@ export function GuideReader() {
 						href={href}
 						title={title}
 						onClick={onClick}
-						className="cursor-pointer text-[var(--accent)] underline decoration-[var(--accent)]/50 underline-offset-2 hover:decoration-[var(--accent)]"
+						className="cursor-pointer text-[var(--link)] underline decoration-[var(--link)]/55 underline-offset-2 hover:text-[var(--link-hover)] hover:decoration-[var(--link-hover)]"
 					>
 						{children}
 					</a>

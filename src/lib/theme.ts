@@ -372,7 +372,7 @@ function shade(hex: string, amount: number): string {
 		.join("")}`;
 }
 
-const ACCENT_VARS = ["--accent", "--accent-hover", "--accent-strong", "--accent-fg"] as const;
+const ACCENT_VARS = ["--accent", "--accent-hover", "--accent-strong", "--accent-fg", "--link", "--link-hover"] as const;
 
 function applyResolvedTheme(root: HTMLElement, def: ThemeDef, ws: WallpaperState): void {
 	let mode: "light" | "dark";
@@ -415,10 +415,20 @@ function applyWallpaperAccentVariables(root: HTMLElement, ws: WallpaperState): v
 	if (accentRgb) {
 		const isDark = (ws.appearance ?? "dark") === "dark";
 		const luminance = getLuminance(accentRgb[0], accentRgb[1], accentRgb[2]);
+		const chroma = Math.max(...accentRgb) - Math.min(...accentRgb);
+		const surfaceLum = isDark ? getLuminance(20, 24, 30) : getLuminance(248, 250, 252);
+		const contrast = (Math.max(surfaceLum, luminance) + 0.05) / (Math.min(surfaceLum, luminance) + 0.05);
 		root.style.setProperty("--accent", ws.accentColor);
 		root.style.setProperty("--accent-hover", shade(ws.accentColor, isDark ? 0.2 : -0.15));
 		root.style.setProperty("--accent-strong", shade(ws.accentColor, isDark ? -0.2 : 0.2));
 		root.style.setProperty("--accent-fg", luminance > 0.42 ? "#141416" : "#ffffff");
+		if (chroma >= 28 && contrast >= 4.5) {
+			root.style.setProperty("--link", ws.accentColor);
+			root.style.setProperty("--link-hover", shade(ws.accentColor, isDark ? 0.2 : -0.15));
+		} else {
+			root.style.removeProperty("--link");
+			root.style.removeProperty("--link-hover");
+		}
 	} else {
 		for (const v of ACCENT_VARS) root.style.removeProperty(v);
 	}

@@ -61,7 +61,7 @@ export function ProvidersSection() {
 								<button
 									type="button"
 									onClick={() => openSettingsTarget("modelContext")}
-									className="inline-flex items-center gap-0.5 align-baseline whitespace-nowrap font-medium text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
+									className="inline-flex items-center gap-0.5 align-baseline whitespace-nowrap font-medium text-[var(--link)] hover:text-[var(--link-hover)] hover:underline focus-visible:outline-none focus-visible:underline"
 								>
 									{t("providers.contextWindowInlineAction")}
 								</button>

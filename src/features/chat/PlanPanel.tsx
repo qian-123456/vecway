@@ -63,7 +63,7 @@ function ApprovedBanner({ plan, sessionId, running }: { plan: ApprovedPlan; sess
 			{target && canOpenTarget && (
 				<button
 					type="button"
-					className="rounded px-1 font-medium text-[var(--accent)] underline underline-offset-2"
+					className="rounded px-1 font-medium text-[var(--link)] underline underline-offset-2 hover:text-[var(--link-hover)]"
 					onClick={() => {
 						const ui = useUi.getState();
 						if (ui.selectedSessionId !== sessionId || !useSessions.getState().sessions[target]) return;

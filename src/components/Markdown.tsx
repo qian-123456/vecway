@@ -1,7 +1,7 @@
 /** [B] Shared markdown renderer (GFM + syntax highlight), Codex-quiet styling:
  * code blocks use a 1px --line hairline with a language header and a
  * hover-revealed copy button; tables and rules use hairlines; links use
- * --accent. hljs token colors are scoped per theme in index.css. */
+ * --link. hljs token colors are scoped per theme in index.css. */
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -312,7 +312,7 @@ function MarkdownLink({
 			href={href}
 			onClick={handleClick}
 			title={title || href}
-			className="cursor-pointer text-[var(--accent)] underline decoration-[var(--accent)]/50 underline-offset-2 hover:decoration-[var(--accent)]"
+			className="cursor-pointer text-[var(--link)] underline decoration-[var(--link)]/55 underline-offset-2 hover:text-[var(--link-hover)] hover:decoration-[var(--link-hover)]"
 		>
 			{children}
 		</a>
@@ -344,7 +344,7 @@ function MarkdownFileLink(props: {
 			onClick={handleClick}
 			title={t("components.previewOnRight", { raw })}
 			className={clsx(
-				"cursor-pointer text-[var(--accent)] underline decoration-[var(--accent)]/50 underline-offset-2 hover:decoration-[var(--accent)]",
+				"cursor-pointer text-[var(--link)] underline decoration-[var(--link)]/55 underline-offset-2 hover:text-[var(--link-hover)] hover:decoration-[var(--link-hover)]",
 				fromCode &&
 					"rounded bg-[var(--well-bg)] px-1 py-0.5 font-mono text-[length:var(--chat-code-font-size)] no-underline hover:underline",
 			)}
@@ -507,7 +507,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 				type="button"
 				onClick={() => setLoadedRemote(src)}
 				title={t("components.loadRemoteImage", { src })}
-				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--accent)] transition-colors hover:bg-[var(--ghost-hover)]"
+				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--link)] transition-colors hover:bg-[var(--ghost-hover)]"
 			>
 				<span className="shrink-0">{t("components.remoteImage")}</span>
 				<span className="min-w-0 break-all">{alt || src}</span>
@@ -530,7 +530,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 				type="button"
 				onClick={open}
 				title={inlineData ? alt : src}
-				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--accent)] transition-colors hover:bg-[var(--ghost-hover)]"
+				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--link)] transition-colors hover:bg-[var(--ghost-hover)]"
 			>
 				<span className="shrink-0">{t("components.image")}</span>
 				<span className="min-w-0 break-all">{alt || (inlineData ? t("components.cannotDisplay") : src)}</span>

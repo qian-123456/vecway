@@ -114,6 +114,55 @@ describe("official themes and legacy aliases", () => {
 			expect(cold[2], `${theme.id} index.html mode`).toBe(theme.dark ? 0 : 1);
 		}
 	});
+
+	it("ensures every theme's resolved --link contrasts with backgrounds and differs clearly from --text", () => {
+		const css = readFileSync(join(__dirname, "../index.css"), "utf8").replace(/\r\n/g, "\n");
+		const hexToRgb = (hex: string): [number, number, number] => {
+			const h = hex.replace("#", "");
+			const n = Number.parseInt(h.length === 3 ? h.replace(/./g, (c) => c + c) : h, 16);
+			return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+		};
+		const lum = ([r, g, b]: [number, number, number]) => {
+			const f = (v: number) => {
+				const c = v / 255;
+				return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+			};
+			return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+		};
+		const contrast = (a: string, b: string) => {
+			const l1 = lum(hexToRgb(a));
+			const l2 = lum(hexToRgb(b));
+			return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+		};
+		const dist = (a: string, b: string) => {
+			const [r1, g1, b1] = hexToRgb(a);
+			const [r2, g2, b2] = hexToRgb(b);
+			return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+		};
+
+		for (const id of [...THEMES.map((t) => t.id), "ompws"]) {
+			const blockMatch = css.match(
+				new RegExp(`^html\\[data-theme="${id}"\\]\\s*\\{([\\s\\S]*?)\\n\\}`, "m"),
+			);
+			expect(blockMatch, `missing CSS block for ${id}`).toBeTruthy();
+			const body = blockMatch![1];
+			const readVar = (name: string) => body.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1]?.trim();
+			const bg = readVar("--bg")!;
+			const panel = readVar("--bg-panel")!;
+			const text = readVar("--text")!;
+			const accent = readVar("--accent")!;
+			const linkRaw = readVar("--link");
+			const link = !linkRaw || linkRaw === "var(--accent)" ? accent : linkRaw;
+			const userBg = readVar("--chat-user-bg");
+
+			expect(contrast(link, bg), `${id} --link vs --bg`).toBeGreaterThanOrEqual(4.5);
+			expect(contrast(link, panel), `${id} --link vs --bg-panel`).toBeGreaterThanOrEqual(4.5);
+			if (userBg?.startsWith("#")) {
+				expect(contrast(link, userBg), `${id} --link vs --chat-user-bg`).toBeGreaterThanOrEqual(4.5);
+			}
+			expect(dist(link, text), `${id} --link vs --text`).toBeGreaterThanOrEqual(45);
+		}
+	});
 });
 
 describe("theme wallpaper state", () => {

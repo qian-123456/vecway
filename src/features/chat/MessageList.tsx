@@ -1270,7 +1270,7 @@ function ContextOverflowHint({ modelRef }: { modelRef: string | null | undefined
 			<button
 				type="button"
 				onClick={onClick}
-				className="cursor-pointer text-[var(--accent)] hover:underline"
+				className="cursor-pointer text-[var(--link)] hover:text-[var(--link-hover)] hover:underline"
 			>
 				{t("chat.message.goToAdjust")}
 			</button>
