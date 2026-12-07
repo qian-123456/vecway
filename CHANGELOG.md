@@ -4,6 +4,22 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.5.0] - 2026-12-08
+
+### 新特性 / Features
+- **空间构建器与项目选择 / Space Builder & Project Picker**：新增空间构建器流程（草稿卡片、轮次卡片与面板生命周期），新增可排序、可筛选的项目选择器，并加入空间感知的 vecway-space 扩展。 / Added a space builder flow with draft cards, turn cards and panel lifecycle, a sortable and filterable project picker, and a space-aware vecway-space extension.
+- **供应商密钥保险库 / Provider Secret Vault**：密钥保险库扩展为加密的环境变量密钥，在启动 OMP 进程时注入；密钥输入支持多种输入方式。 / Extended the provider vault to encrypt environment-variable secrets injected at OMP spawn, with richer key input modes.
+- **侧边对话未读与模型替换 / Side-Chat Unread & Model Replace**：侧边对话在打开且聚焦时自动清除未读，会话右键菜单新增「标记未读」；批量替换模型时可继承原思考强度并逐行覆盖。 / Side chats acknowledge completions while open and focused, sessions gained a mark-unread action, and model replacement inherits the original thinking level with per-row overrides.
+- **逐轮改动精确统计 / Authoritative Turn Diff Stats**：对话里的逐轮改动卡片改为读取快照区间的准确净增删行数与二进制标记，展开前就显示真实合计，并过滤掉非文件 URI。 / Turn diff cards now hydrate exact per-file net line counts and binary flags from snapshot ranges, hide partial totals, and filter non-file URIs.
+
+### 修复与性能 / Fixes & Performance
+- **回合统计去重 / Turn Summary Accuracy**：修复最终回答同时产生思考步骤时的重复计数，并把已完成的实时请求合并进回合统计，避免切换瞬间数字回落。 / Fixed double counting when a final answer also emits a thinking step, and merged completed live requests into turn stats so totals no longer drop during handoff.
+- **会话侧边栏排序 / Sidebar Ordering**：稳定当前会话与项目排序，侧边栏刷新时不再跳动。 / Stabilized active session and project ordering so the sidebar no longer jumps on refresh.
+- **主题链接色 / Theme Link Color**：单色主题改用独立的链接色变量，文字保持可辨识。 / Monochrome themes now use a dedicated link token for legibility.
+
+### 重大改动 / Breaking Changes
+- **模型替换计划 / Model Replace Plan**：替换计划现在必须显式给出思考强度与条目，「继承」改为独立类型，不再依赖可选参数和魔法字符串。 / Replacement plans now require an explicit thinking level and entries; inherit is a distinct type instead of an optional dual mode with a magic string.
+
 ## [v0.4.0] - 2026-12-04
 
 ### 新特性 / Features

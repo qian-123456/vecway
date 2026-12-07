@@ -85,6 +85,10 @@ describe("changelog parser and range selector", () => {
 	it("parses the repository CHANGELOG.md cleanly", () => {
 		const entries = parseChangelog(bundledChangelog);
 		expect(entries.length).toBeGreaterThanOrEqual(5);
-		expect(entries[0]?.version).toBe("0.3.1");
+		const versions = entries.map((e) => e.version);
+		expect(versions.every((v) => /^\d+\.\d+\.\d+/.test(v))).toBe(true);
+		expect(versions.every((v, i) => i === 0 || compareSemver(versions[i - 1]!, v) > 0)).toBe(
+			true,
+		);
 	});
 });
