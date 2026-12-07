@@ -410,7 +410,8 @@ export function editsScopeLabel(edits: readonly ModelReplaceEdit[], names: Recor
 
 // ── plan ─────────────────────────────────────────────────────────────
 
-export const INHERIT_LEVEL = "inherit";
+/** Identity-only marker: no real level string can mean “inherit”. */
+export const INHERIT_LEVEL = Symbol("inherit");
 export type PlanLevel = string | null | typeof INHERIT_LEVEL;
 
 export interface RowOverride {
@@ -512,7 +513,10 @@ export function buildPlan({
 	const names = projectNameMap(scan.projects);
 	const rows: PlanRow[] = [];
 
-	const targetOf = (id: string, originals: (string | null)[]) => {
+	const targetOf = (id: string, originals: (string | null)[]): Pick<PlanRow, "model" | "level" | "levelFallback"> & {
+		resolve: (original: string | null) => string | null;
+		replace: (value: string) => string;
+	} => {
 		const override = overrides[id];
 		const model = override?.model?.trim() || toModel;
 		const wanted = override?.level !== undefined ? override.level : level;
@@ -526,6 +530,7 @@ export function buildPlan({
 			model,
 			level: resolved.every((value) => value === resolved[0]) ? (resolved[0] ?? null) : INHERIT_LEVEL,
 			levelFallback: wanted === INHERIT_LEVEL && originals.some((original, i) => original !== resolved[i]),
+			resolve,
 			replace: (value: string) => withLevel(model, resolve(splitRoleValue(value).thinkingSuffix)),
 		};
 	};
@@ -539,7 +544,7 @@ export function buildPlan({
 		const target = targetOf(info.id, originals);
 		if (ref.location.kind === "schedule") {
 			if (!sameModel(ref.value, fromModel)) continue;
-			const thinkingAfter = target.level;
+			const thinkingAfter = target.resolve(originals[0] ?? null);
 			rows.push({
 				id: info.id,
 				group: info.group,

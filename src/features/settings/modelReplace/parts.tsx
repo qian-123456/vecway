@@ -47,16 +47,17 @@ export function LevelSelect({
 }) {
 	const { t } = useT();
 	if (levels.length === 0) return null;
+	const inheritValue = "inherit";
 	return (
 		<NativeSelect
 			aria-label={ariaLabel}
-			value={value ?? ""}
+			value={value === INHERIT_LEVEL ? inheritValue : value ?? ""}
 			disabled={disabled}
-			onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+			onChange={(e) => onChange(e.target.value === inheritValue ? INHERIT_LEVEL : e.target.value === "" ? null : e.target.value)}
 			containerClassName={containerClassName}
 			className="text-[11px]"
 		>
-			{allowInherit && <option value={INHERIT_LEVEL}>{t("modelReplace.inheritLevel")}</option>}
+			{allowInherit && <option value={inheritValue}>{t("modelReplace.inheritLevel")}</option>}
 			<option value="">{t("modelReplace.modelDefault")}</option>
 			{levels.map((level) => (
 				<option key={level} value={level}>

@@ -456,6 +456,19 @@ describe("buildPlan value rows", () => {
 		]);
 	});
 
+	it("treats a literal inherit string as a requested level, not the inheritance marker", () => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", `${OPUS}:high`), roleRef("smol", `${OPUS}:high`)]),
+			fromModel: OPUS,
+			toModel: GPT,
+			level: "inherit",
+			entries: [kindEntry(GPT, ["high"])],
+			overrides: { "role:global::smol": { level: INHERIT_LEVEL } },
+		});
+		expect(plan.rows[0]).toMatchObject({ after: GPT, level: null, levelFallback: false });
+		expect(plan.rows[1]).toMatchObject({ after: `${GPT}:high`, level: "high", levelFallback: false });
+	});
+
 	it("inherits distinct comma candidates, fallback items and schedule columns", () => {
 		const plan = buildPlan({
 			scan: scanOf([
