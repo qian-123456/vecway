@@ -58,6 +58,7 @@ Before direct Cargo calls: `unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BU
 The project Tauri launchers do this automatically; never export alternate wrappers.
 
 **Verification & acceptance:** Follow the dependency-based tiers and screenshot-evidence rules in `docs/TESTING.md`. Use `scripts/open-worktree.mjs` for isolated dev windows, `scripts/test-bundle.mjs` for isolated macOS `.app` bundle verification (TCC permissions, notifications, Finder reveal, LaunchServices/icon, packaged relaunch), and `vecway-native-ui-acceptance` when driving native GUI checks or recovering white screens. Reuse the same idle verifier for follow-up; stop and report inaccessible UI rather than guessing coordinates. Avoid concurrent edits to mutually imported files while watching.
+**Test model default:** When running tests or acceptance checks that send real model messages, resolve and use omp's `modelRoles.cheap` role dynamically from config (`.omp/config.yml` / `~/.omp/agent/config.yml`) unless the test scenario specifically cannot use that model (and note the reason when diverging).
 
 ## Git worktrees
 
