@@ -160,6 +160,46 @@ describe("live turn request summaries", () => {
 		expect(summary().getByText("↗40")).toBeTruthy();
 		expect(summary().getByText("💾73K")).toBeTruthy();
 	});
+
+	it("counts a settled final answer with thinking only once in the turn summary", () => {
+		const sid = "settled-answer-with-thinking";
+		const u = item({ id: "u1", kind: "user", text: "Run commands" });
+		const a1 = item({
+			id: "a1",
+			kind: "assistant",
+			text: null,
+			completedAt: 2000,
+			duration: 1000,
+			usage: usage(100, 20, 0),
+			toolCalls: [{ id: "c1", name: "bash", args: { command: "pwd" }, intent: null }],
+		});
+		const r1 = item({
+			id: "r1",
+			kind: "tool_result",
+			toolResult: { toolCallId: "c1", toolName: "bash", text: "/tmp", isError: false, details: null },
+		});
+		const a2 = item({
+			id: "a2",
+			kind: "assistant",
+			text: "All done.",
+			assistantParts: [
+				{ kind: "thinking", text: "Summarizing result" },
+				{ kind: "text", text: "All done." },
+			],
+			completedAt: 4000,
+			duration: 1000,
+			usage: usage(50, 30, 1000),
+			stopReason: "stop",
+		});
+		useLive.getState().setItems(sid, [u, a1, r1, a2], 4);
+		const { container } = mount(sid);
+		fireEvent.click(screen.getByRole("button", { name: /已处理/ }));
+		const summary = within(container.querySelector("dl")!);
+		expect(summary.getByText(/2\s*次/)).toBeTruthy();
+		expect(summary.getByText("↘150")).toBeTruthy();
+		expect(summary.getByText("↗50")).toBeTruthy();
+		expect(summary.getByText("💾1.0K")).toBeTruthy();
+	});
 });
 
 it("keeps the session transcript visible after submitting an Ask and finishing the turn", async () => {

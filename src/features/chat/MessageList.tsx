@@ -813,8 +813,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 				toolCallIds: (item.toolCalls ?? []).map((c) => c.id),
 			});
 		};
-		for (const item of turnRequestItems(block.turn.intermediateSteps)) push(item);
-		push(block.turn.answerItem);
+		for (const item of turnRequestItems(block.turn.intermediateSteps, block.turn.answerItem)) push(item);
 		return out;
 	}, [block.turn.intermediateSteps, block.turn.answerItem]);
 	const answerRequestId = block.turn.answerItem?.id;
