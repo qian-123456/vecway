@@ -9,7 +9,7 @@ import { useState } from "react";
 import type { ModelKindEntry } from "../../../lib/contracts";
 import type { KindGroup } from "./kinds";
 import type { Plan, PlanRow, RowOverride } from "./logic";
-import { levelsForSelector } from "./logic";
+import { INHERIT_LEVEL, levelsForSelector } from "./logic";
 import { BTN_GHOST, CHECKBOX_CLASS, Chip, LevelSelect, TargetPicker } from "./parts";
 import { useT } from "../../../stores/language";
 
@@ -95,7 +95,7 @@ function PlanRowView({
 				<LevelSelect
 					value={row.level}
 					levels={levels}
-					allowInherit={row.level === "inherit"}
+					allowInherit={row.level === INHERIT_LEVEL}
 					onChange={(level) => onOverride({ ...override, level })}
 					ariaLabel={t("modelReplace.overrideLevelAria", { title: row.title })}
 					containerClassName="mt-2 w-40"

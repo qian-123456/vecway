@@ -410,9 +410,12 @@ export function editsScopeLabel(edits: readonly ModelReplaceEdit[], names: Recor
 
 // ── plan ─────────────────────────────────────────────────────────────
 
+export const INHERIT_LEVEL = "inherit";
+export type PlanLevel = string | null | typeof INHERIT_LEVEL;
+
 export interface RowOverride {
 	model?: string;
-	level?: string | null;
+	level?: PlanLevel;
 }
 
 export interface PlanRow {
@@ -432,7 +435,7 @@ export interface PlanRow {
 	deduped: boolean;
 	/** Effective target of this row (its override, else the dialog's target). */
 	model: string;
-	level: string | null;
+	level: PlanLevel;
 	/** An inherited suffix was unsupported and became the model default. */
 	levelFallback: boolean;
 	/** The edit this row contributes; null while unchecked or when nothing changes. */
@@ -460,9 +463,9 @@ export interface PlanInput {
 	fromModel: string;
 	toModel: string;
 	/** Dialog-level level: inherit preserves each candidate, null clears its suffix. */
-	level?: string | null;
-	/** Target capabilities; omitted by callers that already validated explicit levels. */
-	entries?: readonly ModelKindEntry[] | null;
+	level: PlanLevel;
+	/** Target capabilities used to validate every level. */
+	entries: readonly ModelKindEntry[] | null;
 	/** Per-row target overrides, keyed by row id. */
 	overrides?: Record<string, RowOverride>;
 	/** Row checkboxes; absent = the row's default. */
@@ -500,7 +503,7 @@ export function buildPlan({
 	scan,
 	fromModel,
 	toModel,
-	level = "inherit",
+	level,
 	entries,
 	overrides = {},
 	checked = {},
@@ -513,16 +516,16 @@ export function buildPlan({
 		const override = overrides[id];
 		const model = override?.model?.trim() || toModel;
 		const wanted = override?.level !== undefined ? override.level : level;
-		const levels = levelsForSelector(entries ?? null, model);
+		const levels = levelsForSelector(entries, model);
 		const resolve = (original: string | null) => {
-			const candidate = wanted === "inherit" ? original : wanted;
-			return entries !== undefined || wanted === "inherit" ? supportedLevel(candidate, levels) : candidate;
+			const candidate = wanted === INHERIT_LEVEL ? original : wanted;
+			return supportedLevel(candidate, levels);
 		};
 		const resolved = originals.map(resolve);
 		return {
 			model,
-			level: resolved.every((value) => value === resolved[0]) ? (resolved[0] ?? null) : "inherit",
-			levelFallback: wanted === "inherit" && originals.some((original, i) => original !== resolved[i]),
+			level: resolved.every((value) => value === resolved[0]) ? (resolved[0] ?? null) : INHERIT_LEVEL,
+			levelFallback: wanted === INHERIT_LEVEL && originals.some((original, i) => original !== resolved[i]),
 			replace: (value: string) => withLevel(model, resolve(splitRoleValue(value).thinkingSuffix)),
 		};
 	};

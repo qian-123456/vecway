@@ -17,6 +17,7 @@ import {
 	appSettingLabel,
 	buildOverview,
 	buildPlan,
+	INHERIT_LEVEL,
 	editKey,
 	editsScopeLabel,
 	filterOverviewRows,
@@ -169,6 +170,7 @@ describe("full thinking-suffix grammar", () => {
 			fromModel: FLASH,
 			toModel: OPUS,
 			level: "off",
+			entries: [kindEntry(OPUS, ["low", "high"])],
 		});
 		expect(plan.rows.map((r) => r.after)).toEqual([`${OPUS}:off`, OPUS + ":off"]);
 	});
@@ -230,6 +232,7 @@ describe("non-model sources", () => {
 			fromModel: "smol",
 			toModel: OPUS,
 			level: null,
+			entries: null,
 		});
 		expect(plan.rows).toEqual([]);
 	});
@@ -337,7 +340,7 @@ describe("buildPlan value rows", () => {
 			appRef("sideChatModel", OPUS),
 			scheduleRef("s1", "日报", OPUS, "low"),
 		]);
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: SMOL, level: null });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: SMOL, level: null, entries: null });
 
 		expect(plan.groups.map((g) => g.title)).toEqual(["全局", "每个项目", "应用设置", "自动化"]);
 		expect(plan.edits).toHaveLength(5);
@@ -380,6 +383,7 @@ describe("buildPlan value rows", () => {
 			fromModel: OPUS,
 			toModel: GPT,
 			level: "high",
+			entries: [kindEntry(GPT, ["low", "high"])],
 		});
 		expect(plan.rows[0].after).toBe(`${GPT}:high`);
 		expect(plan.rows[1].after).toBe(`${GPT}:high`);
@@ -398,6 +402,7 @@ describe("buildPlan value rows", () => {
 			fromModel: OPUS,
 			toModel: GPT,
 			level: "low",
+			entries: [kindEntry(GPT, ["low", "high"])],
 			overrides: { "role:global::fast": { model: "google/gemini", level: null } },
 		});
 		expect(plan.rows[0]).toMatchObject({ model: GPT, level: "low", after: `${GPT}:low` });
@@ -421,6 +426,7 @@ describe("buildPlan value rows", () => {
 			fromModel: OPUS,
 			toModel: SMOL,
 			level: null,
+			entries: null,
 			checked: { "role:global::fast": false },
 		});
 		expect(plan.rows.map((r) => r.id)).toEqual(["role:global::fast"]);
@@ -443,6 +449,7 @@ describe("buildPlan value rows", () => {
 			fromModel: OPUS,
 			toModel: SMOL,
 			level: null,
+			entries: null,
 		});
 		expect(plan.skippedProjects).toEqual([
 			{ name: "全局配置", path: "/home/u/.omp/agent/config.yml", reason: "第 3 行 YAML 解析失败" },
@@ -457,9 +464,10 @@ describe("buildPlan value rows", () => {
 			], { default: [`${OPUS}:high`, `${OPUS}:low`, "@smol"] }),
 			fromModel: OPUS,
 			toModel: GPT,
+			level: INHERIT_LEVEL,
 			entries: [kindEntry(GPT, ["low", "medium", "high"])],
 		});
-		expect(plan.rows[0]).toMatchObject({ after: `${GPT}:high,${GPT}:low, ${GPT}:max`, level: "inherit", levelFallback: false });
+		expect(plan.rows[0]).toMatchObject({ after: `${GPT}:high,${GPT}:low, ${GPT}:max`, level: INHERIT_LEVEL, levelFallback: false });
 		expect(plan.rows[1].edit).toMatchObject({ after: GPT, thinkingBefore: "medium", thinkingAfter: "medium" });
 		expect(chainChanges(plan.rows[2].edit)[0].after).toEqual([`${GPT}:high`, `${GPT}:low`, "@smol"]);
 	});
@@ -469,6 +477,7 @@ describe("buildPlan value rows", () => {
 			scan: scanOf([roleRef("default", `${OPUS}:max,${OPUS}:low`), scheduleRef("s1", "日报", OPUS, "high")], { default: [`${OPUS}:max`, "@smol"] }),
 			fromModel: OPUS,
 			toModel: GPT,
+			level: INHERIT_LEVEL,
 			entries: [kindEntry(GPT, ["low"])],
 		});
 		expect(plan.rows[0].after).toBe(`${GPT},${GPT}:low`);
@@ -497,18 +506,44 @@ describe("buildPlan value rows", () => {
 			scan: scanOf([roleRef("default", `${OPUS}:high`), roleRef("smol", `${OPUS}:high`)]),
 			fromModel: OPUS,
 			toModel: GPT,
+			level: INHERIT_LEVEL,
 			entries: [kindEntry(GPT, ["high"]), kindEntry("google/gemini", ["low"])],
 			overrides: { "role:global::smol": { model: "google/gemini" } },
 		});
 		expect(plan.rows[0]).toMatchObject({ after: `${GPT}:high`, levelFallback: false });
 		expect(plan.rows[1]).toMatchObject({ after: "google/gemini", level: null, levelFallback: true });
 	});
+
+	it.each([null, [], [kindEntry(GPT, ["low"])]] as const)("validates explicit levels against target capabilities %j", (entries) => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", OPUS), scheduleRef("s1", "日报", OPUS, "low")], { default: [OPUS] }),
+			fromModel: OPUS,
+			toModel: GPT,
+			level: "high",
+			entries,
+		});
+		expect(plan.rows[0].after).toBe(GPT);
+		expect(plan.rows[1].edit).toMatchObject({ after: GPT, thinkingAfter: null });
+		expect(chainChanges(plan.rows[2].edit)[0].after).toEqual([GPT]);
+	});
+
+	it("validates explicit row levels against the overridden model", () => {
+		const plan = buildPlan({
+			scan: scanOf([roleRef("default", OPUS)]),
+			fromModel: OPUS,
+			toModel: GPT,
+			level: "high",
+			entries: [kindEntry(GPT, ["high"]), kindEntry("google/gemini", ["low"])],
+			overrides: { "role:global::default": { model: "google/gemini", level: "high" } },
+		});
+		expect(plan.rows[0]).toMatchObject({ after: "google/gemini", level: null, levelFallback: false });
+	});
 });
 
 describe("buildPlan fallback chains", () => {
 	it("replaces items and dedupes, keeping the key", () => {
 		const scan = scanOf([], { default: [`${OPUS}:high`, OPUS, "@smol"] });
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: SMOL, level: null });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: SMOL, level: null, entries: null });
 
 		expect(plan.rows).toHaveLength(1);
 		const row = plan.rows[0];
@@ -537,6 +572,7 @@ describe("buildPlan fallback chains", () => {
 			fromModel: OPUS,
 			toModel: "default",
 			level: null,
+			entries: null,
 		});
 		expect(plan.rows).toHaveLength(1);
 		expect(chainChanges(plan.rows[0].edit)).toEqual([
@@ -547,7 +583,7 @@ describe("buildPlan fallback chains", () => {
 	it("renames a key equal to X and deletes the old key", () => {
 		const scan = scanOf([], { [OPUS]: [GPT, SMOL] });
 
-		const before = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null }).rows[0];
+		const before = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null }).rows[0];
 		// GPT is the target: X's items are replaced first, then the key is renamed.
 		expect(before).toMatchObject({
 			context: "回退链键 → openai/gpt-5",
@@ -570,7 +606,7 @@ describe("buildPlan fallback chains", () => {
 
 	it("renames the key to the bare target even when a level is chosen", () => {
 		const scan = scanOf([], { [OPUS]: [SMOL], default: [OPUS] });
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: "high" });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: "high", entries: [kindEntry(GPT, ["high"])] });
 		expect(chainChanges(plan.rows.find((r) => r.title === OPUS)?.edit ?? null)).toEqual([
 			{ key: GPT, before: null, after: [SMOL] },
 			{ key: OPUS, before: [SMOL], after: null },
@@ -584,7 +620,7 @@ describe("buildPlan fallback chains", () => {
 	it("marks a conflicting rename, unchecked by default and merged once checked", () => {
 		const scan = scanOf([], { [OPUS]: [SMOL], [GPT]: [SMOL, "haiku"] });
 
-		const unchecked = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null }).rows[0];
+		const unchecked = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null }).rows[0];
 		expect(unchecked).toMatchObject({
 			context: `回退链键 → ${GPT}（已存在）`,
 			conflict: true,
@@ -592,13 +628,14 @@ describe("buildPlan fallback chains", () => {
 			edit: null,
 			deduped: true,
 		});
-		expect(buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null }).edits).toEqual([]);
+		expect(buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null }).edits).toEqual([]);
 
 		const checked = buildPlan({
 			scan,
 			fromModel: OPUS,
 			toModel: GPT,
 			level: null,
+			entries: null,
 			checked: { [`chain:${OPUS}`]: true },
 		}).rows[0];
 		expect(checked.edit).toEqual({
@@ -617,6 +654,7 @@ describe("buildPlan fallback chains", () => {
 			fromModel: OPUS,
 			toModel: SMOL,
 			level: null,
+			entries: null,
 		});
 		expect(plan.chainError).toBe("omp 不可用");
 		expect(plan.rows.map((r) => r.group)).toEqual(["global"]);
@@ -628,6 +666,7 @@ describe("buildPlan fallback chains", () => {
 			fromModel: OPUS,
 			toModel: SMOL,
 			level: null,
+			entries: null,
 		});
 		expect(plan.rows).toEqual([]);
 		expect(plan.groups).toEqual([]);
@@ -827,18 +866,18 @@ describe("replace scope", () => {
 	});
 
 	it("plans only the chosen project's locations (no chains, settings or schedules)", () => {
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, scope: "project:/repo/alpha" });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null, scope: "project:/repo/alpha" });
 		expect(plan.rows.map((r) => r.id)).toEqual(["role:project:/repo/alpha:smol"]);
 		expect(plan.edits).toHaveLength(1);
 	});
 
 	it("global scope covers global config, chains, settings and schedules but no project", () => {
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, scope: "global" });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null, scope: "global" });
 		expect(plan.rows.map((r) => r.group).sort()).toEqual(["appSetting", "chain", "global", "schedule"]);
 	});
 
 	it("scope all plans everything", () => {
-		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null });
+		const plan = buildPlan({ scan, fromModel: OPUS, toModel: GPT, level: null, entries: null });
 		expect(plan.rows).toHaveLength(6);
 	});
 

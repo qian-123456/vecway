@@ -41,6 +41,7 @@ import { resolveThinkingLevels } from "../../../lib/models";
 import { useModelCatalog } from "../../../stores/modelCatalog";
 import { useModelKindCatalog } from "../../../stores/modelKinds";
 import { ModelReplaceDialog } from "./ModelReplaceDialog";
+import { INHERIT_LEVEL } from "./logic";
 
 const OPUS = "anthropic/claude-opus";
 const GPT = "openai/gpt-5";
@@ -580,14 +581,14 @@ describe("thinking levels follow the target model", () => {
 		await openConfigure();
 		await pickTarget(GPT);
 		expect(optionsOf("思考等级")).toEqual({
-			values: ["inherit", "", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)],
+			values: [INHERIT_LEVEL, "", ...resolveThinkingLevels(undefined, GPT_LEVELS, null)],
 			first: "保持原样",
 		});
 		expect(optionsOf("思考等级").values).toContain("max");
 
 		await pickTarget(MINI);
 		const mini = optionsOf("思考等级");
-		expect(mini.values).toEqual(["inherit", "", ...resolveThinkingLevels(undefined, MINI_LEVELS, null)]);
+		expect(mini.values).toEqual([INHERIT_LEVEL, "", ...resolveThinkingLevels(undefined, MINI_LEVELS, null)]);
 		expect(mini.values).not.toContain("max");
 		expect(mini.values).not.toContain("high");
 		const off = (screen.getByLabelText("思考等级") as HTMLSelectElement).querySelector('option[value="off"]');
@@ -673,7 +674,7 @@ describe("thinking levels follow the target model", () => {
 		});
 		await openConfigure();
 		await pickTarget(GPT);
-		expect((screen.getByLabelText("思考等级") as HTMLSelectElement).value).toBe("inherit");
+		expect((screen.getByLabelText("思考等级") as HTMLSelectElement).value).toBe(INHERIT_LEVEL);
 		fireEvent.click(screen.getByRole("button", { name: "预览改动" }));
 		const rowLabel = "「default · 主力模型」的思考等级";
 		expect((screen.getByLabelText(rowLabel) as HTMLSelectElement).value).toBe("high");

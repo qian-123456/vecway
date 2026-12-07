@@ -35,6 +35,8 @@ import { useModelKindCatalog } from "../../../stores/modelKinds";
 import { groupTakesThinkingLevel, type KindGroup, kindGroup } from "./kinds";
 import {
 	buildPlan,
+	INHERIT_LEVEL,
+	type PlanLevel,
 	levelsForSelector,
 	mergeResults,
 	type OverviewRow,
@@ -79,7 +81,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	const [fromGroup, setFromGroup] = useState<KindGroup>("chat");
 	const [fromSources, setFromSources] = useState<OverviewSource[]>([]);
 	const [toModel, setToModel] = useState("");
-	const [level, setLevel] = useState<string | null>("inherit");
+	const [level, setLevel] = useState<PlanLevel>(INHERIT_LEVEL);
 	const [overrides, setOverrides] = useState<Record<string, RowOverride>>({});
 	const [checked, setChecked] = useState<Record<string, boolean>>({});
 	const [results, setResults] = useState<ModelReplaceItemResult[]>([]);
@@ -166,7 +168,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	// The levels come from the chosen target's catalog entry; none = no level control, no suffix.
 	const levels = useMemo(() => (isChat ? levelsForSelector(kinds.entries, toModel) : []), [isChat, kinds.entries, toModel]);
 	const takesLevel = levels.length > 0;
-	const effectiveLevel = level === "inherit" ? level : supportedLevel(level, levels);
+	const effectiveLevel = level === INHERIT_LEVEL ? level : supportedLevel(level, levels);
 	const plan = useMemo(
 		() =>
 			scan && fromModel && toModel
@@ -178,7 +180,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	const pickSource = (row: OverviewRow) => {
 		if (row.selector !== fromModel) {
 			setToModel("");
-			setLevel("inherit");
+			setLevel(INHERIT_LEVEL);
 			setOverrides({});
 			setChecked({});
 		}
@@ -197,7 +199,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 		const nextGroup = kindGroup(kinds.kindBySelector.get(selector));
 		// Row overrides stay on the target's kind; a level the new target lacks falls back to 模型默认.
 		if (nextGroup !== toGroup) setOverrides({});
-		if (level !== "inherit" && (!groupTakesThinkingLevel(nextGroup) || !supportedLevel(level, levelsForSelector(kinds.entries, selector)))) setLevel(null);
+		if (level !== INHERIT_LEVEL && (!groupTakesThinkingLevel(nextGroup) || !supportedLevel(level, levelsForSelector(kinds.entries, selector)))) setLevel(null);
 		setToModel(selector);
 	};
 
@@ -299,7 +301,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 		setFromModel("");
 		setFromSources([]);
 		setToModel("");
-		setLevel("inherit");
+		setLevel(INHERIT_LEVEL);
 		setOverrides({});
 		setChecked({});
 		setResults([]);
@@ -507,7 +509,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 										<span className={FIELD_LABEL}>{t("modelReplace.thinkingLevelLabel")}</span>
 										<LevelSelect value={effectiveLevel} levels={levels} allowInherit onChange={setLevel} ariaLabel={t("modelReplace.thinkingLevelLabel")} containerClassName="w-44" />
 										<span className="min-w-0 break-all text-[10px] text-neutral-500">
-											{effectiveLevel === "inherit" ? t("modelReplace.inheritHint") : effectiveLevel ? t("modelReplace.writeLevelSuffix", { model: toModel, level: effectiveLevel }) : t("modelReplace.defaultNoSuffix")}
+											{effectiveLevel === INHERIT_LEVEL ? t("modelReplace.inheritHint") : effectiveLevel ? t("modelReplace.writeLevelSuffix", { model: toModel, level: effectiveLevel }) : t("modelReplace.defaultNoSuffix")}
 										</span>
 									</div>
 								)}
@@ -546,7 +548,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 							results={results}
 							fromModel={fromModel}
 							toModel={toModel}
-							level={effectiveLevel === "inherit" ? null : effectiveLevel}
+							level={effectiveLevel === INHERIT_LEVEL ? null : effectiveLevel}
 							liveSwitch={isChat}
 							projectNames={projectNames}
 							retrying={busy}

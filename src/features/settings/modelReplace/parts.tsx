@@ -11,6 +11,7 @@ import { NativeSelect } from "../../../components/NativeSelect";
 import type { ModelKindEntry } from "../../../lib/contracts";
 import type { ModelOption } from "../../../lib/models";
 import { type KindGroup, kindGroup } from "./kinds";
+import { INHERIT_LEVEL, type PlanLevel } from "./logic";
 import { useT } from "../../../stores/language";
 
 export const BTN_PRIMARY =
@@ -35,10 +36,10 @@ export function LevelSelect({
 	allowInherit = false,
 }: {
 	/** null = 模型默认. */
-	value: string | null;
+	value: PlanLevel;
 	/** Levels of the target model (`levelsForSelector`). */
 	levels: readonly string[];
-	onChange: (level: string | null) => void;
+	onChange: (level: PlanLevel) => void;
 	disabled?: boolean;
 	ariaLabel: string;
 	containerClassName?: string;
@@ -55,7 +56,7 @@ export function LevelSelect({
 			containerClassName={containerClassName}
 			className="text-[11px]"
 		>
-			{allowInherit && <option value="inherit">{t("modelReplace.inheritLevel")}</option>}
+			{allowInherit && <option value={INHERIT_LEVEL}>{t("modelReplace.inheritLevel")}</option>}
 			<option value="">{t("modelReplace.modelDefault")}</option>
 			{levels.map((level) => (
 				<option key={level} value={level}>
