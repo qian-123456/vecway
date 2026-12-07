@@ -6,8 +6,8 @@ import type { ServiceConfigChanges, ServiceConfigSnapshot } from "../../lib/serv
 import { useT } from "../../stores/language";
 import { Button } from "../settings/ui";
 import type { ServiceCapability } from "./serviceCapabilities";
-import { initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, keyInputProblem, keyToSend, isEnvUnsetAfterSave, toastEnvUnset } from "./keyInput";
-import { KeyInputMode } from "./KeyInputMode";
+import { defaultEnvVarForId, envSecretToSend, findEnvVarOwners, formatProviderOwnerNames, initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, keyInputProblem, keyToSend, isEnvUnsetAfterSave, resolveUniqueEnvVar, toastEnvUnset } from "./keyInput";
+import { EnvVarConflictNotice, KeyInputMode } from "./KeyInputMode";
 import { MODELS_YML_PATH } from "./keyState";
 import { presetById } from "./presets";
 import { useProviders } from "./store";
@@ -15,11 +15,66 @@ import { useOmpConfigStore } from "../settings/ompConfigStore";
 
 export function ServiceConfigDialog({ capability, selector, onClose, onAdvanced, onLogin }: { capability: ServiceCapability; selector: string; onClose: () => void; onAdvanced: () => void; onLogin?: () => void }) {
 	const { t } = useT();
-	const supplierRow = useProviders.getState().rows?.find((r) => r.id === capability.supplier);
+	const allRows = useProviders.getState().rows ?? [];
+	const supplierRow = allRows.find((r) => r.id === capability.supplier);
+	const baseEnv = presetById(capability.supplier)?.envVar ?? defaultEnvVarForId(capability.supplier);
+	const autoEnvResolution = resolveUniqueEnvVar(baseEnv, allRows, capability.supplier);
 	const [key, setKey] = useState("");
 	const [keyMode, setKeyMode] = useState<Mode>(() => initialKeyInputMode(supplierRow));
-	const [envName, setEnvName] = useState(() => initialEnvName(supplierRow, presetById(capability.supplier)?.envVar));
+	const [envName, setEnvName] = useState(() => initialEnvName(supplierRow, autoEnvResolution.name));
+	const [envNameCustomized, setEnvNameCustomized] = useState(() => Boolean(supplierRow?.key.kind === "envVar" && supplierRow.key.envVar));
 	const [keyAttempted, setKeyAttempted] = useState(false);
+	const shownEnvName = envName.trim();
+	const sharedEnvOwners = keyMode === "env" ? findEnvVarOwners(allRows, shownEnvName, capability.supplier) : [];
+	const sharedEnvSet = sharedEnvOwners.some((r) => r.key.envSet === true);
+	const sharedOwnerNames = formatProviderOwnerNames(sharedEnvOwners, t("providers.fieldListSeparator"));
+	const autoConflictOwnerNames = formatProviderOwnerNames(autoEnvResolution.conflictedWith, t("providers.fieldListSeparator"));
+	const envConflictNotice =
+		keyMode !== "env"
+			? null
+			: sharedEnvOwners.length > 0
+				? key.trim().length > 0
+					? {
+						tone: "warning" as const,
+						message: t("providers.envSharedOverwriteNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+						actionLabel: t("providers.envUseIndependentBtn"),
+						onAction: () => {
+							setEnvName(resolveUniqueEnvVar(baseEnv || shownEnvName, allRows, capability.supplier).name);
+							setEnvNameCustomized(false);
+							setSaved(false);
+						},
+					}
+					: {
+						tone: "share" as const,
+						message: sharedEnvSet
+							? t("providers.envSharedReuseNotice", { name: shownEnvName, owners: sharedOwnerNames })
+							: t("providers.envSharedUnsetNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+						actionLabel: t("providers.envRestoreIndependentBtn"),
+						onAction: () => {
+							setEnvName(resolveUniqueEnvVar(baseEnv || shownEnvName, allRows, capability.supplier).name);
+							setEnvNameCustomized(false);
+							setSaved(false);
+						},
+					}
+				: !envNameCustomized &&
+						autoEnvResolution.conflictedWith.length > 0 &&
+						shownEnvName === autoEnvResolution.name &&
+						shownEnvName !== autoEnvResolution.baseName
+					? {
+						tone: "info" as const,
+						message: t("providers.envAutoSuffixedNotice", {
+							base: autoEnvResolution.baseName,
+							owners: autoConflictOwnerNames,
+							next: autoEnvResolution.name,
+						}),
+						actionLabel: t("providers.envShareOriginalBtn"),
+						onAction: () => {
+							setEnvName(autoEnvResolution.baseName);
+							setEnvNameCustomized(true);
+							setSaved(false);
+						},
+					}
+					: null;
 	const keyProblem = keyInputProblem({ mode: keyMode, envName, plainKey: key });
 	const keyToWrite = keyToSend({ mode: keyMode, envName, plainKey: key });
 	const [snapshot, setSnapshot] = useState<ServiceConfigSnapshot | null>(null);
@@ -42,7 +97,11 @@ export function ServiceConfigDialog({ capability, selector, onClose, onAdvanced,
 				await useOmpConfigStore.getState().load(true);
 			} else if (keyMode === "env" || key.trim()) {
 				if (keyProblem || !keyToWrite) { setKeyAttempted(true); return; }
-				const savedRow = await useProviders.getState().setKey(capability.supplier, keyToWrite); setKey("");
+				const envSecret = envSecretToSend({ mode: keyMode, plainKey: key });
+				const savedRow = envSecret
+					? await useProviders.getState().setKey(capability.supplier, keyToWrite, envSecret)
+					: await useProviders.getState().setKey(capability.supplier, keyToWrite);
+				setKey("");
 				if (savedRow && isEnvUnsetAfterSave(savedRow, keyMode)) toastEnvUnset(savedRow);
 			} else return;
 			setSaved(true);
@@ -60,7 +119,7 @@ export function ServiceConfigDialog({ capability, selector, onClose, onAdvanced,
 			{capability.method === "optional-key" && <p className="text-sm">{t("providers.serviceOptionalKeyHint")}</p>}
 			{capability.method === "advanced" && <><p className="text-sm">{t(capability.supplier === "kimi" ? "providers.serviceKimiHint" : "providers.serviceAdvancedHint")}</p><Button onClick={onAdvanced}>{t("settingsSections.providers.editRawConfig")}</Button></>}
 			{capability.supplier === "kimi" && onLogin && <Button onClick={onLogin}>{t("providers.oauthTitleList")}</Button>}
-			{canKey && <KeyInputMode name="service-key" mode={keyMode} onModeChange={(m) => { setKeyMode(m); setSaved(false); }} envName={envName} onEnvNameChange={(v) => { setEnvName(v); setSaved(false); }} problem={keyProblem} attempted={keyAttempted} current={supplierRow?.key.kind === "envVar" && supplierRow.key.envVar ? { name: supplierRow.key.envVar, set: supplierRow.key.envSet } : null} plainNote={t("providers.serviceKeyHint", { path: MODELS_YML_PATH })} onSubmit={() => void save()}>
+			{canKey && <KeyInputMode name="service-key" mode={keyMode} onModeChange={(m) => { setKeyMode(m); if (m === "env" && !envNameCustomized) setEnvName(autoEnvResolution.name); setSaved(false); }} envName={envName} onEnvNameChange={(v) => { setEnvName(v); setEnvNameCustomized(true); setSaved(false); }} problem={keyProblem} attempted={keyAttempted} current={supplierRow?.key.kind === "envVar" && supplierRow.key.envVar === shownEnvName ? { name: supplierRow.key.envVar, set: supplierRow.key.envSet } : sharedEnvOwners.length > 0 && sharedEnvSet ? { name: shownEnvName, set: true } : null} notice={envConflictNotice ? <EnvVarConflictNotice tone={envConflictNotice.tone} message={envConflictNotice.message} actionLabel={envConflictNotice.actionLabel} onAction={envConflictNotice.onAction} /> : null} plainNote={t("providers.serviceKeyHint", { path: MODELS_YML_PATH })} onSubmit={() => void save()}>
 				<label className="block space-y-2 text-xs"><span>API Key</span><input aria-label="API Key" type="password" autoComplete="new-password" value={key} onChange={(e) => { setKey(e.target.value); setSaved(false); }} placeholder={t("providers.serviceKeyUnchanged")} className="w-full rounded-lg border border-[var(--border-divider)] bg-[var(--well-bg)] p-2" /></label>
 			</KeyInputMode>}
 			{settings && !snapshot && !error && <p role="status">{t("providers.serviceLoading")}</p>}

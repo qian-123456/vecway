@@ -55,16 +55,29 @@ export function tabRowCapacity(
 }
 
 /**
- * First `capacity` items in store order, except an active tab that would be
- * hidden is swapped into the last slot so it stays on screen.
+ * Keep active and recently used tabs visible, filling spare slots from the
+ * start of the store. Render the selection in store order to avoid tab jumps.
  */
-export function visibleTabs<T extends { active: boolean }>(items: T[], capacity: number): T[] {
-	// A strip always keeps at least one slot; slice(0, 0 / negative) would drop
-	// or wrongly keep tabs and the active-swap below would index slot -1.
+export function visibleTabs<T extends { key: string; active: boolean }>(
+	items: T[],
+	capacity: number,
+	recentKeys?: readonly string[],
+): T[] {
 	const slots = Math.max(1, Math.floor(capacity) || 1);
 	if (items.length <= slots) return items;
-	let shown = items.slice(0, slots);
+	const selected = new Set<string>();
 	const active = items.find((t) => t.active);
-	if (active && !shown.includes(active)) shown = [...shown.slice(0, slots - 1), active];
-	return shown;
+	if (active) selected.add(active.key);
+	if (recentKeys?.length && selected.size < slots) {
+		const itemKeys = new Set(items.map((t) => t.key));
+		for (const key of recentKeys) {
+			if (itemKeys.has(key)) selected.add(key);
+			if (selected.size >= slots) break;
+		}
+	}
+	for (const item of items) {
+		if (selected.size >= slots) break;
+		selected.add(item.key);
+	}
+	return items.filter((t) => selected.has(t.key));
 }

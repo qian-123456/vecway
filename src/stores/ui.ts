@@ -21,6 +21,7 @@ export type RightTab =
 	| "terminal"
 	| "plan"
 	| "automation"
+	| "space"
 	| "ask"
 	| "files";
 
@@ -54,6 +55,7 @@ const RIGHT_TABS: readonly RightTab[] = [
 	"terminal",
 	"plan",
 	"automation",
+	"space",
 	"ask",
 	"files",
 ];
@@ -102,10 +104,11 @@ function sanitizeTabs(raw: unknown): RightTab[] {
  * Right-panel memory is per session: each session keeps its own open state and
  * tab strip, and a session never opened before starts closed with no tabs.
  * `NO_SESSION_KEY` covers the home view and the new-session placeholder.
- * No tab is active at launch: the panel opens on the tab picker.
+ * Launch restores the last active persistent tab, or the last open tab for older entries.
  */
 const NO_SESSION_KEY = "";
 const REMEMBER_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const MAX_REMEMBERED_SESSIONS = 100;
 
 const rightKey = (sessionId: string | null): string => sessionId ?? NO_SESSION_KEY;
 
@@ -124,10 +127,12 @@ function readRightBySession(): Map<string, RightPanelMemo> {
 		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
 			for (const [key, v] of Object.entries(raw)) {
 				if (!v || typeof v !== "object") continue;
-				const m = v as { open?: unknown; tabs?: unknown; at?: unknown };
+				const m = v as { open?: unknown; tabs?: unknown; active?: unknown; at?: unknown };
 				// Expired (or undated) entries are dropped on load.
 				if (typeof m.at !== "number" || now - m.at > REMEMBER_TTL_MS) continue;
-				out.set(key, { open: m.open === true, tabs: sanitizeTabs(m.tabs), active: null, at: m.at });
+				const tabs = sanitizeTabs(m.tabs);
+				const active = tabs.includes(m.active as RightTab) ? (m.active as RightTab) : (tabs[tabs.length - 1] ?? null);
+				out.set(key, { open: m.open === true, tabs, active, at: m.at });
 			}
 		}
 	} catch {
@@ -138,20 +143,35 @@ function readRightBySession(): Map<string, RightPanelMemo> {
 
 const rightBySession = readRightBySession();
 
-/** Drop expired entries from memory, then write the survivors. */
+/** Drop expired and least-recently touched entries from memory, then write the survivors. */
 function persistRightBySession(now: number): void {
-	const persisted: Record<string, { open: boolean; tabs: RightTab[]; at: number }> = {};
 	for (const [key, m] of rightBySession) {
-		if (now - m.at > REMEMBER_TTL_MS) {
-			rightBySession.delete(key);
-			continue;
-		}
+		if (now - m.at > REMEMBER_TTL_MS) rightBySession.delete(key);
+	}
+	if (rightBySession.size > MAX_REMEMBERED_SESSIONS) {
+		const sessions = [...rightBySession].filter(([key]) => key !== NO_SESSION_KEY);
+		sessions.sort((a, b) => b[1].at - a[1].at);
+		const limit = MAX_REMEMBERED_SESSIONS - (rightBySession.has(NO_SESSION_KEY) ? 1 : 0);
+		for (let i = limit; i < sessions.length; i++) rightBySession.delete(sessions[i][0]);
+	}
+	const persisted: Record<string, RightPanelMemo> = {};
+	for (const [key, m] of rightBySession) {
 		const tabs = m.tabs.filter((t) => !INSTANCE_TABS[t]);
 		// Identical to a never-visited session: nothing worth storing.
 		if (!m.open && tabs.length === 0) continue;
-		persisted[key] = { open: m.open, tabs, at: m.at };
+		const active = m.active !== null && tabs.includes(m.active) ? m.active : null;
+		persisted[key] = { open: m.open, tabs, active, at: m.at };
 	}
 	writeStorage(STORAGE_KEYS.rightBySession, JSON.stringify(persisted));
+}
+
+/** Forget deleted sessions without disturbing home or the new-session placeholder. */
+export function pruneRightSessions(ids: readonly string[]): void {
+	let removed = false;
+	for (const id of ids) {
+		if (id !== NO_SESSION_KEY && rightBySession.delete(id)) removed = true;
+	}
+	if (removed) persistRightBySession(Date.now());
 }
 
 function rememberRight(key: string, state: RightPanelState): void {

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderRow } from "../../lib/contracts";
 import { confirmDialog } from "../../lib/dialogs";
-import { providerFetchModels } from "../../lib/ipc";
+import { providerFetchModels, providerTestModel } from "../../lib/ipc";
 import { tNow } from "../../stores/language";
 
 const upsert = vi.hoisted(() => vi.fn(async (_config: unknown, _key: unknown) => makeProvider()));
@@ -26,6 +26,7 @@ vi.mock("./store", () => ({
 vi.mock("../../lib/ipc", () => ({
 	providerFetchModels: vi.fn(),
 	providerReadEnvFile: vi.fn(),
+	providerTestModel: vi.fn(),
 	listModels: vi.fn(async () => ({ models: [], source: "cli", completeness: "unverified" })),
 	ompModelsSetContextWindows,
 }));
@@ -90,12 +91,22 @@ describe("ProviderDialog credentials and saving", () => {
 		render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
 		enterCustomProvider();
 		if (mode === "env") fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
-		const input = screen.getByLabelText(tNow(mode === "env" ? "providers.envNameLabel" : "providers.apiKeyLabel"));
-		fireEvent.change(input, { target: { value: mode === "env" ? "GW_KEY" : "sk-example" } });
-		await act(async () => {
-			fireEvent.keyDown(input, { key: "Enter" });
-		});
-		expect(upsert).not.toHaveBeenCalled();
+		const keyInput = screen.getByLabelText(tNow("providers.apiKeyLabel"));
+		fireEvent.change(keyInput, { target: { value: "sk-example" } });
+		if (mode === "env") {
+			fireEvent.click(screen.getByRole("button", { name: tNow("providers.envVarModifyBtn") }));
+			const envInput = screen.getByLabelText(tNow("providers.envNameLabel"));
+			fireEvent.change(envInput, { target: { value: "GW_KEY" } });
+			await act(async () => {
+				fireEvent.keyDown(envInput, { key: "Enter" });
+			});
+			expect(upsert).not.toHaveBeenCalled();
+		} else {
+			await act(async () => {
+				fireEvent.keyDown(keyInput, { key: "Enter" });
+			});
+			expect(upsert).not.toHaveBeenCalled();
+		}
 
 		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
 		await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -134,22 +145,37 @@ describe("ProviderDialog credentials and saving", () => {
 		expect(upsert).toHaveBeenLastCalledWith(expect.objectContaining({ originalId: row.id, id: row.id }), null);
 	});
 
-	it("fetches models using the normalized env name and optional temporary key, but saves only the env name", async () => {
+	it("auto-derives env var name, edits it inline, fetches models, and saves both env name and encrypted secret", async () => {
 		vi.mocked(providerFetchModels).mockResolvedValue([]);
 		const onClose = vi.fn();
 		render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
 		enterCustomProvider();
 		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+
+		// Auto-derived from provider id "custom-gw" -> "CUSTOM_GW_API_KEY"
+		expect(screen.getByRole("button", { name: "CUSTOM_GW_API_KEY" })).toBeTruthy();
+
+		// Inline edit the env var name via 「修改」
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.envVarModifyBtn") }));
 		const env = screen.getByLabelText<HTMLInputElement>(tNow("providers.envNameLabel"));
 		fireEvent.change(env, { target: { value: "custom-gw-key" } });
 		expect(env.value).toBe("CUSTOM_GW_KEY");
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.envVarDoneBtn") }));
+		expect(screen.getByRole("button", { name: "CUSTOM_GW_KEY" })).toBeTruthy();
 
-		const fetchKey = screen.getByLabelText<HTMLInputElement>(tNow("providers.fetchKeyLabel"));
-		expect(fetchKey.type).toBe("password");
+		// Saving a new provider in env mode without a key shows a clear validation error
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
+		expect(screen.getByRole("alert").textContent).toContain(tNow("providers.envSecretRequired"));
+		expect(upsert).not.toHaveBeenCalled();
+
+		// Main API key input works for show/hide, model fetch, and vault encryption on save
+		const keyInput = screen.getByLabelText<HTMLInputElement>(tNow("providers.apiKeyLabel"));
+		expect(keyInput.type).toBe("password");
 		fireEvent.click(screen.getByRole("button", { name: tNow("providers.showKey") }));
-		expect(fetchKey.type).toBe("text");
+		expect(keyInput.type).toBe("text");
 		fireEvent.click(screen.getByRole("button", { name: tNow("providers.hideKey") }));
-		expect(fetchKey.type).toBe("password");
+		expect(keyInput.type).toBe("password");
+
 		const fetchModels = screen.getByRole("button", { name: tNow("providers.fetchModelsBtn") });
 		const closePicker = async () => {
 			const picker = await screen.findByRole("dialog", { name: tNow("providers.pickerTitle", { count: 0 }) });
@@ -159,32 +185,31 @@ describe("ProviderDialog credentials and saving", () => {
 		await closePicker();
 		expect(providerFetchModels).toHaveBeenLastCalledWith("https://api.example.com/v1", "openai-completions", null, null, "CUSTOM_GW_KEY");
 
-		fireEvent.change(fetchKey, { target: { value: " sk-fetch-only " } });
+		fireEvent.change(keyInput, { target: { value: " sk-vault-secret " } });
 		fireEvent.click(fetchModels);
 		await closePicker();
-		expect(providerFetchModels).toHaveBeenLastCalledWith("https://api.example.com/v1", "openai-completions", "sk-fetch-only", null, "CUSTOM_GW_KEY");
+		expect(providerFetchModels).toHaveBeenLastCalledWith("https://api.example.com/v1", "openai-completions", "sk-vault-secret", null, "CUSTOM_GW_KEY");
 
 		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
 		await waitFor(() => expect(onClose).toHaveBeenCalled());
-		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: "custom-gw" }), "CUSTOM_GW_KEY");
+		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: "custom-gw" }), "CUSTOM_GW_KEY", "sk-vault-secret");
 	});
 
-	it("does not prompt for discarded changes when only a temporary fetch key was entered", () => {
+	it("prompts for discarded changes when a new secret is entered in env mode, and keeps typed key across plain/env switch", async () => {
 		const row = makeProvider({ key: { kind: "envVar", envVar: "GW_KEY", envSet: true } });
 		const onClose = vi.fn();
 		render(<ProviderDialog target={{ mode: "edit", row }} onClose={onClose} />);
-		fireEvent.change(screen.getByLabelText(tNow("providers.fetchKeyLabel")), { target: { value: "sk-fetch-only" } });
-		fireEvent.click(screen.getByRole("button", { name: tNow("common.cancel") }));
-		expect(onClose).toHaveBeenCalled();
-		expect(confirmDialog).not.toHaveBeenCalled();
-	});
+		const keyInput = screen.getByLabelText<HTMLInputElement>(tNow("providers.apiKeyLabel"));
+		expect(keyInput.placeholder).toBe(tNow("providers.keepUnchangedPlaceholder"));
+		fireEvent.change(keyInput, { target: { value: "sk-new-secret" } });
 
-	it("does not carry a temporary key into the direct key field", () => {
-		render(<ProviderDialog target={{ mode: "add" }} onClose={vi.fn()} />);
-		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
-		fireEvent.change(screen.getByLabelText(tNow("providers.fetchKeyLabel")), { target: { value: "sk-fetch-only" } });
+		// Switching from env to direct preserves the typed key
 		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeDirectShort") }));
-		expect(screen.getByLabelText<HTMLInputElement>(tNow("providers.apiKeyLabel")).value).toBe("");
+		expect(screen.getByLabelText<HTMLInputElement>(tNow("providers.apiKeyLabel")).value).toBe("sk-new-secret");
+
+		// Dismissing prompts confirmation because a new key was entered
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.cancel") }));
+		await waitFor(() => expect(confirmDialog).toHaveBeenCalledTimes(1));
 	});
 });
 
@@ -376,5 +401,147 @@ describe("ProviderDialog model search and scoped batch actions", () => {
 		fireEvent.click(screen.getByRole("button", { name: tNow("common.undo") }));
 		expect(nameInput.value).toBe("my-custom-provider");
 		expect(screen.queryByText(tNow("providers.presetProtocolLocked"))).toBeNull();
+	});
+});
+
+describe("ProviderDialog unsaved & draft model probing", () => {
+	it("probes individual models and batch-probes before saving a new provider", async () => {
+		vi.mocked(providerTestModel).mockResolvedValue({ ok: true, latencyMs: 120, detail: "模型可用 · 200 OK" });
+		render(<ProviderDialog target={{ mode: "add" }} onClose={vi.fn()} />);
+
+		// Without URL, batch probe is disabled with clear reason
+		const batchBtn = screen.getByRole<HTMLButtonElement>("button", { name: tNow("providers.probeAllBtn") });
+		expect(batchBtn.disabled).toBe(true);
+		expect(batchBtn.title).toBe(tNow("providers.probeNeedUrl"));
+
+		// Fill URL, key (env mode), and add two models without saving
+		fireEvent.change(screen.getByLabelText(tNow("providers.nameLabel")), { target: { value: "subQ" } });
+		fireEvent.change(screen.getByLabelText(tNow("providers.urlLabel")), { target: { value: "https://subq.example/v1" } });
+		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+		fireEvent.change(screen.getByLabelText(tNow("providers.apiKeyLabel")), { target: { value: "sk-subq-draft" } });
+		fireEvent.change(screen.getByLabelText(tNow("providers.newModelInputAria")), { target: { value: "gpt-4o, claude-3-7-sonnet" } });
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.addModelBtn") }));
+
+		expect(batchBtn.disabled).toBe(false);
+
+		// Individual model test before saving
+		const singleBtn = screen.getByRole<HTMLButtonElement>("button", { name: tNow("providers.testModelAria", { id: "gpt-4o" }) });
+		expect(singleBtn.disabled).toBe(false);
+		fireEvent.click(singleBtn);
+		await waitFor(() =>
+			expect(providerTestModel).toHaveBeenCalledWith("", "gpt-4o", {
+				baseUrl: "https://subq.example/v1",
+				api: "openai-completions",
+				apiKey: "sk-subq-draft",
+				envVar: "SUBQ_API_KEY",
+				authNone: false,
+			}),
+		);
+		expect(await screen.findByText(tNow("providers.modelTestOk"))).toBeTruthy();
+
+		// Changing Base URL clears stale draft probe results
+		fireEvent.change(screen.getByLabelText(tNow("providers.urlLabel")), { target: { value: "https://subq-v2.example/v1" } });
+		expect(screen.queryByText(tNow("providers.modelTestOk"))).toBeNull();
+
+		// Batch probe uses updated unsaved URL
+		vi.mocked(providerTestModel).mockClear();
+		fireEvent.click(batchBtn);
+		await waitFor(() => expect(providerTestModel).toHaveBeenCalledTimes(2));
+		expect(providerTestModel).toHaveBeenCalledWith("", "gpt-4o", expect.objectContaining({ baseUrl: "https://subq-v2.example/v1" }));
+		expect(providerTestModel).toHaveBeenCalledWith("", "claude-3-7-sonnet", expect.objectContaining({ baseUrl: "https://subq-v2.example/v1" }));
+	});
+
+	it("uses draft probe when editing an existing provider with unsaved changes", async () => {
+		vi.mocked(providerTestModel).mockResolvedValue({ ok: true, latencyMs: 85, detail: "模型可用 · 200 OK" });
+		render(<ProviderDialog target={{ mode: "edit", row: makeProvider() }} onClose={vi.fn()} />);
+
+		fireEvent.change(screen.getByLabelText(tNow("providers.urlLabel")), { target: { value: "https://relay.example/v1" } });
+		fireEvent.change(screen.getByLabelText(tNow("providers.apiKeyLabel")), { target: { value: "sk-relay" } });
+
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.testModelAria", { id: "gpt-4o" }) }));
+		await waitFor(() =>
+			expect(providerTestModel).toHaveBeenCalledWith("custom-gw", "gpt-4o", {
+				baseUrl: "https://relay.example/v1",
+				api: "openai-completions",
+				apiKey: "sk-relay",
+				envVar: null,
+				authNone: false,
+			}),
+		);
+		expect(runModelTest).not.toHaveBeenCalled();
+	});
+});
+
+describe("ProviderDialog env var collision avoidance and sharing notices", () => {
+	it("auto-suffixes colliding similar provider names and supports sharing or switching back to separate variable", async () => {
+		rows = [
+			makeProvider({
+				id: "my_api",
+				displayName: "my_api",
+				key: { kind: "envVar", envVar: "MY_API_API_KEY", envSet: true } as ProviderRow["key"],
+			}),
+		];
+		const onClose = vi.fn();
+		render(<ProviderDialog target={{ mode: "add" }} onClose={onClose} />);
+
+		// Similar name `my-api` normalizes to `MY_API_API_KEY` which is taken by `my_api`
+		fireEvent.change(screen.getByLabelText(tNow("providers.nameLabel")), { target: { value: "my-api" } });
+		fireEvent.change(screen.getByLabelText(tNow("providers.urlLabel")), { target: { value: "https://my-api.example/v1" } });
+		fireEvent.click(screen.getByRole("radio", { name: tNow("providers.keyModeEnvShort") }));
+
+		// Auto-suffixed to MY_API_API_KEY_2 with inline info notice
+		expect(screen.getByRole("button", { name: "MY_API_API_KEY_2" })).toBeTruthy();
+		expect(
+			screen.getByText(
+				tNow("providers.envAutoSuffixedNotice", {
+					base: "MY_API_API_KEY",
+					owners: "my_api",
+					next: "MY_API_API_KEY_2",
+				}),
+			),
+		).toBeTruthy();
+
+		// Click "改为共用原变量": switches to MY_API_API_KEY, allows leaving key empty to reuse stored secret
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.envShareOriginalBtn") }));
+		expect(screen.getByRole("button", { name: "MY_API_API_KEY" })).toBeTruthy();
+		expect(
+			screen.getByText(
+				tNow("providers.envSharedReuseNotice", {
+					name: "MY_API_API_KEY",
+					owners: "my_api",
+				}),
+			),
+		).toBeTruthy();
+		expect((screen.getByLabelText(tNow("providers.apiKeyLabel")) as HTMLInputElement).placeholder).toBe(
+			tNow("providers.keepSharedEnvPlaceholder", { names: "my_api" }),
+		);
+
+		// Typing a new key switches notice to overwrite warning
+		fireEvent.change(screen.getByLabelText(tNow("providers.apiKeyLabel")), { target: { value: "sk-updated" } });
+		expect(
+			screen.getByText(
+				tNow("providers.envSharedOverwriteNotice", {
+					name: "MY_API_API_KEY",
+					owners: "my_api",
+				}),
+			),
+		).toBeTruthy();
+
+		// Clicking "改为独立变量名" restores MY_API_API_KEY_2
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.envUseIndependentBtn") }));
+		expect(screen.getByRole("button", { name: "MY_API_API_KEY_2" })).toBeTruthy();
+
+		// Switch back to shared with blank key, add model, and save -> succeeds without envSecret
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.envShareOriginalBtn") }));
+		fireEvent.change(screen.getByLabelText(tNow("providers.apiKeyLabel")), { target: { value: "" } });
+		fireEvent.change(screen.getByLabelText(tNow("providers.newModelInputAria")), { target: { value: "gpt-4o" } });
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.addModelBtn") }));
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
+
+		await waitFor(() => expect(upsert).toHaveBeenCalledTimes(1));
+		expect(upsert).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "my-api", baseUrl: "https://my-api.example/v1" }),
+			"MY_API_API_KEY",
+		);
 	});
 });

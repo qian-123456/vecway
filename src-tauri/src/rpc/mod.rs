@@ -16,6 +16,7 @@ mod plan_ext;
 mod privacy_ext;
 mod process;
 pub(crate) mod sidechat;
+mod space_ext;
 pub(crate) mod subagents;
 pub mod tree;
 
@@ -267,6 +268,7 @@ pub fn install_bundled_extensions() {
     privacy_ext::install();
     plan_ext::install();
     automation_ext::install();
+    space_ext::install();
     crate::visualize::install();
 }
 

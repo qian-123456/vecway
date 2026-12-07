@@ -345,6 +345,7 @@ async fn classify_route(
         let mut cmd = tokio::process::Command::new(binary);
         let path = crate::terminal::env::augmented_path();
         cmd.env("PATH", &path);
+        cmd.envs(crate::providers::vault::list_env_vars());
         crate::terminal::env::apply_agy_env(&mut cmd, &path, use_local_agy);
         cmd.kill_on_drop(true);
         cmd.args([

@@ -31,16 +31,26 @@ import type {
 	TurnCheckpoint,
 } from "../../lib/contracts";
 import { confirmDialog, copyTextWithImages, errMsg } from "../../lib/dialogs";
-import { isResumeCancelled } from "../../lib/ensureLive";
+import { ensureLive, isResumeCancelled } from "../../lib/ensureLive";
+import { rpcSend } from "../../lib/ipc";
 import { isComposing } from "../../lib/hooks";
 import { scrollBehavior } from "../../lib/motion";
 import { toast } from "../../lib/toast";
 import { useT } from "../../stores/language";
 import { withModelNotices } from "./modelChangeRows";
 import { useDismissedTurnErrors } from "./dismissedTurnErrors";
-import { isFlowItem, withFlowNotices } from "./flowNotice";
+import {
+	clockTime,
+	flowMetaOf,
+	flowNoticeText,
+	isFlowItem,
+	persistedCompactionText,
+	withFlowNotices,
+} from "./flowNotice";
+import { formatTokens } from "./sessionStats";
+import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
-import { collectUserImages, normalizedStreamingContent, queuedEchoIds, useLive, type CommandOutputEntry, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
+import { collectUserImages, normalizedStreamingContent, queuedEchoIds, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
 import { useTurnNav } from "../../stores/turnNav";
@@ -53,6 +63,7 @@ import { AnswerFooter } from "./AnswerFooter";
 import { ClampedProse } from "./ClampedProse";
 import { TurnDiffCard } from "./TurnDiffCard";
 import { AutomationTurnCard } from "./automation/AutomationTurnCard";
+import { SpaceTurnCard } from "./spaceBuilder/SpaceTurnCard";
 import { collectTurnDiffSummary } from "./turnDiffs";
 import { isForkDraftId } from "../sessions/forkDraft";
 import { filterToLeafPath, versionsByItem, type TreeVersions } from "./treePath";
@@ -584,6 +595,259 @@ function waitForIdle(sessionId: string, timeoutMs = 5000): Promise<void> {
 	});
 }
 
+const LONG_INSTRUCTIONS_CHARS = 90;
+
+function formatElapsedShort(ms: number): string {
+	const totalSec = Math.max(0, Math.floor(ms / 1000));
+	if (totalSec < 60) return `${totalSec}s`;
+	const mins = Math.floor(totalSec / 60);
+	const secs = totalSec % 60;
+	if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+	const hours = Math.floor(mins / 60);
+	const remMins = mins % 60;
+	return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+}
+
+function CompactionInstructionsPreview({ instructions }: { instructions: string }) {
+	const { t } = useT();
+	const isLong = instructions.includes("\n") || instructions.length > LONG_INSTRUCTIONS_CHARS;
+	const [expanded, setExpanded] = useState(false);
+	return (
+		<div className="flex items-start gap-2">
+			<span className="shrink-0 whitespace-nowrap pt-[1px] text-[10px] font-medium text-[var(--text-40)]">
+				{t("chat.flow.instructionsLabel")}
+			</span>
+			<div
+				className={clsx(
+					"min-w-0 flex-1 select-text break-words leading-[1.45]",
+					isLong && !expanded ? "line-clamp-1" : "whitespace-pre-wrap",
+				)}
+			>
+				{instructions}
+			</div>
+			{isLong && (
+				<button
+					type="button"
+					aria-expanded={expanded}
+					onClick={() => setExpanded((v) => !v)}
+					className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-40)] underline-offset-2 transition-colors hover:text-[var(--text)] hover:underline"
+				>
+					{expanded ? t("chat.flow.collapseInstructions") : t("chat.flow.expandInstructions")}
+				</button>
+			)}
+		</div>
+	);
+}
+
+function CompactionProtocolRow({
+	sessionId,
+	item,
+	meta,
+}: {
+	sessionId: string;
+	item: TranscriptItem;
+	meta: FlowNotice;
+}) {
+	const { t } = useT();
+	const status = isFlowItem(item) ? meta.status : "done";
+	const [now, setNow] = useState(() => Date.now());
+	const [cancelling, setCancelling] = useState(false);
+	const [showDoneInstructions, setShowDoneInstructions] = useState(false);
+
+	useEffect(() => {
+		if (status !== "running") return;
+		setNow(Date.now());
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, [status]);
+
+	const streaming = useLive((s) => s.sessions[sessionId]?.streaming === true);
+	const manualCompacting = useCompaction((s) => s.active[sessionId] === true);
+	const autoCompacting = useLive(
+		(s) =>
+			s.sessions[sessionId]?.state?.isCompacting === true ||
+			(s.sessions[sessionId]?.flowNotices?.some(
+				(n) => n.kind === "compaction" && n.status === "running",
+			) ??
+				false),
+	);
+	const retryDisabled = streaming || manualCompacting || autoCompacting;
+
+	if (status === "running") {
+		const elapsedMs = Math.max(0, now - meta.startedAt);
+		const isSlow = elapsedMs >= 60_000;
+		const baseLabel = flowNoticeText(meta);
+		const elapsedLabel = t("chat.flow.elapsed", { time: formatElapsedShort(elapsedMs) });
+		const headerText = `${baseLabel} · ${elapsedLabel}`;
+		return (
+			<div id={`msg-${item.id}`} className="my-1.5 py-0.5">
+				<div className="flex items-center gap-2">
+					<div className="h-px flex-1 bg-[var(--line)]" />
+					<span
+						className="flex min-w-0 max-w-[85%] flex-wrap items-center justify-center gap-1.5 px-1 text-center text-[11px] text-[var(--text-30)]"
+						title={headerText}
+					>
+						<span className="whitespace-pre-wrap break-words">{headerText}</span>
+						<Loader2
+							size={11}
+							className="shrink-0 animate-spin"
+							aria-label={t("chat.message.inProgress")}
+						/>
+						{isSlow && (
+							<>
+								<span className="whitespace-nowrap text-[var(--status-warning,#d97706)]">
+									· {t("chat.flow.slowHint")}
+								</span>
+								<button
+									type="button"
+									disabled={cancelling}
+									onClick={() => {
+										setCancelling(true);
+										void cancelCompaction(sessionId).finally(() => setCancelling(false));
+									}}
+									className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] leading-[14px] text-rose-500 transition-colors hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+								>
+									<X size={10} />
+									<span>{t("chat.flow.cancel")}</span>
+								</button>
+							</>
+						)}
+					</span>
+					<div className="h-px flex-1 bg-[var(--line)]" />
+				</div>
+				{meta.instructions && (
+					<div className="mx-auto mt-1.5 w-full max-w-[640px] rounded-lg border border-[var(--line)] bg-[var(--well-bg)]/70 px-3 py-1.5 text-[11px] text-[var(--text-60)]">
+						<CompactionInstructionsPreview instructions={meta.instructions} />
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	if (status === "error") {
+		const prefix = meta.timedOut
+			? t("chat.flow.compactionTimedOut")
+			: t("chat.flow.compactionFailed");
+		const timeStr = meta.endedAt ? clockTime(meta.endedAt) : "";
+		const headerText = timeStr ? `${prefix} · ${timeStr}` : prefix;
+		const hasDiagnostics =
+			meta.elapsedMs !== undefined ||
+			meta.tokensBefore !== undefined ||
+			Boolean(meta.modelLabel);
+		return (
+			<div id={`msg-${item.id}`} className="my-1.5 py-0.5">
+				<div className="flex items-center gap-2">
+					<div className="h-px flex-1 bg-[var(--line)]" />
+					<span className="whitespace-nowrap px-1 text-center text-[11px] text-[var(--status-error,var(--danger,#dc2626))]">
+						{headerText}
+					</span>
+					<div className="h-px flex-1 bg-[var(--line)]" />
+				</div>
+				<div className="mx-auto mt-1.5 w-full max-w-[640px] rounded-xl border border-[var(--status-error,#dc2626)]/25 bg-[var(--well-bg)] px-3 py-2 text-[12px]">
+					{meta.detail && (
+						<div className="select-text whitespace-pre-wrap break-words leading-[1.5] text-[var(--text)]">
+							{meta.detail}
+						</div>
+					)}
+					{hasDiagnostics && (
+						<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-40)]">
+							{meta.elapsedMs !== undefined && (
+								<span className="whitespace-nowrap">
+									{t("chat.flow.diagDuration", {
+										time: formatDurationCompact(meta.elapsedMs),
+									})}
+								</span>
+							)}
+							{meta.tokensBefore !== undefined && (
+								<span className="whitespace-nowrap">
+									{t("chat.flow.diagContext", {
+										tokens: formatTokens(meta.tokensBefore),
+									})}
+								</span>
+							)}
+							{meta.modelLabel && (
+								<span className="break-words">
+									{t("chat.flow.diagModel", { model: meta.modelLabel })}
+								</span>
+							)}
+						</div>
+					)}
+					{meta.instructions && (
+						<div className="mt-1.5 border-t border-[var(--line)] pt-1.5 text-[11px] text-[var(--text-60)]">
+							<CompactionInstructionsPreview instructions={meta.instructions} />
+						</div>
+					)}
+					<div className="mt-2 flex items-center justify-end">
+						<button
+							type="button"
+							disabled={retryDisabled}
+							onClick={() => {
+								void runCompaction({
+									sessionId,
+									instructions: meta.instructions,
+									modelLabel: meta.modelLabel ?? liveModelLabel(sessionId),
+									rpcSend: (command) => rpcSend(sessionId, command),
+									ensureAlive: async () => {
+										if (!useLive.getState().sessions[sessionId]?.alive) {
+											await ensureLive(sessionId);
+										}
+									},
+									errorText: (err) => (isResumeCancelled(err) ? null : errMsg(err)),
+								});
+							}}
+							className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] bg-[var(--bg-panel)] px-2.5 py-0.5 text-[11px] leading-[16px] text-[var(--text-60)] transition-colors hover:border-[var(--text-30)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+						>
+							<RotateCcw size={11} />
+							<span>
+								{meta.instructions
+									? t("chat.flow.retryWithInstructions")
+									: t("chat.flow.retryCompaction")}
+							</span>
+						</button>
+					</div>
+				</div>
+			</div>
+		);
+	}
+
+	const doneText = isFlowItem(item) ? flowNoticeText(item.flow) : persistedCompactionText(item);
+	return (
+		<div id={`msg-${item.id}`} className="my-1.5 py-0.5">
+			<div className="flex items-center gap-2">
+				<div className="h-px flex-1 bg-[var(--line)]" />
+				<span className="flex min-w-0 max-w-[85%] flex-wrap items-center justify-center gap-1.5 px-1 text-center text-[11px] text-[var(--text-30)]">
+					<span className="whitespace-pre-wrap break-words" title={doneText}>
+						{doneText}
+					</span>
+					{meta.instructions && (
+						<button
+							type="button"
+							aria-expanded={showDoneInstructions}
+							onClick={() => setShowDoneInstructions((v) => !v)}
+							className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-40)] underline-offset-2 transition-colors hover:text-[var(--text)] hover:underline"
+						>
+							{showDoneInstructions
+								? t("chat.flow.hideInstructions")
+								: t("chat.flow.viewInstructions")}
+						</button>
+					)}
+				</span>
+				<div className="h-px flex-1 bg-[var(--line)]" />
+			</div>
+			{meta.instructions && showDoneInstructions && (
+				<div className="mx-auto mt-1.5 w-full max-w-[640px] rounded-xl border border-[var(--line)] bg-[var(--well-bg)] px-3 py-2 text-[11px]">
+					<div className="mb-1 text-[10px] font-medium text-[var(--text-40)]">
+						{t("chat.flow.instructionsLabel")}
+					</div>
+					<div className="select-text whitespace-pre-wrap break-words leading-[1.5] text-[var(--text-60)]">
+						{meta.instructions}
+					</div>
+				</div>
+			)}
+		</div>
+	);
+}
+
 /**
  * Protocol row for system events (model change, compaction, …): centered
  * small tertiary text between hairlines — no pill, no icon tile.
@@ -609,6 +873,10 @@ const ProtocolRow = React.memo(function ProtocolRow({
 		);
 	}
 	if (isRetryItem(item)) return <RetryEpisodeRow sessionId={sessionId} episode={item.retry} />;
+	const compactionMeta = item.kind === "compaction" ? flowMetaOf(item) : undefined;
+	if (compactionMeta && compactionMeta.kind === "compaction") {
+		return <CompactionProtocolRow sessionId={sessionId} item={item} meta={compactionMeta} />;
+	}
 	const label = noticeLabel(item);
 	const summary = noticeSummary(item);
 	const text = summary ? `${label} · ${summary}` : label;
@@ -1065,6 +1333,13 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								toolResultsByCallId={toolResultsByCallId}
 							/>
 						)}
+						{block.isLastTurnPart && (
+							<SpaceTurnCard
+								sessionId={sessionId}
+								steps={block.turn.intermediateSteps}
+								toolResultsByCallId={toolResultsByCallId}
+							/>
+						)}
 						{/* Stopped turns still need undo / changed files / fork. */}
 						{!selecting && !isForkDraftId(sessionId) && (
 							<AnswerFooter
@@ -1131,6 +1406,13 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 					)}
 					{block.isLastTurnPart && (
 						<AutomationTurnCard
+							sessionId={sessionId}
+							steps={block.turn.intermediateSteps}
+							toolResultsByCallId={toolResultsByCallId}
+						/>
+					)}
+					{block.isLastTurnPart && (
+						<SpaceTurnCard
 							sessionId={sessionId}
 							steps={block.turn.intermediateSteps}
 							toolResultsByCallId={toolResultsByCallId}
@@ -1209,6 +1491,13 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 			)}
 			{!block.answerItem && block.isLastTurnPart && (
 				<AutomationTurnCard
+					sessionId={sessionId}
+					steps={block.turn.intermediateSteps}
+					toolResultsByCallId={toolResultsByCallId}
+				/>
+			)}
+			{!block.answerItem && block.isLastTurnPart && (
+				<SpaceTurnCard
 					sessionId={sessionId}
 					steps={block.turn.intermediateSteps}
 					toolResultsByCallId={toolResultsByCallId}

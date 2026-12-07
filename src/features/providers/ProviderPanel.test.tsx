@@ -159,8 +159,8 @@ describe("key column", () => {
 		await screen.findByRole("dialog", { name: /设置密钥/ });
 		expect((screen.getByLabelText(/使用环境变量/) as HTMLInputElement).checked).toBe(true);
 		expect((screen.getByLabelText("环境变量名") as HTMLInputElement).value).toBe("MY_KEY");
-		expect(screen.queryByLabelText("API 密钥")).toBeNull();
-		expect(screen.getByText(/当前环境里还没有 MY_KEY/)).toBeTruthy();
+		expect(screen.getByLabelText("API 密钥")).toBeTruthy();
+		expect(screen.getByText(/MY_KEY 尚未配置密钥/)).toBeTruthy();
 	});
 
 	it("设置密钥 env mode sends the variable name and warns when it is not set", async () => {
@@ -176,8 +176,19 @@ describe("key column", () => {
 		await waitFor(() => expect(ipc.providerSetKey).toHaveBeenCalledWith("openai", "OPENAI_API_KEY"));
 		await waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1));
 		expect(String(toast.info.mock.calls[0][0])).toContain("OPENAI_API_KEY");
-		expect(String(toast.info.mock.calls[0][0])).toContain("launchctl setenv");
 		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("设置密钥 env mode passes typed key as envSecret to encrypt in vault", async () => {
+		await renderPanel([row("openai", "missing")]);
+		ipc.providerSetKey.mockResolvedValue(row("openai", "envVar", { key: { kind: "envVar", envVar: "OPENAI_API_KEY", envSet: true } }));
+		fireEvent.click(screen.getByText("未配置密钥"));
+		await screen.findByRole("dialog", { name: /设置密钥/ });
+		fireEvent.click(screen.getByLabelText(/使用环境变量/));
+		fireEvent.change(screen.getByLabelText("API 密钥"), { target: { value: "sk-vault-1" } });
+		fireEvent.click(screen.getByRole("button", { name: "保存" }));
+		await waitFor(() => expect(ipc.providerSetKey).toHaveBeenCalledWith("openai", "OPENAI_API_KEY", "sk-vault-1"));
+		expect(toast.success).toHaveBeenCalledTimes(1);
 	});
 
 	it("设置密钥 env mode reports plain success when the variable is set", async () => {
@@ -697,10 +708,12 @@ describe("provider dialog key input mode", () => {
 		fireEvent.click(screen.getByRole("button", { name: /从预设填充/ }));
 		fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
 		fireEvent.click(screen.getByRole("radio", { name: "环境变量" }));
-		expect((screen.getByLabelText("环境变量名") as HTMLInputElement).value).toBe("OPENAI_API_KEY");
+		expect(screen.getByRole("button", { name: "OPENAI_API_KEY" })).toBeTruthy();
+		fireEvent.change(screen.getByLabelText("API 密钥"), { target: { value: "sk-openai-vault" } });
 		fireEvent.click(screen.getByRole("button", { name: "保存" }));
 		await waitFor(() => expect(ipc.providerUpsert).toHaveBeenCalledTimes(1));
 		expect(ipc.providerUpsert.mock.calls[0][1]).toBe("OPENAI_API_KEY");
+		expect(ipc.providerUpsert.mock.calls[0][2]).toBe("sk-openai-vault");
 		await waitFor(() => expect(onClose).toHaveBeenCalled());
 		expect(toast.success).toHaveBeenCalled();
 	});
@@ -718,12 +731,14 @@ describe("provider dialog key input mode", () => {
 	});
 
 	it("edit: envVar row opens in env mode and warns after saving an unset variable", async () => {
-		const r = row("gw", "envVar", { models: ["m1"] });
+		const r = row("gw", "envVar", { models: ["m1"], key: { kind: "envVar", envVar: "MY_KEY", envSet: true } });
 		useProviders.setState({ rows: [r], loaded: true });
 		ipc.providerUpsert.mockResolvedValue(row("gw", "envVar", { models: ["m1"], key: { kind: "envVar", envVar: "GW_KEY", envSet: false } }));
 		render(<ProviderDialog target={{ mode: "edit", row: r }} onClose={() => {}} />);
 		expect(screen.getByRole("radio", { name: "环境变量" }).getAttribute("aria-checked")).toBe("true");
+		fireEvent.click(screen.getByRole("button", { name: "修改" }));
 		fireEvent.change(screen.getByLabelText("环境变量名"), { target: { value: "GW_KEY" } });
+		fireEvent.click(screen.getByRole("button", { name: "完成" }));
 		fireEvent.click(screen.getByRole("button", { name: "保存" }));
 		await waitFor(() => expect(ipc.providerUpsert).toHaveBeenCalledTimes(1));
 		expect(ipc.providerUpsert.mock.calls[0][1]).toBe("GW_KEY");

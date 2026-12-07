@@ -143,6 +143,7 @@ import { adjacentAttachmentToken, expandImagesForSend, expandImageTokens } from 
 import { runPlanAction } from "./plan/planActions";
 import { runSlashInput, sendSlashPrompt, type SlashDeps } from "./slash/executors";
 import { cancelCompaction, runCompaction, useCompaction } from "./slash/compaction";
+import { useSpaceBuilder } from "./spaceBuilder/spaceBuilderStore";
 import { isContextOverflow } from "./contextOverflow";
 import { ContextOverflowBanner } from "./ContextOverflowBanner";
 import { findSlashCommand } from "./slash/registry";
@@ -582,6 +583,12 @@ export function Composer({
 				// Disk restoration is only a baseline; a live status frame always wins.
 				const plan = !readonly ? parseSavedPlanStatus(snap.planState) : null;
 				const automation = parseSavedAutomationState(snap.automationState);
+				if (snap.spaceState !== undefined) {
+					const cur = useLive.getState().sessions[sessionId];
+					if (!cur?.alive) {
+						useSpaceBuilder.getState().hydrateState(sessionId, snap.spaceState);
+					}
+				}
 				if (plan || automation) useLive.setState((state) => {
 					const current = state.sessions[sessionId];
 					const applyPlan = Boolean(plan && current?.plan === undefined);
@@ -1268,12 +1275,15 @@ export function Composer({
 		live?.state?.isCompacting === true ||
 		(live?.flowNotices?.some((n) => n.kind === "compaction" && n.status === "running") ?? false);
 	const compacting = isManualCompacting || isAutoCompacting;
-	const compactContext = async () => {
+	const compactModelLabel = current.value ? current.label : undefined;
+	const compactContext = async (instructions?: string, overrideModelLabel?: string) => {
 		await runCompaction({
 			sessionId,
+			instructions,
+			modelLabel: overrideModelLabel ?? compactModelLabel,
 			rpcSend: (command) => rpcSend(sessionId, command),
 			ensureAlive: async () => {
-				if (!live?.alive) await ensureLive(sessionId);
+				if (!useLive.getState().sessions[sessionId]?.alive) await ensureLive(sessionId);
 			},
 			errorText: (err) => (isResumeCancelled(err) ? null : errMsg(err)),
 		});
@@ -1290,7 +1300,7 @@ export function Composer({
 				await rpcSend(sessionId, setPayload);
 				await rpcSend(sessionId, { type: "get_state" });
 			}
-			await compactContext();
+			await compactContext(undefined, candidate.name || candidateKey);
 			if (switchBack && originalKey) {
 				const revertPayload = buildSetModelPayload(originalKey, models);
 				if (revertPayload) {
@@ -3116,7 +3126,7 @@ export function Composer({
 						<button
 							type="button"
 							onClick={() => void cancelCompaction(sessionId)}
-							className="flex items-center gap-1 rounded px-2 py-0.5 text-xs text-rose-500 transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-rose-500/10 active:scale-[0.97]"
+							className="flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs text-rose-500 transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-rose-500/10 active:scale-[0.97]"
 						>
 							<X size={12} />
 							<span>{t("chat.context.cancelCompaction")}</span>
@@ -3135,7 +3145,7 @@ export function Composer({
 						compacting={compacting}
 						highlighted={overflowHighlighted}
 						onCompactWithModel={handleCompactWithModel}
-						onCompactCurrent={compactContext}
+						onCompactCurrent={() => compactContext()}
 					/>
 				)}
 				{/* Textarea container with mirrored syntax-highlighting backdrop */}
@@ -3472,7 +3482,7 @@ export function Composer({
 							percent={contextPct}
 							usageObj={contextUsageObj}
 							totalTokensStr={totalTokensStr}
-							onCompact={compactContext}
+							onCompact={() => compactContext()}
 							onCancelCompact={() => cancelCompaction(sessionId)}
 							compactDisabled={streaming || readonly}
 							compacting={compacting}

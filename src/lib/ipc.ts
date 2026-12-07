@@ -58,6 +58,7 @@ import type {
 	PairingInfo,
 	PairingTarget,
 	PathCheck,
+	ProviderProbeDraft,
 	PerfBreakdown,
 	PrivacyMarkScope,
 	PrivacySnapshot,
@@ -755,16 +756,18 @@ export const providerSetEnabled = (id: string, enabled: boolean) =>
 export const providerUpsert = (
 	input: ProviderUpsert,
 	apiKey: string | null,
-) => invoke<ProviderRow>("provider_upsert", { input, apiKey });
+	envSecret?: string | null,
+) => invoke<ProviderRow>("provider_upsert", { input, apiKey, envSecret: envSecret ?? null });
 
 /** Create/update the override block of a built-in provider; `apiKey` null keeps the current key. */
 export const providerSaveBuiltin = (
 	input: BuiltinOverride,
 	apiKey: string | null,
-) => invoke<ProviderRow>("provider_save_builtin", { input, apiKey });
+	envSecret?: string | null,
+) => invoke<ProviderRow>("provider_save_builtin", { input, apiKey, envSecret: envSecret ?? null });
 
-export const providerSetKey = (id: string, apiKey: string) =>
-	invoke<ProviderRow>("provider_set_key", { id, apiKey });
+export const providerSetKey = (id: string, apiKey: string, envSecret?: string | null) =>
+	invoke<ProviderRow>("provider_set_key", { id, apiKey, envSecret: envSecret ?? null });
 
 export const providerDelete = (id: string) =>
 	invoke<void>("provider_delete", { id });
@@ -773,10 +776,12 @@ export const providerDelete = (id: string) =>
 export const providerTest = (id: string) =>
 	invoke<ProviderTestResult>("provider_test", { id });
 
-/** Real HTTP probe for a specific model under a provider. */
-export const providerTestModel = (id: string, modelId: string) =>
-	invoke<ProviderTestResult>("provider_test_model", { id, modelId });
-
+/** Real HTTP probe for a specific model under a provider (supports unsaved draft values). */
+export const providerTestModel = (
+	id: string,
+	modelId: string,
+	draft?: ProviderProbeDraft | null,
+) => invoke<ProviderTestResult>("provider_test_model", { id, modelId, draft: draft ?? null });
 /** Fetches model list directly from the provider's API endpoint (without CORS restrictions). */
 export const providerFetchModels = (
 	baseUrl: string,

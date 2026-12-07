@@ -7,11 +7,12 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::contracts::{
-    BuiltinOverride, ProviderApi, ProviderKeyKind, ProviderRow, ProviderTestResult, ProviderUpsert,
+    BuiltinOverride, ProviderApi, ProviderKeyKind, ProviderProbeDraft, ProviderRow,
+    ProviderTestResult, ProviderUpsert,
 };
 
 use super::ops::{self, Env};
-use super::{config_yml, models_yml_providers, omp_config, rows};
+use super::{config_yml, models_yml_providers, omp_config, rows, vault};
 
 fn with_env<T>(f: impl FnOnce(&Env) -> Result<T, String>) -> Result<T, String> {
     let models_yml = models_yml_providers::models_yml_path();
@@ -21,7 +22,127 @@ fn with_env<T>(f: impl FnOnce(&Env) -> Result<T, String>) -> Result<T, String> {
 }
 
 fn process_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+    match vault::read_env_var(name) {
+        Ok(Some(v)) if !v.trim().is_empty() => return Some(v),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("vault: failed to read env var {name}: {e}"),
+    }
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+trait VaultEnvStore {
+    fn contains(&self, name: &str) -> bool;
+    fn read(&self, name: &str) -> Result<Option<String>, String>;
+    fn write(&self, name: &str, secret: &str) -> Result<(), String>;
+    fn remove(&self, name: &str) -> Result<(), String>;
+}
+
+struct RealVaultEnv;
+
+impl VaultEnvStore for RealVaultEnv {
+    fn contains(&self, name: &str) -> bool {
+        vault::contains_env_var(name)
+    }
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        vault::read_env_var(name)
+    }
+    fn write(&self, name: &str, secret: &str) -> Result<(), String> {
+        vault::write_env_var(name, secret)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        vault::remove_env_var(name)
+    }
+}
+
+fn provider_env_var(id: &str) -> Option<String> {
+    let yml =
+        models_yml_providers::read_providers(&models_yml_providers::models_yml_path()).ok()?;
+    let p = yml.into_iter().find(|p| p.id == id)?;
+    if p.auth_none {
+        return None;
+    }
+    let key = p.api_key.as_deref()?.trim();
+    rows::is_env_name(key).then(|| key.to_string())
+}
+
+fn env_var_still_referenced(var_name: &str) -> bool {
+    let Ok(all) = models_yml_providers::read_providers(&models_yml_providers::models_yml_path())
+    else {
+        return true;
+    };
+    all.iter()
+        .any(|p| !p.auth_none && p.api_key.as_deref().is_some_and(|k| k.trim() == var_name))
+}
+
+fn resolve_target_env_var(
+    old_env_var: Option<&str>,
+    new_api_key: Option<&str>,
+    auth_none: bool,
+) -> Option<String> {
+    if auth_none {
+        return None;
+    }
+    match new_api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => rows::is_env_name(k).then(|| k.to_string()),
+        None => old_env_var.map(str::to_string),
+    }
+}
+
+fn run_with_vault_env<T>(
+    store: &dyn VaultEnvStore,
+    old_env_var: Option<String>,
+    target_env_var: Option<String>,
+    env_secret: Option<&str>,
+    mutate_yml: impl FnOnce() -> Result<T, String>,
+    still_referenced: impl FnOnce(&str) -> bool,
+) -> Result<T, String> {
+    let trimmed_secret = env_secret.map(str::trim).filter(|s| !s.is_empty());
+    let mut rollback: Option<(String, Option<String>)> = None;
+
+    if let Some(target_var) = &target_env_var {
+        if let Some(secret) = trimmed_secret {
+            let prev = if store.contains(target_var) {
+                store.read(target_var)?
+            } else {
+                None
+            };
+            store.write(target_var, secret)?;
+            rollback = Some((target_var.clone(), prev));
+        } else if let Some(old_var) = &old_env_var {
+            if old_var != target_var && store.contains(old_var) && !store.contains(target_var) {
+                if let Some(val) = store.read(old_var)? {
+                    store.write(target_var, &val)?;
+                    rollback = Some((target_var.clone(), None));
+                }
+            }
+        }
+    }
+
+    match mutate_yml() {
+        Ok(res) => {
+            if let Some(old_var) = &old_env_var {
+                if target_env_var.as_deref() != Some(old_var.as_str()) && !still_referenced(old_var)
+                {
+                    if let Err(e) = store.remove(old_var) {
+                        tracing::warn!("vault: failed to remove unused env var {old_var}: {e}");
+                    }
+                }
+            }
+            Ok(res)
+        }
+        Err(err) => {
+            if let Some((var, prev)) = rollback {
+                let restore = match prev {
+                    Some(v) => store.write(&var, &v),
+                    None => store.remove(&var),
+                };
+                if let Err(e) = restore {
+                    tracing::warn!("vault: failed to rollback env var {var}: {e}");
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 fn row_of(id: &str) -> Result<ProviderRow, String> {
@@ -48,10 +169,26 @@ pub async fn provider_set_enabled(id: String, enabled: bool) -> Result<(), Strin
 pub async fn provider_upsert(
     input: ProviderUpsert,
     api_key: Option<String>,
+    env_secret: Option<String>,
 ) -> Result<ProviderRow, String> {
     let _guard = super::MUTATION_LOCK.lock().await;
-    let id = with_env(|env| ops::upsert(env, &input, api_key.as_deref()))?;
-    if let Some(old) = input.original_id.as_deref().map(str::trim) {
+    let old_id = input
+        .original_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let old_env_var = old_id.and_then(provider_env_var);
+    let target_env_var =
+        resolve_target_env_var(old_env_var.as_deref(), api_key.as_deref(), input.auth_none);
+    let id = run_with_vault_env(
+        &RealVaultEnv,
+        old_env_var,
+        target_env_var,
+        env_secret.as_deref(),
+        || with_env(|env| ops::upsert(env, &input, api_key.as_deref())),
+        env_var_still_referenced,
+    )?;
+    if let Some(old) = old_id {
         if old != id && config_yml::read_disabled().contains(old) {
             config_yml::set_disabled(old, false)?;
             config_yml::set_disabled(&id, true)?;
@@ -62,9 +199,22 @@ pub async fn provider_upsert(
 
 /// Set the key of any row; a built-in gets an override-only models.yml block.
 #[tauri::command]
-pub async fn provider_set_key(id: String, api_key: String) -> Result<ProviderRow, String> {
+pub async fn provider_set_key(
+    id: String,
+    api_key: String,
+    env_secret: Option<String>,
+) -> Result<ProviderRow, String> {
     let _guard = super::MUTATION_LOCK.lock().await;
-    with_env(|env| ops::apply_key(env, &id, &api_key))?;
+    let old_env_var = provider_env_var(&id);
+    let target_env_var = resolve_target_env_var(old_env_var.as_deref(), Some(&api_key), false);
+    run_with_vault_env(
+        &RealVaultEnv,
+        old_env_var,
+        target_env_var,
+        env_secret.as_deref(),
+        || with_env(|env| ops::apply_key(env, &id, &api_key)),
+        env_var_still_referenced,
+    )?;
     row_of(&id)
 }
 
@@ -74,6 +224,7 @@ pub async fn provider_set_key(id: String, api_key: String) -> Result<ProviderRow
 pub async fn provider_save_builtin(
     input: BuiltinOverride,
     api_key: Option<String>,
+    env_secret: Option<String>,
 ) -> Result<ProviderRow, String> {
     let _guard = super::MUTATION_LOCK.lock().await;
     let id = input.id.trim().to_string();
@@ -81,9 +232,21 @@ pub async fn provider_save_builtin(
         .into_iter()
         .find(|r| r.id == id)
         .and_then(|r| r.default_base_url);
-    with_env(|env| {
-        ops::save_builtin(env, &input, default_base_url.as_deref(), api_key.as_deref())
-    })?;
+    let old_env_var = provider_env_var(&id);
+    let target_env_var =
+        resolve_target_env_var(old_env_var.as_deref(), api_key.as_deref(), input.auth_none);
+    run_with_vault_env(
+        &RealVaultEnv,
+        old_env_var,
+        target_env_var,
+        env_secret.as_deref(),
+        || {
+            with_env(|env| {
+                ops::save_builtin(env, &input, default_base_url.as_deref(), api_key.as_deref())
+            })
+        },
+        env_var_still_referenced,
+    )?;
     row_of(&id)
 }
 
@@ -91,7 +254,15 @@ pub async fn provider_save_builtin(
 #[tauri::command]
 pub async fn provider_delete(id: String) -> Result<(), String> {
     let _guard = super::MUTATION_LOCK.lock().await;
+    let old_env_var = provider_env_var(&id);
     with_env(|env| ops::delete(env, &id))?;
+    if let Some(old_var) = old_env_var {
+        if !env_var_still_referenced(&old_var) {
+            if let Err(e) = vault::remove_env_var(&old_var) {
+                tracing::warn!("vault: failed to remove unused env var {old_var}: {e}");
+            }
+        }
+    }
     config_yml::set_disabled(&id, false)
 }
 
@@ -482,23 +653,79 @@ pub async fn provider_fetch_models(
     Ok(models)
 }
 
+fn resolve_draft_probe_target(
+    id: &str,
+    draft: &ProviderProbeDraft,
+    env_lookup: impl FnOnce(&str) -> Option<String>,
+    stored_lookup: impl FnOnce(&str) -> Option<Target>,
+) -> Result<Target, ProviderTestResult> {
+    let base_url = draft.base_url.trim();
+    if base_url.is_empty() {
+        return Err(blocked("缺少 Base URL，无法测试"));
+    }
+    let Some(api) = map_provider_api(&draft.api) else {
+        return Err(blocked("该供应商的协议暂不支持测试"));
+    };
+    let key = if draft.auth_none {
+        None
+    } else {
+        resolve_fetch_key(
+            base_url,
+            draft.api_key.as_deref(),
+            draft.env_var.as_deref(),
+            (!id.trim().is_empty()).then_some(id.trim()),
+            env_lookup,
+            stored_lookup,
+        )
+    };
+    if key.is_none() && !draft.auth_none && api != ProviderApi::Ollama {
+        if let Some(var_name) = draft
+            .env_var
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            if rows::is_env_name(var_name) {
+                return Err(blocked(&format!(
+                    "环境变量 {var_name} 尚未设置，请先填写 API 密钥"
+                )));
+            }
+            return Err(blocked("环境变量名格式无效"));
+        }
+        return Err(blocked("尚未配置 API 密钥"));
+    }
+    Ok(Target {
+        base_url: base_url.to_string(),
+        api,
+        key,
+    })
+}
+
 /// Real HTTP probe for a specific model (30s timeout).
 /// Returns a concise Chinese detail; key material never appears in errors or results.
 #[tauri::command]
 pub async fn provider_test_model(
     id: String,
     model_id: String,
+    draft: Option<ProviderProbeDraft>,
 ) -> Result<ProviderTestResult, String> {
     let model_id = model_id.trim();
     if model_id.is_empty() {
         return Err("模型 ID 不能为空".to_string());
     }
-    let target = match probe_target(&id)? {
-        Ok(t) => t,
-        Err(done) => return Ok(done),
+    let target = match draft {
+        Some(d) => match resolve_draft_probe_target(&id, &d, process_env, |pid| {
+            probe_target(pid).ok()?.ok()
+        }) {
+            Ok(t) => t,
+            Err(done) => return Ok(done),
+        },
+        None => match probe_target(&id)? {
+            Ok(t) => t,
+            Err(done) => return Ok(done),
+        },
     };
     let (api, base_url, key) = (target.api, target.base_url, target.key);
-
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
@@ -909,12 +1136,14 @@ pub(crate) async fn run_usage_report(
             .unwrap_or_else(|| "omp".to_string())
     };
 
+    let vault_envs = vault::list_env_vars();
     if refresh {
         let _ = tokio::time::timeout(
             Duration::from_secs(5),
             tokio::process::Command::new(&bin)
                 .args(["usage", "invalidate"])
                 .env("PATH", &path)
+                .envs(vault_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
                 .current_dir(std::env::temp_dir())
                 .output(),
         )
@@ -926,6 +1155,7 @@ pub(crate) async fn run_usage_report(
         tokio::process::Command::new(&bin)
             .args(["usage", "--json"])
             .env("PATH", &path)
+            .envs(vault_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .current_dir(std::env::temp_dir())
             .output(),
     )
@@ -1540,5 +1770,209 @@ mod tests {
         ] {
             assert_eq!(resolve(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn draft_probe_resolves_explicit_key_env_var_and_stored_key_safely() {
+        let draft = ProviderProbeDraft {
+            base_url: "https://api.example.com/v1".to_string(),
+            api: "openai-completions".to_string(),
+            api_key: Some("sk-draft".to_string()),
+            env_var: Some("SUBQ_API_KEY".to_string()),
+            auth_none: false,
+        };
+        let target = resolve_draft_probe_target(
+            "",
+            &draft,
+            |_| panic!("env should not run when explicit key is set"),
+            |_| panic!("stored lookup should not run"),
+        )
+        .unwrap();
+        assert_eq!(target.key.as_deref(), Some("sk-draft"));
+        assert_eq!(target.api, ProviderApi::OpenaiCompletions);
+
+        // Env var resolution for unsaved new provider
+        let env_draft = ProviderProbeDraft {
+            base_url: "https://api.example.com/v1".to_string(),
+            api: "anthropic".to_string(),
+            api_key: None,
+            env_var: Some("SUBQ_API_KEY".to_string()),
+            auth_none: false,
+        };
+        let target = resolve_draft_probe_target(
+            "",
+            &env_draft,
+            |name| (name == "SUBQ_API_KEY").then(|| "sk-vault".to_string()),
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(target.key.as_deref(), Some("sk-vault"));
+        assert_eq!(target.api, ProviderApi::Anthropic);
+
+        // Editing existing provider reuses stored key only for matching base URL
+        let edit_draft = ProviderProbeDraft {
+            base_url: "https://api.example.com/v1/".to_string(),
+            api: "openai-responses".to_string(),
+            api_key: None,
+            env_var: None,
+            auth_none: false,
+        };
+        let stored = |pid: &str| {
+            (pid == "subq").then(|| Target {
+                base_url: "https://api.example.com/v1".to_string(),
+                api: ProviderApi::OpenaiCompletions,
+                key: Some("sk-saved".to_string()),
+            })
+        };
+        let target = resolve_draft_probe_target("subq", &edit_draft, |_| None, stored).unwrap();
+        assert_eq!(target.key.as_deref(), Some("sk-saved"));
+        assert_eq!(target.api, ProviderApi::OpenaiResponses);
+
+        // Changed base URL without a new key must NOT reuse stored key
+        let moved_draft = ProviderProbeDraft {
+            base_url: "https://other.example.com/v1".to_string(),
+            ..edit_draft.clone()
+        };
+        let blocked = resolve_draft_probe_target("subq", &moved_draft, |_| None, stored)
+            .err()
+            .unwrap();
+        assert!(!blocked.ok);
+        assert!(blocked.detail.contains("密钥"));
+
+        // auth_none and Ollama work without a key
+        let none_draft = ProviderProbeDraft {
+            base_url: "http://127.0.0.1:8000/v1".to_string(),
+            api: "openai-completions".to_string(),
+            api_key: None,
+            env_var: None,
+            auth_none: true,
+        };
+        let target = resolve_draft_probe_target("", &none_draft, |_| None, |_| None).unwrap();
+        assert_eq!(target.key, None);
+
+        let ollama_draft = ProviderProbeDraft {
+            base_url: "http://127.0.0.1:11434".to_string(),
+            api: "ollama".to_string(),
+            api_key: None,
+            env_var: None,
+            auth_none: false,
+        };
+        let target = resolve_draft_probe_target("", &ollama_draft, |_| None, |_| None).unwrap();
+        assert_eq!(target.api, ProviderApi::Ollama);
+        assert_eq!(target.key, None);
+
+        // Empty URL and unsupported API are blocked
+        let empty_url = ProviderProbeDraft {
+            base_url: "   ".to_string(),
+            ..none_draft.clone()
+        };
+        assert!(resolve_draft_probe_target("", &empty_url, |_| None, |_| None).is_err());
+
+        let bad_api = ProviderProbeDraft {
+            api: "typesafe".to_string(),
+            ..none_draft
+        };
+        assert!(resolve_draft_probe_target("", &bad_api, |_| None, |_| None).is_err());
+    }
+
+    #[test]
+    fn vault_env_transaction_writes_rolls_back_renames_and_cleans_up() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+
+        struct FakeVault(RefCell<HashMap<String, String>>);
+        impl VaultEnvStore for FakeVault {
+            fn contains(&self, name: &str) -> bool {
+                self.0.borrow().contains_key(name)
+            }
+            fn read(&self, name: &str) -> Result<Option<String>, String> {
+                Ok(self.0.borrow().get(name).cloned())
+            }
+            fn write(&self, name: &str, secret: &str) -> Result<(), String> {
+                self.0
+                    .borrow_mut()
+                    .insert(name.to_string(), secret.to_string());
+                Ok(())
+            }
+            fn remove(&self, name: &str) -> Result<(), String> {
+                self.0.borrow_mut().remove(name);
+                Ok(())
+            }
+        }
+
+        let store = FakeVault(RefCell::new(HashMap::new()));
+
+        // 1. Write new env var secret
+        run_with_vault_env(
+            &store,
+            None,
+            Some("SUBQ_API_KEY".to_string()),
+            Some("sk-initial"),
+            || Ok(()),
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(
+            store.read("SUBQ_API_KEY").unwrap().as_deref(),
+            Some("sk-initial")
+        );
+
+        // 2. Rollback restores previous value on models.yml failure
+        let err = run_with_vault_env(
+            &store,
+            Some("SUBQ_API_KEY".to_string()),
+            Some("SUBQ_API_KEY".to_string()),
+            Some("sk-bad-update"),
+            || Err::<(), String>("disk error".to_string()),
+            |_| false,
+        );
+        assert!(err.is_err());
+        assert_eq!(
+            store.read("SUBQ_API_KEY").unwrap().as_deref(),
+            Some("sk-initial")
+        );
+
+        // 3. Rename env var without typing a new secret copies secret & cleans up old if unused
+        run_with_vault_env(
+            &store,
+            Some("SUBQ_API_KEY".to_string()),
+            Some("RENAMED_KEY".to_string()),
+            None,
+            || Ok(()),
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(
+            store.read("RENAMED_KEY").unwrap().as_deref(),
+            Some("sk-initial")
+        );
+        assert_eq!(store.read("SUBQ_API_KEY").unwrap(), None);
+
+        // 4. Switching away keeps old var if another provider still references it
+        run_with_vault_env(
+            &store,
+            Some("RENAMED_KEY".to_string()),
+            None,
+            None,
+            || Ok(()),
+            |var| var == "RENAMED_KEY",
+        )
+        .unwrap();
+        assert_eq!(
+            store.read("RENAMED_KEY").unwrap().as_deref(),
+            Some("sk-initial")
+        );
+
+        // 5. Switching away removes old var when no provider references it
+        run_with_vault_env(
+            &store,
+            Some("RENAMED_KEY".to_string()),
+            None,
+            None,
+            || Ok(()),
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(store.read("RENAMED_KEY").unwrap(), None);
     }
 }

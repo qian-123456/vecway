@@ -164,6 +164,10 @@ export type PersistedRow =
 			tokensBefore?: number;
 			tokensAfter?: number;
 			detail?: string;
+			instructions?: string;
+			modelLabel?: string;
+			elapsedMs?: number;
+			timedOut?: boolean;
 	  };
 
 /** Settled rows only: a running card / divider belongs to this process. */
@@ -203,6 +207,8 @@ export function serializeLocalRows(
 	}
 	for (const f of flows) {
 		if (f.status === "running") continue;
+		const instructions = f.instructions?.trim() || undefined;
+		const modelLabel = f.modelLabel?.trim() || undefined;
 		rows.push({
 			ts: f.startedAt,
 			row: {
@@ -215,6 +221,10 @@ export function serializeLocalRows(
 				...(f.tokensBefore !== undefined ? { tokensBefore: f.tokensBefore } : {}),
 				...(f.tokensAfter !== undefined ? { tokensAfter: f.tokensAfter } : {}),
 				...(f.detail ? { detail: f.detail } : {}),
+				...(instructions ? { instructions } : {}),
+				...(modelLabel ? { modelLabel } : {}),
+				...(f.elapsedMs !== undefined ? { elapsedMs: f.elapsedMs } : {}),
+				...(f.timedOut ? { timedOut: true } : {}),
 			},
 		});
 	}
@@ -263,6 +273,14 @@ export function parseLocalRows(raw: unknown): PersistedRow[] {
 			typeof r.startedAt === "number"
 		) {
 			const num = (v: unknown) => (typeof v === "number" ? v : undefined);
+			const instructions =
+				typeof r.instructions === "string" && r.instructions.trim()
+					? r.instructions.trim()
+					: undefined;
+			const modelLabel =
+				typeof r.modelLabel === "string" && r.modelLabel.trim()
+					? r.modelLabel.trim()
+					: undefined;
 			out.push({
 				t: "flow",
 				kind: r.kind,
@@ -273,6 +291,10 @@ export function parseLocalRows(raw: unknown): PersistedRow[] {
 				...(num(r.tokensBefore) !== undefined ? { tokensBefore: num(r.tokensBefore) } : {}),
 				...(num(r.tokensAfter) !== undefined ? { tokensAfter: num(r.tokensAfter) } : {}),
 				...(typeof r.detail === "string" ? { detail: r.detail } : {}),
+				...(instructions ? { instructions } : {}),
+				...(modelLabel ? { modelLabel } : {}),
+				...(num(r.elapsedMs) !== undefined ? { elapsedMs: num(r.elapsedMs) } : {}),
+				...(r.timedOut === true ? { timedOut: true } : {}),
 			});
 		}
 	}

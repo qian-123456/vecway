@@ -49,6 +49,8 @@ import { useThreadFind } from "./find/threadFindStore";
 import { TopCapsule } from "./subagents/TopCapsule";
 import { useGutterSelection } from "./gutterSelection";
 import { useAutomationPanelLifecycle } from "./automation/useAutomationPanelLifecycle";
+import { useSpaceBuilder } from "./spaceBuilder/spaceBuilderStore";
+import { useSpacePanelLifecycle } from "./spaceBuilder/useSpacePanelLifecycle";
 
 const EMPTY_PENDING_UI: PendingUiRequest[] = [];
 const NO_REF = { current: null };
@@ -85,6 +87,8 @@ export function SessionView({
 	const interruption = useLive((s) => s.sessions[sessionId]?.interruption);
 	const automationState = useLive((s) => s.sessions[sessionId]?.automationState);
 	useAutomationPanelLifecycle(sessionId, automationState, compact);
+	const spaceBuilderState = useSpaceBuilder((s) => s.sessions[sessionId]);
+	useSpacePanelLifecycle(sessionId, spaceBuilderState, compact);
 	const pendingUi = useLive((s) => s.sessions[sessionId]?.pendingUi ?? EMPTY_PENDING_UI);
 	const setPendingUi = useLive((s) => s.setPendingUi);
 	const ask = useAskRouting(sessionId, pendingUi);

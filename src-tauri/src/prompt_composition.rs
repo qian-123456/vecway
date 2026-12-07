@@ -688,6 +688,7 @@ fn probe_command(settings: &Settings, cwd: &str) -> tokio::process::Command {
         cmd.arg("--plugin-dir").arg(dir);
     }
     cmd.env("PATH", crate::todos::omp::augmented_path());
+    cmd.envs(crate::providers::vault::list_env_vars());
     for (k, v) in crate::privacy::spawn_env() {
         cmd.env(k, v);
     }

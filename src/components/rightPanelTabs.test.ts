@@ -85,7 +85,7 @@ describe("visibleTabs", () => {
 
 	it("swaps a hidden active tab into the last slot", () => {
 		const items = [tab("a"), tab("b"), tab("c", true), tab("d")];
-		expect(visibleTabs(items, 3)).toEqual([tab("a"), tab("b"), tab("c", true)]);
+		expect(visibleTabs(items, 2)).toEqual([tab("a"), tab("c", true)]);
 	});
 
 	it("keeps the active tab in place when it is already visible", () => {
@@ -97,6 +97,48 @@ describe("visibleTabs", () => {
 		const items = [tab("a"), tab("b", true), tab("c")];
 		for (const cap of [0, -3, Number.NaN]) {
 			expect(visibleTabs(items, cap)).toEqual([tab("b", true)]);
+		}
+	});
+
+	it("keeps a recently activated overflow tab visible when switching back", () => {
+		const items = [tab("a"), tab("b"), tab("c"), tab("d"), tab("e", true)];
+		expect(visibleTabs(items, 3, ["e", "a"])).toEqual([
+			tab("a"),
+			tab("b"),
+			tab("e", true),
+		]);
+		const switched = items.map((item) => ({ ...item, active: item.key === "a" }));
+		expect(visibleTabs(switched, 3, ["a", "e"])).toEqual([
+			tab("a", true),
+			tab("b"),
+			tab("e"),
+		]);
+	});
+
+	it("preserves store order when recency changes on each click", () => {
+		for (const recentKeys of [["e", "c", "a"], ["a", "e", "c"], ["c", "a", "e"]]) {
+			const items = ["a", "b", "c", "d", "e"].map((key) => tab(key, key === recentKeys[0]));
+			expect(visibleTabs(items, 3, recentKeys)).toEqual([
+				items[0],
+				items[2],
+				items[4],
+			]);
+		}
+	});
+
+	it("ignores closed and repeated recent keys without wasting slots", () => {
+		const items = [tab("a", true), tab("b"), tab("c"), tab("d"), tab("e")];
+		expect(visibleTabs(items, 3, ["closed", "a", "e", "e", "also-closed"])).toEqual([
+			tab("a", true),
+			tab("b"),
+			tab("e"),
+		]);
+	});
+
+	it("matches the default selection with an empty recent list", () => {
+		for (const activeKey of [undefined, "a", "e"]) {
+			const items = ["a", "b", "c", "d", "e"].map((key) => tab(key, key === activeKey));
+			expect(visibleTabs(items, 3, [])).toEqual(visibleTabs(items, 3));
 		}
 	});
 });

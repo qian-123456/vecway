@@ -21,6 +21,8 @@ import { tNow } from "./language";
 describe("useFilePreview", () => {
 	beforeEach(() => {
 		localStorage.clear();
+		useFilePreview.getState().pruneSessions(["preview-a", "preview-b", ""]);
+		useUi.setState({ selectedSessionId: null, centerView: "home" });
 		useFilePreview.setState({ tabs: [], activePath: null });
 		useUi.setState({ rightTab: null, openRightTabs: [], rightOpen: true });
 	});
@@ -74,6 +76,104 @@ describe("useFilePreview", () => {
 		const s = useFilePreview.getState();
 		expect(s.tabs.map((t) => t.path)).toEqual(["/a/x.ts"]);
 		expect(s.activePath).toBe("/a/x.ts");
+	});
+
+	it("does not show session A's files in session B", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/a/x.ts");
+		useUi.getState().selectSession("preview-b");
+		expect(useFilePreview.getState().tabs).toEqual([]);
+		expect(useFilePreview.getState().activePath).toBeNull();
+	});
+
+	it("restores session tabs, their modes, and the active file when switching back", () => {
+		useUi.getState().selectSession("preview-a");
+		const store = useFilePreview.getState();
+		store.openFile("/a/x.ts", { cwd: "/a" });
+		store.openFile("/a/y.ts");
+		store.setMode("/a/x.ts", "edit");
+		store.setActive("/a/x.ts");
+		const { tabs, activePath } = useFilePreview.getState();
+		useUi.getState().selectSession("preview-b");
+		store.openFile("/b/z.ts");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs).toEqual(tabs);
+		expect(useFilePreview.getState().activePath).toBe(activePath);
+	});
+
+	it("closing a shared file path in session B does not affect session A", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/shared/x.ts");
+		useUi.getState().selectSession("preview-b");
+		useFilePreview.getState().openFile("/shared/x.ts");
+		useFilePreview.getState().closeFile("/shared/x.ts");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs.map((tab) => tab.path)).toEqual(["/shared/x.ts"]);
+		expect(useFilePreview.getState().activePath).toBe("/shared/x.ts");
+		useUi.getState().selectSession("preview-b");
+		expect(useFilePreview.getState().tabs).toEqual([]);
+	});
+
+	it("hands placeholder files to a new session and clears the placeholder", () => {
+		useUi.setState({ selectedSessionId: null, centerView: "session" });
+		useFilePreview.getState().openFile("/draft/x.ts", { mode: "edit" });
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs).toEqual([
+			{ path: "/draft/x.ts", cwd: null, mode: "edit" },
+		]);
+		expect(useFilePreview.getState().activePath).toBe("/draft/x.ts");
+		useUi.getState().selectSession(null);
+		expect(useFilePreview.getState().tabs).toEqual([]);
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().activePath).toBe("/draft/x.ts");
+	});
+
+	it("does not overwrite an existing session with placeholder files", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/a/x.ts");
+		useUi.setState({ selectedSessionId: null, centerView: "session" });
+		useFilePreview.getState().openFile("/draft/x.ts");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().activePath).toBe("/a/x.ts");
+		useUi.getState().selectSession(null);
+		expect(useFilePreview.getState().activePath).toBe("/draft/x.ts");
+	});
+
+	it("prunes stored sessions without clearing the current surviving session", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/a/x.ts");
+		useUi.getState().selectSession("preview-b");
+		useFilePreview.getState().openFile("/b/x.ts");
+		useFilePreview.getState().pruneSessions(["preview-a"]);
+		expect(useFilePreview.getState().activePath).toBe("/b/x.ts");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs).toEqual([]);
+		expect(useFilePreview.getState().activePath).toBeNull();
+	});
+
+	it("prunes the selected session without restoring its files on a later switch", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/a/x.ts");
+		useFilePreview.getState().pruneSessions(["preview-a"]);
+		expect(useFilePreview.getState().tabs).toEqual([]);
+		expect(useFilePreview.getState().activePath).toBeNull();
+		useUi.getState().selectSession("preview-b");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs).toEqual([]);
+	});
+
+	it("uses directly reset state instead of stale stored tabs", () => {
+		useUi.getState().selectSession("preview-a");
+		useFilePreview.getState().openFile("/a/stale.ts");
+		useFilePreview.setState({ tabs: [], activePath: null });
+		useFilePreview.getState().openFile("/a/current.ts");
+		expect(useFilePreview.getState().tabs.map((tab) => tab.path)).toEqual(["/a/current.ts"]);
+		useFilePreview.setState({ tabs: [], activePath: null });
+		useFilePreview.getState().closeFile("/a/current.ts");
+		useUi.getState().selectSession("preview-b");
+		useUi.getState().selectSession("preview-a");
+		expect(useFilePreview.getState().tabs).toEqual([]);
+		expect(useFilePreview.getState().activePath).toBeNull();
 	});
 });
 

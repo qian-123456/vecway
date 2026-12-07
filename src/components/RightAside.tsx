@@ -35,6 +35,11 @@ const AutomationDraftsPanel = lazy(() =>
 		default: m.AutomationDraftsPanel,
 	})),
 );
+const SpaceDraftsPanel = lazy(() =>
+	import("../features/chat/spaceBuilder/SpaceDraftsPanel").then((m) => ({
+		default: m.SpaceDraftsPanel,
+	})),
+);
 const FilePreviewPanel = lazy(() =>
 	import("../features/files/FilePreviewPanel").then((m) => ({ default: m.FilePreviewPanel })),
 );
@@ -86,6 +91,8 @@ function RightPanelBody({ tab }: { tab: RightTab }) {
 			return <PlanPanel />;
 		case "automation":
 			return <AutomationDraftsPanel />;
+		case "space":
+			return <SpaceDraftsPanel />;
 		case "ask":
 			return <RightAskPanel />;
 		case "files":

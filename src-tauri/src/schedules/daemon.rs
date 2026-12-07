@@ -812,7 +812,8 @@ async fn run_headless_omp_turn(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .env("PATH", &path_env);
+        .env("PATH", &path_env)
+        .envs(crate::providers::vault::list_env_vars());
 
     #[cfg(unix)]
     cmd.process_group(0);

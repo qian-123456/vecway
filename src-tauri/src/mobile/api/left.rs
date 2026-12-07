@@ -3148,12 +3148,13 @@ async fn providers_save<B: Backend>(
                 discovery_type: row.discovery_type.clone(),
             },
             key_for_upsert,
+            None,
         )
         .await
         .map_err(bad_request)?;
     }
     if let Some(key) = new_key {
-        saved = provider_set_key(row.id.clone(), key)
+        saved = provider_set_key(row.id.clone(), key, None)
             .await
             .map_err(bad_request)?;
     }
@@ -3172,7 +3173,7 @@ async fn providers_test<B: Backend>(
     Json(body): Json<ProviderTestBody>,
 ) -> ApiResult<Value> {
     let res = if let Some(m) = body.model_id {
-        crate::providers::commands::provider_test_model(body.id, m).await
+        crate::providers::commands::provider_test_model(body.id, m, None).await
     } else {
         crate::providers::commands::provider_test(body.id).await
     }

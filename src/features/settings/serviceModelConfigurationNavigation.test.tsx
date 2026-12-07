@@ -11,6 +11,12 @@ import { RolesSection } from "./sections/RolesSection";
 import { ProvidersSection } from "./sections/ProvidersSection";
 import { SettingsPage } from "./SettingsPage";
 
+globalThis.ResizeObserver ??= class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 const { rolesRead, rolesSet, scrollIntoView } = vi.hoisted(() => ({
 	rolesRead: vi.fn(),
 	rolesSet: vi.fn(),
@@ -135,12 +141,13 @@ describe("service role configuration navigation", () => {
 	it("restores the exact selected project and expanded role after both sections unmount", async () => {
 		await openRolePage();
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
-		fireEvent.change(screen.getByLabelText("选择要配置的项目"), { target: { value: "/repo/beta" } });
+		fireEvent.click(screen.getByRole("combobox", { name: "选择要配置的项目" }));
+		fireEvent.click(screen.getByRole("option", { name: /beta/ }));
 		await waitFor(() => expect(imageRow().textContent).toContain("catalog/project-image"));
 		configureImage();
 		await returnFromOtherModels();
 		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
-		expect((screen.getByLabelText("选择要配置的项目") as HTMLSelectElement).value).toBe("/repo/beta");
+		expect(screen.getByRole("combobox", { name: "选择要配置的项目" }).getAttribute("data-value")).toBe("/repo/beta");
 		expect(imageRow().textContent).toContain("catalog/project-image");
 		expect(rolesRead).toHaveBeenCalledWith("/repo/beta", null);
 		expect(rolesRead).not.toHaveBeenCalledWith("/repo/beta/.omp/config.yml", null);
@@ -156,13 +163,14 @@ describe("service role configuration navigation", () => {
 	it("retains the inactive project selection when returning to a global role", async () => {
 		await openRolePage();
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
-		fireEvent.change(screen.getByLabelText("选择要配置的项目"), { target: { value: "/repo/beta" } });
+		fireEvent.click(screen.getByRole("combobox", { name: "选择要配置的项目" }));
+		fireEvent.click(screen.getByRole("option", { name: /beta/ }));
 		fireEvent.click(screen.getByRole("radio", { name: "全局" }));
 		configureImage();
 		await returnFromOtherModels();
 		expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("global");
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
-		expect((screen.getByLabelText("选择要配置的项目") as HTMLSelectElement).value).toBe("/repo/beta");
+		expect(screen.getByRole("combobox", { name: "选择要配置的项目" }).getAttribute("data-value")).toBe("/repo/beta");
 	});
 
 	it("does not offer a return action for an unrelated providers visit", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useLive } from "../../../stores/live";
 import {
 	cancelCompaction,
+	DEFAULT_COMPACTION_TIMEOUT_MS,
 	deferred,
 	isCompacting,
 	isNothingToCompact,
@@ -118,23 +119,90 @@ describe("compaction", () => {
 		expect(rows("s6")[0]).toMatchObject({ status: "error", detail: "上下文压缩已取消" });
 	});
 
-	it("times out after timeoutMs and resets state on timeout", async () => {
+	it("defaults timeoutMs to 15 minutes (aligned with backend LONG_CMD_TIMEOUT)", () => {
+		expect(DEFAULT_COMPACTION_TIMEOUT_MS).toBe(900_000);
+	});
+
+	it("passes instructions, modelLabel, and tokensBefore to the running notice immediately", async () => {
+		const gate = deferred<void>();
+		const sent: Record<string, unknown>[] = [];
+		const rpcSend = vi.fn(async (c: Record<string, unknown>) => {
+			sent.push(c);
+			if (c.type === "compact") await gate.promise;
+			return {};
+		});
+		const reads = [195_000, 28_000];
+		const task = runCompaction({
+			sessionId: "s-meta",
+			instructions: "  保留 API 变更与待办  ",
+			modelLabel: "Claude Sonnet 4",
+			rpcSend,
+			errorText: String,
+			tokens: () => reads.shift() ?? null,
+		});
+		await Promise.resolve();
+		expect(rows("s-meta")[0]).toMatchObject({
+			status: "running",
+			instructions: "保留 API 变更与待办",
+			modelLabel: "Claude Sonnet 4",
+			tokensBefore: 195_000,
+		});
+		gate.resolve();
+		expect(await task).toBe("done");
+		expect(sent[0]).toEqual({
+			type: "compact",
+			customInstructions: "保留 API 变更与待办",
+		});
+		expect(rows("s-meta")[0]).toMatchObject({
+			status: "done",
+			instructions: "保留 API 变更与待办",
+			modelLabel: "Claude Sonnet 4",
+			tokensBefore: 195_000,
+			tokensAfter: 28_000,
+		});
+		expect(rows("s-meta")[0].elapsedMs).toBeTypeOf("number");
+	});
+
+	it("times out after timeoutMs, aborts backend before get_state, and records rich diagnostics", async () => {
 		vi.useFakeTimers();
 		try {
+			const sent: string[] = [];
 			const rpcSend = vi.fn(async (c: Record<string, unknown>) => {
+				sent.push(String(c.type));
 				if (c.type === "compact") {
 					await deferred<void>().promise;
 				}
 				return {};
 			});
-			const deps = { sessionId: "s7", rpcSend, errorText: String, timeoutMs: 50 };
+			const deps = {
+				sessionId: "s7",
+				instructions: "保留错误栈",
+				modelLabel: "Claude Opus",
+				tokens: () => 180_000,
+				rpcSend,
+				errorText: String,
+				timeoutMs: 65_000,
+			};
 			const task = runCompaction(deps);
 			expect(isCompacting("s7")).toBe(true);
-			await vi.advanceTimersByTimeAsync(60);
+			await vi.advanceTimersByTimeAsync(66_000);
 			const result = await task;
 			expect(result).toBe("failed");
 			expect(isCompacting("s7")).toBe(false);
-			expect(rows("s7")[0]).toMatchObject({ status: "error", detail: "上下文压缩超时" });
+			expect(sent).toEqual(["compact", "abort", "get_state"]);
+			const notice = rows("s7")[0];
+			expect(notice).toMatchObject({
+				status: "error",
+				timedOut: true,
+				instructions: "保留错误栈",
+				modelLabel: "Claude Opus",
+				tokensBefore: 180_000,
+			});
+			expect(notice.elapsedMs).toBeGreaterThanOrEqual(65_000);
+			expect(notice.detail).toContain("上下文压缩超时");
+			expect(notice.detail).toContain("180.0k tok");
+			expect(notice.detail).toContain("Claude Opus");
+			expect(notice.detail).toContain("中止");
 		} finally {
 			vi.useRealTimers();
 		}

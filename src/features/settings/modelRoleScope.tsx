@@ -7,7 +7,8 @@
  */
 import { type ReactNode, useMemo, useState } from "react";
 import { useT } from "../../stores/language";
-import { NativeSelect } from "../../components/NativeSelect";
+import { ProjectPicker, type ProjectPickerItem } from "../../components/ProjectPicker";
+import { computeProjectActivityMap } from "../../lib/projectSort";
 import { Segmented } from "../../components/Segmented";
 import type { Workspace } from "../../lib/contracts";
 import { useSessions } from "../../stores/sessions";
@@ -37,8 +38,34 @@ export interface RoleScope {
 /** Entering the page always starts at global; the scope never follows the selected session. */
 export function useRoleScope(): RoleScope {
 	const scopeSessionId = useSettingsScopeSessionId();
-	const sessionCwd = useSessions((s) => (scopeSessionId ? (s.sessions[scopeSessionId]?.cwd ?? null) : null));
-	const workspaces = useSessions((s) => s.workspaces);
+	const scopeSession = useSessions((s) => (scopeSessionId ? (s.sessions[scopeSessionId] ?? null) : null));
+	const allWorkspaces = useSessions((s) => s.workspaces);
+	const globalPaths = useMemo(
+		() =>
+			new Set(
+				allWorkspaces
+					.filter((w) => w.kind === "global" || w.id === "global")
+					.map((w) => w.path),
+			),
+		[allWorkspaces],
+	);
+	const sessionCwd = useMemo(() => {
+		const cwd = scopeSession?.cwd ?? null;
+		if (!cwd) return null;
+		if (scopeSession?.workspaceId === "global" || globalPaths.has(cwd)) return null;
+		return cwd;
+	}, [scopeSession, globalPaths]);
+	const workspaces = useMemo(() => {
+		const seen = new Set<string>();
+		const out: Workspace[] = [];
+		for (const w of allWorkspaces) {
+			if (w.kind === "global" || w.id === "global") continue;
+			if (seen.has(w.path)) continue;
+			seen.add(w.path);
+			out.push(w);
+		}
+		return out;
+	}, [allWorkspaces]);
 	const [scope, setScope] = useState<AssignmentScope>("global");
 	const [picked, setPicked] = useState<string | null>(null);
 	// The project tab starts on the session's project (else the first registered one); the user may switch freely.
@@ -102,9 +129,49 @@ export function RoleScopeBar({
 	const { t } = useT();
 	const displayLabel = label ?? t("settingsModels.scopeLabel");
 	const displayProjectTitle = projectTitle ?? t("settingsModels.projectTitleDefault");
+	const sessions = useSessions((s) => s.sessions);
+	const allWorkspaces = useSessions((s) => s.workspaces);
 	const { scope, setScope, pick, setPicked, sessionCwd, workspaces, projects } = roleScope;
-	// A picked path that is no longer registered stays selectable so the select never shows a blank value.
-	const unlisted = pick !== null && pick !== sessionCwd && !workspaces.some((w) => w.path === pick);
+	const activityMap = useMemo(
+		() => computeProjectActivityMap(sessions, allWorkspaces),
+		[sessions, allWorkspaces],
+	);
+	const pickerItems = useMemo<ProjectPickerItem[]>(() => {
+		const seen = new Set<string>();
+		const items: ProjectPickerItem[] = [];
+		for (const w of workspaces) {
+			if (w.kind === "global" || w.id === "global") continue;
+			if (seen.has(w.path)) continue;
+			seen.add(w.path);
+			items.push({
+				value: w.path,
+				name: w.name,
+				path: w.path,
+				activityMs: activityMap.get(w.path) ?? activityMap.get(w.id) ?? 0,
+				isCurrent: sessionCwd !== null && w.path === sessionCwd,
+			});
+		}
+		if (sessionCwd !== null && !seen.has(sessionCwd)) {
+			seen.add(sessionCwd);
+			items.unshift({
+				value: sessionCwd,
+				name: projectBasename(sessionCwd),
+				path: sessionCwd,
+				activityMs: activityMap.get(sessionCwd) ?? 0,
+				isCurrent: true,
+			});
+		}
+		// A picked path that is no longer registered stays selectable so the picker never shows a blank value.
+		if (pick !== null && !seen.has(pick)) {
+			items.push({
+				value: pick,
+				name: projectBasename(pick),
+				path: pick,
+				activityMs: activityMap.get(pick) ?? 0,
+			});
+		}
+		return items;
+	}, [workspaces, sessionCwd, pick, activityMap]);
 	const pickName = pick === null ? "" : scopeDisplayName(pick, projects);
 	return (
 		<SettingsCard clip>
@@ -146,29 +213,16 @@ export function RoleScopeBar({
 							]}
 						/>
 						{scope === "project" && pick !== null && (
-							<NativeSelect
+							<ProjectPicker
 								aria-label={t("settingsModels.selectProjectAria")}
 								value={pick}
-								onChange={(e) => setPicked(e.target.value === "" ? null : e.target.value)}
+								onChange={(next) => setPicked(next === "" ? null : next)}
+								projects={pickerItems}
+								size="sm"
+								align="end"
 								className="text-[11px]"
 								containerClassName="w-full min-w-[160px] max-w-[220px]"
-							>
-								{sessionCwd !== null && (
-									<option value={sessionCwd}>{t("settingsModels.currentSessionProjectOption", { name: projectBasename(sessionCwd) })}</option>
-								)}
-								{unlisted && (
-									<option value={pick}>
-										{projectBasename(pick)} — {pick}
-									</option>
-								)}
-								{workspaces
-									.filter((w) => w.path !== sessionCwd)
-									.map((w) => (
-										<option key={w.id} value={w.path}>
-											{w.name} — {w.path}
-										</option>
-									))}
-							</NativeSelect>
+							/>
 						)}
 					</>
 				}

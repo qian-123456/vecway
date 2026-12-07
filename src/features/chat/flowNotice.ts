@@ -10,14 +10,22 @@ import type { FlowNotice } from "../../stores/live";
 import { formatTokens } from "./sessionStats";
 import { tNow } from "../../stores/language";
 
-/** Transcript item that may stand for a live compaction/handoff notice. */
-export type FlowItem = TranscriptItem & { flow?: FlowNotice };
+/** Transcript item that may stand for a live compaction/handoff notice, or a
+ * persisted compaction item enriched with metadata (such as custom
+ * instructions or token delta) from its matching FlowNotice. */
+export type FlowItem = TranscriptItem & {
+	flow?: FlowNotice;
+	flowMeta?: FlowNotice;
+};
 
 const FLOW_ID_PREFIX = "flow-notice-";
 
 export const isFlowItem = (item: TranscriptItem): item is FlowItem & { flow: FlowNotice } =>
 	(item as FlowItem).flow !== undefined;
 
+/** Return the FlowNotice associated with either a synthetic flow item or an enriched persisted compaction item. */
+export const flowMetaOf = (item: TranscriptItem): FlowNotice | undefined =>
+	(item as FlowItem).flow ?? (item as FlowItem).flowMeta;
 /** HH:MM of an epoch-ms / ISO timestamp, "" when unparsable. */
 export function clockTime(ts: number | string): string {
 	const d = new Date(ts);
@@ -31,9 +39,19 @@ const joinParts = (parts: (string | false | undefined)[]): string =>
 /** One-row divider text of a notice: running → done/error. */
 export function flowNoticeText(n: FlowNotice): string {
 	const handoff = n.kind === "handoff";
-	if (n.status === "running") return handoff ? tNow("chat.flow.generatingHandoff") : tNow("chat.flow.compactingContext");
+	if (n.status === "running") {
+		if (handoff) return tNow("chat.flow.generatingHandoff");
+		return joinParts([
+			tNow("chat.flow.compactingContext"),
+			n.tokensBefore !== undefined ? formatTokens(n.tokensBefore) : "",
+		]);
+	}
 	if (n.status === "error") {
-		const prefix = handoff ? tNow("chat.flow.handoffFailed") : tNow("chat.flow.compactionFailed");
+		const prefix = handoff
+			? tNow("chat.flow.handoffFailed")
+			: n.timedOut
+				? tNow("chat.flow.compactionTimedOut")
+				: tNow("chat.flow.compactionFailed");
 		return n.detail ? tNow("chat.flow.failedWithDetail", { prefix, detail: n.detail }) : prefix;
 	}
 	const time = n.endedAt ? clockTime(n.endedAt) : "";
@@ -49,9 +67,15 @@ export function flowNoticeText(n: FlowNotice): string {
 
 /** Divider text of a compaction entry loaded from the transcript file. */
 export function persistedCompactionText(item: TranscriptItem): string {
-	return joinParts([tNow("chat.flow.compacted"), clockTime(item.ts)]);
+	const meta = (item as FlowItem).flowMeta;
+	const tokens =
+		meta && meta.tokensBefore !== undefined && meta.tokensAfter !== undefined
+			? `${formatTokens(meta.tokensBefore)} → ${formatTokens(meta.tokensAfter)}`
+			: meta && meta.tokensBefore !== undefined
+				? tNow("chat.flow.beforeCompaction", { tokens: formatTokens(meta.tokensBefore) })
+				: "";
+	return joinParts([tNow("chat.flow.compacted"), clockTime(item.ts), tokens]);
 }
-
 function noticeItem(n: FlowNotice): FlowItem {
 	return {
 		id: `${FLOW_ID_PREFIX}${n.id}`,
@@ -70,24 +94,62 @@ function noticeItem(n: FlowNotice): FlowItem {
 	};
 }
 
+const hasPreservableMeta = (n: FlowNotice): boolean =>
+	Boolean(n.instructions?.trim()) ||
+	n.tokensBefore !== undefined ||
+	n.tokensAfter !== undefined ||
+	Boolean(n.modelLabel) ||
+	n.elapsedMs !== undefined;
+
 /**
- * Splice live notices into `items`. A non-error notice is dropped once the
+ * Splice live notices into `items`. A non-error notice yields once the
  * transcript has a compaction entry written at/after its start (that entry is
- * the same event, at its exact position). An unknown anchor appends at the end.
+ * the same event, at its exact position). Any preservable metadata (custom
+ * instructions, token counts, model, duration) is attached onto that persisted
+ * compaction entry as `flowMeta` so reloading never drops it.
  */
 export function withFlowNotices(
 	items: TranscriptItem[],
 	notices: readonly FlowNotice[],
 ): TranscriptItem[] {
 	if (notices.length === 0) return items;
-	const persisted = items
-		.filter((i) => i.kind === "compaction")
-		.map((i) => Date.parse(i.ts))
-		.filter((t) => !Number.isNaN(t));
-	const shown = notices.filter(
-		(n) => n.status === "error" || !persisted.some((t) => t >= n.startedAt - 5_000),
-	);
-	if (shown.length === 0) return items;
+	const persistedEntries = items
+		.map((it, idx) => ({
+			idx,
+			ts: it.kind === "compaction" ? Date.parse(it.ts) : Number.NaN,
+		}))
+		.filter((e) => !Number.isNaN(e.ts));
+
+	const claimed = new Set<number>();
+	const attachedMeta = new Map<number, FlowNotice>();
+	const shown: FlowNotice[] = [];
+
+	for (const n of notices) {
+		if (n.status === "error") {
+			shown.push(n);
+			continue;
+		}
+		const match =
+			persistedEntries.find((e) => !claimed.has(e.idx) && e.ts >= n.startedAt - 5_000) ??
+			persistedEntries.find((e) => e.ts >= n.startedAt - 5_000);
+		if (!match) {
+			shown.push(n);
+			continue;
+		}
+		claimed.add(match.idx);
+		if (hasPreservableMeta(n)) {
+			attachedMeta.set(match.idx, n);
+		}
+	}
+
+	if (shown.length === 0 && attachedMeta.size === 0) return items;
+	if (shown.length === 0) {
+		return items.map((it, i) => {
+			const meta = attachedMeta.get(i);
+			return meta ? ({ ...it, flowMeta: meta } satisfies FlowItem) : it;
+		});
+	}
+
 	const anchorIndex = new Map<string, number>();
 	items.forEach((it, i) => anchorIndex.set(it.id, i));
 	const after = new Map<number, FlowNotice[]>(); // item index (-1 = head) → notices
@@ -95,10 +157,11 @@ export function withFlowNotices(
 		const idx = n.anchorId === null ? -1 : (anchorIndex.get(n.anchorId) ?? items.length - 1);
 		after.set(idx, [...(after.get(idx) ?? []), n]);
 	}
-	const out: TranscriptItem[] = [];
+	const out: FlowItem[] = [];
 	for (const n of after.get(-1) ?? []) out.push(noticeItem(n));
 	items.forEach((it, i) => {
-		out.push(it);
+		const meta = attachedMeta.get(i);
+		out.push(meta ? ({ ...it, flowMeta: meta } satisfies FlowItem) : it);
 		for (const n of after.get(i) ?? []) out.push(noticeItem(n));
 	});
 	return out;

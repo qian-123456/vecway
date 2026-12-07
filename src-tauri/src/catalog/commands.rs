@@ -743,6 +743,7 @@ async fn read_model_catalog(
     }
     cmd.arg("--json");
     cmd.env("PATH", path_env);
+    cmd.envs(crate::providers::vault::list_env_vars());
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
@@ -830,6 +831,7 @@ async fn run_omp_on_session(
         .arg(&file)
         .current_dir(&working_dir)
         .env("PATH", &path_env)
+        .envs(crate::providers::vault::list_env_vars())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

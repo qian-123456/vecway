@@ -33,6 +33,7 @@ import {
 	type AutomationSessionState,
 	parseAutomationSessionState,
 } from "../features/chat/automation/automationStatus";
+import { handleSpaceStatusFrame } from "../features/chat/spaceBuilder/spaceBuilderStore";
 import { createFrameBatcher, scheduleFlush } from "./frameBatch";
 import { invalidateTranscriptCache, refreshTranscriptCache } from "./transcript";
 import {
@@ -223,7 +224,33 @@ export interface FlowNotice {
 	tokensAfter?: number;
 	/** Error / "nothing to compact" explanation. */
 	detail?: string;
+	/** Optional custom compaction instructions supplied by the user. */
+	instructions?: string;
+	/** Human-readable model label active during compaction. */
+	modelLabel?: string;
+	/** Wall-clock elapsed time in ms when settled. */
+	elapsedMs?: number;
+	/** True when settled due to a compaction timeout. */
+	timedOut?: boolean;
 }
+
+export type FlowNoticeBeginMeta = Partial<
+	Pick<FlowNotice, "instructions" | "modelLabel" | "tokensBefore">
+>;
+
+export type FlowNoticeFinishPatch = Pick<FlowNotice, "status"> &
+	Partial<
+		Pick<
+			FlowNotice,
+			| "tokensBefore"
+			| "tokensAfter"
+			| "detail"
+			| "instructions"
+			| "modelLabel"
+			| "elapsedMs"
+			| "timedOut"
+		>
+	>;
 
 /** omp's own queued user messages (`queue_update` / `get_state.queuedMessages`). */
 export interface OmpQueue {
@@ -798,13 +825,19 @@ export function beginFlowNotice(
 	kind: FlowNoticeKind,
 	id: number,
 	now: number,
+	meta?: FlowNoticeBeginMeta,
 ): SessionLive {
+	const instructions = meta?.instructions?.trim() || undefined;
+	const modelLabel = meta?.modelLabel?.trim() || undefined;
 	const notice: FlowNotice = {
 		id,
 		kind,
 		status: "running",
 		startedAt: now,
 		anchorId: live.items[live.items.length - 1]?.id ?? null,
+		...(instructions ? { instructions } : {}),
+		...(modelLabel ? { modelLabel } : {}),
+		...(meta?.tokensBefore !== undefined ? { tokensBefore: meta.tokensBefore } : {}),
 	};
 	return { ...live, flowNotices: [...live.flowNotices, notice].slice(-20) };
 }
@@ -813,16 +846,17 @@ export function beginFlowNotice(
 export function finishFlowNotice(
 	live: SessionLive,
 	id: number,
-	patch: Pick<FlowNotice, "status"> &
-		Partial<Pick<FlowNotice, "tokensBefore" | "tokensAfter" | "detail">>,
+	patch: FlowNoticeFinishPatch,
 	now: number,
 ): SessionLive {
 	if (!live.flowNotices.some((n) => n.id === id)) return live;
 	return {
 		...live,
-		flowNotices: live.flowNotices.map((n) =>
-			n.id === id ? { ...n, ...patch, endedAt: now } : n,
-		),
+		flowNotices: live.flowNotices.map((n) => {
+			if (n.id !== id) return n;
+			const elapsedMs = patch.elapsedMs ?? Math.max(0, now - n.startedAt);
+			return { ...n, ...patch, endedAt: now, elapsedMs };
+		}),
 	};
 }
 
@@ -1210,6 +1244,9 @@ function reduce(
 				if (!automationState) return live;
 				const latest = automationState.drafts[automationState.drafts.length - 1];
 				return { ...live, automationState, automationDraft: latest };
+			}
+			if (method === "setStatus" && handleSpaceStatusFrame(sessionId, str(frame.statusKey), frame.statusText)) {
+				return live;
 			}
 			if (!INTERACTIVE_METHODS.has(method)) return live;
 			return {
@@ -1676,14 +1713,9 @@ export interface LiveState {
 		text: string,
 	): void;
 	/** Add a running compaction/handoff divider to the thread; returns its id. */
-	beginFlowNotice(sessionId: string, kind: FlowNoticeKind): number;
+	beginFlowNotice(sessionId: string, kind: FlowNoticeKind, meta?: FlowNoticeBeginMeta): number;
 	/** Settle a divider (done / error) in place. */
-	finishFlowNotice(
-		sessionId: string,
-		id: number,
-		patch: Pick<FlowNotice, "status"> &
-			Partial<Pick<FlowNotice, "tokensBefore" | "tokensAfter" | "detail">>,
-	): void;
+	finishFlowNotice(sessionId: string, id: number, patch: FlowNoticeFinishPatch): void;
 	/** Remove a divider (cancelled before anything happened). */
 	dismissFlowNotice(sessionId: string, id: number): void;
 	/** Load this session's persisted retry history (once). */
@@ -2210,14 +2242,14 @@ export const useLive = create<LiveState>((set) => ({
 				sessions: { ...s.sessions, [sessionId]: { ...live, commandOutputs: outputs } },
 			};
 		}),
-	beginFlowNotice: (sessionId, kind) => {
+	beginFlowNotice: (sessionId, kind, meta) => {
 		const id = nextOutputId++;
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			return {
 				sessions: {
 					...s.sessions,
-					[sessionId]: beginFlowNotice(live, kind, id, Date.now()),
+					[sessionId]: beginFlowNotice(live, kind, id, Date.now(), meta),
 				},
 			};
 		});
@@ -2621,11 +2653,15 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 		import("../features/chat/ask/AskPanel"),
 		import("../features/chat/toolCardState"),
 		import("../features/chat/editDrafts"),
-	]).then(([side, ask, tool, list]) => {
+		import("./ui"),
+		import("./filePreview"),
+	]).then(([side, ask, tool, list, ui, files]) => {
 		side.useSideChatView.getState().pruneSessions(ids);
 		ask.pruneAskState(ids);
 		tool.pruneToolCards(ids);
 		list.pruneEditDrafts(itemIds);
+		ui.pruneRightSessions(ids);
+		files.useFilePreview.getState().pruneSessions(ids);
 	});
 	void import("../features/chat/Composer")
 		.then((composer) => {
@@ -2712,6 +2748,10 @@ function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boo
 				...(r.tokensBefore !== undefined ? { tokensBefore: r.tokensBefore } : {}),
 				...(r.tokensAfter !== undefined ? { tokensAfter: r.tokensAfter } : {}),
 				...(r.detail ? { detail: r.detail } : {}),
+				...(r.instructions ? { instructions: r.instructions } : {}),
+				...(r.modelLabel ? { modelLabel: r.modelLabel } : {}),
+				...(r.elapsedMs !== undefined ? { elapsedMs: r.elapsedMs } : {}),
+				...(r.timedOut ? { timedOut: true } : {}),
 			});
 		}
 	}

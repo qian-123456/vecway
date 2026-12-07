@@ -1307,6 +1307,7 @@ async fn run_omp(bin: &str, args: &[&str], cwd: &Path) -> Result<OmpRun, String>
     cmd.args(args);
     cmd.current_dir(cwd)
         .env("PATH", path)
+        .envs(crate::providers::vault::list_env_vars())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1513,6 +1514,7 @@ async fn run_probe(bin: &str, model: &str) -> Result<String, String> {
         .arg(crate::todos::omp::normalize_model_selector(model));
     cmd.current_dir(crate::paths::oneshot_dir())
         .env("PATH", path)
+        .envs(crate::providers::vault::list_env_vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

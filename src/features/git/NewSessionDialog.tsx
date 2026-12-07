@@ -27,6 +27,12 @@ import {
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
 import { ModelSelect } from "../../components/ModelSelect";
 import { NativeSelect } from "../../components/NativeSelect";
+import {
+	ProjectPicker,
+	type ProjectPickerItem,
+	type ProjectPickerSpecialOption,
+} from "../../components/ProjectPicker";
+import { computeProjectActivityMap } from "../../lib/projectSort";
 import { toast } from "../../lib/toast";
 import { useComposer } from "../../stores/composer";
 import { useSessions } from "../../stores/sessions";
@@ -82,7 +88,7 @@ function NewSessionForm({ props }: { props: Record<string, unknown> }) {
 
 	useEffect(() => {
 		const previous = document.activeElement;
-		(dialogRef.current?.querySelector<HTMLElement>("select, input, textarea")
+		(dialogRef.current?.querySelector<HTMLElement>('[role="combobox"], select, input, textarea')
 			?? dialogRef.current?.querySelector<HTMLElement>("button"))?.focus();
 		return () => {
 			if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
@@ -100,6 +106,64 @@ function NewSessionForm({ props }: { props: Record<string, unknown> }) {
 		return modeWorkspaces[0]?.id ?? CUSTOM;
 	});
 	const [customCwd, setCustomCwd] = useState(propCwd);
+	const activityMap = useMemo(
+		() => computeProjectActivityMap(sessions, modeWorkspaces),
+		[sessions, modeWorkspaces],
+	);
+	const currentWsId = useMemo(() => {
+		if (propWs && modeWorkspaces.some((w) => w.id === propWs && w.kind !== "global")) return propWs;
+		if (propCwd) {
+			const match = modeWorkspaces.find((w) => w.kind !== "global" && w.path === propCwd);
+			if (match) return match.id;
+		}
+		return null;
+	}, [propWs, propCwd, modeWorkspaces]);
+	const hasUnmatchedPropCwd = Boolean(propCwd && !modeWorkspaces.some((w) => w.path === propCwd));
+	const pinnedTop = useMemo<ProjectPickerSpecialOption[]>(
+		() =>
+			modeWorkspaces
+				.filter((w) => w.kind === "global")
+				.map((w) => {
+					const label = `${!w.name.startsWith("🌐") ? "🌐 " : ""}${w.name}`;
+					return {
+						value: w.id,
+						label,
+						description: w.path,
+						triggerLabel: label,
+					};
+				}),
+		[modeWorkspaces],
+	);
+	const pickerProjects = useMemo<ProjectPickerItem[]>(
+		() =>
+			modeWorkspaces
+				.filter((w) => w.kind !== "global")
+				.map((w) => ({
+					value: w.id,
+					name: w.name,
+					path: w.path,
+					activityMs: activityMap.get(w.id) ?? activityMap.get(w.path) ?? 0,
+					isCurrent: w.id === currentWsId,
+				})),
+		[modeWorkspaces, activityMap, currentWsId],
+	);
+	const pinnedBottom = useMemo<ProjectPickerSpecialOption[]>(() => {
+		const label = t("git.newSession.customPathDots");
+		if (hasUnmatchedPropCwd) {
+			const isUsingPropCwd = customCwd.trim() === propCwd.trim();
+			return [
+				{
+					value: CUSTOM,
+					label,
+					description: customCwd.trim() || propCwd,
+					triggerLabel: isUsingPropCwd
+						? t("git.newSession.passedCwd", { cwd: propCwd })
+						: label,
+				},
+			];
+		}
+		return [{ value: CUSTOM, label }];
+	}, [t, hasUnmatchedPropCwd, propCwd, customCwd]);
 	const [globalDir, setGlobalDir] = useState("");
 	const catalogModels = useModelOptions();
 	// rpc `get_available_models` fallback, used only while the catalog is empty.
@@ -537,23 +601,16 @@ function NewSessionForm({ props }: { props: Record<string, unknown> }) {
 						<span>{t("git.newSession.browseSystemDir")}</span>
 					</button>
 				</div>
-				<NativeSelect
+				<ProjectPicker
 					autoFocus
+					aria-label={t("git.newSession.workspaceOrDir")}
 					value={wsSel}
-					onChange={(e) => setWsSel(e.target.value)}
+					onChange={setWsSel}
+					pinnedTop={pinnedTop}
+					projects={pickerProjects}
+					pinnedBottom={pinnedBottom}
 					containerClassName="mb-2"
-				>
-					{propCwd && !modeWorkspaces.some((w) => w.path === propCwd) && (
-						<option value={CUSTOM}>{t("git.newSession.passedCwd", { cwd: propCwd })}</option>
-					)}
-					{modeWorkspaces.map((w) => (
-						<option key={w.id} value={w.id}>
-							{w.kind === "global" && !w.name.startsWith("🌐") ? "🌐 " : ""}
-							{w.name}（{w.path}）
-						</option>
-					))}
-					<option value={CUSTOM}>{t("git.newSession.customPathDots")}</option>
-				</NativeSelect>
+				/>
 				{wsSel === CUSTOM && (
 					<div className="mb-2">
 						<div className="flex gap-1.5">

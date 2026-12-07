@@ -1,9 +1,12 @@
 import clsx from "clsx";
 import { Filter, RotateCcw } from "lucide-react";
+import { useMemo } from "react";
 import type { Workspace } from "../../../lib/contracts";
 import { FloatingLayer } from "../../../components/FloatingLayer";
-import { NativeSelect } from "../../../components/NativeSelect";
+import { ProjectPicker, type ProjectPickerItem } from "../../../components/ProjectPicker";
+import { computeProjectActivityMap } from "../../../lib/projectSort";
 import { useT } from "../../../stores/language";
+import { useSessions } from "../../../stores/sessions";
 import {
 	countActiveFilters,
 	DEFAULT_SEARCH_FILTERS,
@@ -32,12 +35,33 @@ export function SessionSearchFiltersPopover({
 	workspaces,
 }: SessionSearchFiltersPopoverProps) {
 	const { t } = useT();
+	const sessions = useSessions((s) => s.sessions);
+	const projectWorkspaces = useMemo(
+		() => workspaces.filter((w) => w.kind !== "global"),
+		[workspaces],
+	);
+	const activityMap = useMemo(
+		() => computeProjectActivityMap(sessions, projectWorkspaces),
+		[sessions, projectWorkspaces],
+	);
+	const pickerProjects = useMemo<ProjectPickerItem[]>(
+		() =>
+			projectWorkspaces.map((w) => ({
+				value: w.id,
+				name: w.name,
+				path: w.path,
+				activityMs: activityMap.get(w.id) ?? activityMap.get(w.path) ?? 0,
+			})),
+		[projectWorkspaces, activityMap],
+	);
+	const pinnedTop = useMemo(
+		() => [{ value: "all", label: t("sessions.filterProjectAll") }],
+		[t],
+	);
 
 	if (!open || !anchor) return null;
 
 	const activeCount = countActiveFilters(filters);
-	const projectWorkspaces = workspaces.filter((w) => w.kind !== "global");
-
 	const scopeOptions: Array<{ value: SearchScopeFilter; label: string }> = [
 		{ value: "all", label: t("sessions.filterScopeAll") },
 		{ value: "project", label: t("sessions.filterScopeProject") },
@@ -117,23 +141,20 @@ export function SessionSearchFiltersPopover({
 				<div className="text-[11px] font-medium text-neutral-400">
 					{t("sessions.filterProject")}
 				</div>
-				<NativeSelect
+				<ProjectPicker
+					aria-label={t("sessions.filterProject")}
 					value={filters.projectId}
 					disabled={filters.scope === "universal"}
-					onChange={(e) =>
+					size="sm"
+					pinnedTop={pinnedTop}
+					projects={pickerProjects}
+					onChange={(projectId) =>
 						onFiltersChange({
 							...filters,
-							projectId: e.target.value,
+							projectId,
 						})
 					}
-				>
-					<option value="all">{t("sessions.filterProjectAll")}</option>
-					{projectWorkspaces.map((w) => (
-						<option key={w.id} value={w.id}>
-							{w.name}
-						</option>
-					))}
-				</NativeSelect>
+				/>
 			</div>
 
 			{/* Time Range */}

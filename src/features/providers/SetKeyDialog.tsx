@@ -1,20 +1,24 @@
 import { Eye, EyeOff, Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Modal";
 import type { ProviderRow } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { isComposing } from "../../lib/hooks";
 import { useT } from "../../stores/language";
-import { initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, keyInputProblem, keyToSend, toastKeySaved } from "./keyInput";
-import { KeyInputMode } from "./KeyInputMode";
+import { defaultEnvVarForId, envSecretToSend, findEnvVarOwners, formatProviderOwnerNames, initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, keyInputProblem, keyToSend, resolveUniqueEnvVar, toastKeySaved } from "./keyInput";
+import { EnvVarConflictNotice, KeyInputMode } from "./KeyInputMode";
 import { presetById } from "./presets";
 import { useProviders } from "./store";
 /** 设置密钥: give any provider row a key, either typed in (plain text in models.yml) or as an environment variable name. */
 export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () => void }) {
 	const { t } = useT();
+	const rows = useProviders((s) => s.rows);
 	const setKey = useProviders((s) => s.setKey);
 	const [mode, setMode] = useState<Mode>(() => initialKeyInputMode(row));
-	const [envName, setEnvName] = useState(() => initialEnvName(row, presetById(row.id)?.envVar));
+	const baseEnv = presetById(row.id)?.envVar ?? defaultEnvVarForId(row.id);
+	const autoEnvResolution = useMemo(() => resolveUniqueEnvVar(baseEnv, rows, row.id), [baseEnv, rows, row.id]);
+	const [envName, setEnvName] = useState(() => initialEnvName(row, autoEnvResolution.name));
+	const [envNameCustomized, setEnvNameCustomized] = useState(() => Boolean(row.key.kind === "envVar" && row.key.envVar));
 	const [attempted, setAttempted] = useState(false);
 	const [apiKey, setApiKey] = useState("");
 	const [show, setShow] = useState(false);
@@ -26,6 +30,57 @@ export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () =
 		inputRef.current?.focus();
 	}, []);
 
+	const shownEnvName = envName.trim();
+	const sharedEnvOwners = useMemo(
+		() => (mode === "env" ? findEnvVarOwners(rows, shownEnvName, row.id) : []),
+		[mode, rows, shownEnvName, row.id],
+	);
+	const sharedEnvSet = sharedEnvOwners.some((r) => r.key.envSet === true);
+	const sharedOwnerNames = formatProviderOwnerNames(sharedEnvOwners, t("providers.fieldListSeparator"));
+	const autoConflictOwnerNames = formatProviderOwnerNames(autoEnvResolution.conflictedWith, t("providers.fieldListSeparator"));
+	const envConflictNotice =
+		mode !== "env"
+			? null
+			: sharedEnvOwners.length > 0
+				? apiKey.trim().length > 0
+					? {
+						tone: "warning" as const,
+						message: t("providers.envSharedOverwriteNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+						actionLabel: t("providers.envUseIndependentBtn"),
+						onAction: () => {
+							setEnvName(resolveUniqueEnvVar(baseEnv || shownEnvName, rows, row.id).name);
+							setEnvNameCustomized(false);
+						},
+					}
+					: {
+						tone: "share" as const,
+						message: sharedEnvSet
+							? t("providers.envSharedReuseNotice", { name: shownEnvName, owners: sharedOwnerNames })
+							: t("providers.envSharedUnsetNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+						actionLabel: t("providers.envRestoreIndependentBtn"),
+						onAction: () => {
+							setEnvName(resolveUniqueEnvVar(baseEnv || shownEnvName, rows, row.id).name);
+							setEnvNameCustomized(false);
+						},
+					}
+				: !envNameCustomized &&
+						autoEnvResolution.conflictedWith.length > 0 &&
+						shownEnvName === autoEnvResolution.name &&
+						shownEnvName !== autoEnvResolution.baseName
+					? {
+						tone: "info" as const,
+						message: t("providers.envAutoSuffixedNotice", {
+							base: autoEnvResolution.baseName,
+							owners: autoConflictOwnerNames,
+							next: autoEnvResolution.name,
+						}),
+						actionLabel: t("providers.envShareOriginalBtn"),
+						onAction: () => {
+							setEnvName(autoEnvResolution.baseName);
+							setEnvNameCustomized(true);
+						},
+					}
+					: null;
 	const problem = keyInputProblem({ mode, envName, plainKey: apiKey, requirePlainKey: true });
 
 	const save = async () => {
@@ -38,7 +93,8 @@ export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () =
 		setSaving(true);
 		setError(null);
 		try {
-			const saved = await setKey(row.id, key);
+			const envSecret = envSecretToSend({ mode, plainKey: apiKey });
+			const saved = envSecret ? await setKey(row.id, key, envSecret) : await setKey(row.id, key);
 			toastKeySaved(saved, mode, t("providers.keySavedToast"));
 			onClose();
 		} catch (err) {
@@ -53,12 +109,36 @@ export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () =
 					<KeyInputMode
 						name="set-key"
 						mode={mode}
-						onModeChange={setMode}
+						onModeChange={(next) => {
+							setMode(next);
+							if (next === "env" && !envNameCustomized) {
+								setEnvName(autoEnvResolution.name);
+							}
+						}}
 						envName={envName}
-						onEnvNameChange={setEnvName}
+						onEnvNameChange={(next) => {
+							setEnvName(next);
+							setEnvNameCustomized(true);
+						}}
 						problem={problem}
 						attempted={attempted}
-						current={row.key.kind === "envVar" && row.key.envVar ? { name: row.key.envVar, set: row.key.envSet } : null}
+						current={
+							row.key.kind === "envVar" && row.key.envVar === shownEnvName
+								? { name: row.key.envVar, set: row.key.envSet }
+								: sharedEnvOwners.length > 0 && sharedEnvSet
+									? { name: shownEnvName, set: true }
+									: null
+						}
+						notice={
+							envConflictNotice ? (
+								<EnvVarConflictNotice
+									tone={envConflictNotice.tone}
+									message={envConflictNotice.message}
+									actionLabel={envConflictNotice.actionLabel}
+									onAction={envConflictNotice.onAction}
+								/>
+							) : null
+						}
 						onSubmit={() => void save()}
 					>
 					<div>
@@ -78,7 +158,13 @@ export function SetKeyDialog({ row, onClose }: { row: ProviderRow; onClose: () =
 								}}
 								autoComplete="new-password"
 								spellCheck={false}
-								placeholder="sk-xxx"
+								placeholder={
+									mode === "env" && sharedEnvOwners.length > 0 && sharedEnvSet
+										? t("providers.keepSharedEnvPlaceholder", { names: sharedOwnerNames })
+										: mode === "env" && row.key.kind === "envVar" && row.key.envVar === shownEnvName && row.key.envSet === true
+											? t("providers.keepUnchangedPlaceholder")
+											: "sk-xxx"
+								}
 								className="mt-1.5 w-full rounded-lg hairline bg-[var(--well-bg)] py-1.5 pl-3 pr-9 text-xs text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)]"
 							/>
 							<button

@@ -63,7 +63,7 @@ import { tNow } from "../../../stores/language";
 import { useSessions } from "../../../stores/sessions";
 import { useUi } from "../../../stores/ui";
 import { buildStatusCard } from "./status";
-import { runCompaction } from "./compaction";
+import { liveModelLabel, runCompaction } from "./compaction";
 import { SlashAbort, type SlashCommandDef, type SlashContext } from "./types";
 
 /** Forward the whole `/name args` input to omp; the reply arrives as
@@ -180,9 +180,12 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
 		settingsTarget: "compaction",
 		run: async (ctx) => {
 			// Fire and forget: runCompaction owns the transcript status row.
+			const modelLabel =
+				liveModelLabel(ctx.sessionId) ?? (ctx.session?.model?.trim() || undefined);
 			void runCompaction({
 				sessionId: ctx.sessionId,
 				instructions: ctx.args,
+				modelLabel,
 				rpcSend: ctx.rpcSend,
 				ensureAlive: async () => {
 					if (!ctx.live?.alive) await ensureLive(ctx.sessionId);

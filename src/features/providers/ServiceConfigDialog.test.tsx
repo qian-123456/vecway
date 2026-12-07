@@ -40,6 +40,15 @@ describe("service configuration", () => {
 		fireEvent.click(screen.getByText("common.save"));
 		await waitFor(() => expect(mocks.key).toHaveBeenCalledWith("brave", "BRAVE_API_KEY"));
 	});
+	it("encrypts and saves envSecret when a key is typed in env mode", async () => {
+		const model = entry("brave");
+		mocks.key.mockResolvedValue({ key: { kind: "envVar", envVar: "BRAVE_API_KEY", envSet: true } });
+		render(<ServiceConfigDialog capability={serviceCapability(model)} selector={model.selector} onClose={vi.fn()} onAdvanced={vi.fn()} />);
+		fireEvent.click(screen.getByLabelText(/providers\.keyInputModeEnv/));
+		fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-brave-secret" } });
+		fireEvent.click(screen.getByText("common.save"));
+		await waitFor(() => expect(mocks.key).toHaveBeenCalledWith("brave", "BRAVE_API_KEY", "sk-brave-secret"));
+	});
 	it("offers keyless engines without a save action or credential write", () => {
 		const model = entry("duckduckgo");
 		render(<ServiceConfigDialog capability={serviceCapability(model)} selector={model.selector} onClose={vi.fn()} onAdvanced={vi.fn()} />);

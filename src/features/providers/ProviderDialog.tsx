@@ -1,17 +1,17 @@
 import { homeDir } from "@tauri-apps/api/path";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Activity, ChevronDown, CircleCheck, CircleX, Eye, EyeOff, FolderOpen, Loader2, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { Activity, ChevronDown, CircleCheck, CircleX, Eye, EyeOff, FolderOpen, Loader2, RefreshCw, RotateCcw, Shield, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { InfoTip } from "../../components/InfoTip";
 import { Modal } from "../../components/Modal";
 import { NativeSelect } from "../../components/NativeSelect";
 import { SearchInput } from "../../components/SearchInput";
-import type { DiscoveredModel, ProviderRow } from "../../lib/contracts";
+import type { DiscoveredModel, ProviderProbeDraft, ProviderRow } from "../../lib/contracts";
 import { confirmDialog, errMsg } from "../../lib/dialogs";
 import { isComposing } from "../../lib/hooks";
-import { ompModelsSetContextWindows, providerFetchModels, providerReadEnvFile } from "../../lib/ipc";
+import { ompModelsSetContextWindows, providerFetchModels, providerReadEnvFile, providerTestModel } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { useT } from "../../stores/language";
 import { loadProviderWindows, setProviderWindow as saveProviderWindow } from "../settings/contextWindow/core";
@@ -19,7 +19,8 @@ import { useModelCatalog } from "../../stores/modelCatalog";
 import { applyContextWindowsOnSave } from "./contextWindowOnSave";
 import { planEnvImport } from "./envImport";
 import { maskKey } from "./envparse";
-import { initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, type KeyInputProblem, keyInputProblem, keyToSend, normalizeEnvNameInput, toastKeySaved } from "./keyInput";
+import { defaultEnvVarForId, envSecretToSend, findEnvVarOwners, formatProviderOwnerNames, initialEnvName, initialKeyInputMode, type KeyInputMode as Mode, type KeyInputProblem, keyInputProblem, keyToSend, normalizeEnvNameInput, resolveUniqueEnvVar, toastKeySaved, uniqueDefaultEnvVarForId } from "./keyInput";
+import { EnvVarConflictNotice } from "./KeyInputMode";
 import { MODELS_YML_PATH } from "./keyState";
 import { insecureHttpWarning } from "./httpWarning";
 import { isProbeFailed } from "./modelClass";
@@ -27,7 +28,7 @@ import type { ModelCategory } from "./modelClass";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { type ModelRow, modelEntriesToRows, rowsToModelEntries } from "./modelEntry";
 import { KNOWN_APIS, PROVIDER_PRESETS, presetById, SERVICE_PURPOSES, SERVICE_API_LABELS, serviceApiSupportsKind, INVALID_PROVIDER_APIS } from "./presets";
-import { useProviders } from "./store";
+import { type TestStatus, useProviders } from "./store";
 
 export type ProviderDialogTarget =
 	| { mode: "add" }
@@ -54,6 +55,22 @@ const labelCls = "block text-xs font-medium text-neutral-200";
 const hintCls = "mt-1 text-[11px] text-neutral-400";
 const MODEL_TABLE_GRID = "grid grid-cols-[minmax(0,1fr)_114px_114px_92px] items-center gap-2";
 const PROBE_CONCURRENCY = 4;
+const PROBE_SUPPORTED_APIS: Record<string, true> = {
+	"openai-completions": true,
+	openai_completions: true,
+	"chat-completions": true,
+	"openai-responses": true,
+	openai_responses: true,
+	responses: true,
+	anthropic: true,
+	"anthropic-messages": true,
+	anthropic_messages: true,
+	gemini: true,
+	"google-generative-ai": true,
+	google_generative_ai: true,
+	ollama: true,
+};
+const isProbeSupportedApi = (value: string): boolean => PROBE_SUPPORTED_APIS[value.trim().toLowerCase()] === true;
 const digitsOnly = (value: string): string => value.replace(/[^0-9]/g, "");
 const compactApiLabel = (value: string): string => {
 	const raw = SERVICE_API_LABELS[value] ?? KNOWN_APIS.find((a) => a.value === value)?.label ?? value;
@@ -103,15 +120,52 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	const isKnownApi = (serviceMode && initialApi === "") || availableApis.some((a) => a.value === initialApi);
 	const [apiChoice, setApiChoice] = useState(isKnownApi ? initialApi : OTHER_API);
 	const [apiOther, setApiOther] = useState(isKnownApi ? "" : initialApi);
+	const selectedPreset = selectedPresetId ? presetById(selectedPresetId) : undefined;
 	const initialMode = initialKeyInputMode(editing);
-	const initialEnv = initialEnvName(editing, editing ? presetById(editing.id)?.envVar : undefined);
+	const initialEnv = initialEnvName(
+		editing,
+		editing
+			? resolveUniqueEnvVar(presetById(editing.id)?.envVar ?? defaultEnvVarForId(editing.id), rows, editing.id).name
+			: undefined,
+	);
 	const [keyMode, setKeyMode] = useState<Mode>(initialMode);
 	const [envName, setEnvName] = useState(initialEnv);
+	const [envNameCustomized, setEnvNameCustomized] = useState(() => Boolean(editing?.key.kind === "envVar" && editing.key.envVar));
+	const [editingEnvName, setEditingEnvName] = useState(false);
+	const envNameInputRef = useRef<HTMLInputElement>(null);
 	const [keyAttempted, setKeyAttempted] = useState(false);
 	const [apiKey, setApiKey] = useState("");
+	const autoBaseEnv = useMemo(() => {
+		const presetVar = selectedPreset?.envVar ?? (editing ? presetById(editing.id)?.envVar : undefined);
+		const trimmed = id.trim();
+		if (!trimmed) return presetVar ?? "";
+		if (presetVar && (editing || (selectedPreset && trimmed === selectedPreset.id))) {
+			return presetVar;
+		}
+		return defaultEnvVarForId(trimmed);
+	}, [id, editing, selectedPreset]);
+	const autoEnvResolution = useMemo(
+		() => resolveUniqueEnvVar(autoBaseEnv, rows, effectiveEditingId),
+		[autoBaseEnv, rows, effectiveEditingId],
+	);
+	const trimmedEnvName = envName.trim();
+	const sharedEnvOwners = useMemo(
+		() => (!authNone && keyMode === "env" ? findEnvVarOwners(rows, trimmedEnvName, effectiveEditingId) : []),
+		[authNone, keyMode, rows, trimmedEnvName, effectiveEditingId],
+	);
+	const sharedEnvSet = sharedEnvOwners.some((r) => r.key.envSet === true);
+	const envVarAlreadySet =
+		(editing?.key.kind === "envVar" && editing.key.envSet === true) || sharedEnvSet;
+	const requireEnvSecret = !envVarAlreadySet;
 	const keyProblem = authNone || isImport
 		? null
-		: keyInputProblem({ mode: keyMode, envName, plainKey: apiKey, requirePlainKey: editing !== null && initialMode === "env" });
+		: keyInputProblem({
+			mode: keyMode,
+			envName,
+			plainKey: apiKey,
+			requirePlainKey: editing !== null && initialMode === "env",
+			requireEnvSecret,
+		});
 	const [modelRows, setModelRows] = useState<ModelRow[]>(() => modelEntriesToRows(initialModels));
 	const [newModelInput, setNewModelInput] = useState("");
 	const [modelSearch, setModelSearch] = useState("");
@@ -125,6 +179,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	const [filteredBatchContextWindow, setFilteredBatchContextWindow] = useState("");
 	const [filteredBatchMaxTokens, setFilteredBatchMaxTokens] = useState("");
 	const [probingAll, setProbingAll] = useState(false);
+	const [draftModelTests, setDraftModelTests] = useState<Record<string, TestStatus>>({});
+	const probeEpochRef = useRef(0);
 	const [showKey, setShowKey] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [formError, setFormError] = useState<string | null>(null);
@@ -139,6 +195,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			authNone: boolean;
 			keyMode: Mode;
 			envName: string;
+			envNameCustomized: boolean;
 			apiKey: string;
 			apiChoice: string;
 			apiOther: string;
@@ -194,6 +251,34 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		setCommittedId(null);
 	}, [target.mode, editing?.id, clearModelSearch]);
 	const api = isBuiltin ? (editing?.api ?? "") : apiChoice === OTHER_API ? apiOther.trim() : apiChoice;
+	const effectiveBaseUrl = baseUrl.trim() || (isBuiltin ? (defaultBaseUrl ?? "").trim() : "");
+	const probeableEntries = useMemo(
+		() =>
+			visibleModelEntries
+				.map(({ row }) => ({ mid: row.id.trim(), rowApi: (row.api?.trim() || api).trim() }))
+				.filter((entry) => Boolean(entry.mid) && isProbeSupportedApi(entry.rowApi)),
+		[visibleModelEntries, api],
+	);
+	const hasUnsavedProbeConfig = useMemo(() => {
+		if (!editing) return true;
+		if (effectiveBaseUrl !== (editing.baseUrl ?? "").trim()) return true;
+		if (api.trim() !== (editing.api ?? "").trim()) return true;
+		if (authNone !== editing.authNone) return true;
+		if (!authNone) {
+			if (apiKey.trim().length > 0) return true;
+			if (keyMode !== initialMode) return true;
+			if (keyMode === "env" && envName.trim() !== initialEnv) return true;
+		}
+		return false;
+	}, [editing, effectiveBaseUrl, api, authNone, apiKey, keyMode, initialMode, envName, initialEnv]);
+	const probeConfigKey = `${effectiveEditingId ?? ""}\0${effectiveBaseUrl}\0${api}\0${authNone ? "1" : "0"}\0${keyMode}\0${envName.trim()}\0${apiKey.trim()}`;
+	useEffect(() => {
+		probeEpochRef.current += 1;
+		setDraftModelTests({});
+	}, [probeConfigKey]);
+	useEffect(() => {
+		if (editingEnvName) envNameInputRef.current?.focus();
+	}, [editingEnvName]);
 
 	const isDirty = useMemo(() => {
 		if (isImport) return pasteText.trim().length > 0;
@@ -206,7 +291,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 				baseUrl !== (isBuiltin && editing.baseUrl === defaultBaseUrl ? "" : (editing.baseUrl ?? "")) ||
 				api !== (editing.api ?? "") ||
 				authNone !== editing.authNone ||
-				(keyMode === "plain" && apiKey.length > 0) ||
+				(!authNone && apiKey.length > 0) ||
 				(!authNone && (keyMode !== initialMode || (keyMode === "env" && envName !== initialEnv))) ||
 				(!isBuiltin && !serviceMode && autoDiscover !== hasInitialDiscovery) ||
 				JSON.stringify(entries) !== JSON.stringify(initialModels)
@@ -218,8 +303,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			newModelInput.trim().length > 0 ||
 			id.length > 0 ||
 			baseUrl.length > 0 ||
-			(keyMode === "plain" && apiKey.length > 0) ||
-			(keyMode === "env" && envName.length > 0) ||
+			(!authNone && apiKey.length > 0) ||
+			(!authNone && keyMode === "env" && envName.length > 0) ||
 			api !== (serviceMode ? "" : "openai-completions") ||
 			(!serviceMode && autoDiscover) ||
 			entries.length > 0
@@ -276,6 +361,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 					authNone,
 					keyMode,
 					envName,
+					envNameCustomized,
 					apiKey,
 					apiChoice,
 					apiOther,
@@ -290,15 +376,15 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		} else {
 			setPresetUndo(null);
 		}
+		const nextId = p.id === "custom" ? "" : uniqueId(p.id);
 		setSelectedPresetId(presetId);
-		setEnvName(p.envVar);
+		const presetBaseEnv = p.envVar && nextId === p.id ? p.envVar : defaultEnvVarForId(nextId);
+		setEnvName(resolveUniqueEnvVar(presetBaseEnv, rows, effectiveEditingId).name);
+		setEnvNameCustomized(false);
+		setEditingEnvName(false);
 		setAuthNone(Boolean(p.noKey));
-		if (keyMode === "env") {
-			setApiKey("");
-			setShowKey(false);
-		}
 		setKeyMode("plain");
-		setId(p.id === "custom" ? "" : uniqueId(p.id));
+		setId(nextId);
 		setBaseUrl(p.baseUrl);
 		const nextApi = serviceMode ? "" : p.api;
 		const known = serviceMode || availableApis.some((a) => a.value === nextApi);
@@ -324,6 +410,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		setAuthNone(snap.authNone);
 		setKeyMode(snap.keyMode);
 		setEnvName(snap.envName);
+		setEnvNameCustomized(snap.envNameCustomized);
+		setEditingEnvName(false);
 		setApiKey(snap.apiKey);
 		setApiChoice(snap.apiChoice);
 		setApiOther(snap.apiOther);
@@ -346,6 +434,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		setAuthNone(false);
 		setKeyMode("plain");
 		setEnvName("");
+		setEnvNameCustomized(false);
+		setEditingEnvName(false);
 		setApiKey("");
 		const nextApi = serviceMode ? "" : "openai-completions";
 		setApiChoice(nextApi);
@@ -473,20 +563,56 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		if (formError) setFormError(null);
 	};
 
+	const probeSingleModel = useCallback(
+		async (mid: string, rowApiOverride?: string) => {
+			const effectiveApi = (rowApiOverride?.trim() || api).trim();
+			if (!mid || !effectiveBaseUrl || !isProbeSupportedApi(effectiveApi)) return;
+			const useDraft =
+				!editing ||
+				hasUnsavedProbeConfig ||
+				Boolean(rowApiOverride?.trim() && rowApiOverride.trim() !== (editing.api ?? "").trim()) ||
+				!editing.testable;
+			if (!useDraft && editing && runModelTest) {
+				await runModelTest(editing.id, mid);
+				return;
+			}
+			const epoch = probeEpochRef.current;
+			const draftKey = `${mid}::${effectiveApi}`;
+			setDraftModelTests((prev) => ({ ...prev, [draftKey]: { state: "testing" } }));
+			const draft: ProviderProbeDraft = {
+				baseUrl: effectiveBaseUrl,
+				api: effectiveApi,
+				apiKey: authNone ? null : apiKey.trim() || null,
+				envVar: !authNone && keyMode === "env" ? envName.trim() || null : null,
+				authNone,
+			};
+			try {
+				const result = await providerTestModel(effectiveEditingId ?? "", mid, draft);
+				if (probeEpochRef.current !== epoch) return;
+				setDraftModelTests((prev) => ({ ...prev, [draftKey]: { state: "done", result } }));
+			} catch (e) {
+				if (probeEpochRef.current !== epoch) return;
+				setDraftModelTests((prev) => ({
+					...prev,
+					[draftKey]: { state: "done", result: { ok: false, latencyMs: 0, detail: errMsg(e) } },
+				}));
+			}
+		},
+		[api, effectiveBaseUrl, editing, hasUnsavedProbeConfig, runModelTest, authNone, apiKey, keyMode, envName, effectiveEditingId],
+	);
+
 	const handleProbeAll = async () => {
-		if (!editing || !editing.testable || probingAll || !runModelTest) return;
-		const ids = testableModels;
-		if (ids.length === 0) return;
+		if (!effectiveBaseUrl || probingAll || probeableEntries.length === 0) return;
 		setProbingAll(true);
 		let cursor = 0;
 		const worker = async () => {
-			while (cursor < ids.length) {
-				const mid = ids[cursor++];
-				await runModelTest(editing.id, mid);
+			while (cursor < probeableEntries.length) {
+				const entry = probeableEntries[cursor++];
+				await probeSingleModel(entry.mid, entry.rowApi);
 			}
 		};
 		try {
-			await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, ids.length) }, worker));
+			await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, probeableEntries.length) }, worker));
 		} finally {
 			setProbingAll(false);
 		}
@@ -553,9 +679,13 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		}
 		if (keyProblem) {
 			setKeyAttempted(true);
+			if (keyMode === "env" && (keyProblem === "envEmpty" || keyProblem === "envInvalid")) {
+				setEditingEnvName(true);
+			}
 			return;
 		}
 		const key = authNone ? "" : (keyToSend({ mode: keyMode, envName, plainKey: apiKey }) ?? "");
+		const envSecret = authNone ? null : envSecretToSend({ mode: keyMode, plainKey: apiKey });
 		const url = baseUrl.trim();
 		if (editing && isBuiltin) {
 			const extra = rowsToModelEntries(effectiveModelRows);
@@ -569,10 +699,10 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 					{ models: editing.extraModels },
 					{ models: extra },
 				);
-				const savedRow = await saveBuiltin(
-					{ id: editing.id, baseUrl: url || null, authNone, extraModels: config.models },
-					key || null,
-				);
+				const builtinInput = { id: editing.id, baseUrl: url || null, authNone, extraModels: config.models };
+				const savedRow = envSecret
+					? await saveBuiltin(builtinInput, key || null, envSecret)
+					: await saveBuiltin(builtinInput, key || null);
 				if (!serviceMode && providerWindowChanged && providerWindow) {
 					const overrides = new Map(config.models.map((model) => [
 						typeof model === "string" ? model : model.id,
@@ -621,19 +751,19 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 				editing ? { models: initialModels } : null,
 				{ models },
 			);
-			const savedRow = await upsert(
-				{
-					originalId: effectiveEditingId,
-					id: newId,
-					displayName: editing?.displayName ?? null,
-					baseUrl: url,
-					api,
-					models: config.models,
-					authNone,
-					discoveryType: nextDiscoveryType,
-				},
-				key || null,
-			);
+			const upsertInput = {
+				originalId: effectiveEditingId,
+				id: newId,
+				displayName: editing?.displayName ?? null,
+				baseUrl: url,
+				api,
+				models: config.models,
+				authNone,
+				discoveryType: nextDiscoveryType,
+			};
+			const savedRow = envSecret
+				? await upsert(upsertInput, key || null, envSecret)
+				: await upsert(upsertInput, key || null);
 			setCommittedId(savedRow.id);
 			if (!serviceMode && providerWindowChanged && providerWindow && config.models.length > 0) {
 				await ompModelsSetContextWindows(config.models.map((model) => ({
@@ -767,7 +897,6 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		};
 	}, [isImport, loadEnvFile]);
 
-	const selectedPreset = selectedPresetId ? presetById(selectedPresetId) : undefined;
 	const presetLocksProtocol = !isBuiltin && !serviceMode && Boolean(selectedPreset && selectedPreset.id !== "custom");
 	const touchField = (field: "id" | "url" | "apiOther" | "key") =>
 		setTouchedFields((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
@@ -791,16 +920,94 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	const problemKey: Record<KeyInputProblem, string> = {
 		envEmpty: "providers.envNameEmpty",
 		envInvalid: "providers.envNameInvalid",
+		envSecretRequired: "providers.envSecretRequired",
 		plainLooksLikeName: "providers.plainLooksLikeName",
 		plainRequired: "providers.errorEmptyKey",
 	};
 	const showKeyProblem =
 		!authNone &&
 		keyProblem !== null &&
-		(keyAttempted || touchedFields.key || (keyProblem !== "envEmpty" && keyProblem !== "plainRequired"));
-	const shownEnvName = envName.trim();
-	const envStatus = editing?.key.kind === "envVar" && editing.key.envVar === shownEnvName ? editing.key.envSet : undefined;
+		(keyAttempted ||
+			touchedFields.key ||
+			(keyProblem !== "envEmpty" && keyProblem !== "plainRequired" && keyProblem !== "envSecretRequired"));
+	const shownEnvName = trimmedEnvName;
+	const envStatus =
+		editing?.key.kind === "envVar" && editing.key.envVar === shownEnvName
+			? editing.key.envSet
+			: sharedEnvOwners.length > 0 && sharedEnvSet
+				? true
+				: undefined;
 	const activeAuthSeg = authNone ? "none" : keyMode;
+	const fieldListSep = t("providers.fieldListSeparator");
+	const sharedOwnerNames = formatProviderOwnerNames(sharedEnvOwners, fieldListSep);
+	const autoConflictOwnerNames = formatProviderOwnerNames(autoEnvResolution.conflictedWith, fieldListSep);
+	const envConflictNotice = useMemo(() => {
+		if (activeAuthSeg !== "env") return null;
+		if (sharedEnvOwners.length > 0) {
+			const independentName = resolveUniqueEnvVar(
+				autoBaseEnv || shownEnvName,
+				rows,
+				effectiveEditingId,
+			).name;
+			const switchToIndependent = () => {
+				setEnvName(independentName);
+				setEnvNameCustomized(false);
+				setEditingEnvName(false);
+			};
+			if (apiKey.trim().length > 0) {
+				return {
+					tone: "warning" as const,
+					message: t("providers.envSharedOverwriteNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+					actionLabel: t("providers.envUseIndependentBtn"),
+					onAction: switchToIndependent,
+				};
+			}
+			return {
+				tone: "share" as const,
+				message: sharedEnvSet
+					? t("providers.envSharedReuseNotice", { name: shownEnvName, owners: sharedOwnerNames })
+					: t("providers.envSharedUnsetNotice", { name: shownEnvName, owners: sharedOwnerNames }),
+				actionLabel: t("providers.envRestoreIndependentBtn"),
+				onAction: switchToIndependent,
+			};
+		}
+		if (
+			!envNameCustomized &&
+			autoEnvResolution.conflictedWith.length > 0 &&
+			shownEnvName === autoEnvResolution.name &&
+			shownEnvName !== autoEnvResolution.baseName
+		) {
+			return {
+				tone: "info" as const,
+				message: t("providers.envAutoSuffixedNotice", {
+					base: autoEnvResolution.baseName,
+					owners: autoConflictOwnerNames,
+					next: autoEnvResolution.name,
+				}),
+				actionLabel: t("providers.envShareOriginalBtn"),
+				onAction: () => {
+					setEnvName(autoEnvResolution.baseName);
+					setEnvNameCustomized(true);
+					setEditingEnvName(false);
+				},
+			};
+		}
+		return null;
+	}, [
+		activeAuthSeg,
+		sharedEnvOwners,
+		sharedOwnerNames,
+		sharedEnvSet,
+		apiKey,
+		autoBaseEnv,
+		shownEnvName,
+		rows,
+		effectiveEditingId,
+		envNameCustomized,
+		autoEnvResolution,
+		autoConflictOwnerNames,
+		t,
+	]);
 
 	return (
 		<>
@@ -1050,7 +1257,13 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 										id="provider-name"
 										type="text"
 										value={id}
-										onChange={(e) => setId(e.target.value)}
+										onChange={(e) => {
+											const nextId = e.target.value;
+											setId(nextId);
+											if (!envNameCustomized) {
+												setEnvName(uniqueDefaultEnvVarForId(nextId, rows, effectiveEditingId).name);
+											}
+										}}
 										onBlur={() => touchField("id")}
 										aria-invalid={Boolean(idError)}
 										readOnly={isBuiltin}
@@ -1192,15 +1405,17 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 									<div className="flex min-h-[22px] flex-wrap items-center justify-between gap-1.5">
 										<div className="flex items-center gap-1">
 											<label
-												htmlFor={activeAuthSeg === "env" ? "provider-env-name" : activeAuthSeg === "plain" ? "provider-key" : undefined}
+												htmlFor={activeAuthSeg === "none" ? undefined : "provider-key"}
 												className={labelCls}
 											>
 												{t("providers.apiKeyLabel")}
 											</label>
-											<InfoTip
-												text={t("providers.keyPlainNote", { path: MODELS_YML_PATH })}
-												label={t("providers.infoTipAria")}
-											/>
+											{activeAuthSeg === "plain" && (
+												<InfoTip
+													text={t("providers.keyPlainNote", { path: MODELS_YML_PATH })}
+													label={t("providers.infoTipAria")}
+												/>
+											)}
 										</div>
 										<div
 											role="radiogroup"
@@ -1224,11 +1439,15 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 														onClick={() => {
 															if (opt.value === "none") {
 																setAuthNone(true);
+																setEditingEnvName(false);
 															} else {
 																setAuthNone(false);
-																if (opt.value !== keyMode) {
-																	setApiKey("");
-																	setShowKey(false);
+																if (opt.value === "env") {
+																	if (!envNameCustomized) {
+																		setEnvName(autoEnvResolution.name);
+																	}
+																} else {
+																	setEditingEnvName(false);
 																}
 																setKeyMode(opt.value);
 															}
@@ -1246,58 +1465,30 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 										</div>
 									</div>
 
-									{activeAuthSeg === "env" && (
-										<div className="mt-1.5 space-y-1.5">
-											<input
-												id="provider-env-name"
-												type="text"
-												value={envName}
-												onChange={(e) => setEnvName(normalizeEnvNameInput(e.target.value))}
-												onBlur={() => touchField("key")}
-												spellCheck={false}
-												autoCapitalize="characters"
-												autoComplete="off"
-												aria-label={t("providers.envNameLabel")}
-												aria-invalid={showKeyProblem}
-												placeholder={t("providers.envNamePlaceholder")}
-												className={`${inputCls} font-mono`}
-											/>
-											<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-400">
-												{envStatus !== undefined ? (
-													<span className={envStatus === true ? "text-emerald-400" : "text-amber-400"}>
-														{envStatus === true
-															? t("providers.envStatusSet", { name: shownEnvName })
-															: t("providers.envStatusUnset", { name: shownEnvName })}
-													</span>
-												) : (
-													<span>{t("providers.envHint")}</span>
-												)}
-												<InfoTip text={`${t("providers.envExplainWhere")}\n${t("providers.envExplainFix")}`} label={t("providers.envHowShow")} />
-											</div>
-										</div>
-									)}
-
 									{activeAuthSeg !== "none" && (
 										<div className="mt-1.5">
-											{activeAuthSeg === "env" && (
-												<label htmlFor="provider-fetch-key" className="mb-1 block text-[11px] text-neutral-400">
-													{t("providers.fetchKeyLabel")}
-												</label>
-											)}
 											<div className="relative">
 												<input
-													id={activeAuthSeg === "env" ? "provider-fetch-key" : "provider-key"}
+													id="provider-key"
 													type={showKey ? "text" : "password"}
 													value={apiKey}
 													onChange={(e) => setApiKey(e.target.value)}
-													onBlur={activeAuthSeg === "plain" ? () => touchField("key") : undefined}
+													onBlur={() => touchField("key")}
 													autoComplete="new-password"
-													aria-invalid={activeAuthSeg === "plain" ? showKeyProblem : undefined}
+													aria-invalid={showKeyProblem && keyProblem !== "envEmpty" && keyProblem !== "envInvalid"}
 													className={`${inputCls} pr-9 font-mono`}
 													placeholder={
-														activeAuthSeg === "env"
-															? t("providers.fetchKeyPlaceholder")
-															: editing && editing.key.kind !== "missing" && editing.key.kind !== "none"
+														activeAuthSeg === "env" && sharedEnvOwners.length > 0 && sharedEnvSet
+															? t("providers.keepSharedEnvPlaceholder", { names: sharedOwnerNames })
+															: editing &&
+																	((activeAuthSeg === "plain" &&
+																		editing.key.kind !== "missing" &&
+																		editing.key.kind !== "none" &&
+																		editing.key.kind !== "envVar") ||
+																		(activeAuthSeg === "env" &&
+																			editing.key.kind === "envVar" &&
+																			editing.key.envVar === shownEnvName &&
+																			editing.key.envSet === true))
 																? t("providers.keepUnchangedPlaceholder")
 																: "sk-xxx"
 													}
@@ -1312,6 +1503,90 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 													{showKey ? <EyeOff size={14} /> : <Eye size={14} />}
 												</button>
 											</div>
+
+											{activeAuthSeg === "env" && (
+												<div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-400">
+													<Shield className="h-3 w-3 shrink-0 text-emerald-400/90" aria-hidden="true" />
+													<span className="whitespace-nowrap">{t("providers.envVarNameShort")}</span>
+													{editingEnvName ? (
+														<div className="inline-flex min-w-0 flex-1 items-center gap-1">
+															<input
+																ref={envNameInputRef}
+																id="provider-env-name"
+																type="text"
+																value={envName}
+																onChange={(e) => {
+																	setEnvName(normalizeEnvNameInput(e.target.value));
+																	setEnvNameCustomized(true);
+																}}
+																onBlur={() => {
+																	touchField("key");
+																	setEditingEnvName(false);
+																}}
+																onKeyDown={(e) => {
+																	if (isComposing(e)) return;
+																	if (e.key === "Enter" || e.key === "Escape") {
+																		e.preventDefault();
+																		e.stopPropagation();
+																		touchField("key");
+																		setEditingEnvName(false);
+																	}
+																}}
+																spellCheck={false}
+																autoCapitalize="characters"
+																autoComplete="off"
+																aria-label={t("providers.envNameLabel")}
+																aria-invalid={showKeyProblem && (keyProblem === "envEmpty" || keyProblem === "envInvalid")}
+																placeholder={t("providers.envNamePlaceholder")}
+																className="min-w-[120px] flex-1 rounded-md hairline bg-[var(--well-bg)] px-2 py-0.5 font-mono text-[11px] text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)]"
+															/>
+															<button
+																type="button"
+																onMouseDown={(e) => e.preventDefault()}
+																onClick={() => {
+																	touchField("key");
+																	setEditingEnvName(false);
+																}}
+																className="whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+															>
+																{t("providers.envVarDoneBtn")}
+															</button>
+														</div>
+													) : (
+														<>
+															<button
+																type="button"
+																onClick={() => setEditingEnvName(true)}
+																title={t("providers.envVarEditTitle")}
+																className="max-w-full truncate whitespace-nowrap rounded-md hairline bg-[var(--well-bg)] px-1.5 py-0.5 font-mono text-[11px] text-neutral-200 transition-colors hover:bg-[var(--bg-hover)]"
+															>
+																{shownEnvName || t("providers.envVarAutoEmpty")}
+															</button>
+															<button
+																type="button"
+																onClick={() => setEditingEnvName(true)}
+																className="whitespace-nowrap rounded px-1 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+															>
+																{t("providers.envVarModifyBtn")}
+															</button>
+															{envStatus !== undefined && (
+																<span className={`whitespace-nowrap ${envStatus === true ? "text-emerald-400" : "text-amber-400"}`}>
+																	{envStatus === true ? t("providers.envProtectedReady") : t("providers.envProtectedMissing")}
+																</span>
+															)}
+															<InfoTip text={t("providers.envProtectedInfo")} label={t("providers.infoTipAria")} />
+														</>
+													)}
+												</div>
+											)}
+											{activeAuthSeg === "env" && envConflictNotice && (
+												<EnvVarConflictNotice
+													tone={envConflictNotice.tone}
+													message={envConflictNotice.message}
+													actionLabel={envConflictNotice.actionLabel}
+													onAction={envConflictNotice.onAction}
+												/>
+											)}
 										</div>
 									)}
 
@@ -1331,7 +1606,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 						</section>
 
 						{/* 2. Models table: header batch adjust + flexible scrollable rows + pinned add bar */}
-						<section className="flex min-h-[260px] flex-1 flex-col gap-2 rounded-xl border border-[var(--border-divider)] bg-[var(--well-bg)]/45 p-2.5">
+						<section className="flex min-h-[300px] flex-1 flex-col gap-2 rounded-xl border border-[var(--border-divider)] bg-[var(--well-bg)]/45 p-2.5">
 							<div className="flex flex-wrap items-center justify-between gap-2">
 								<div className="flex shrink-0 items-center gap-2">
 									<span className={`${labelCls} whitespace-nowrap`}>
@@ -1382,20 +1657,22 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 									<button
 										type="button"
 										onClick={() => void handleProbeAll()}
-										disabled={!editing || !editing.testable || probingAll || testableModels.length === 0}
+										disabled={!effectiveBaseUrl || probingAll || probeableEntries.length === 0}
 										title={
-											!editing
-												? t("providers.probeNeedSaved")
-												: !editing.testable
-													? t("providers.cannotTestReason")
-													: t("providers.probeAllRowTitle")
+											!effectiveBaseUrl
+												? t("providers.probeNeedUrl")
+												: testableModels.length === 0
+													? t("providers.probeNoModels")
+													: probeableEntries.length === 0
+														? t("providers.probeUnsupportedApi")
+														: t("providers.probeAllRowTitle")
 										}
 										className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg hairline bg-[var(--bg-panel)] px-2.5 py-1 text-xs font-medium text-neutral-200 transition-all hover:bg-[var(--bg-hover)] active:scale-95 disabled:opacity-40"
 									>
 										{probingAll ? <Loader2 className="h-3 w-3 animate-spin" /> : <Activity className="h-3 w-3" />}
 										<span>
 											{isFiltering
-												? t("providers.probeMatchedBtn", { count: testableModels.length })
+												? t("providers.probeMatchedBtn", { count: probeableEntries.length })
 												: t("providers.probeAllBtn")}
 										</span>
 									</button>
@@ -1423,7 +1700,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 							/>
 
 							<div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-divider)] bg-[var(--bg-panel)]">
-								<div className={`${MODEL_TABLE_GRID} border-b border-[var(--border-divider)] bg-[var(--bg-active-fill)] px-3 py-1.5 text-[11px] font-medium text-neutral-400`}>
+								<div className={`${MODEL_TABLE_GRID} shrink-0 border-b border-[var(--border-divider)] bg-[var(--bg-active-fill)] px-3 py-1.5 text-[11px] font-medium text-neutral-400`}>
 									<span>{t("providers.colModelId")}</span>
 									<span>{t("providers.colContextWindow")}</span>
 									<span>{t("providers.colMaxTokens")}</span>
@@ -1442,7 +1719,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 										? t("providers.batchAdjustMatchedLabel", { count: visibleModelEntries.length })
 										: t("providers.batchAdjustLabel");
 									return (
-										<div className={`${MODEL_TABLE_GRID} border-b border-[var(--border-divider)] bg-[var(--well-bg)]/55 px-3 py-1.5`}>
+										<div className={`${MODEL_TABLE_GRID} shrink-0 border-b border-[var(--border-divider)] bg-[var(--well-bg)]/55 px-3 py-1.5`}>
 											<span title={batchLabel} className="truncate whitespace-nowrap text-[11px] text-neutral-400">
 												{batchLabel}
 											</span>
@@ -1525,10 +1802,10 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 
 								<div
 									ref={rowsContainerRef}
-									className="min-h-[160px] flex-1 divide-y divide-[var(--border-divider)] overflow-y-auto"
+									className="min-h-[110px] flex-1 divide-y divide-[var(--border-divider)] overflow-y-auto"
 								>
 									{modelRows.length === 0 ? (
-										<div className="flex min-h-[160px] h-full items-center justify-center px-6 text-center text-xs text-neutral-500">
+										<div className="flex min-h-[110px] h-full items-center justify-center px-6 text-center text-xs text-neutral-500">
 											{isBuiltin
 												? t("providers.builtinNoExtraModels")
 												: autoDiscover
@@ -1536,7 +1813,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 													: t("providers.customNoModels")}
 										</div>
 									) : visibleModelEntries.length === 0 ? (
-										<div className="flex min-h-[160px] h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-neutral-500">
+										<div className="flex min-h-[110px] h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-neutral-500">
 											<span>{t("providers.noMatchingModels")}</span>
 											<button
 												type="button"
@@ -1549,17 +1826,32 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 									) : (
 										visibleModelEntries.map(({ row, index }) => {
 											const mid = row.id.trim();
-											const modelTest = editing && mid ? modelTests[`${editing.id}::${mid}`] : undefined;
+											const rowApi = (row.api?.trim() || api).trim();
+											const rowApiSupported = isProbeSupportedApi(rowApi);
+											const rowUseDraft =
+												!editing ||
+												hasUnsavedProbeConfig ||
+												Boolean(row.api?.trim() && row.api.trim() !== (editing.api ?? "").trim()) ||
+												!editing.testable;
+											const modelTest = mid
+												? rowUseDraft
+													? draftModelTests[`${mid}::${rowApi}`]
+													: editing
+														? modelTests[`${editing.id}::${mid}`]
+														: undefined
+												: undefined;
 											const testingModel = modelTest?.state === "testing";
 											const testedDone = modelTest?.state === "done";
 											const failed = isProbeFailed(modelTest);
-											const testTitle = !editing
-												? t("providers.probeNeedSaved")
-												: !editing.testable
-													? t("providers.cannotTestReason")
-													: testedDone
-														? `${modelTest.result.detail}${t("providers.latencyOpen")}${modelTest.result.latencyMs}ms${t("providers.latencyClose")}`
-														: t("providers.testModelTitle", { id: mid || String(index + 1) });
+											const testTitle = !effectiveBaseUrl
+												? t("providers.probeNeedUrl")
+												: !rowApiSupported
+													? t("providers.probeUnsupportedApi")
+													: !mid
+														? t("providers.probeNeedModelId")
+														: testedDone
+															? `${modelTest.result.detail}${t("providers.latencyOpen")}${modelTest.result.latencyMs}ms${t("providers.latencyClose")}`
+															: t("providers.testModelTitle", { id: mid });
 											const hasModelOverride = Boolean(row.kind || row.api);
 											const showPerModelFields = serviceMode || (hasModelOverride && expandedModelRows.has(index));
 											const overrideBadgeText = row.api
@@ -1616,8 +1908,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 														<div className="flex items-center justify-end gap-1">
 															<button
 																type="button"
-																onClick={() => editing && mid && runModelTest && void runModelTest(editing.id, mid)}
-																disabled={!editing || !editing.testable || !mid || testingModel}
+																onClick={() => mid && void probeSingleModel(mid, row.api ?? undefined)}
+																disabled={!effectiveBaseUrl || !rowApiSupported || !mid || testingModel}
 																title={testTitle}
 																aria-label={t("providers.testModelAria", { id: mid || String(index + 1) })}
 																className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md hairline px-1.5 py-0.5 text-[11px] transition-colors disabled:opacity-40 ${
@@ -1733,7 +2025,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 								</div>
 
 								{/* Pinned bottom add-model bar */}
-								<div className="flex items-center gap-2 border-t border-[var(--border-divider)] bg-[var(--bg-active-fill)]/55 px-3 py-2">
+								<div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-divider)] bg-[var(--bg-active-fill)]/55 px-3 py-2">
 									<input
 										type="text"
 										value={newModelInput}

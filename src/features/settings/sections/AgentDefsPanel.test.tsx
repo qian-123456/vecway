@@ -8,6 +8,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+globalThis.ResizeObserver ??= class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 const { ompAgentRead, ompAgentWrite, fsReadDir, scopeSession, createSession } = vi.hoisted(() => ({
 	ompAgentRead: vi.fn(),
 	ompAgentWrite: vi.fn(),
@@ -116,8 +122,9 @@ describe("AgentDefsPanel", () => {
 
 		fireEvent.click(await screen.findByRole("radio", { name: "项目" }));
 		const picker = await screen.findByRole("combobox", { name: "选择要配置的项目" });
-		expect((picker as HTMLSelectElement).value).toBe("/repo");
-		fireEvent.change(picker, { target: { value: "/other" } });
+		expect(picker.getAttribute("data-value")).toBe("/repo");
+		fireEvent.click(picker);
+		fireEvent.click(screen.getByRole("option", { name: /other/ }));
 
 		const scoutRow = await screen.findByTestId("agent-row-scout");
 		expect(await within(scoutRow).findByText("other scout")).toBeDefined();

@@ -77,7 +77,7 @@ describe("模型角色 scope row", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
 
 		await waitFor(() => expect(rolesRead).toHaveBeenCalledWith("/repo/alpha", null));
-		expect((screen.getByLabelText("选择要配置的项目") as HTMLSelectElement).value).toBe("/repo/alpha");
+		expect(screen.getByRole("combobox", { name: "选择要配置的项目" }).getAttribute("data-value")).toBe("/repo/alpha");
 		expect(screen.getByText(/只写入/).textContent).toContain("alpha");
 	});
 

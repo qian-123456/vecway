@@ -1176,6 +1176,9 @@ pub struct SessionSnapshot {
     /// Latest complete `ompws-automation-state` (or legacy `ompws-automation-draft`) custom record's raw data object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_state: Option<serde_json::Value>,
+    /// Latest complete `ompws-space-state` custom record's raw data object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_state: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1797,6 +1800,18 @@ pub struct ProviderTestResult {
     pub ok: bool,
     pub latency_ms: u64,
     pub detail: String,
+}
+
+/// Unsaved provider form values used to probe a model before saving.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProbeDraft {
+    pub base_url: String,
+    pub api: String,
+    pub api_key: Option<String>,
+    pub env_var: Option<String>,
+    #[serde(default)]
+    pub auth_none: bool,
 }
 
 /// Event payload emitted during OAuth/RPC login flow (`providers:oauth`).

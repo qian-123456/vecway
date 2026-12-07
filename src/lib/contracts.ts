@@ -778,6 +778,8 @@ export interface SessionSnapshot {
 	planState?: unknown;
 	/** Raw data from the latest complete `ompws-automation-state` custom record. */
 	automationState?: unknown;
+	/** Raw data from the latest complete `ompws-space-state` custom record. */
+	spaceState?: unknown;
 }
 
 export interface Settings {
@@ -1320,6 +1322,15 @@ export interface ProviderTestResult {
 	ok: boolean;
 	latencyMs: number;
 	detail: string;
+}
+
+/** Unsaved provider form values used to probe a model before saving. */
+export interface ProviderProbeDraft {
+	baseUrl: string;
+	api: string;
+	apiKey?: string | null;
+	envVar?: string | null;
+	authNone?: boolean;
 }
 
 

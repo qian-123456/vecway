@@ -16,6 +16,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CENTER_WITHOUT_RIGHT_PANEL } from "../components/CenterHeader";
 import { useFilePreview } from "../stores/filePreview";
 import { resolveActiveTab, useSideChatView } from "../features/sidechat/viewStore";
+import { useDrawerStore } from "../features/terminal/drawerStore";
+import { closeTerminalTab } from "../features/terminal/terminalTabs";
 import { useUi } from "../stores/ui";
 
 export type CloseTarget = "layer" | "tab" | "hide";
@@ -81,6 +83,14 @@ function closeActive(): void {
 			const id = resolveActiveTab(tabs, view.openChild[ui.selectedSessionId]);
 			if (id) view.closeTab(ui.selectedSessionId, id);
 			else closeRightTab("sidechat");
+		} else if (rightTab === "terminal") {
+			const drawer = useDrawerStore.getState();
+			const visible = drawer.tabs.filter((t) => !t.detached && t.scope === drawer.scope);
+			const id = visible.some((v) => v.id === drawer.activeTabId)
+				? drawer.activeTabId
+				: (visible.find((v) => v.id === drawer.activeByScope[drawer.scope])?.id ?? visible[0]?.id);
+			if (id) void closeTerminalTab(id);
+			else closeRightTab("terminal");
 		} else {
 			closeRightTab(rightTab);
 		}

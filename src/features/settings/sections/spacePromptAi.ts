@@ -148,3 +148,70 @@ export function buildSpacePromptAssistDraft(
 		"",
 	].join("\n");
 }
+
+/**
+ * Build a prefilled (never auto-sent) prompt for 「让 AI 重新构造整个空间」
+ * in Space Builder mode when refining an existing custom space.
+ */
+export function buildSpaceRebuildDraft(space: SpaceConfig, zh: boolean): string {
+	const defaultsSummary = [
+		space.defaultModel ? `model=${space.defaultModel}` : null,
+		space.defaultThinking ? `thinking=${space.defaultThinking}` : null,
+		space.defaultApprovalMode ? `approval=${space.defaultApprovalMode}` : null,
+	]
+		.filter(Boolean)
+		.join(", ");
+
+	if (zh) {
+		return [
+			`请帮我重新构造现有的自定义空间「${space.name}」（space id: \`${space.id}\`），并通过 \`vecway_space\` 提出更新后的空间草案卡（保留 \`draft.id: "${space.id}"\`）。`,
+			"",
+			"## 当前空间配置",
+			`- 名称：${space.name}`,
+			`- 图标：${space.icon}`,
+			`- 形态：${space.hasProjects ? "包含项目目录" : "无项目"}`,
+			`- 工程验证尾部：${space.engineeringFooter ? "开启" : "关闭"}`,
+			...(defaultsSummary ? [`- 默认偏好：${defaultsSummary}`] : []),
+			"",
+			"### 当前头部提示词",
+			"```text",
+			space.promptHeader.trim() || "(当前为空)",
+			"```",
+			...(space.promptFooter.trim()
+				? ["", "### 当前尾部提示词", "```text", space.promptFooter.trim(), "```"]
+				: []),
+			"",
+			"## 我想调整的方向（补充你的想法后发送，或直接发送让 AI 先提问）",
+			"",
+		].join("\n");
+	}
+
+	return [
+		`Help me redesign my existing custom space "${space.name}" (space id: \`${space.id}\`) and propose an updated Space Draft Card via \`vecway_space\` (keeping \`draft.id: "${space.id}"\`).`,
+		"",
+		"## Current Space Config",
+		`- Name: ${space.name}`,
+		`- Icon: ${space.icon}`,
+		`- Layout: ${space.hasProjects ? "With Projects" : "No Projects"}`,
+		`- Engineering Footer: ${space.engineeringFooter ? "Enabled" : "Disabled"}`,
+		...(defaultsSummary ? [`- Defaults: ${defaultsSummary}`] : []),
+		"",
+		"### Current Header Prompt",
+		"```text",
+		space.promptHeader.trim() || "(empty)",
+		"```",
+		...(space.promptFooter.trim()
+			? ["", "### Current Footer Prompt", "```text", space.promptFooter.trim(), "```"]
+			: []),
+		"",
+		"## What I want to improve (add your notes or send as-is for clarifying questions)",
+		"",
+	].join("\n");
+}
+
+/** Starter prompt for creating a brand-new space in Space Builder mode. */
+export function buildNewSpaceBuilderStarter(zh: boolean): string {
+	return zh
+		? "/space-builder 我想构造一个新的自定义空间，主要用来："
+		: "/space-builder I want to build a new custom space focused on: ";
+}

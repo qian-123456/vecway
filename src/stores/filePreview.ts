@@ -41,6 +41,16 @@ interface FilePreviewState {
 	closeFile(path: string): void;
 	setActive(path: string): void;
 	setMode(path: string, mode: FileViewMode): void;
+	pruneSessions(ids: readonly string[]): void;
+}
+
+type FilePreviewSnapshot = Pick<FilePreviewState, "tabs" | "activePath">;
+
+const filePreviewBySession = new Map<string, FilePreviewSnapshot>();
+
+function rememberFilePreview(key: string, snapshot: FilePreviewSnapshot): void {
+	if (snapshot.tabs.length === 0) filePreviewBySession.delete(key);
+	else filePreviewBySession.set(key, snapshot);
 }
 
 /** Collapse `//`, `/./` and a trailing slash so one file never gets two tabs. */
@@ -56,35 +66,68 @@ export const useFilePreview = create<FilePreviewState>((set, get) => ({
 	openFile: (rawPath, opts) => {
 		const path = normalizeTabPath(rawPath);
 		const cwd = opts?.cwd ?? null;
-		set((s) => {
-			const existing = s.tabs.find((t) => t.path === path);
-			const tabs = existing
-				? s.tabs.map((t) =>
-						t.path === path
-							? { ...t, cwd: cwd ?? t.cwd, mode: opts?.mode ?? t.mode, isImage: opts?.isImage ?? t.isImage }
-							: t,
-					)
-				: [...s.tabs, { path, cwd, mode: opts?.mode ?? "preview", isImage: opts?.isImage }];
-			return { tabs, activePath: path };
-		});
+		const s = get();
+		const existing = s.tabs.find((t) => t.path === path);
+		const tabs = existing
+			? s.tabs.map((t) =>
+					t.path === path
+						? { ...t, cwd: cwd ?? t.cwd, mode: opts?.mode ?? t.mode, isImage: opts?.isImage ?? t.isImage }
+						: t,
+				)
+			: [...s.tabs, { path, cwd, mode: opts?.mode ?? "preview", isImage: opts?.isImage }];
+		const next = { tabs, activePath: path };
+		rememberFilePreview(useUi.getState().selectedSessionId ?? "", next);
+		set(next);
 		useUi.getState().setRightTab("files");
 	},
 	closeFile: (path) => {
 		const { tabs, activePath } = get();
 		const idx = tabs.findIndex((t) => t.path === path);
-		if (idx < 0) return;
+		if (idx < 0) {
+			rememberFilePreview(useUi.getState().selectedSessionId ?? "", { tabs, activePath });
+			return;
+		}
 		const next = tabs.filter((t) => t.path !== path);
 		const nextActive =
 			activePath === path ? (next[idx]?.path ?? next[idx - 1]?.path ?? null) : activePath;
+		rememberFilePreview(useUi.getState().selectedSessionId ?? "", { tabs: next, activePath: nextActive });
 		set({ tabs: next, activePath: nextActive });
 		if (next.length === 0) useUi.getState().closeRightTab("files");
 	},
-	setActive: (path) => set({ activePath: path }),
-	setMode: (path, mode) =>
-		set((s) => ({
-			tabs: s.tabs.map((t) => (t.path === path ? { ...t, mode } : t)),
-		})),
+	setActive: (path) => {
+		const next = { tabs: get().tabs, activePath: path };
+		rememberFilePreview(useUi.getState().selectedSessionId ?? "", next);
+		set(next);
+	},
+	setMode: (path, mode) => {
+		const { tabs, activePath } = get();
+		const next = { tabs: tabs.map((t) => (t.path === path ? { ...t, mode } : t)), activePath };
+		rememberFilePreview(useUi.getState().selectedSessionId ?? "", next);
+		set(next);
+	},
+	pruneSessions: (ids) => {
+		for (const id of ids) filePreviewBySession.delete(id);
+		if (ids.includes(useUi.getState().selectedSessionId ?? "")) {
+			set({ tabs: [], activePath: null });
+		}
+	},
 }));
+
+useUi.subscribe((s, prev) => {
+	if (s.selectedSessionId === prev.selectedSessionId) return;
+	const { tabs, activePath } = useFilePreview.getState();
+	const current = { tabs, activePath };
+	rememberFilePreview(prev.selectedSessionId ?? "", current);
+	const nextKey = s.selectedSessionId ?? "";
+	const fromPlaceholder =
+		prev.selectedSessionId === null && prev.centerView === "session" && s.selectedSessionId !== null;
+	if (fromPlaceholder && !filePreviewBySession.has(nextKey)) {
+		rememberFilePreview(nextKey, current);
+		filePreviewBySession.delete("");
+		return;
+	}
+	useFilePreview.setState(filePreviewBySession.get(nextKey) ?? { tabs: [], activePath: null });
+});
 
 interface OpenFileLinkOptions {
 	/** Session working directory used to resolve relative paths. */

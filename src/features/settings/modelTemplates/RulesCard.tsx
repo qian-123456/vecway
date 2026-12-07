@@ -9,6 +9,8 @@
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { NativeSelect } from "../../../components/NativeSelect";
+import { ProjectPicker, type ProjectPickerItem } from "../../../components/ProjectPicker";
+import { computeProjectActivityMap } from "../../../lib/projectSort";
 import { Switch } from "../Switch";
 import type {
 	ModelSwitchRule,
@@ -51,6 +53,7 @@ import {
 } from "./logic";
 import { useModelTemplatesStore } from "./store";
 import { useT } from "../../../stores/language";
+import { useSessions } from "../../../stores/sessions";
 
 const DEFAULT_REVERT_DROP = 10;
 const DEFAULT_POLL_MINUTES = 10;
@@ -111,8 +114,55 @@ function RuleFormView({
 	onSave: () => void;
 }) {
 	const { t } = useT();
+	const sessions = useSessions((s) => s.sessions);
+	const allWorkspaces = useSessions((s) => s.workspaces);
+	const activityMap = useMemo(
+		() => computeProjectActivityMap(sessions, allWorkspaces),
+		[sessions, allWorkspaces],
+	);
+	const globalPaths = useMemo(
+		() =>
+			new Set(
+				allWorkspaces
+					.filter((w) => w.kind === "global" || w.id === "global")
+					.map((w) => w.path),
+			),
+		[allWorkspaces],
+	);
+	const filteredProjects = useMemo(() => {
+		const seen = new Set<string>();
+		const out: ScopeProject[] = [];
+		for (const p of projects) {
+			if (p.path === GLOBAL_SCOPE || globalPaths.has(p.path)) continue;
+			if (seen.has(p.path)) continue;
+			seen.add(p.path);
+			out.push(p);
+		}
+		return out;
+	}, [projects, globalPaths]);
 	const scopeTemplates = inScope(templates, form.scope);
-	const scopeMissing = form.scope !== GLOBAL_SCOPE && !projects.some((p) => p.path === form.scope);
+	const scopeMissing = form.scope !== GLOBAL_SCOPE && !filteredProjects.some((p) => p.path === form.scope);
+	const pickerProjects = useMemo<ProjectPickerItem[]>(() => {
+		const items: ProjectPickerItem[] = filteredProjects.map((p) => ({
+			value: p.path,
+			name: p.name,
+			path: p.path,
+			activityMs: activityMap.get(p.path) ?? 0,
+		}));
+		if (scopeMissing) {
+			items.push({
+				value: form.scope,
+				name: scopeDisplayName(form.scope, projects),
+				path: form.scope,
+				activityMs: activityMap.get(form.scope) ?? 0,
+			});
+		}
+		return items;
+	}, [filteredProjects, scopeMissing, form.scope, projects, activityMap]);
+	const pinnedTop = useMemo(
+		() => [{ value: GLOBAL_SCOPE, label: t("modelTemplates.scopeGlobal") }],
+		[t],
+	);
 	const providerChoices = providerOptions(status?.providers ?? []);
 	// A rule saved against a provider/window that has no live report keeps its value
 	// selectable, so editing another field never silently rewrites the condition.
@@ -212,22 +262,17 @@ function RuleFormView({
 				</div>
 				<div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
 					{t("modelTemplates.scopeLabel")}
-					<NativeSelect
+					<ProjectPicker
 						aria-label={t("modelTemplates.scopeAria")}
 						value={form.scope}
 						disabled={busy}
-						containerClassName="w-40"
+						size="sm"
+						containerClassName="w-44"
 						className="text-[11px]"
-						onChange={(e) => patch({ scope: e.target.value, templateId: "" })}
-					>
-						<option value={GLOBAL_SCOPE}>{t("modelTemplates.scopeGlobal")}</option>
-						{scopeMissing && <option value={form.scope}>{scopeDisplayName(form.scope, projects)}</option>}
-						{projects.map((p) => (
-							<option key={p.path} value={p.path}>
-								{p.name}
-							</option>
-						))}
-					</NativeSelect>
+						pinnedTop={pinnedTop}
+						projects={pickerProjects}
+						onChange={(next) => patch({ scope: next, templateId: "" })}
+					/>
 				</div>
 				<div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
 					{t("modelTemplates.applyTemplateLabel")}

@@ -58,6 +58,7 @@ import {
 	type SpacePromptTarget,
 	buildSpacePromptAssistDraft,
 } from "./spacePromptAi";
+import { launchSpaceBuilderSession } from "../../chat/spaceBuilder/launchSpaceBuilder";
 import { useSettings } from "../store";
 import {
 	Button,
@@ -199,6 +200,7 @@ export function SpacesSection() {
 	const [editingEngFooter, setEditingEngFooter] = useState(false);
 	const [editingSubagentHandoff, setEditingSubagentHandoff] = useState(false);
 	const [askingAi, setAskingAi] = useState<SpacePromptTarget | null>(null);
+	const [launchingBuilder, setLaunchingBuilder] = useState(false);
 	const [expandedEditor, setExpandedEditor] = useState<SpacePromptTarget | null>(null);
 	const [migrateTargetId, setMigrateTargetId] = useState<string>("code");
 	const [migrating, setMigrating] = useState(false);
@@ -480,6 +482,16 @@ export function SpacesSection() {
 		}
 	};
 
+	const handleLaunchSpaceBuilder = async (existingSpace?: SpaceConfig | null) => {
+		if (launchingBuilder) return;
+		setLaunchingBuilder(true);
+		try {
+			await launchSpaceBuilderSession({ existingSpace: existingSpace ?? null, zh });
+		} finally {
+			setLaunchingBuilder(false);
+		}
+	};
+
 	const globalConflictBanner = conflicts?.globalConflict ? (
 		<div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-[var(--text)]">
 			<div className="flex items-start gap-2.5">
@@ -578,14 +590,27 @@ export function SpacesSection() {
 							: "Each space has its own projects, sessions, system prompt, and optional defaults. Click any space to configure."
 					}
 					actions={
-						<Button
-							size="sm"
-							variant="secondary"
-							onClick={() => setCreating((v) => !v)}
-						>
-							<Plus size={14} />
-							<span className="whitespace-nowrap">{zh ? "新建空间" : "New Space"}</span>
-						</Button>
+						<div className="flex flex-wrap items-center gap-2">
+							<Button
+								size="sm"
+								variant="primary"
+								disabled={launchingBuilder}
+								onClick={() => void handleLaunchSpaceBuilder(null)}
+							>
+								<Sparkles size={13} />
+								<span className="whitespace-nowrap">
+									{zh ? "AI 构造空间" : "AI Space Builder"}
+								</span>
+							</Button>
+							<Button
+								size="sm"
+								variant="secondary"
+								onClick={() => setCreating((v) => !v)}
+							>
+								<Plus size={14} />
+								<span className="whitespace-nowrap">{zh ? "新建空间" : "New Space"}</span>
+							</Button>
+						</div>
 					}
 				/>
 
@@ -594,6 +619,27 @@ export function SpacesSection() {
 				{creating && (
 					<SettingsCard title={zh ? "新建自定义空间" : "Create Custom Space"}>
 						<div className="space-y-4 px-4 py-3.5">
+							<div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2.5">
+								<div className="flex min-w-0 items-center gap-2 text-xs text-[var(--text)]">
+									<Sparkles size={14} className="shrink-0 text-violet-400" />
+									<span className="leading-5">
+										{zh
+											? "不知道怎么配？让 AI 帮我构造空间"
+											: "Not sure how to configure? Let AI build this space"}
+									</span>
+								</div>
+								<Button
+									size="sm"
+									variant="secondary"
+									disabled={launchingBuilder}
+									onClick={() => void handleLaunchSpaceBuilder(null)}
+								>
+									<Sparkles size={12} />
+									<span className="whitespace-nowrap">
+										{zh ? "让 AI 帮我构造" : "Build with AI"}
+									</span>
+								</Button>
+							</div>
 							<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 								<label className="space-y-1.5">
 									<span className="text-xs font-medium text-[var(--text-muted)]">
@@ -889,14 +935,27 @@ export function SpacesSection() {
 									</Button>
 								</>
 							) : (
-								<Button
-									size="sm"
-									variant="ghost"
-									onClick={() => setConfirmDelete(true)}
-								>
-									<Trash2 size={13} />
-									<span className="whitespace-nowrap">{zh ? "删除空间" : "Delete Space"}</span>
-								</Button>
+								<>
+									<Button
+										size="sm"
+										variant="secondary"
+										disabled={launchingBuilder}
+										onClick={() => void handleLaunchSpaceBuilder(selectedSpace)}
+									>
+										<Sparkles size={13} />
+										<span className="whitespace-nowrap">
+											{zh ? "让 AI 重新构造整个空间" : "Rebuild Space with AI"}
+										</span>
+									</Button>
+									<Button
+										size="sm"
+										variant="ghost"
+										onClick={() => setConfirmDelete(true)}
+									>
+										<Trash2 size={13} />
+										<span className="whitespace-nowrap">{zh ? "删除空间" : "Delete Space"}</span>
+									</Button>
+								</>
 							)}
 						</div>
 					)}

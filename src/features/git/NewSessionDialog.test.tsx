@@ -3,6 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PropsWithChildren } from "react";
 
+globalThis.ResizeObserver ??= class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 const mocks = vi.hoisted(() => ({
 	closeModal: vi.fn(),
 	selectSession: vi.fn(),
@@ -160,8 +166,9 @@ describe("NewSessionDialog safety & staged retry", () => {
 		await waitFor(() => expect(mocks.gitRepoRoot).toHaveBeenCalledWith("/plain"));
 
 		// Switch workspace to /repo whose gitRepoRoot probe is still pending
-		const selects = screen.getAllByRole("combobox");
-		fireEvent.change(selects[0], { target: { value: "ws-git" } });
+		const wsPicker = screen.getByRole("combobox", { name: "工作区 / 目录" });
+		fireEvent.click(wsPicker);
+		fireEvent.click(screen.getByRole("option", { name: /Repo/ }));
 		await waitFor(() => expect(mocks.gitRepoRoot).toHaveBeenCalledWith("/repo"));
 
 		// Submit immediately before /repo probe resolves
@@ -244,5 +251,60 @@ describe("NewSessionDialog safety & staged retry", () => {
 			expect(mocks.gitCreateWorktree).toHaveBeenCalledWith("/repo", expect.any(String), expect.any(Object)),
 		);
 		expect(mocks.createSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/.worktrees/wt1" }));
+	});
+
+	it("pins global workspace at top, sorts projects by recent/name, and keeps custom path at bottom", async () => {
+		localStorage.clear();
+		useSessions.setState({
+			workspaces: [
+				{ id: "ws-global", name: "全局", path: "/global", kind: "global", sort: 0, mode: "code" } as never,
+				{ id: "ws-alpha", name: "Alpha", path: "/repo/alpha", kind: "project", sort: 1, mode: "code" } as never,
+				{ id: "ws-beta", name: "Beta", path: "/repo/beta", kind: "project", sort: 2, mode: "code" } as never,
+			],
+			sessions: {
+				s1: {
+					id: "s1",
+					workspaceId: "ws-beta",
+					cwd: "/repo/beta",
+					updatedAt: "2026-05-05T00:00:00Z",
+					archived: false,
+					mode: "code",
+				} as never,
+				s2: {
+					id: "s2",
+					workspaceId: "ws-alpha",
+					cwd: "/repo/alpha",
+					updatedAt: "2026-05-01T00:00:00Z",
+					archived: false,
+					mode: "code",
+				} as never,
+			},
+		});
+		useUi.setState({ modal: { name: "new-session", props: {} } });
+
+		render(<NewSessionDialog />);
+		const picker = screen.getByRole("combobox", { name: "工作区 / 目录" });
+		fireEvent.click(picker);
+
+		const opts = screen.getAllByRole("option");
+		expect(opts.map((o) => o.textContent)).toEqual([
+			expect.stringContaining("🌐 全局"),
+			expect.stringContaining("Beta"),
+			expect.stringContaining("Alpha"),
+			expect.stringContaining("自定义路径…"),
+		]);
+
+		fireEvent.click(screen.getByRole("button", { name: "名称" }));
+		const byName = screen.getAllByRole("option");
+		expect(byName.map((o) => o.textContent)).toEqual([
+			expect.stringContaining("🌐 全局"),
+			expect.stringContaining("Alpha"),
+			expect.stringContaining("Beta"),
+			expect.stringContaining("自定义路径…"),
+		]);
+
+		// Select custom path option -> reveals custom cwd input
+		fireEvent.click(byName[3]);
+		expect(screen.getByPlaceholderText("/绝对/路径")).toBeTruthy();
 	});
 });

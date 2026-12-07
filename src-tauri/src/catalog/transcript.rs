@@ -156,6 +156,35 @@ pub(crate) fn extract_automation_details(
     }
 }
 
+/// Custom transcript entry type written by `extension/vecway-space.ts`.
+pub const SPACE_STATE_CUSTOM_TYPE: &str = "ompws-space-state";
+
+/// Extract `vecway_space` proposal metadata (`draftId`, `action`, `spaceId`).
+/// Infers `action = "propose"` when `draftId` is present and `action` is missing,
+/// and falls back to nested `draft.id` if top-level `spaceId` is absent.
+pub(crate) fn extract_space_details(details: &Value, out: &mut serde_json::Map<String, Value>) {
+    let non_empty = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let draft_id = non_empty(details.get("draftId"));
+    if let Some(did) = &draft_id {
+        out.insert("draftId".into(), Value::String(did.clone()));
+    }
+    if let Some(action) = non_empty(details.get("action")) {
+        out.insert("action".into(), Value::String(action));
+    } else if draft_id.is_some() {
+        out.insert("action".into(), Value::String("propose".to_string()));
+    }
+    if let Some(space_id) =
+        non_empty(details.get("spaceId")).or_else(|| non_empty(details.pointer("/draft/id")))
+    {
+        out.insert("spaceId".into(), Value::String(space_id));
+    }
+}
+
 fn slim_details(tool_name: &str, details: Option<&Value>) -> Option<Value> {
     let details = details?;
     if matches!(tool_name, "task" | "agent" | "ask") {
@@ -169,7 +198,9 @@ fn slim_details(tool_name: &str, details: Option<&Value>) -> Option<Value> {
         .get("draftId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    if tool_name == "vecway_automation" || has_draft_id {
+    if tool_name == "vecway_space" {
+        extract_space_details(details, &mut out);
+    } else if tool_name == "vecway_automation" || has_draft_id {
         extract_automation_details(details, &mut out);
     }
     (!out.is_empty()).then_some(Value::Object(out))
@@ -578,7 +609,10 @@ pub fn session_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
             && contains(&line, b"\"customType\"")
             && (contains(&line, b"\"ompws-automation-state\"")
                 || contains(&line, b"\"ompws-automation-draft\""));
-        if !(level || compaction || usage || plan || automation) {
+        let space = complete
+            && contains(&line, b"\"customType\"")
+            && contains(&line, b"\"ompws-space-state\"");
+        if !(level || compaction || usage || plan || automation || space) {
             continue;
         }
         let Ok(mut v) = serde_json::from_slice::<Value>(&line) else {
@@ -628,10 +662,32 @@ pub fn session_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
                     snap.automation_state = Some(data.take());
                 }
             }
+            Some("custom")
+                if complete
+                    && v.get("customType").and_then(Value::as_str)
+                        == Some(SPACE_STATE_CUSTOM_TYPE) =>
+            {
+                if let Some(data) = extract_space_state_from_entry(&mut v) {
+                    snap.space_state = Some(data);
+                }
+            }
             _ => {}
         }
     }
     Ok(snap)
+}
+
+/// Extract the JSON payload from an `ompws-space-state` custom transcript entry.
+pub fn extract_space_state_from_entry(v: &mut Value) -> Option<Value> {
+    if v.get("type").and_then(Value::as_str) != Some("custom") {
+        return None;
+    }
+    if v.get("customType").and_then(Value::as_str) != Some(SPACE_STATE_CUSTOM_TYPE) {
+        return None;
+    }
+    v.get_mut("data")
+        .filter(|data| data.is_object())
+        .map(Value::take)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -1211,6 +1267,18 @@ mod tests {
                 "scheduleId": "sched-top"
             }))
         );
+        // vecway_space: preserves draftId, infers action="propose", and extracts spaceId.
+        assert_eq!(
+            details(
+                "vecway_space",
+                r#"{"draftId":"space-draft-1","draft":{"id":"custom-writing","name":"Writing"},"extra":"drop"}"#
+            ),
+            Some(serde_json::json!({
+                "draftId": "space-draft-1",
+                "action": "propose",
+                "spaceId": "custom-writing"
+            }))
+        );
     }
 
     #[test]
@@ -1232,5 +1300,25 @@ mod tests {
             item2.error_message.as_deref(),
             Some("429 Too Many Requests")
         );
+    }
+
+    #[test]
+    fn scans_latest_ompws_space_state_from_transcript() {
+        let dir = std::env::temp_dir().join(format!("ompws-space-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"custom\",\"customType\":\"ompws-space-state\",\"data\":{\"v\":1,\"mode\":\"active\",\"drafts\":[]}}\n",
+                "{\"type\":\"custom\",\"customType\":\"ompws-space-state\",\"data\":{\"v\":1,\"mode\":\"active\",\"drafts\":[{\"v\":1,\"draftId\":\"sd-1\",\"status\":\"pending\",\"draft\":{\"name\":\"Writing\"}}]}}\n",
+            ),
+        )
+        .unwrap();
+        let found = session_snapshot(&path).unwrap().space_state.unwrap();
+        assert_eq!(found["mode"], "active");
+        assert_eq!(found["drafts"][0]["draftId"], "sd-1");
+        assert_eq!(found["drafts"][0]["draft"]["name"], "Writing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

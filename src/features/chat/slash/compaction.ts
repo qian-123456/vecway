@@ -9,7 +9,11 @@ import { useLive } from "../../../stores/live";
 import { tNow } from "../../../stores/language";
 import { rpcSend as defaultRpcSend } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
+import { formatTokens } from "../sessionStats";
+import { formatDurationCompact } from "../turnGrouping";
 
+/** Default compaction timeout (15 minutes), aligned with backend `LONG_CMD_TIMEOUT`. */
+export const DEFAULT_COMPACTION_TIMEOUT_MS = 900_000;
 
 /** Promise plus its settlers (lib target predates Promise.withResolvers). */
 export function deferred<T>(): {
@@ -82,6 +86,8 @@ export interface CompactDeps {
 	sessionId: string;
 	/** Optional custom compaction instructions. */
 	instructions?: string;
+	/** Optional model label for diagnostics & notices. */
+	modelLabel?: string;
 	rpcSend(command: Record<string, unknown>): Promise<unknown>;
 	/** Bring the session process up if it is not alive yet. */
 	ensureAlive?(): Promise<void>;
@@ -89,7 +95,7 @@ export interface CompactDeps {
 	errorText(err: unknown): string | null;
 	/** Context tokens currently in use (default: live `contextUsage.tokens`). */
 	tokens?(): number | null;
-	/** Max wait time before timing out (ms); default 120_000 (2 minutes). */
+	/** Max wait time before timing out (ms); default 900_000 (15 minutes). */
 	timeoutMs?: number;
 }
 
@@ -98,6 +104,54 @@ const liveTokens = (sessionId: string): number | null => {
 	const t = u && typeof u === "object" ? (u as Record<string, unknown>).tokens : null;
 	return typeof t === "number" ? t : null;
 };
+
+/** Extract a human-readable model label from live session state, if available. */
+export function liveModelLabel(sessionId: string): string | undefined {
+	const m = useLive.getState().sessions[sessionId]?.state?.model;
+	if (typeof m === "string" && m.trim()) return m.trim();
+	if (m && typeof m === "object") {
+		const o = m as Record<string, unknown>;
+		const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : "";
+		if (name) return name;
+		const provider = typeof o.provider === "string" && o.provider.trim() ? o.provider.trim() : "";
+		const id =
+			(typeof o.id === "string" && o.id.trim()) ||
+			(typeof o.modelId === "string" && o.modelId.trim()) ||
+			(typeof o.model === "string" && o.model.trim()) ||
+			"";
+		if (provider && id) return `${provider}/${id}`;
+		if (id) return id;
+	}
+	return undefined;
+}
+
+/** Build a detailed, actionable diagnostic string for a compaction timeout. */
+export function formatCompactionTimeoutDetail(info: {
+	elapsedMs: number;
+	tokensBefore?: number;
+	modelLabel?: string;
+}): string {
+	const duration = formatDurationCompact(info.elapsedMs);
+	const metaParts: string[] = [];
+	if (info.tokensBefore !== undefined) {
+		metaParts.push(
+			tNow("chat.context.compactionTimeoutMetaTokens", {
+				tokens: formatTokens(info.tokensBefore),
+			}),
+		);
+	}
+	if (info.modelLabel) {
+		metaParts.push(
+			tNow("chat.context.compactionTimeoutMetaModel", {
+				model: info.modelLabel,
+			}),
+		);
+	}
+	return tNow("chat.context.compactionTimeoutDetail", {
+		duration,
+		meta: metaParts.join(""),
+	});
+}
 
 /**
  * Runs a compaction and reports it as ONE divider in the message flow that
@@ -110,15 +164,25 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 	setActive(sessionId, true);
 	const controller = new AbortController();
 	compactionControllers.set(sessionId, controller);
-	const live = useLive.getState();
-	const noticeId = live.beginFlowNotice(sessionId, "compaction");
+	const instructions = deps.instructions?.trim() || undefined;
 	const readTokens = deps.tokens ?? (() => liveTokens(sessionId));
+	const initialTokens = readTokens();
+	const initialModel = deps.modelLabel?.trim() || liveModelLabel(sessionId);
+	const live = useLive.getState();
+	const noticeId = live.beginFlowNotice(sessionId, "compaction", {
+		instructions,
+		modelLabel: initialModel,
+		tokensBefore: initialTokens ?? undefined,
+	});
+	const startedAt = Date.now();
 	const finish = (patch: Parameters<typeof live.finishFlowNotice>[2]) =>
 		useLive.getState().finishFlowNotice(sessionId, noticeId, patch);
 
-	const timeoutMs = deps.timeoutMs ?? 120_000;
+	const timeoutMs = deps.timeoutMs ?? DEFAULT_COMPACTION_TIMEOUT_MS;
+	let didTimeout = false;
 	const timeoutGate = deferred<never>();
 	const timer = setTimeout(() => {
+		didTimeout = true;
 		timeoutGate.reject(new Error(tNow("chat.context.compactionTimeout")));
 	}, timeoutMs);
 	const abortGate = deferred<never>();
@@ -132,45 +196,79 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 		);
 	}
 
+	let before: number | null = initialTokens;
 	try {
 		await deps.ensureAlive?.();
-		const before = readTokens();
+		if (before === null) before = readTokens();
 		const command: Record<string, unknown> = { type: "compact" };
-		const extra = deps.instructions?.trim();
-		if (extra) command.customInstructions = extra;
+		if (instructions) command.customInstructions = instructions;
 		await Promise.race([deps.rpcSend(command), timeoutGate.promise, abortGate.promise]);
 		await deps.rpcSend({ type: "get_state" }).catch(() => {});
 		const after = readTokens();
+		const elapsedMs = Math.max(0, Date.now() - startedAt);
+		const finalModel = initialModel ?? liveModelLabel(sessionId);
 		finish({
 			status: "done",
+			elapsedMs,
+			...(instructions ? { instructions } : {}),
+			...(finalModel ? { modelLabel: finalModel } : {}),
 			...(before !== null && after !== null && before !== after
 				? { tokensBefore: before, tokensAfter: after }
-				: {}),
+				: before !== null
+					? { tokensBefore: before }
+					: {}),
 		});
 		return "done";
 	} catch (err) {
-		// The process may have finished compacting despite the error; resync so
-		// the ring never keeps showing the pre-compaction size.
-		await deps.rpcSend({ type: "get_state" }).catch(() => {});
+		const elapsedMs = Math.max(0, Date.now() - startedAt);
 		const isCancel =
 			controller.signal.aborted ||
 			(err instanceof Error && err.message === tNow("chat.context.compactionCancelled"));
 		const isTimeout =
-			err instanceof Error && err.message === tNow("chat.context.compactionTimeout");
+			!isCancel &&
+			(didTimeout ||
+				(err instanceof Error && err.message === tNow("chat.context.compactionTimeout")));
+		if (isTimeout) {
+			// Best-effort abort of the stuck compaction on the backend BEFORE resyncing state.
+			await deps.rpcSend({ type: "abort" }).catch(() => {});
+		}
+		// The process may have finished compacting despite the error; resync so
+		// the ring never keeps showing the pre-compaction size.
+		await deps.rpcSend({ type: "get_state" }).catch(() => {});
+		const finalModel = initialModel ?? liveModelLabel(sessionId);
 		const text = isCancel
 			? tNow("chat.context.compactionCancelled")
 			: isTimeout
-				? tNow("chat.context.compactionTimeout")
+				? formatCompactionTimeoutDetail({
+						elapsedMs,
+						tokensBefore: before ?? undefined,
+						modelLabel: finalModel,
+					})
 				: deps.errorText(err);
 		if (text === null) {
 			useLive.getState().dismissFlowNotice(sessionId, noticeId);
 			return "failed";
 		}
 		if (isNothingToCompact(text)) {
-			finish({ status: "done", detail: tNow("slash.nothingToCompact") });
+			finish({
+				status: "done",
+				detail: tNow("slash.nothingToCompact"),
+				elapsedMs,
+				...(instructions ? { instructions } : {}),
+				...(finalModel ? { modelLabel: finalModel } : {}),
+				...(before !== null ? { tokensBefore: before } : {}),
+			});
 			return "nothing";
 		}
-		finish({ status: "error", detail: text });
+		finish({
+			status: "error",
+			detail: text,
+			elapsedMs,
+			...(isTimeout ? { timedOut: true } : {}),
+			...(instructions ? { instructions } : {}),
+			...(finalModel ? { modelLabel: finalModel } : {}),
+			...(before !== null ? { tokensBefore: before } : {}),
+		});
 		if (!isCancel) {
 			toast.error(tNow("chat.context.compactionFailed", { error: text }));
 		}

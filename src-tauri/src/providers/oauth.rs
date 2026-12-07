@@ -251,6 +251,7 @@ fn oauth_base_command(binary: &str, use_local_agy: bool) -> tokio::process::Comm
     cmd.current_dir(std::env::temp_dir());
     let aug_path = crate::terminal::env::augmented_path();
     cmd.env("PATH", &aug_path);
+    cmd.envs(super::vault::list_env_vars());
     crate::terminal::env::apply_agy_env(&mut cmd, &aug_path, use_local_agy);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stdout(std::process::Stdio::piped());
@@ -1014,6 +1015,7 @@ pub async fn oauth_logout(
         tokio::process::Command::new(&bin)
             .args(["usage", "invalidate"])
             .env("PATH", &path)
+            .envs(super::vault::list_env_vars())
             .current_dir(std::env::temp_dir())
             .output(),
     )

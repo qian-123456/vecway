@@ -1,9 +1,9 @@
 //! Encrypted secret vault: `~/.omp-workspace/env/keys.env`.
 //!
-//! Holds non-provider secrets only (the Cloudflare DDNS token, slug
-//! `cloudflare-ddns`). Provider API keys are plaintext in OMP's models.yml; keys
-//! older versions kept here are moved out by `providers::legacy_keys`.
-//!
+//! Holds non-provider secrets (e.g. Cloudflare DDNS token, slug
+//! `cloudflare-ddns`) and protected provider environment variables
+//! (`ENVVAR__<NAME>`). Plain provider API keys live in OMP's models.yml; keys
+//! older versions kept via command shims are moved out by `providers::legacy_keys`.
 //! The file is `.env`-format (`# comments`, `SLUG_API_KEY=<value>` lines) but
 //! VALUES ARE ENCRYPTED, not plaintext: AES-256-GCM with a random nonce per
 //! entry, stored as `v1:<nonce_b64>:<ct_b64>`. The 32-byte master key lives in
@@ -25,6 +25,9 @@ use crate::paths;
 
 /// Ciphertext format version prefix.
 const VERSION: &str = "v1";
+
+/// Vault line prefix for protected environment variables (`ENVVAR__<NAME>`).
+const ENVVAR_PREFIX: &str = "ENVVAR__";
 
 /// `~/.omp-workspace/env/keys.env`
 pub fn vault_path() -> PathBuf {
@@ -218,19 +221,29 @@ pub fn line_key(slug: &str) -> String {
     format!("{}_API_KEY", slug.to_ascii_uppercase())
 }
 
-fn read_lines() -> Result<Vec<String>, String> {
-    let path = vault_path();
+/// Vault line key for a protected environment variable (`SUBQ_API_KEY` → `ENVVAR__SUBQ_API_KEY`).
+pub fn env_line_key(var_name: &str) -> String {
+    format!("{ENVVAR_PREFIX}{}", var_name.trim())
+}
+
+fn read_lines_at(path: &Path) -> Result<Vec<String>, String> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取密钥文件失败: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读取密钥文件失败: {e}"))?;
     Ok(text.lines().map(str::to_string).collect())
 }
 
+fn read_lines() -> Result<Vec<String>, String> {
+    read_lines_at(&vault_path())
+}
+
 /// Atomic write (tmp + rename), `chmod 600` after every write.
-fn write_lines(lines: &[String]) -> Result<(), String> {
-    ensure_dir()?;
-    let path = vault_path();
+fn write_lines_at(path: &Path, lines: &[String]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建密钥目录失败: {e}"))?;
+        set_mode(dir, 0o700)?;
+    }
     let tmp = path.with_extension("env.tmp");
     let body = if lines.is_empty() {
         String::new()
@@ -238,35 +251,12 @@ fn write_lines(lines: &[String]) -> Result<(), String> {
         format!("{}\n", lines.join("\n"))
     };
     std::fs::write(&tmp, body).map_err(|e| format!("写入密钥文件失败: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("替换密钥文件失败: {e}"))?;
-    set_mode(&path, 0o600)
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换密钥文件失败: {e}"))?;
+    set_mode(path, 0o600)
 }
 
-/// Whether a non-empty vault entry exists for the slug (no decryption).
-pub fn contains(slug: &str) -> bool {
-    let needle = line_key(slug);
-    read_lines().is_ok_and(|lines| {
-        lines.iter().any(|line| {
-            let trimmed = line.trim();
-            !trimmed.is_empty()
-                && !trimmed.starts_with('#')
-                && trimmed
-                    .split_once('=')
-                    .is_some_and(|(k, v)| k.trim() == needle && !v.trim().is_empty())
-        })
-    })
-}
-
-/// Decrypt and return the stored secret for a slug (in-memory only).
-pub fn read_entry(slug: &str) -> Result<Option<String>, String> {
-    read_entry_with(&master_key()?, slug)
-}
-
-/// [`read_entry`] with a caller-supplied master key (avoids repeat key-file
-/// reads when processing many providers).
-pub fn read_entry_with(key: &[u8; 32], slug: &str) -> Result<Option<String>, String> {
-    let needle = line_key(slug);
-    for line in read_lines()? {
+fn find_raw_value(lines: &[String], needle: &str) -> Option<String> {
+    for line in lines {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -274,29 +264,27 @@ pub fn read_entry_with(key: &[u8; 32], slug: &str) -> Result<Option<String>, Str
         if let Some((k, v)) = trimmed.split_once('=') {
             if k.trim() == needle {
                 let value = v.trim();
-                if value.is_empty() {
-                    return Ok(None);
-                }
-                return Ok(Some(decrypt(key, value)?));
+                return (!value.is_empty()).then(|| value.to_string());
             }
         }
     }
-    Ok(None)
+    None
 }
 
-/// Encrypt and upsert the secret for a slug, replacing the existing line
-/// in place (comments and unrelated entries are preserved).
-pub fn write_entry(slug: &str, plaintext: &str) -> Result<(), String> {
+fn upsert_raw_entry_at(
+    path: &Path,
+    key: &[u8; 32],
+    needle: &str,
+    plaintext: &str,
+) -> Result<(), String> {
     if plaintext.is_empty() {
         return Err("密钥不能为空".to_string());
     }
     if plaintext.contains('\0') || plaintext.contains('\n') || plaintext.contains('\r') {
         return Err("密钥包含非法字符".to_string());
     }
-    let key = master_key()?;
-    let token = encrypt(&key, plaintext.as_bytes())?;
-    let needle = line_key(slug);
-    let mut lines = read_lines()?;
+    let token = encrypt(key, plaintext.as_bytes())?;
+    let mut lines = read_lines_at(path)?;
     let mut replaced = false;
     for line in lines.iter_mut() {
         let trimmed = line.trim();
@@ -314,13 +302,14 @@ pub fn write_entry(slug: &str, plaintext: &str) -> Result<(), String> {
     if !replaced {
         lines.push(format!("{needle}={token}"));
     }
-    write_lines(&lines)
+    write_lines_at(path, &lines)
 }
 
-/// Remove the vault entry for a slug. A missing entry is not an error.
-pub fn remove_entry(slug: &str) -> Result<(), String> {
-    let needle = line_key(slug);
-    let mut lines = read_lines()?;
+fn remove_raw_entry_at(path: &Path, needle: &str) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut lines = read_lines_at(path)?;
     let before = lines.len();
     lines.retain(|line| {
         let trimmed = line.trim();
@@ -335,7 +324,176 @@ pub fn remove_entry(slug: &str) -> Result<(), String> {
     if lines.len() == before {
         return Ok(());
     }
-    write_lines(&lines)
+    write_lines_at(path, &lines)
+}
+
+/// Whether a non-empty vault entry exists for the slug (no decryption).
+pub fn contains(slug: &str) -> bool {
+    let needle = line_key(slug);
+    read_lines().is_ok_and(|lines| find_raw_value(&lines, &needle).is_some())
+}
+
+/// Decrypt and return the stored secret for a slug (in-memory only).
+pub fn read_entry(slug: &str) -> Result<Option<String>, String> {
+    read_entry_with(&master_key()?, slug)
+}
+
+/// [`read_entry`] with a caller-supplied master key (avoids repeat key-file
+/// reads when processing many providers).
+pub fn read_entry_with(key: &[u8; 32], slug: &str) -> Result<Option<String>, String> {
+    let needle = line_key(slug);
+    let lines = read_lines()?;
+    match find_raw_value(&lines, &needle) {
+        Some(value) => Ok(Some(decrypt(key, &value)?)),
+        None => Ok(None),
+    }
+}
+
+/// Encrypt and upsert the secret for a slug, replacing the existing line
+/// in place (comments and unrelated entries are preserved).
+pub fn write_entry(slug: &str, plaintext: &str) -> Result<(), String> {
+    let key = master_key()?;
+    ensure_dir()?;
+    upsert_raw_entry_at(&vault_path(), &key, &line_key(slug), plaintext)
+}
+
+/// Remove the vault entry for a slug. A missing entry is not an error.
+pub fn remove_entry(slug: &str) -> Result<(), String> {
+    remove_raw_entry_at(&vault_path(), &line_key(slug))
+}
+
+// ---- Protected provider environment variables (`ENVVAR__<NAME>`) ----
+
+fn contains_env_var_at(path: &Path, var_name: &str) -> bool {
+    let name = var_name.trim();
+    if !super::rows::is_env_name(name) || !path.exists() {
+        return false;
+    }
+    let needle = env_line_key(name);
+    read_lines_at(path).is_ok_and(|lines| find_raw_value(&lines, &needle).is_some())
+}
+
+fn read_env_var_at(
+    path: &Path,
+    var_name: &str,
+    get_key: impl FnOnce() -> Result<[u8; 32], String>,
+) -> Result<Option<String>, String> {
+    let name = var_name.trim();
+    if !super::rows::is_env_name(name) || !path.exists() {
+        return Ok(None);
+    }
+    let needle = env_line_key(name);
+    let lines = read_lines_at(path)?;
+    let Some(token) = find_raw_value(&lines, &needle) else {
+        return Ok(None);
+    };
+    let key = get_key()?;
+    Ok(Some(decrypt(&key, &token)?))
+}
+
+fn write_env_var_at(
+    path: &Path,
+    var_name: &str,
+    plaintext: &str,
+    get_key: impl FnOnce() -> Result<[u8; 32], String>,
+) -> Result<(), String> {
+    let name = var_name.trim();
+    if !super::rows::is_env_name(name) {
+        return Err("环境变量名无效".to_string());
+    }
+    let key = get_key()?;
+    upsert_raw_entry_at(path, &key, &env_line_key(name), plaintext)
+}
+
+fn remove_env_var_at(path: &Path, var_name: &str) -> Result<(), String> {
+    let name = var_name.trim();
+    if !super::rows::is_env_name(name) {
+        return Ok(());
+    }
+    remove_raw_entry_at(path, &env_line_key(name))
+}
+
+fn list_env_vars_at(
+    path: &Path,
+    get_key: impl FnOnce() -> Result<[u8; 32], String>,
+) -> Vec<(String, String)> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    let lines = match read_lines_at(path) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("vault: failed to read keys.env for env vars: {e}");
+            return Vec::new();
+        }
+    };
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let Some(var_name) = k.trim().strip_prefix(ENVVAR_PREFIX) else {
+            continue;
+        };
+        if !super::rows::is_env_name(var_name) {
+            continue;
+        }
+        let token = v.trim();
+        if token.is_empty() {
+            continue;
+        }
+        pending.push((var_name.to_string(), token.to_string()));
+    }
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let key = match get_key() {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!("vault: failed to load master key for env vars: {e}");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::with_capacity(pending.len());
+    for (var_name, token) in pending {
+        match decrypt(&key, &token) {
+            Ok(plain) if !plain.trim().is_empty() => out.push((var_name, plain)),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("vault: failed to decrypt env var {var_name}: {e}"),
+        }
+    }
+    out
+}
+
+/// Whether a non-empty encrypted env var entry exists in the vault (never creates master key).
+pub fn contains_env_var(var_name: &str) -> bool {
+    contains_env_var_at(&vault_path(), var_name)
+}
+
+/// Decrypt and return the stored secret for an env var (never creates master key if absent).
+pub fn read_env_var(var_name: &str) -> Result<Option<String>, String> {
+    read_env_var_at(&vault_path(), var_name, master_key)
+}
+
+/// Encrypt and upsert the secret for a protected env var (`ENVVAR__<NAME>`).
+pub fn write_env_var(var_name: &str, plaintext: &str) -> Result<(), String> {
+    ensure_dir()?;
+    write_env_var_at(&vault_path(), var_name, plaintext, master_key)
+}
+
+/// Remove a protected env var from the vault. Missing entry is not an error.
+pub fn remove_env_var(var_name: &str) -> Result<(), String> {
+    remove_env_var_at(&vault_path(), var_name)
+}
+
+/// Decrypt all protected env vars (`ENVVAR__<NAME>`) for OMP child process injection.
+/// Returns empty vec without touching master key if `keys.env` is absent or has no `ENVVAR__` entries.
+pub fn list_env_vars() -> Vec<(String, String)> {
+    list_env_vars_at(&vault_path(), master_key)
 }
 
 #[cfg(test)]
@@ -406,5 +564,119 @@ mod tests {
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
         let decoded = decode_hex_key(&hex).unwrap();
         assert_eq!(decoded, key);
+    }
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("ompws-vault-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn env_var_roundtrip_update_and_remove() {
+        let dir = TempDir::new();
+        let path = dir.path().join("keys.env");
+        let key = test_key();
+
+        assert_eq!(env_line_key("SUBQ_API_KEY"), "ENVVAR__SUBQ_API_KEY");
+        assert!(!contains_env_var_at(&path, "SUBQ_API_KEY"));
+        assert_eq!(
+            read_env_var_at(&path, "SUBQ_API_KEY", || Ok(key)).unwrap(),
+            None
+        );
+
+        write_env_var_at(&path, "SUBQ_API_KEY", "sk-first", || Ok(key)).unwrap();
+        assert!(contains_env_var_at(&path, "SUBQ_API_KEY"));
+        assert_eq!(
+            read_env_var_at(&path, "SUBQ_API_KEY", || Ok(key)).unwrap(),
+            Some("sk-first".to_string())
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("ENVVAR__SUBQ_API_KEY=v1:"));
+        assert!(!raw.contains("sk-first"));
+
+        // Overwrite in place
+        write_env_var_at(&path, "SUBQ_API_KEY", "sk-second", || Ok(key)).unwrap();
+        assert_eq!(
+            read_env_var_at(&path, "SUBQ_API_KEY", || Ok(key)).unwrap(),
+            Some("sk-second".to_string())
+        );
+        assert_eq!(
+            list_env_vars_at(&path, || Ok(key)),
+            vec![("SUBQ_API_KEY".to_string(), "sk-second".to_string())]
+        );
+
+        // Remove
+        remove_env_var_at(&path, "SUBQ_API_KEY").unwrap();
+        assert!(!contains_env_var_at(&path, "SUBQ_API_KEY"));
+        assert_eq!(
+            list_env_vars_at(&path, || Ok(key)),
+            Vec::<(String, String)>::new()
+        );
+    }
+
+    #[test]
+    fn env_var_is_isolated_from_ddns_and_legacy_slugs() {
+        let dir = TempDir::new();
+        let path = dir.path().join("keys.env");
+        let key = test_key();
+
+        upsert_raw_entry_at(&path, &key, &line_key("cloudflare-ddns"), "cf-secret").unwrap();
+        write_env_var_at(&path, "CLOUDFLARE_DDNS_API_KEY", "provider-secret", || {
+            Ok(key)
+        })
+        .unwrap();
+
+        // list_env_vars only returns ENVVAR__ entries, never cloudflare-ddns
+        assert_eq!(
+            list_env_vars_at(&path, || Ok(key)),
+            vec![(
+                "CLOUDFLARE_DDNS_API_KEY".to_string(),
+                "provider-secret".to_string()
+            )]
+        );
+
+        // Removing the env var leaves cloudflare-ddns intact
+        remove_env_var_at(&path, "CLOUDFLARE_DDNS_API_KEY").unwrap();
+        let lines = read_lines_at(&path).unwrap();
+        let ddns_token = find_raw_value(&lines, &line_key("cloudflare-ddns")).unwrap();
+        assert_eq!(decrypt(&key, &ddns_token).unwrap(), "cf-secret");
+    }
+
+    #[test]
+    fn absent_or_non_envvar_vault_never_loads_master_key() {
+        let dir = TempDir::new();
+        let path = dir.path().join("keys.env");
+        let panic_key =
+            || -> Result<[u8; 32], String> { panic!("master_key should not be called") };
+
+        assert!(!contains_env_var_at(&path, "FOO_API_KEY"));
+        assert_eq!(
+            read_env_var_at(&path, "FOO_API_KEY", panic_key).unwrap(),
+            None
+        );
+        assert!(list_env_vars_at(&path, panic_key).is_empty());
+        assert!(!path.exists());
+
+        // Even when keys.env exists with only non-ENVVAR entries (e.g. cloudflare-ddns)
+        let key = test_key();
+        upsert_raw_entry_at(&path, &key, &line_key("cloudflare-ddns"), "cf-secret").unwrap();
+        assert!(!contains_env_var_at(&path, "FOO_API_KEY"));
+        assert_eq!(
+            read_env_var_at(&path, "FOO_API_KEY", panic_key).unwrap(),
+            None
+        );
+        assert!(list_env_vars_at(&path, panic_key).is_empty());
     }
 }

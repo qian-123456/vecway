@@ -8,6 +8,7 @@ import type { RightTab } from "../../stores/ui";
 import { useDrawerStore, countLiveCommandTabs } from "../terminal/drawerStore";
 import { useTerminalScope } from "../terminal/terminalTarget";
 import { findOpenAsks } from "../chat/ask/askDriver";
+import { useSpaceBuilder } from "../chat/spaceBuilder/spaceBuilderStore";
 
 export function computeSidechatBadge(
 	sessions: Record<string, SessionMeta>,
@@ -156,6 +157,23 @@ export function useAutomationDraftsBadge(sessionId: string | null): number {
 	);
 }
 
+export function useSpaceDraftsBadge(sessionId: string | null): number {
+	return useSpaceBuilder(
+		useCallback(
+			(s) => {
+				if (!sessionId) return 0;
+				const drafts = s.sessions[sessionId]?.drafts ?? [];
+				let count = 0;
+				for (const d of drafts) {
+					if (d.status === "pending") count++;
+				}
+				return count;
+			},
+			[sessionId],
+		),
+	);
+}
+
 export function useTabBadges(
 	selectedSessionId: string | null,
 ): Record<RightTab, number> {
@@ -164,6 +182,7 @@ export function useTabBadges(
 	const sidechatCount = useSidechatBadge(selectedSessionId);
 	const heatmapCount = useHeatmapBadge(selectedSessionId);
 	const automationCount = useAutomationDraftsBadge(selectedSessionId);
+	const spaceCount = useSpaceDraftsBadge(selectedSessionId);
 	const askCount = useLive(useCallback((s) => {
 		const live = selectedSessionId ? s.sessions[selectedSessionId] : undefined;
 		if (!live) return 0;
@@ -186,9 +205,10 @@ export function useTabBadges(
 			terminal: terminalCount,
 			plan: 0,
 			automation: automationCount,
+			space: spaceCount,
 			ask: askCount,
 			files: 0,
 		}),
-		[gitDirtyCount, servicesCount, sidechatCount, heatmapCount, automationCount, terminalCount, askCount],
+		[gitDirtyCount, servicesCount, sidechatCount, heatmapCount, automationCount, spaceCount, terminalCount, askCount],
 	);
 }

@@ -8,6 +8,12 @@ import clsx from "clsx";
 import { AlertTriangle, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useT } from "../../stores/language";
+import { useSessions } from "../../stores/sessions";
+import {
+	computeProjectActivityMap,
+	sortProjects,
+	useProjectSortMode,
+} from "../../lib/projectSort";
 import type { McpScope } from "../../lib/contracts";
 import { scopeError } from "./mcpProjects";
 
@@ -70,15 +76,34 @@ export function McpScopePicker({
 	disabled?: boolean;
 }) {
 	const { t } = useT();
+	const sessions = useSessions((s) => s.sessions);
+	const workspaces = useSessions((s) => s.workspaces);
+	const [sortMode, setSortMode] = useProjectSortMode();
 	const [search, setSearch] = useState("");
 	const checked = useMemo(() => new Set(value.projects), [value.projects]);
+	const activityMap = useMemo(
+		() => computeProjectActivityMap(sessions, workspaces),
+		[sessions, workspaces],
+	);
+	const sortedProjects = useMemo(
+		() =>
+			sortProjects(projects, {
+				sort: sortMode,
+				currentKey: current,
+				keyOf: (p) => p.path,
+				activityMs: (p) => activityMap.get(p.path) ?? 0,
+			}),
+		[projects, sortMode, current, activityMap],
+	);
 	const q = search.trim().toLowerCase();
 	const visible = useMemo(
 		() =>
 			q
-				? projects.filter((p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
-				: projects,
-		[projects, q],
+				? sortedProjects.filter(
+						(p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q),
+					)
+				: sortedProjects,
+		[sortedProjects, q],
 	);
 	const error = scopeError(value);
 
@@ -122,7 +147,41 @@ export function McpScopePicker({
 
 			<div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
 				<span>{value.allProjects ? t("mcp.hintAllProjects") : t("mcp.hintSelectedProjects")}</span>
-				<span className="flex items-center gap-1.5">
+				<span className="flex flex-wrap items-center gap-1.5">
+					{projects.length > 0 && (
+						<div
+							role="group"
+							aria-label={t("mcp.sortProjectsAria")}
+							className="inline-flex items-center rounded-full hairline bg-[var(--well-bg)] p-0.5"
+						>
+							<button
+								type="button"
+								aria-pressed={sortMode === "recent"}
+								onClick={() => setSortMode("recent")}
+								className={clsx(
+									"whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+									sortMode === "recent"
+										? "bg-[var(--bg-active-fill)] text-[var(--text)]"
+										: "text-[var(--text-muted)] hover:text-[var(--text)]",
+								)}
+							>
+								{t("mcp.sortRecent")}
+							</button>
+							<button
+								type="button"
+								aria-pressed={sortMode === "name"}
+								onClick={() => setSortMode("name")}
+								className={clsx(
+									"whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+									sortMode === "name"
+										? "bg-[var(--bg-active-fill)] text-[var(--text)]"
+										: "text-[var(--text-muted)] hover:text-[var(--text)]",
+								)}
+							>
+								{t("mcp.sortName")}
+							</button>
+						</div>
+					)}
 					<button type="button" className={SMALL_PILL_CLASS} onClick={() => setVisible(true)}>
 						{t("mcp.selectAll")}
 					</button>

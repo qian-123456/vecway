@@ -905,6 +905,8 @@ pub fn prompt_shape_args(
     let viz_dir = crate::visualize::spawn_plugin_dir(settings.visualize_enabled);
     let automation_ext = paths::automation_extension_path();
     let has_automation_ext = automation_ext.exists();
+    let space_ext = paths::space_extension_path();
+    let has_space_ext = space_ext.exists();
     let mut append_prompt = append_system_prompt
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -948,6 +950,10 @@ pub fn prompt_shape_args(
     if has_automation_ext {
         args.push("-e".to_string());
         args.push(automation_ext.to_string_lossy().into_owned());
+    }
+    if has_space_ext {
+        args.push("-e".to_string());
+        args.push(space_ext.to_string_lossy().into_owned());
     }
     if let Some(dir) = viz_dir {
         args.push("--plugin-dir".to_string());
@@ -1497,6 +1503,7 @@ pub async fn spawn_with_sink(
         let path = augmented_path().await;
         cmd.env("PATH", &path);
         crate::terminal::env::apply_agy_env(&mut cmd, &path, settings.use_local_agy);
+        cmd.envs(crate::providers::vault::list_env_vars());
         // Same resolution std uses for the child (program looked up in the child's PATH).
         let omp_fingerprint = omp_fingerprint(&settings.omp_binary, &path);
         let mut native_hash = String::new();

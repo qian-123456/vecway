@@ -214,6 +214,7 @@ pub async fn run_print(
     }
     cmd.current_dir(paths::oneshot_dir())
         .env("PATH", path)
+        .envs(crate::providers::vault::list_env_vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

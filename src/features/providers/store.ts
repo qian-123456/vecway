@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import type {
 	BuiltinOverride,
+	ProviderProbeDraft,
 	ProviderRow,
 	ProviderTestResult,
 	ProviderUpsert,
@@ -40,13 +41,13 @@ interface ProvidersState {
 	/** Optimistic toggle of OMP's `disabledProviders`; rolls back and rethrows on failure. */
 	setEnabled(id: string, enabled: boolean): Promise<void>;
 	/** Null keeps the current key; external references stay unchanged. */
-	upsert(input: ProviderUpsert, apiKey: string | null): Promise<ProviderRow>;
+	upsert(input: ProviderUpsert, apiKey: string | null, envSecret?: string | null): Promise<ProviderRow>;
 	/** Null keeps the current key; external references stay unchanged. */
-	saveBuiltin(input: BuiltinOverride, apiKey: string | null): Promise<ProviderRow>;
-	setKey(id: string, apiKey: string): Promise<ProviderRow>;
+	saveBuiltin(input: BuiltinOverride, apiKey: string | null, envSecret?: string | null): Promise<ProviderRow>;
+	setKey(id: string, apiKey: string, envSecret?: string | null): Promise<ProviderRow>;
 	remove(id: string): Promise<void>;
 	runTest(id: string): Promise<void>;
-	runModelTest(providerId: string, modelId: string): Promise<void>;
+	runModelTest(providerId: string, modelId: string, draft?: ProviderProbeDraft | null): Promise<void>;
 	exportEnvText(ids?: string[]): Promise<string>;
 }
 
@@ -105,23 +106,23 @@ export const useProviders = create<ProvidersState>((set, get) => {
 			await syncModelConfig([id]);
 		},
 
-		upsert: async (input, apiKey) => {
-			const row = await providerUpsert(input, apiKey);
+		upsert: async (input, apiKey, envSecret) => {
+			const row = envSecret ? await providerUpsert(input, apiKey, envSecret) : await providerUpsert(input, apiKey);
 			if (input.originalId && input.originalId !== row.id) moveProviderWindow(input.originalId, row.id);
 			applyRow(row, input.originalId ?? row.id);
 			await syncModelConfig([input.originalId ?? row.id, row.id]);
 			return row;
 		},
 
-		saveBuiltin: async (input, apiKey) => {
-			const row = await providerSaveBuiltin(input, apiKey);
+		saveBuiltin: async (input, apiKey, envSecret) => {
+			const row = envSecret ? await providerSaveBuiltin(input, apiKey, envSecret) : await providerSaveBuiltin(input, apiKey);
 			applyRow(row, input.id);
 			await syncModelConfig([input.id]);
 			return row;
 		},
 
-		setKey: async (id, apiKey) => {
-			const row = await providerSetKey(id, apiKey);
+		setKey: async (id, apiKey, envSecret) => {
+			const row = envSecret ? await providerSetKey(id, apiKey, envSecret) : await providerSetKey(id, apiKey);
 			applyRow(row);
 			await syncModelConfig([id]);
 			return row;
@@ -152,11 +153,13 @@ export const useProviders = create<ProvidersState>((set, get) => {
 			}
 		},
 
-		runModelTest: async (providerId, modelId) => {
+		runModelTest: async (providerId, modelId, draft) => {
 			const key = `${providerId}::${modelId}`;
 			set((s) => ({ modelTests: { ...s.modelTests, [key]: { state: "testing" } } }));
 			try {
-				const result = await providerTestModel(providerId, modelId);
+				const result = draft
+					? await providerTestModel(providerId, modelId, draft)
+					: await providerTestModel(providerId, modelId);
 				set((s) => ({ modelTests: { ...s.modelTests, [key]: { state: "done", result } } }));
 			} catch (e) {
 				set((s) => ({ modelTests: { ...s.modelTests, [key]: failedTest(e) } }));

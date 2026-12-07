@@ -1,3 +1,4 @@
+import { AlertTriangle, ArrowLeftRight, Info, Shield } from "lucide-react";
 import type { ReactNode } from "react";
 import { InfoTip } from "../../components/InfoTip";
 import { isComposing } from "../../lib/hooks";
@@ -5,6 +6,51 @@ import { useT } from "../../stores/language";
 import { MODELS_YML_PATH } from "./keyState";
 import { type KeyInputMode as Mode, type KeyInputProblem, normalizeEnvNameInput } from "./keyInput";
 
+
+export type EnvVarNoticeTone = "info" | "share" | "warning";
+
+/** Compact inline notice for env-var auto-deduplication or cross-provider sharing. */
+export function EnvVarConflictNotice({
+	tone,
+	message,
+	actionLabel,
+	onAction,
+}: {
+	tone: EnvVarNoticeTone;
+	message: string;
+	actionLabel?: string;
+	onAction?: () => void;
+}) {
+	const isWarn = tone === "warning";
+	const Icon = isWarn ? AlertTriangle : tone === "share" ? ArrowLeftRight : Info;
+	return (
+		<div
+			role={isWarn ? "alert" : "status"}
+			className={`mt-1.5 flex items-start gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] leading-relaxed ${
+				isWarn
+					? "border-[color-mix(in_srgb,var(--status-warning)_38%,transparent)] bg-[color-mix(in_srgb,var(--status-warning)_10%,transparent)] text-[var(--text)]"
+					: "border-[color-mix(in_srgb,var(--accent)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] text-[var(--text)]"
+			}`}
+		>
+			<Icon
+				className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${isWarn ? "text-[var(--status-warning)]" : "text-[var(--accent)]"}`}
+				aria-hidden="true"
+			/>
+			<div className="min-w-0 flex-1 break-words">
+				<span>{message}</span>
+				{actionLabel && onAction && (
+					<button
+						type="button"
+						onClick={onAction}
+						className="ml-1.5 inline whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--bg-hover)]"
+					>
+						{actionLabel}
+					</button>
+				)}
+			</div>
+		</div>
+	);
+}
 /** 密钥怎么提供: plain text in models.yml, or a reference to an environment variable. Shared by the add/edit form, 设置密钥 and service config. */
 export function KeyInputMode({
 	name,
@@ -17,6 +63,7 @@ export function KeyInputMode({
 	current,
 	plainNote,
 	onSubmit,
+	notice,
 	children,
 }: {
 	/** Radio group name / id prefix; unique per dialog. */
@@ -33,6 +80,8 @@ export function KeyInputMode({
 	/** Overrides the default plain-text note. */
 	plainNote?: string;
 	onSubmit?: () => void;
+	/** Optional inline conflict/sharing notice rendered beneath the env-var input. */
+	notice?: ReactNode;
 	/** The dialog's own plain-key input. */
 	children: ReactNode;
 }) {
@@ -41,10 +90,13 @@ export function KeyInputMode({
 		{ value: "plain", label: t("providers.keyInputModePlain"), hint: t("providers.keyInputModePlainHint", { path: MODELS_YML_PATH }) },
 		{ value: "env", label: t("providers.keyInputModeEnv"), hint: t("providers.keyInputModeEnvHint") },
 	];
-	const showProblem = problem !== null && (attempted || (problem !== "envEmpty" && problem !== "plainRequired"));
+	const showProblem =
+		problem !== null &&
+		(attempted || (problem !== "envEmpty" && problem !== "plainRequired" && problem !== "envSecretRequired"));
 	const problemKey: Record<KeyInputProblem, string> = {
 		envEmpty: "providers.envNameEmpty",
 		envInvalid: "providers.envNameInvalid",
+		envSecretRequired: "providers.envSecretRequired",
 		plainLooksLikeName: "providers.plainLooksLikeName",
 		plainRequired: "providers.errorEmptyKey",
 	};
@@ -82,15 +134,15 @@ export function KeyInputMode({
 				</div>
 			</fieldset>
 
+			{children}
+
 			{mode === "plain" ? (
-				<>
-					{children}
-					<p className="text-[11px] leading-relaxed text-neutral-500">{plainNote ?? t("providers.keyPlainNote", { path: MODELS_YML_PATH })}</p>
-				</>
+				<p className="text-[11px] leading-relaxed text-neutral-500">{plainNote ?? t("providers.keyPlainNote", { path: MODELS_YML_PATH })}</p>
 			) : (
-				<div className="space-y-2">
-					<div>
-						<label htmlFor={`${name}-env-name`} className="block text-xs font-medium text-neutral-200">
+				<div className="space-y-1.5">
+					<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-400">
+						<Shield className="h-3.5 w-3.5 shrink-0 text-emerald-400/90" aria-hidden="true" />
+						<label htmlFor={`${name}-env-name`} className="whitespace-nowrap font-medium text-neutral-300">
 							{t("providers.envNameLabel")}
 						</label>
 						<input
@@ -104,20 +156,18 @@ export function KeyInputMode({
 							spellCheck={false}
 							autoCapitalize="characters"
 							autoComplete="off"
-							aria-invalid={showProblem}
+							aria-invalid={showProblem && (problem === "envEmpty" || problem === "envInvalid")}
 							placeholder={t("providers.envNamePlaceholder")}
-							className="mt-1.5 w-full rounded-lg hairline bg-[var(--well-bg)] px-3 py-1.5 font-mono text-xs text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)]"
+							className="min-w-[140px] flex-1 rounded-md hairline bg-[var(--well-bg)] px-2.5 py-1 font-mono text-xs text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)]"
 						/>
-						{status !== undefined && (
-							<div className={`mt-1 text-[11px] ${status === true ? "text-emerald-400" : "text-amber-400"}`}>
-								{status === true ? t("providers.envStatusSet", { name: shownName }) : t("providers.envStatusUnset", { name: shownName })}
-							</div>
-						)}
+						<InfoTip text={t("providers.envProtectedInfo")} label={t("providers.envHowShow")} />
 					</div>
-					<div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
-						<span>{t("providers.envHint")}</span>
-						<InfoTip text={`${t("providers.envExplainWhere")}\n${t("providers.envExplainFix")}`} label={t("providers.envHowShow")} />
-					</div>
+					{status !== undefined && (
+						<div className={`text-[11px] ${status === true ? "text-emerald-400" : "text-amber-400"}`}>
+							{status === true ? t("providers.envStatusSet", { name: shownName }) : t("providers.envStatusUnset", { name: shownName })}
+						</div>
+					)}
+					{notice}
 				</div>
 			)}
 

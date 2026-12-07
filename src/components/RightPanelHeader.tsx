@@ -1,8 +1,8 @@
 /**
  * Right panel header: one row of Chrome-style tabs for every open panel tab.
- * While the "terminal" panel tab is active it expands inline into one tab per
- * visible terminal instance (终端 1 / 终端 2 …), so there is never a second
- * header row. Tabs shrink equally; those that don't fit collapse into a
+ * Terminal instances expand inline into one tab per visible instance
+ * (终端 1 / 终端 2 …), so there is never a second header row.
+ * Tabs shrink equally; those that don't fit collapse into a
  * `+N` overflow menu (the active tab always stays inline). The `+` button
  * sits right after the tabs and opens the feature menu.
  */
@@ -25,6 +25,7 @@ import {
 	PanelRightClose,
 	Plus,
 	RotateCcw,
+	Sparkles,
 	SquareTerminal,
 	X,
 } from "lucide-react";
@@ -56,6 +57,7 @@ import { type ComposerFile, type ComposerImage, useComposer } from "../stores/co
 import { useSessions } from "../stores/sessions";
 import { useLive } from "../stores/live";
 import { hasMeaningfulPlan } from "../features/chat/plan/usePlanPanelLifecycle";
+import { useSpaceBuilder } from "../features/chat/spaceBuilder/spaceBuilderStore";
 import {
 	MAX_TAB_WIDTH,
 	MIN_TAB_WIDTH,
@@ -82,11 +84,12 @@ const PRIMARY_TABS: { id: RightTab; icon: IconType; iconColor: string }[] = [
 	{ id: "terminal", icon: SquareTerminal, iconColor: "text-emerald-400" },
 	{ id: "plan", icon: NotebookPen, iconColor: "text-amber-400" },
 	{ id: "automation", icon: Clock, iconColor: "text-amber-400" },
+	{ id: "space", icon: Sparkles, iconColor: "text-violet-400" },
 	{ id: "ask", icon: HelpCircle, iconColor: "text-amber-400" },
 	{ id: "files", icon: FileText, iconColor: "text-sky-400" },
 ];
 
-/** One rendered Chrome tab: a panel tab, or a terminal instance of the active terminal panel tab. */
+/** One rendered Chrome tab: a panel tab or an individual instance. */
 interface HeaderTab {
 	key: string;
 	label: string;
@@ -98,8 +101,8 @@ interface HeaderTab {
 	close(): void;
 	/** Terminal instances only: fold into a background service. */
 	detach?: () => void;
-	/** Right-click menu entries (side-chat tabs). */
-	menu?: { key: string; label: string; run: () => void | Promise<void> }[];
+	/** Optional actions shown before the common tab-closing actions. */
+	menu?: { key: string; label: string; run: () => void | Promise<void>; dividerBefore?: boolean }[];
 }
 
 export interface ClosedBlankSideChatDraft {
@@ -296,6 +299,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 	const [moreWidth, setMoreWidth] = useState(MORE_BTN_FALLBACK_WIDTH);
 	const [hoveredTab, setHoveredTab] = useState<string | null>(null);
 	const [tabMenu, setTabMenu] = useState<{ x: number; y: number; items: NonNullable<HeaderTab["menu"]> } | null>(null);
+	const [recentTabKeys, setRecentTabKeys] = useState<string[]>([]);
 
 	// Measure the flex-1 strip that hosts [tabs, '+N', '+']. Its width is set
 	// by the header flex layout, not by the tabs inside it — measuring the
@@ -337,6 +341,21 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 			closeRightTab("automation");
 		}
 	}, [selectedId, automationState, hasAutomationDrafts, automationOpen, closeRightTab]);
+	const spaceState = useSpaceBuilder((s) => (selectedId ? s.sessions[selectedId] : undefined));
+	const hasSpaceDrafts = Boolean(
+		selectedId &&
+			(spaceState?.drafts ?? []).some((d) => d.status === "pending" || d.status === "saved"),
+	);
+	const spaceOpen = openRightTabs.includes("space");
+	useEffect(() => {
+		if (
+			spaceOpen &&
+			(!selectedId || (spaceState !== undefined && !hasSpaceDrafts)) &&
+			useUi.getState().selectedSessionId === selectedId
+		) {
+			closeRightTab("space");
+		}
+	}, [selectedId, spaceState, hasSpaceDrafts, spaceOpen, closeRightTab]);
 	const hasActiveAsk = tabBadges.ask > 0;
 	const askOpen = openRightTabs.includes("ask");
 	useEffect(() => {
@@ -349,6 +368,9 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 	const closedDrafts = selectedId ? getClosedBlankSideChatDrafts(selectedId) : [];
 	const handbackMode = useDisplayPrefs((s) => s.sideChatHandback);
 	const visibleTerminals = drawerTabs.filter((t) => !t.detached && t.scope === terminalScope);
+	const resolvedActiveTerminalId = visibleTerminals.some((t) => t.id === activeTerminalId)
+		? activeTerminalId
+		: (visibleTerminals.find((t) => t.id === activeTerminals[terminalScope])?.id ?? visibleTerminals[0]?.id);
 	const fileTabs = useFilePreview((s) => s.tabs);
 	// A group whose instances are gone (session switched to one without side
 	// chats, files closed elsewhere) must not linger as an empty ghost tab.
@@ -368,15 +390,18 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 	const items: HeaderTab[] = groupIds.flatMap((id): HeaderTab[] => {
 		const info = PRIMARY_TABS.find((t) => t.id === id);
 		if (!info) return [];
-		if (id === "terminal" && activeTab === "terminal" && visibleTerminals.length > 0) {
+		if (id === "terminal" && visibleTerminals.length > 0) {
 			return visibleTerminals.map((t) => ({
 				key: `terminal:${t.id}`,
 				label: t.title,
 				title: `${t.title} · ${STATUS_LABEL[t.status]}${t.cwd ? `\n${t.cwd}` : ""}`,
 				lead: <span className={clsx("h-1.5 w-1.5 shrink-0 rounded-full", STATUS_DOT[t.status])} />,
 				badge: 0,
-				active: t.id === (visibleTerminals.some((v) => v.id === activeTerminalId) ? activeTerminalId : (visibleTerminals.find((v) => v.id === activeTerminals[terminalScope])?.id ?? visibleTerminals[0]?.id)),
-				activate: () => useDrawerStore.getState().setActive(t.id),
+				active: activeTab === "terminal" && t.id === resolvedActiveTerminalId,
+				activate: () => {
+					useDrawerStore.getState().setActive(t.id);
+					setRightTab("terminal");
+				},
 				close: () => void closeTerminalTab(t.id),
 				detach: () => detachTerminalTab(t.id),
 			}));
@@ -476,11 +501,42 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 			},
 		];
 	});
+	const activeTabKey = items.find((tab) => tab.active)?.key;
+	const itemKeys = JSON.stringify(items.map((tab) => tab.key));
+	useEffect(() => {
+		const keys = new Set<string>(JSON.parse(itemKeys));
+		setRecentTabKeys((recent) => {
+			const next = recent.filter((key) => keys.has(key) && key !== activeTabKey);
+			if (activeTabKey) next.unshift(activeTabKey);
+			next.length = Math.min(next.length, 20);
+			return next.length === recent.length && next.every((key, i) => key === recent[i]) ? recent : next;
+		});
+	}, [activeTabKey, itemKeys]);
+
+	const openTabMenu = (e: React.MouseEvent, tab: HeaderTab) => {
+		e.preventDefault();
+		const menu: NonNullable<HeaderTab["menu"]> = [
+			...(tab.menu ?? []),
+			{ key: "close", label: t("rightPanel.closeTab"), run: () => tab.close(), dividerBefore: !!tab.menu?.length },
+		];
+		if (items.length > 1) {
+			menu.push({
+				key: "closeOthers",
+				label: t("rightPanel.closeOtherTabs"),
+				run: () => {
+					for (const other of items) {
+						if (other.key !== tab.key) other.close();
+					}
+				},
+			});
+		}
+		setTabMenu({ x: e.clientX, y: e.clientY, items: menu });
+	};
 
 	// Capacity comes from the strip's real width minus the fixed controls:
 	// '+' always; '+N' only when tabs actually overflow (see tabRowCapacity).
 	const capacity = stripWidth > 0 ? tabRowCapacity(stripWidth, items.length, PLUS_BTN_WIDTH, moreWidth) : items.length;
-	const shown = visibleTabs(items, capacity);
+	const shown = visibleTabs(items, capacity, recentTabKeys);
 	const hidden = items.filter((t) => !shown.includes(t));
 	const hasOverflow = hidden.length > 0;
 
@@ -559,11 +615,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 								aria-selected={tab.active}
 								title={tab.title}
 								onClick={tab.activate}
-								onContextMenu={(e) => {
-									if (!tab.menu) return;
-									e.preventDefault();
-									setTabMenu({ x: e.clientX, y: e.clientY, items: tab.menu });
-								}}
+								onContextMenu={(e) => openTabMenu(e, tab)}
 								onMouseEnter={() => setHoveredTab(tab.key)}
 								onMouseLeave={() => setHoveredTab((k) => (k === tab.key ? null : k))}
 								onMouseDown={(e) => {
@@ -596,7 +648,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 										"flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_calc(100%-var(--tab-fade-offset)-0.5rem),transparent_calc(100%-var(--tab-fade-offset)))]",
 										tab.detach
 											? tab.active
-												? "[--tab-fade-offset:1.75rem]"
+												? "[--tab-fade-offset:0.75rem] group-hover:[--tab-fade-offset:1.75rem]"
 												: "[--tab-fade-offset:0px] group-hover:[--tab-fade-offset:1.75rem]"
 											: tab.active
 												? "[--tab-fade-offset:0.75rem]"
@@ -718,7 +770,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 				<PanelRightClose size={15} />
 			</button>
 
-			{/* Tab right-click menu (side-chat tabs) */}
+			{/* Tab right-click menu */}
 			<FloatingLayer
 				anchor={tabMenu ? { x: tabMenu.x, y: tabMenu.y } : null}
 				layer="menu"
@@ -728,17 +780,19 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 				className="min-w-36 py-1 text-xs"
 			>
 				{tabMenu?.items.map((item) => (
-					<button
-						key={item.key}
-						type="button"
+					<div key={item.key}>
+						{item.dividerBefore && <div className="my-1 border-t border-[var(--border-divider)]" />}
+						<button
+							type="button"
 						onClick={() => {
 							setTabMenu(null);
 							void item.run();
 						}}
-						className="flex w-full items-center px-3 py-1.5 text-left text-neutral-300 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-neutral-800/60 hover:text-neutral-100 active:scale-[0.985]"
+						className="flex w-full items-center whitespace-nowrap px-3 py-1.5 text-left text-neutral-300 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-neutral-800/60 hover:text-neutral-100 active:scale-[0.985]"
 					>
 						{item.label}
 					</button>
+					</div>
 				))}
 			</FloatingLayer>
 
@@ -752,10 +806,18 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 				onDismiss={() => setOverflowOpen(false)}
 				className="w-max min-w-[140px] max-w-[260px] overflow-y-auto p-1 text-xs text-neutral-200"
 			>
-				{items.map((tab) => (
+				{[
+					{ label: t("rightPanel.hiddenTabs"), tabs: hidden },
+					...(shown.length > 0 ? [{ label: t("rightPanel.visibleTabs"), tabs: shown }] : []),
+				].map((section, index) => (
+					<div key={section.label}>
+						{index > 0 && <div className="my-1 border-t border-[var(--border-divider)]" />}
+						<div className="px-2 py-1 text-[10px] font-medium whitespace-nowrap text-neutral-500">{section.label}</div>
+						{section.tabs.map((tab) => (
 					<div
 						key={tab.key}
 						title={tab.title}
+						onContextMenu={(e) => openTabMenu(e, tab)}
 						onClick={() => {
 							tab.activate();
 							setOverflowOpen(false);
@@ -774,6 +836,8 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 							{detachButton(tab, 12)}
 							{closeButton(tab, 12)}
 						</div>
+					</div>
+				))}
 					</div>
 				))}
 			</FloatingLayer>
@@ -804,37 +868,46 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 						<SquareTerminal size={14} className="shrink-0 text-emerald-400" />
 						<span>{t("rightPanel.newTerminal")}</span>
 					</button>
+					<button
+						type="button"
+						disabled={!selectedId}
+						title={!selectedId ? t("rightPanel.sideChatNeedSession") : undefined}
+						onClick={() => {
+							if (!selectedId) return;
+							openNewSideChat(selectedId);
+							setMenuOpen(false);
+						}}
+						className={clsx(
+							"flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-2.5 pr-3 py-2 text-left transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.985]",
+							!selectedId ? "cursor-not-allowed text-neutral-600" : "text-neutral-300 hover:bg-neutral-800/60 hover:text-neutral-100",
+						)}
+					>
+						<MessageSquare size={14} className="shrink-0 text-sky-400" />
+						<span>{t("rightPanel.newSideChat")}</span>
+					</button>
 					<div className="my-1 border-t border-[var(--border-divider)]" />
-					{PRIMARY_TABS.filter((tab) => tab.id !== "files" && (tab.id !== "plan" || planAvailable) && (tab.id !== "automation" || hasAutomationDrafts) && (tab.id !== "ask" || hasActiveAsk)).map((tab) => {
+					{PRIMARY_TABS.filter((tab) => tab.id !== "files" && tab.id !== "terminal" && tab.id !== "sidechat" && (tab.id !== "plan" || planAvailable) && (tab.id !== "automation" || hasAutomationDrafts) && (tab.id !== "space" || hasSpaceDrafts) && (tab.id !== "ask" || hasActiveAsk)).map((tab) => {
 						const Icon = tab.icon;
 						const badge = tabBadges[tab.id] ?? 0;
-						const isOpen = openRightTabs.includes(tab.id) && tab.id !== "sidechat";
-						const sideChatBlocked = tab.id === "sidechat" && !selectedId;
+						const isOpen = openRightTabs.includes(tab.id);
 						return (
 							<button
 								key={tab.id}
 								type="button"
-								disabled={sideChatBlocked}
-								title={sideChatBlocked ? t("rightPanel.sideChatNeedSession") : undefined}
 								onClick={() => {
-									if (tab.id === "sidechat") {
-										if (!selectedId) return;
-										openNewSideChat(selectedId);
-									} else setRightTab(tab.id);
+									setRightTab(tab.id);
 									setMenuOpen(false);
 								}}
 								className={clsx(
 									"flex w-full items-center justify-between gap-3 whitespace-nowrap rounded-lg px-2.5 py-2 text-left transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.985]",
-									sideChatBlocked
-										? "cursor-not-allowed text-neutral-600"
-										: activeTab === tab.id
+									activeTab === tab.id
 											? "bg-neutral-800 text-neutral-100"
 											: "text-neutral-300 hover:bg-neutral-800/60 hover:text-neutral-100",
 								)}
 							>
 								<div className="flex items-center gap-2.5">
 									<Icon size={14} className={tab.iconColor} />
-									<span>{tab.id === "sidechat" ? t("rightPanel.newSideChat") : tabLabel(tab.id)}</span>
+									<span>{tabLabel(tab.id)}</span>
 								</div>
 								<div className="flex items-center gap-1.5">
 									{badge > 0 && (

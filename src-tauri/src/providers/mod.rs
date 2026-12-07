@@ -3,9 +3,10 @@
 //! Source of truth is OMP itself — `~/.omp/agent/models.yml` (blocks + `apiKey`,
 //! plaintext), `config.yml` (`disabledProviders`) and `agent.db` (logins,
 //! read-only). The workbench keeps no provider state of its own. The AES-GCM
-//! [`vault`] (`<data_dir>/env/keys.env`) now only holds non-provider secrets
-//! (the Cloudflare DDNS token). Provider keys that older versions put there are
-//! moved back into models.yml at startup by [`legacy_keys`].
+//! [`vault`] (`<data_dir>/env/keys.env`) holds non-provider secrets (such as
+//! the Cloudflare DDNS token) and encrypted provider env-var secrets
+//! (`ENVVAR__<NAME>`). Legacy shim-backed keys are moved into models.yml at
+//! startup by [`legacy_keys`].
 
 pub mod commands;
 pub mod config_yml;

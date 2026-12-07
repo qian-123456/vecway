@@ -233,7 +233,10 @@ pub fn load_rows() -> Result<Vec<ProviderRow>, String> {
     let creds = omp_config::scan_agent_db(&agent_dir.join("agent.db"));
     let cache_db = agent_dir.join("models.db");
     let cache = |id: &str| omp_config::read_model_cache_endpoint(&cache_db, id);
-    let env_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let env_set = |name: &str| {
+        super::vault::contains_env_var(name)
+            || std::env::var(name).is_ok_and(|v| !v.trim().is_empty())
+    };
     let env = KeyEnv { env_set: &env_set };
     Ok(build_rows(&Inputs {
         yml: &yml,

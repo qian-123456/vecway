@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// Dynamic imports intentionally reload the store after seeding storage or simulating a new launch.
 describe("right tab persistence", () => {
 	beforeEach(() => {
 		localStorage.clear();
@@ -14,6 +15,7 @@ describe("right tab persistence", () => {
 		);
 		const { useUi } = await import("./ui");
 		expect(useUi.getState().openRightTabs).toEqual(["git", "terminal"]);
+		expect(useUi.getState().rightTab).toBe("terminal");
 	});
 
 	it("does not persist instance groups", async () => {
@@ -21,6 +23,7 @@ describe("right tab persistence", () => {
 		useUi.getState().setRightTab("git");
 		useUi.getState().setRightTab("sidechat");
 		expect(JSON.parse(localStorage.getItem("ompws:right-by-session") ?? "{}")[""].tabs).toEqual(["git"]);
+		expect(JSON.parse(localStorage.getItem("ompws:right-by-session") ?? "{}")[""].active).toBeNull();
 	});
 
 	it("closing the active tab activates the right neighbour, else the left", async () => {
@@ -71,20 +74,113 @@ describe("right tab persistence", () => {
 		expect(useUi.getState().rightOpen).toBe(false);
 	});
 
-	it("restores per-session memory on the next launch, with no active tab", async () => {
+	it("restores the persisted active tab per session on the next launch", async () => {
 		let m = await import("./ui");
 		m.useUi.getState().selectSession("a");
+		m.useUi.getState().setRightTab("git");
+		m.useUi.getState().setRightTab("plan");
 		m.useUi.getState().setRightTab("git");
 		m.useUi.getState().selectSession("b");
 		m.useUi.getState().setRightTab("terminal");
 		vi.resetModules();
 		m = await import("./ui");
 		m.useUi.getState().selectSession("a");
-		expect(m.useUi.getState().openRightTabs).toEqual(["git"]);
+		expect(m.useUi.getState().openRightTabs).toEqual(["git", "plan"]);
 		expect(m.useUi.getState().rightOpen).toBe(true);
-		expect(m.useUi.getState().rightTab).toBeNull();
+		expect(m.useUi.getState().rightTab).toBe("git");
 		m.useUi.getState().selectSession("b");
 		expect(m.useUi.getState().openRightTabs).toEqual(["terminal"]);
+		expect(m.useUi.getState().rightTab).toBe("terminal");
+	});
+
+	it.each([undefined, "files", "sidechat", "ask", "unknown", null])(
+		"falls back to the last open tab when stored active is %s",
+		async (active) => {
+			localStorage.setItem(
+				"ompws:right-by-session",
+				JSON.stringify({ "": { open: true, tabs: ["git", "terminal", "files"], active, at: Date.now() } }),
+			);
+			const { useUi } = await import("./ui");
+			expect(useUi.getState().rightOpen).toBe(true);
+			expect(useUi.getState().openRightTabs).toEqual(["git", "terminal"]);
+			expect(useUi.getState().rightTab).toBe("terminal");
+		},
+	);
+
+	it("restores no active tab when no persistent tabs remain", async () => {
+		localStorage.setItem(
+			"ompws:right-by-session",
+			JSON.stringify({ "": { open: true, tabs: ["files", "sidechat", "ask"], active: "files", at: Date.now() } }),
+		);
+		const { useUi } = await import("./ui");
+		expect(useUi.getState().openRightTabs).toEqual([]);
+		expect(useUi.getState().rightTab).toBeNull();
+	});
+
+	it("keeps home and the most recently touched sessions within the 100-entry limit", async () => {
+		const now = Date.now();
+		const entries = Object.fromEntries(
+			Array.from({ length: 99 }, (_, i) => [
+				`session-${i}`,
+				{ open: true, tabs: ["git"], active: "git", at: now - 100 + i },
+			]),
+		);
+		localStorage.setItem(
+			"ompws:right-by-session",
+			JSON.stringify({ "": { open: true, tabs: ["terminal"], at: now - 1000 }, ...entries }),
+		);
+		const { useUi } = await import("./ui");
+		useUi.getState().selectSession("session-0"); // Touch the oldest session before adding another.
+		useUi.getState().setRightTab("plan");
+		useUi.getState().selectSession("new-session");
+		useUi.getState().setRightTab("explorer");
+		const stored = JSON.parse(localStorage.getItem("ompws:right-by-session") ?? "{}");
+		expect(Object.keys(stored)).toHaveLength(100);
+		expect(stored[""]).toBeDefined();
+		expect(stored["session-0"].active).toBe("plan");
+		expect(stored["session-98"]).toBeDefined();
+		expect(stored["session-1"]).toBeUndefined();
+		expect(stored["session-2"]).toBeDefined();
+		useUi.getState().selectSession("session-1");
+		expect(useUi.getState().openRightTabs).toEqual([]);
+		expect(useUi.getState().rightTab).toBeNull();
+		expect(useUi.getState().rightOpen).toBe(false);
+	});
+
+	it("prunes deleted sessions from storage and memory while retaining home and other sessions", async () => {
+		const at = Date.now();
+		localStorage.setItem(
+			"ompws:right-by-session",
+			JSON.stringify({
+				"": { open: true, tabs: ["git"], active: "git", at },
+				deleted: { open: true, tabs: ["terminal"], active: "terminal", at },
+				kept: { open: true, tabs: ["plan"], active: "plan", at },
+			}),
+		);
+		const { useUi, pruneRightSessions } = await import("./ui");
+		pruneRightSessions(["", "deleted", "deleted", "missing"]);
+		const stored = JSON.parse(localStorage.getItem("ompws:right-by-session") ?? "{}");
+		expect(Object.keys(stored)).toEqual(["", "kept"]);
+		useUi.getState().selectSession("deleted");
+		expect(useUi.getState().openRightTabs).toEqual([]);
+		expect(useUi.getState().rightTab).toBeNull();
+		expect(useUi.getState().rightOpen).toBe(false);
+		useUi.getState().selectSession("kept");
+		expect(useUi.getState().rightTab).toBe("plan");
+		useUi.getState().selectSession(null);
+		expect(useUi.getState().rightTab).toBe("git");
+	});
+
+	it("does not write storage when pruning only missing sessions or home", async () => {
+		const { pruneRightSessions } = await import("./ui");
+		const write = vi.spyOn(Storage.prototype, "setItem");
+		try {
+			pruneRightSessions(["", "missing"]);
+			pruneRightSessions([]);
+			expect(write).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+		}
 	});
 
 	it("the new-session placeholder hands its panel to the session it becomes", async () => {

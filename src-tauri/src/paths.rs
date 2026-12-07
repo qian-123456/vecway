@@ -167,6 +167,11 @@ pub fn automation_extension_path() -> PathBuf {
     data_dir().join("extension").join("vecway-automation.ts")
 }
 
+/// `~/.vecway/extension/vecway-space.ts`
+pub fn space_extension_path() -> PathBuf {
+    data_dir().join("extension").join("vecway-space.ts")
+}
+
 /// True when using the default `~/.vecway` user data dir (not an isolated dev/test dir).
 pub fn is_default_data_dir() -> bool {
     std::env::var_os("OMPWS_DATA_DIR").is_none_or(|v| v.to_string_lossy().trim().is_empty())
