@@ -26,6 +26,7 @@ Before a scenario or recovery action:
 - Semantic activation proves semantic behavior, **not pointer reachability**. Pointer/overlap regressions require explicitly authorized headed input, a fresh grounded target using the installed guide's coordinate contract, and an observed result in the exact window. Never infer offsets or scaling. If authorization or a supported input path is unavailable, report the pointer acceptance gate as remaining; do not replace it with semantic success.
 - Preserve clipboard privacy. Never log or expose the original contents. Use only the documented privacy-preserving capture/restore mechanism for synthetic paste tests; if safe restoration is unavailable, do not replace the clipboard. Restore it before handoff/exit and remove only owned temporary captures after successful restoration. Report restoration failure without revealing contents.
 - Record observable checkpoints, exact target/build, actions, outcomes, and evidence locations. Separate observed, partial, and unobserved results. Retain passed evidence rather than repeating completed scenarios.
+- Inspect each screenshot once right after capturing it and record your concrete visual findings in text; do not re-read previously inspected screenshots in a final review pass (per-request image budgets omit older images from context, so circling back to re-read earlier captures triggers loops).
 
 # Failure limits and handoff
 
