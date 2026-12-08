@@ -84,7 +84,8 @@ Use pinned dependencies (no `latest` or `*`). LLM prompt templates in `src-tauri
 - **Capabilities from data**: Choices like thinking levels must be derived from model capabilities (`resolveThinkingLevels` in `src/lib/models.ts`).
 - **Floating UI layers**: Popovers, modals, drawers, toasts must use `FloatingLayer` / `Z_LAYER` (`docs/LAYERS.md`), never raw `z-*` classes (enforced by `zLayerGuard.test.ts`).
 
-## Agent diagnostics
+## Diagnostics
 
-- Start investigation with `node scripts/diagnostics.mjs summary` (see `node scripts/diagnostics.mjs --help` for instance/operation flags) rather than reading full log files or chat transcripts first.
+- **用户报告 Vecway 出了问题，先查日志。** 用已有线索找到出问题的实例和时间段。日志看不出原因，再查代码；需要验证具体猜测时，再做复现。
+- Start with `node scripts/diagnostics.mjs summary` rather than reading full log files or chat transcripts first. Use `--instance` and `--since` to narrow the query.
 - Preserve observed/unknown and `contextOnly` distinctions (missing completion does not prove a crash; missing logs do not prove health). Never upload diagnostics automatically or touch another instance, and respect the user's persisted diagnostic-recording toggle in General → Troubleshooting.
