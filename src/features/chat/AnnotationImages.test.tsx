@@ -1,98 +1,63 @@
 // @vitest-environment jsdom
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ClipboardEvent } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
-	open: vi.fn(),
-	saveClipboardImage: vi.fn(async () => "/clip/pasted.png"),
-	importImageFile: vi.fn(async (p: string) => `/clip/${p.split("/").pop()}`),
-	clipboardFilePaths: vi.fn(async () => [] as string[]),
+ open: vi.fn(), saveClipboardImage: vi.fn(async () => "/clip/pasted.png"),
+ importImageFile: vi.fn(async (p: string) => `/clip/${p.split("/").pop()}`),
+ clipboardFilePaths: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: m.open }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p }));
-vi.mock("../../lib/ipc", () => ({
-	saveClipboardImage: m.saveClipboardImage,
-	importImageFile: m.importImageFile,
-	clipboardFilePaths: m.clipboardFilePaths,
-}));
+vi.mock("../../lib/ipc", () => ({ ...m, validatePath: vi.fn(async () => ({ exists: false })) }));
 vi.mock("../../lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
-
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach } from "vitest";
-import { AnnotationImageStrip, useAnnotationImages } from "./AnnotationImages";
-
-/** A minimal clipboard event typed as the hook's real parameter, with its preventDefault spy exposed. */
+import { AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";
 const pasteEvent = (files: File[], types = ["Files"]) => {
-	const preventDefault = vi.fn();
-	const event = {
-		preventDefault,
-		clipboardData: {
-			types,
-			items: files.map((f) => ({ kind: "file", getAsFile: () => f })),
-		},
-	} as unknown as ClipboardEvent<HTMLElement>;
-	return { event, preventDefault };
+ const preventDefault = vi.fn();
+ return { preventDefault, event: { preventDefault, clipboardData: { types, items: files.map((f) => ({ kind: "file", getAsFile: () => f })) } } as unknown as ClipboardEvent<HTMLElement> };
 };
-
 beforeEach(() => vi.clearAllMocks());
-
-describe("useAnnotationImages", () => {
-	it("pastes a screenshot blob, saves it and appends the stored path", async () => {
-		const onChange = vi.fn();
-		const { result } = renderHook(() => useAnnotationImages([], onChange));
-		const { event, preventDefault } = pasteEvent([new File(["x"], "s.png", { type: "image/png" })]);
-		// The handler is fire-and-forget (FileReader resolves on a real task), so wait for its outcome.
-		act(() => result.current.onPaste(event));
-		expect(preventDefault).toHaveBeenCalled();
-		await waitFor(() => expect(onChange).toHaveBeenCalledWith(["/clip/pasted.png"]));
-		expect(m.saveClipboardImage).toHaveBeenCalledOnce();
-	});
-
-	it("leaves plain-text paste alone", () => {
-		const onChange = vi.fn();
-		const { result } = renderHook(() => useAnnotationImages([], onChange));
-		const { event, preventDefault } = pasteEvent([], ["text/plain"]);
-		result.current.onPaste(event);
-		expect(preventDefault).not.toHaveBeenCalled();
-		expect(onChange).not.toHaveBeenCalled();
-	});
-
-	it("uses Finder-copied image paths via import", async () => {
-		m.clipboardFilePaths.mockResolvedValueOnce(["/Users/u/a.jpg"]);
-		const onChange = vi.fn();
-		const { result } = renderHook(() => useAnnotationImages([], onChange));
-		act(() => result.current.onPaste(pasteEvent([]).event));
-		await waitFor(() => expect(onChange).toHaveBeenCalledWith(["/clip/a.jpg"]));
-		expect(m.importImageFile).toHaveBeenCalledWith("/Users/u/a.jpg");
-	});
-
-	it("picks files, dedupes and removes", async () => {
-		m.open.mockResolvedValueOnce(["/x/b.png", "/x/b.png"]);
-		const onChange = vi.fn();
-		const { result, rerender } = renderHook(
-			({ p }: { p: string[] }) => useAnnotationImages(p, onChange),
-			{ initialProps: { p: ["/clip/old.png"] } },
-		);
-		act(() => result.current.pick());
-		await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(["/clip/old.png", "/clip/b.png"]));
-		rerender({ p: ["/clip/old.png", "/clip/b.png"] });
-		act(() => result.current.remove("/clip/old.png"));
-		expect(onChange).toHaveBeenLastCalledWith(["/clip/b.png"]);
-	});
+afterEach(cleanup);
+describe("useAnnotationAttachments", () => {
+ it("saves screenshot data and leaves plain text untouched", async () => {
+  const add = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add));
+  const text = pasteEvent([], ["text/plain"]); result.current.onPaste(text.event);
+  expect(text.preventDefault).not.toHaveBeenCalled();
+  act(() => result.current.onPaste(pasteEvent([new File(["x"], "s.png", { type: "image/png" })]).event));
+  await waitFor(() => expect(add).toHaveBeenCalledWith({ images: ["/clip/pasted.png"], files: [] }));
+ });
+ it("splits Finder image and file paths", async () => {
+  m.clipboardFilePaths.mockResolvedValueOnce(["/x/a.jpg", "/x/report.pdf"]);
+  const add = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add));
+  act(() => result.current.onPaste(pasteEvent([]).event));
+  await waitFor(() => expect(add).toHaveBeenCalledWith({ images: ["/clip/a.jpg"], files: ["/x/report.pdf"] }));
+ });
+ it("picks unrestricted mixed attachments", async () => {
+  m.open.mockResolvedValueOnce(["/x/b.png", "/x/log.txt"]);
+  const add = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add));
+  act(() => result.current.pick());
+  await waitFor(() => expect(add).toHaveBeenCalledWith({ images: ["/clip/b.png"], files: ["/x/log.txt"] }));
+  expect(m.open).toHaveBeenCalledWith({ multiple: true, directory: false, title: "添加图片或文件" });
+ });
+ it("waits for overlapping additions and invalidates stale results", async () => {
+  let release!: (paths: string[]) => void;
+  m.open.mockImplementationOnce(() => new Promise<string[]>((resolve) => { release = resolve; }));
+  const add = vi.fn(), idle = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add, idle));
+  act(() => result.current.pick()); expect(result.current.pendingRef.current).toBe(1);
+  act(() => result.current.invalidate());
+  await act(async () => release(["/x/stale.pdf"]));
+  expect(add).not.toHaveBeenCalled(); expect(idle).not.toHaveBeenCalled();
+ });
 });
-
-describe("AnnotationImageStrip", () => {
-	afterEach(cleanup);
-
-	it("renders a placeholder on image error and opens the lightbox on click", () => {
-		const { container } = render(<AnnotationImageStrip paths={["/clip/a.png", "/clip/b.png"]} />);
-		const imgs = container.querySelectorAll("img");
-		expect(imgs).toHaveLength(2);
-		fireEvent.error(imgs[0]);
-		expect(container.querySelectorAll("img")).toHaveLength(1);
-		const buttons = screen.getAllByRole("button", { name: "批注图片" });
-		fireEvent.click(buttons[0]);
-		expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
-	});
+describe("AnnotationAttachmentStrip", () => {
+ it("keeps image fallback, token numbering and preview accessible", () => {
+  const remove = vi.fn();
+  const { container } = render(<AnnotationAttachmentStrip images={[{ path: "/clip/a.png", index: 2 }, { path: "/clip/b.png", index: 4 }]} onRemoveImage={remove} />);
+  expect(screen.getByText("#2")).toBeTruthy();
+  fireEvent.error(container.querySelectorAll("img")[0]);
+  expect(container.querySelectorAll("img")).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole("button", { name: "移除图片" })[0]); expect(remove).toHaveBeenCalledWith(2);
+  fireEvent.click(screen.getAllByRole("button", { name: "批注图片" })[0]);
+  expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
+ });
 });

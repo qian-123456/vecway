@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
 	revealSideChat: vi.fn(),
 	setOpenChild: vi.fn(),
 	saveClipboardImage: vi.fn(async (_base64: string) => "/clip/pasted.png"),
+	pick: vi.fn(),
+	clipboardFilePaths: vi.fn(async () => [] as string[]),
 }));
 vi.mock("../../stores/sessions", () => ({
 	useSessions: (selector: (s: { sessions: typeof h.sessions }) => unknown) =>
@@ -45,10 +47,11 @@ vi.mock("../../stores/ui", () => ({
 vi.mock("../../lib/ipc", () => ({
 	saveClipboardImage: h.saveClipboardImage,
 	importImageFile: vi.fn(async (p: string) => p),
-	clipboardFilePaths: vi.fn(async () => []),
+	clipboardFilePaths: h.clipboardFilePaths,
+	validatePath: vi.fn(async () => ({ exists: false })),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.pick }));
 
 beforeAll(() => {
 	class RO {
@@ -117,6 +120,8 @@ describe("SelectionToolbar actions", () => {
 		expect(screen.getByRole("button", { name: "批注" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "批注到辅助对话" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "记到收集箱" })).toBeNull();
+		expect(screen.getByRole("button", { name: "批注" }).className).not.toContain("bg-[var(--text)]");
+		expect(screen.getByRole("button", { name: "批注到辅助对话" }).querySelector(".lucide-panel-right")).toBeTruthy();
 	});
 
 	it("hides 批注到辅助对话 when side chat nesting reaches max depth", () => {
@@ -156,26 +161,6 @@ describe("SelectionToolbar comment box", () => {
 		expect(screen.queryByRole("textbox", { name: "添加批注" })).toBeNull();
 	});
 
-	it("auto-grows with text up to the height cap and returns to one row when cleared", () => {
-		render(<Host />);
-		const ta = openCommentBox();
-		Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 40 });
-		fireEvent.change(ta, { target: { value: "短" } });
-		expect(ta.style.height).toBe("40px");
-		expect(ta.style.overflowY).toBe("hidden");
-
-		Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 500 });
-		fireEvent.change(ta, { target: { value: "长".repeat(200) } });
-		expect(ta.style.height).toBe("160px");
-		expect(ta.style.overflowY).toBe("auto");
-
-		// An empty textarea can still report extra lines from a wrapped placeholder.
-		Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 46 });
-		fireEvent.change(ta, { target: { value: "" } });
-		expect(ta.rows).toBe(1);
-		expect(ta.style.height).toBe("auto");
-		expect(ta.style.overflowY).toBe("hidden");
-	});
 
 	it("stages a non-empty comment into the main composer on click-away, exactly once", () => {
 		render(<Host />);
@@ -328,7 +313,7 @@ describe("comment image draft", () => {
 
 		// Tool completion / streaming update: the parent re-renders with new content.
 		rerender(<Host />);
-		expect((screen.getByRole("textbox", { name: "添加批注" }) as HTMLTextAreaElement).value).toBe("带图批注");
+		expect((screen.getByRole("textbox", { name: "添加批注" }) as HTMLTextAreaElement).value).toBe("带图批注 🖼️ #1");
 		expect(screen.getByAltText("批注图片")).toBeTruthy();
 
 		fireEvent.keyDown(screen.getByRole("textbox", { name: "添加批注" }), { key: "Enter" });
@@ -347,7 +332,7 @@ describe("comment image draft", () => {
 		fireEvent.mouseUp(document.body);
 		expect(annsOf("sess-1")).toHaveLength(1);
 		expect(annsOf("sess-1")[0].images).toEqual(["/clip/pasted.png"]);
-		expect(annsOf("sess-1")[0].comment).toBeUndefined();
+		expect(annsOf("sess-1")[0].comment).toBe("🖼️ #1");
 	});
 
 	/** Start a paste whose save stays pending until the returned `release(path)` is called. */
@@ -379,7 +364,7 @@ describe("comment image draft", () => {
 		expect(screen.getByRole("textbox", { name: "添加批注" })).toBeTruthy();
 		await release("/clip/late.png");
 		expect(annsOf("sess-1")).toHaveLength(1);
-		expect(annsOf("sess-1")[0]).toMatchObject({ comment: "等图", images: ["/clip/late.png"] });
+		expect(annsOf("sess-1")[0]).toMatchObject({ comment: "等图 🖼️ #1", images: ["/clip/late.png"] });
 		expect(screen.queryByRole("textbox", { name: "添加批注" })).toBeNull();
 	});
 
@@ -420,6 +405,23 @@ describe("comment image draft", () => {
 		expect(annsOf("sess-1")).toBeUndefined();
 		await releaseB("/clip/b.png");
 		expect(annsOf("sess-1")[0].images).toEqual(["/clip/a.png", "/clip/b.png"]);
+	});
+
+	it.each(["pick", "paste"])("%s inserts mixed attachments inline above the editor", async (mode) => {
+		render(<Host />);
+		const ta = openCommentBox();
+		if (mode === "pick") {
+			h.pick.mockResolvedValueOnce(["/x/a.png", "/x/report.pdf"]);
+			fireEvent.click(screen.getByRole("button", { name: "添加图片或文件" }));
+		} else {
+			h.clipboardFilePaths.mockResolvedValueOnce(["/x/a.png", "/x/report.pdf"]);
+			fireEvent.paste(ta, { clipboardData: { types: ["Files"], items: [] } });
+		}
+		await waitFor(() => expect(ta.value).toBe("🖼️ #1 📎 #1"));
+		expect(screen.getByAltText("批注图片").compareDocumentPosition(ta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByText("report.pdf").compareDocumentPosition(ta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		fireEvent.keyDown(ta, { key: "Enter" });
+		expect(annsOf("sess-1")[0]).toMatchObject({ comment: "🖼️ #1 📎 #1", images: ["/x/a.png"], files: ["/x/report.pdf"] });
 	});
 });
 
@@ -526,7 +528,7 @@ describe("focus lifecycle and immediate annotation typing", () => {
 		const ta = screen.getByRole("textbox", { name: "添加批注" }) as HTMLTextAreaElement;
 		expect(document.activeElement).toBe(ta);
 
-		const addImgBtn = screen.getByRole("button", { name: "添加图片" });
+		const addImgBtn = screen.getByRole("button", { name: "添加图片或文件" });
 		act(() => {
 			addImgBtn.focus();
 		});
@@ -557,7 +559,7 @@ describe("focus lifecycle and immediate annotation typing", () => {
 		expect(document.activeElement).toBe(ta);
 		fireEvent.change(document.activeElement!, { target: { value: "AB" } });
 
-		const addImgBtn = screen.getByRole("button", { name: "添加图片" });
+		const addImgBtn = screen.getByRole("button", { name: "添加图片或文件" });
 		act(() => {
 			addImgBtn.focus();
 		});

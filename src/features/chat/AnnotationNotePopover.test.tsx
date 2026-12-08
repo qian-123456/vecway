@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Annotation, useComposer } from "../../stores/composer";
 import { AnnotationHoverCard, AnnotationNotePopover } from "./AnnotationNotePopover";
+const attachments = vi.hoisted(() => ({ pick: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: attachments.pick }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path }));
+vi.mock("../../lib/ipc", () => ({ importImageFile: vi.fn(async (path: string) => path), clipboardFilePaths: vi.fn(async () => []), saveClipboardImage: vi.fn(), validatePath: vi.fn(async () => ({ exists: false })) }));
+vi.mock("../../features/privacy/SecretChip", () => ({ PrivacyText: ({ text }: { text: string }) => text }));
 
 beforeAll(() => {
 	class RO {
@@ -43,6 +48,18 @@ const mount = (onClose = vi.fn(), scrollTarget?: HTMLElement) => {
 };
 
 describe("AnnotationNotePopover", () => {
+	it("picks images and files into inline tokens with attachments above the editor", async () => {
+		mount();
+		const ta = screen.getByRole("textbox") as HTMLTextAreaElement;
+		ta.setSelectionRange(ta.value.length, ta.value.length);
+		attachments.pick.mockResolvedValueOnce(["/x/a.png", "/x/notes.txt"]);
+		fireEvent.click(screen.getByRole("button", { name: "添加图片或文件" }));
+		await waitFor(() => expect(ta.value).toBe("old 🖼️ #1 📎 #1"));
+		expect(screen.getByAltText("批注图片").compareDocumentPosition(ta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.getByText("notes.txt").compareDocumentPosition(ta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		fireEvent.keyDown(ta, { key: "Enter" });
+		expect(useComposer.getState().annotations.s1[0]).toMatchObject({ comment: "old 🖼️ #1 📎 #1", images: ["/x/a.png"], files: ["/x/notes.txt"] });
+	});
 	it("shows only the clicked annotation", () => {
 		mount();
 		expect(screen.getByText("quote a1")).toBeTruthy();
@@ -145,7 +162,7 @@ describe("AnnotationHoverCard", () => {
 	it("shows the quote and note read-only", () => {
 		render(<AnnotationHoverCard anchor={anchor} annotation={ann("a1", "我的批注")} n={2} />);
 		expect(screen.getByText("quote a1")).toBeTruthy();
-		expect(screen.getByText("批注：我的批注")).toBeTruthy();
+		expect(screen.getByText("我的批注")).toBeTruthy();
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});
 });

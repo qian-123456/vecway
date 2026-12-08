@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openPath } from "@tauri-apps/plugin-opener";
+vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn().mockResolvedValue(undefined) }));
 import { IdeaTextView } from "./IdeaEditor";
 
 let heights = { scroll: 40, client: 40 };
@@ -58,4 +60,13 @@ describe("IdeaTextView truncation", () => {
 		act(() => roCallbacks.forEach((cb) => cb()));
 		expect(screen.queryByText("展开全文")).toBeNull();
 	});
+});
+
+
+it("opens file chips without opening an image preview", () => {
+	render(<IdeaTextView stored="[文件: /docs/report.pdf] [图片: /a.png]" refImages={[]} />);
+	const chip = screen.getByTitle("/docs/report.pdf（点击打开文件）");
+	fireEvent.click(chip);
+	expect(openPath).toHaveBeenCalledWith("/docs/report.pdf");
+	expect(screen.queryByRole("dialog")).toBeNull();
 });

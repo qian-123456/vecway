@@ -2,6 +2,15 @@ import { defineMessages } from "../define";
 
 export default defineMessages({
 	"zh-CN": {
+		addAttachmentTitle: "添加图片或文件（也可粘贴）",
+		addAttachmentAriaLabel: "添加图片或文件",
+		pickAttachmentTitle: "选择图片或文件",
+		addAttachment: "添加附件",
+		clickToOpenFile: "{path}（点击打开文件）",
+		openFileFailed: "打开文件失败: {error}",
+		removeFile: "移除文件",
+		processAttachmentFailed: "处理附件失败: {error}",
+
 		noProject: "无项目",
 		unassociatedProject: "未关联项目",
 		followCurrentSession: "跟随当前会话（{name}）",
@@ -138,6 +147,15 @@ export default defineMessages({
 		exportProjectHeadingGlobal: "项目：{label}",
 	},
 	"en-US": {
+		addAttachmentTitle: "Add images or files (or paste)",
+		addAttachmentAriaLabel: "Add images or files",
+		pickAttachmentTitle: "Choose images or files",
+		addAttachment: "Add attachment",
+		clickToOpenFile: "{path} (click to open file)",
+		openFileFailed: "Failed to open file: {error}",
+		removeFile: "Remove file",
+		processAttachmentFailed: "Failed to process attachment: {error}",
+
 		noProject: "No project",
 		unassociatedProject: "No project",
 		followCurrentSession: "Follow current session ({name})",

@@ -11,9 +11,9 @@ describe("annotation images", () => {
 		c.addAnnotation("s", { source: "message", text: "quoted", images: ["/a.png"] });
 		const anns = useComposer.getState().annotations.s;
 		expect(anns[0].images).toEqual(["/a.png"]);
-		expect(formatWithAnnotations("hi", anns)).toBe("[1]\n> quoted\n批注：[图片: /a.png]\n\nhi");
+		expect(formatWithAnnotations("hi", anns)).toBe("[1]\n> quoted\n批注：[Image #1: /a.png]\n\nhi");
 		expect(annotationImageAttachments(anns)).toEqual([
-			expect.objectContaining({ path: "/a.png", marker: "[图片: /a.png]" }),
+			expect.objectContaining({ path: "/a.png", marker: "[Image #1]" }),
 		]);
 	});
 
@@ -33,6 +33,7 @@ describe("annotation images", () => {
 		];
 		const out = annotationImageAttachments(anns, [{ path: "/a.png" }]);
 		expect(out.map((i) => i.path)).toEqual(["/b.png", "/c.png"]);
+		expect(out.map((i) => i.marker)).toEqual(["[Image #2]", "[Image #3]"]);
 	});
 
 	it("editing and moving keep the images on the annotation", () => {
@@ -44,6 +45,12 @@ describe("annotation images", () => {
 		useComposer.getState().moveAnnotation("s", "sidechat:s", id);
 		expect(useComposer.getState().annotations["sidechat:s"][0].images).toEqual(["/b.png"]);
 		expect(useComposer.getState().annotations.s).toEqual([]);
+	});
+	it("expands local inline images and files into shared slots and retains unreferenced attachments", () => {
+		const anns = [{ id: "1", source: "message" as const, text: "quote", comment: "See 🖼️ #2 and 📎#1 then 🖼️#1",
+			images: ["/shared.png", "/new.png", "/extra.png"], files: ["/shared.pdf", "/extra.txt"] }];
+		expect(formatWithAnnotations("", anns, { baseImages: [{ path: "/shared.png" }], baseFiles: [{ path: "/shared.pdf" }] }))
+			.toBe("[1]\n> quote\n批注：See [Image #2: /new.png] and [文件 #1: /shared.pdf] then [Image #1: /shared.png] [Image #3: /extra.png] [文件 #2: /extra.txt]");
 	});
 });
 

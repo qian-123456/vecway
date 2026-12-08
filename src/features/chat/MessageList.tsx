@@ -50,7 +50,7 @@ import {
 import { formatTokens } from "./sessionStats";
 import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
-import { collectUserImages, normalizedStreamingContent, queuedEchoIds, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
+import { collectUserImages, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
 import { useTurnNav } from "../../stores/turnNav";
@@ -74,7 +74,7 @@ import { useShareSelection } from "./share/shareStore";
 import { useLineClampOverflow } from "../../lib/useLineClamp";
 import { AttachmentThumb, FileChip } from "./ImageChips";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { collectQuoteCardImages, QuoteCards } from "./AnnotationQuote";
+import { QuoteCards } from "./AnnotationQuote";
 import { parseAnnotationQuotes } from "./annotationQuoteParse";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import {
@@ -269,21 +269,6 @@ export const UserRow = React.memo(function UserRow({
 		() => images.filter((img): img is ImageAttachment & { path: string } => Boolean(img.path)),
 		[images],
 	);
-	const quoteImageSet = useMemo(
-		() => (quotes ? collectQuoteCardImages(quotes.cards) : null),
-		[quotes],
-	);
-	const topImages = useMemo(
-		() => (quoteImageSet ? validImages.filter((img) => !quoteImageSet.has(img.path)) : validImages),
-		[validImages, quoteImageSet],
-	);
-	const openImageByPath = useCallback(
-		(path: string) => {
-			const idx = validImages.findIndex((img) => img.path === path);
-			if (idx >= 0) setPreviewIndex(idx);
-		},
-		[validImages],
-	);
 
 	const textCollapsible = useLineClampOverflow(textRef, "line-clamp-4", 4, [userText, editing, Boolean(quotes)]);
 	useLayoutEffect(() => {
@@ -352,9 +337,9 @@ export const UserRow = React.memo(function UserRow({
 			id={`msg-${item.id}`}
 			className="group/user-row relative flex w-full flex-col items-end gap-1.5 py-1"
 		>
-			{(topImages.length > 0 || fileAttachments.length > 0) && (
+			{(validImages.length > 0 || fileAttachments.length > 0) && (
 				<div className="flex max-w-[70%] flex-wrap items-start justify-end gap-1.5">
-					{topImages.map((img) => {
+					{validImages.map((img) => {
 						const galleryIndex = validImages.indexOf(img);
 						return (
 							<AttachmentThumb
@@ -428,7 +413,11 @@ export const UserRow = React.memo(function UserRow({
 								!expanded && quoteOverflowing && "max-h-[136px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)]",
 							)}
 						>
-							<QuoteCards cards={quotes.cards} onOpenImage={openImageByPath} />
+							<QuoteCards cards={quotes.cards}
+								onOpenImageNum={(num) => void openImageOrExplain(images, num, setPreviewIndex)}
+								resolveImageNum={(path) => { const idx = validImages.findIndex((img) => img.path === path || imageMarkerPath(img.marker) === path); return idx >= 0 ? idx + 1 : undefined; }}
+								resolveFileNum={(path) => fileAttachments.find((file) => file.path === path)?.index}
+							/>
 							{quotes.body && (
 								<div
 									ref={textRef}

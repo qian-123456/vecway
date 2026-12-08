@@ -19,17 +19,19 @@ export interface InlineFileToken {
  *   [文件 #N: path]  /  [File #N: path] — serialized / echoed marker
  */
 export const INLINE_FILE_RE =
-	/(?:\[(?:File|文件)\s*#(?<num1>\d+)(?::\s*(?<path1>[^\]]+))?\]|📎\s*#(?<num2>\d+))/gu;
+	/(?:\[(?:File|文件)\s*#(?<num1>\d+)(?::\s*(?<path1>[^\]]+))?\]|📎\s*#(?<num2>\d+)|\[(?:File|文件):\s*(?<legacyPath>[^\]]+)\])/gu;
 
 /** Parse every inline file token out of `text`. */
 export function parseInlineFiles(text: string): InlineFileToken[] {
 	const tokens: InlineFileToken[] = [];
 	const re = new RegExp(INLINE_FILE_RE.source, "gu");
 	let m: RegExpExecArray | null;
+	let next = 1;
 	while ((m = re.exec(text)) !== null) {
-		const numStr = m.groups?.num1 || m.groups?.num2 || "1";
-		const num = parseInt(numStr, 10);
-		const path = (m.groups?.path1 || "").trim() || undefined;
+		const numStr = m.groups?.num1 || m.groups?.num2;
+		const num = numStr ? parseInt(numStr, 10) : next;
+		next = Math.max(next, num + 1);
+		const path = (m.groups?.path1 || m.groups?.legacyPath || "").trim() || undefined;
 		tokens.push({ match: m[0], index: num, path });
 	}
 	return tokens;

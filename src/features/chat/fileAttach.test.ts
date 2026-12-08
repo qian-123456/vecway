@@ -58,6 +58,10 @@ describe("isBinaryBytes", () => {
 });
 
 describe("parseInlineFiles", () => {
+	it("assigns sequential fallback slots to legacy path markers after numbered files", () => {
+		expect(parseInlineFiles("[文件 #2: /a.pdf] [文件: /b.txt] [File: /c.zip]").map(({ index, path }) => ({ index, path })))
+			.toEqual([{ index: 2, path: "/a.pdf" }, { index: 3, path: "/b.txt" }, { index: 4, path: "/c.zip" }]);
+	});
 	it("parses 📎 draft tokens and [文件 #N: path] markers", () => {
 		const text = "看 📎#1 和 📎 #2 还有 [文件 #3: /tmp/a.docx] 再 [File #4]";
 		const tokens = parseInlineFiles(text);

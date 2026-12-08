@@ -6,14 +6,14 @@ import { LIGHTBOX_SELECTOR, MODAL_SELECTOR } from "../../components/FloatingLaye
 import type { BacklogKind } from "../../lib/contracts";
 import { useBacklog } from "./backlogStore";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
-import { useImageAttach } from "./IdeaImages";
+import { AddImageButton, IdeaAttachmentStrip, useIdeaAttach } from "./IdeaImages";
 import { EditProjectSelect } from "./CaptureProjectSelect";
-import { insertImages, storedToDoc, type TokenDoc } from "./ideaTokens";
+import { insertAttachments, storedToDoc, type TokenDoc } from "./ideaTokens";
 import { KIND_META, KINDS } from "./ideaStyles";
 
 /** Edit buffer → editable doc (buffers saved before inline tokens carry raw `[图片: path]` tags). */
-export function bufferDoc(buf: { text: string; images?: string[] }): TokenDoc {
-	return buf.images ? { text: buf.text, images: buf.images } : storedToDoc(buf.text);
+export function bufferDoc(buf: { text: string; images?: string[]; files?: string[] }): TokenDoc {
+	return buf.images ? { text: buf.text, images: buf.images, ...(buf.files ? { files: buf.files } : {}) } : storedToDoc(buf.text);
 }
 
 function hasOpenOverlay(root: HTMLElement | null): boolean {
@@ -55,24 +55,25 @@ export function IdeaEditBox({
 	const setEditBuffer = useBacklog((s) => s.setEditBuffer);
 	const boxRef = useRef<HTMLDivElement>(null);
 	const ref = useRef<IdeaEditorHandle>(null);
-	const attach = useImageAttach((paths) => {
+	const attach = useIdeaAttach((added) => {
 		const b = useBacklog.getState().editBuffer;
 		if (!b || b.id !== id) return;
-		const r = insertImages(bufferDoc(b), ref.current?.caret() ?? b.text.length, paths);
+		const r = insertAttachments(bufferDoc(b), ref.current?.caret() ?? b.text.length, added);
 		ref.current?.placeCaret(r.caret);
-		setEditBuffer({ id, text: r.doc.text, images: r.doc.images });
+		setEditBuffer({ id, ...r.doc });
 	});
 	if (!buf || buf.id !== id) return null;
 	return (
 		<div ref={boxRef} className="space-y-1.5" data-owns-escape>
 			<div {...attach.dropProps} className={`rounded-xl ${attach.dragging ? "outline-dashed outline-1 outline-[var(--accent)]" : ""}`}>
+				<IdeaAttachmentStrip doc={bufferDoc(buf)} onChange={(d) => setEditBuffer({ id, ...d })} />
 				<IdeaEditor
 					ref={ref}
 					doc={bufferDoc(buf)}
 					autoFocus
 					placeholder={t("backlog.capturePlaceholder")}
 					rows={3}
-					onChange={(d) => setEditBuffer({ id, text: d.text, images: d.images })}
+					onChange={(d) => setEditBuffer({ id, ...d })}
 					onPaste={attach.onPaste}
 					onKeyDown={(e) => {
 						if (e.key === "Escape") {
@@ -114,7 +115,8 @@ export function IdeaEditBox({
 							))}
 					</div>
 					<div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
-					<EditProjectSelect value={project} onChange={onProjectChange} />
+					<AddImageButton onClick={attach.pick} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[var(--text-dim)]" />
+						<EditProjectSelect value={project} onChange={onProjectChange} />
 					<div className="inline-flex shrink-0 items-center rounded-full border border-[var(--border-divider)] p-0.5">
 						{KINDS.map((k) => {
 							const Icon = KIND_META[k].icon;

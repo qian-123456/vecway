@@ -94,6 +94,7 @@ const storage = {
 										kind: idea.kind,
 										text: idea.text,
 										images: idea.images.filter((p): p is string => typeof p === "string"),
+										...(Array.isArray(idea.files) ? { files: idea.files.filter((p): p is string => typeof p === "string") } : {}),
 									}));
 									return valid.length > 0 ? { attachedIdeas: valid } : {};
 								})() : {}),

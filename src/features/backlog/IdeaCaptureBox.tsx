@@ -1,5 +1,5 @@
-import { ArrowUp, Bug, ImagePlus, Lightbulb, Loader2 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { ArrowUp, Bug, Plus, Lightbulb, Loader2 } from "lucide-react";
+import { useRef, useState } from "react";
 import type { BacklogItem, BacklogKind, BacklogRef } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { isComposing } from "../../lib/hooks";
@@ -11,9 +11,9 @@ import { useT } from "../../stores/language";
 import { useBacklog } from "./backlogStore";
 import { CaptureProjectSelect } from "./CaptureProjectSelect";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
-import { ImageThumbs, useImageAttach } from "./IdeaImages";
+import { IdeaAttachmentStrip, useIdeaAttach } from "./IdeaImages";
 import { resolveCaptureProject } from "./ideasLogic";
-import { docToStored, imageTokenRegex, insertImages, removeImage } from "./ideaTokens";
+import { docToStored, insertAttachments } from "./ideaTokens";
 import { KIND_META } from "./ideaStyles";
 
 const KIND_CONFIG: { kind: BacklogKind; labelKey: string; Icon: typeof Bug }[] = [
@@ -42,15 +42,11 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 	const targetSession = targetSessionId ? sessions[targetSessionId] : undefined;
 	const currentProject = targetSession?.cwd ?? null;
 
-	const { text, kind, images } = useBacklog((s) => s.draft);
+	const { text, kind, images, files = [] } = useBacklog((s) => s.draft);
 	const setDraft = useBacklog((s) => s.setDraft);
 	const setLastKind = useBacklog((s) => s.setLastKind);
-	const doc = { text, images };
-	const activeImages = useMemo(() => {
-		if (images.length === 0) return [];
-		const used = new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));
-		return images.flatMap((path, i) => used.has(i + 1) ? [{ path, index: i + 1 }] : []);
-	}, [text, images]);
+	const doc = { text, images, files };
+
 
 	const [focused, setFocused] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
@@ -58,11 +54,11 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const editorRef = useRef<IdeaEditorHandle>(null);
 
-	const attach = useImageAttach((paths) => {
+	const attach = useIdeaAttach((added) => {
 		const d = useBacklog.getState().draft;
-		const r = insertImages(d, editorRef.current?.caret() ?? d.text.length, paths);
+		const r = insertAttachments(d, editorRef.current?.caret() ?? d.text.length, added);
 		editorRef.current?.placeCaret(r.caret);
-		setDraft({ text: r.doc.text, images: r.doc.images });
+		setDraft({ ...r.doc, files: r.doc.files ?? [] });
 	});
 
 	const hasContent = docToStored(doc).length > 0;
@@ -112,11 +108,11 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 		<button
 			type="button"
 			onClick={attach.pick}
-			title={t("backlog.addImageTitle")}
-			aria-label={t("backlog.addImageAriaLabel")}
+			title={t("backlog.addAttachmentTitle")}
+			aria-label={t("backlog.addAttachmentAriaLabel")}
 			className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
 		>
-			<ImagePlus className="h-4 w-4" />
+			<Plus className="h-4 w-4" />
 		</button>
 	);
 
@@ -132,6 +128,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 				className={`flex flex-col bg-transparent ${attach.dragging ? "outline-dashed outline-1 outline-[var(--accent)]" : ""}`}
 			>
 				<div>
+					<IdeaAttachmentStrip doc={doc} onChange={(d) => setDraft({ ...d, files: d.files ?? [] })} />
 					<IdeaEditor
 						ref={editorRef}
 						doc={doc}
@@ -151,17 +148,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 						bgClass="bg-transparent"
 						boxClass="border-transparent"
 					/>
-					{activeImages.length > 0 && (
-						<div className="pt-2">
-							<ImageThumbs
-								images={activeImages}
-								onRemove={(p) => {
-									const r = removeImage(doc, doc.images.indexOf(p) + 1);
-									setDraft({ text: r.text, images: r.images });
-								}}
-							/>
-						</div>
-					)}
+
 				</div>
 				<div
 					className="mt-2 flex items-center justify-between gap-2"
@@ -211,7 +198,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 						{sendButton}
 					</div>
 				</div>
-				{attach.fileInput}
+
 			</div>
 		);
 	}
@@ -228,17 +215,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 				expanded ? "rounded-[18px] px-2 pb-2 pt-1.5" : "rounded-full px-1.5 py-1"
 			} ${attach.dragging ? "outline-dashed outline-1 outline-[var(--accent)]" : ""}`}
 		>
-			{expanded && activeImages.length > 0 && (
-				<div className="px-2 pb-1 pt-1">
-					<ImageThumbs
-						images={activeImages}
-						onRemove={(p) => {
-							const r = removeImage(doc, doc.images.indexOf(p) + 1);
-							setDraft({ text: r.text, images: r.images });
-						}}
-					/>
-				</div>
-			)}
+			{expanded && <IdeaAttachmentStrip doc={doc} onChange={(d) => setDraft({ ...d, files: d.files ?? [] })} />}
 			<div className="flex items-center gap-1">
 				{!expanded && imageButton}
 				<div className="min-w-0 flex-1">
@@ -299,7 +276,7 @@ export function IdeaCaptureBox({ variant, autoFocus, onSubmitted, sessionId }: I
 					<div className="ml-auto flex shrink-0 items-center">{sendButton}</div>
 				</div>
 			)}
-			{attach.fileInput}
+
 		</div>
 	);
 }

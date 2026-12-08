@@ -42,8 +42,9 @@ export function firstMessageParts(
 	text: string,
 	annotations: readonly Annotation[] = [],
 	imageCount = 0,
+	imageAttachments: ReadonlyArray<{ path?: string | null }> = [],
 ): { question: string; selection: string | undefined } {
-	const selection = formatWithAnnotations("", [...annotations]) || undefined;
+	const selection = formatWithAnnotations("", [...annotations], { baseImages: imageAttachments }) || undefined;
 	const hasQuestion = text.replace(/🖼️\s*#\d+/gu, "").trim().length > 0;
 	const question = hasQuestion
 		? text.trim()
@@ -190,7 +191,7 @@ async function deliverFirstMessage(
 ): Promise<void> {
 	const { parentId, tabId, annotations = [], images = [] } = input;
 	const imageAttachments = sideChatImageAttachments(images);
-	const { question, selection } = firstMessageParts(input.text, annotations, images.length);
+	const { question, selection } = firstMessageParts(input.text, annotations, images.length, imageAttachments);
 	const promptQuestion = expandImagesForSend(
 		question,
 		imageAttachments.flatMap((image) =>

@@ -5,13 +5,15 @@
  * annotation — Esc is the only explicit discard. */
 
 import clsx from "clsx";
-import { ArrowUp, CornerUpLeft, MessageSquareQuote } from "lucide-react";
+import { ArrowUp, CornerUpLeft, MessageSquareQuote, PanelRight } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LIGHTBOX_SELECTOR } from "../../components/FloatingLayer";
 import { SelectionBubble } from "../../components/SelectionBubble";
 import { isComposing } from "../../lib/hooks";
 import { type AnnotationTarget, useComposer } from "../../stores/composer";
-import { AnnotationImageButton, AnnotationImageStrip, useAnnotationImages } from "./AnnotationImages";
+import { AnnotationAddButton, AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";
+import { IdeaEditor, type IdeaEditorHandle } from "../backlog/IdeaEditor";
+import { type TokenDoc, insertAttachments, reconcileDoc, removeImage, removeFile, imageTokenRegex, fileTokenRegex } from "../backlog/ideaTokens";
 import { useSessions } from "../../stores/sessions";
 import { resolveAnnotationKey, revealSideChatFor } from "../sidechat/annotationRoute";
 import { MAX_SIDE_CHAT_DEPTH } from "../sidechat/depth";
@@ -81,7 +83,7 @@ function BubbleAction({
 			className={clsx(
 				"press-scale flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium transition-colors cursor-pointer select-none",
 				primary
-					? "bg-[var(--text)] text-[var(--bg-panel)] hover:opacity-85"
+					? "text-[var(--text)] hover:bg-[var(--ghost-hover)]"
 					: "text-[var(--text-60)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]",
 			)}
 		>
@@ -108,7 +110,7 @@ export function SelectionToolbar({
 	const { t } = useT();
 	const [sel, setSel] = useState<Sel | null>(null);
 	const [commenting, setCommenting] = useState(false);
-	const [draft, setDraft] = useState("");
+	const [doc, setDoc] = useState<TokenDoc>({ text: "", images: [], files: [] });
 	const addAnnotation = useComposer((s) => s.addAnnotation);
 	const focusComposer = useComposer((s) => s.focusComposer);
 	const setAnnotationTarget = useComposer((s) => s.setAnnotationTarget);
@@ -122,23 +124,20 @@ export function SelectionToolbar({
 	const handbackMode = useDisplayPrefs((s) => s.sideChatHandback);
 	const showSendToMain = showSendToMainBubbleAction(handbackMode, isSideKind);
 	const boxRef = useRef<HTMLDivElement>(null);
-	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const editorRef = useRef<IdeaEditorHandle>(null);
 	const selRef = useRef<Sel | null>(null);
 	selRef.current = sel;
 	// Dismissal runs from native listeners; refs give it the latest snapshot
 	// even when it fires inside the same event that just updated the draft.
-	const draftRef = useRef(draft);
-	draftRef.current = draft;
+	const docRef = useRef(doc);
+	const setDocSynced = useCallback((next: TokenDoc) => { docRef.current = next; setDoc(next); }, []);
 	const commentingRef = useRef(commenting);
 	commentingRef.current = commenting;
 	const activeTargetRef = useRef<AnnotationTarget>("main");
-	const [images, setImages] = useState<string[]>([]);
-	const imagesRef = useRef<string[]>([]);
-	imagesRef.current = images;
-	const setImagesSynced = useCallback((next: string[]) => {
-		imagesRef.current = next;
-		setImages(next);
-	}, []);
+	const activeImageSlots = new Set([...doc.text.matchAll(imageTokenRegex())].map((m) => Number(m[1])));
+	const activeFileSlots = new Set([...doc.text.matchAll(fileTokenRegex())].map((m) => Number(m[1])));
+	const activeImages = doc.images.flatMap((path, i) => activeImageSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
+	const activeFiles = (doc.files ?? []).flatMap((path, i) => activeFileSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
 	const pendingActionRef = useRef<"submit" | "stage" | null>(null);
 	const needsInitialFocusRef = useRef(false);
 	const nativeRangeRef = useRef<Range | null>(null);
@@ -149,15 +148,18 @@ export function SelectionToolbar({
 		setNativeRangeVersion((version) => version + 1);
 	}, []);
 	const idleRef = useRef<() => void>(() => {});
-	const imageInput = useAnnotationImages(images, setImagesSynced, () => idleRef.current());
-	const { pendingRef, invalidate: invalidateImages } = imageInput;
+	const attach = useAnnotationAttachments((added) => {
+		const result = insertAttachments(docRef.current, editorRef.current?.caret() ?? docRef.current.text.length, added);
+		setDocSynced(result.doc);
+		editorRef.current?.placeCaret(result.caret);
+	}, () => idleRef.current());
+	const { pendingRef, invalidate: invalidateImages } = attach;
 
 	const clearSel = useCallback(() => {
 		// Snapshot-clear synchronously: a second dismiss in the same event (e.g.
 		// send's click followed by mouseup) must see "nothing open" and no-op.
 		selRef.current = null;
-		draftRef.current = "";
-		imagesRef.current = [];
+		docRef.current = { text: "", images: [], files: [] };
 		commentingRef.current = false;
 		activeTargetRef.current = "main";
 		pendingActionRef.current = null;
@@ -166,8 +168,7 @@ export function SelectionToolbar({
 		invalidateImages();
 		setSel(null);
 		setCommenting(false);
-		setDraft("");
-		setImages((prev) => (prev.length === 0 ? prev : []));
+		setDoc(docRef.current);
 	}, [invalidateImages]);
 
 	const destKey = useCallback(
@@ -200,13 +201,15 @@ export function SelectionToolbar({
 	/** Quote + typed comment staged into the composer (no focus side-effects). */
 	const stageDraft = useCallback(() => {
 		const sel = selRef.current;
-		const comment = draftRef.current.trim();
-		const images = imagesRef.current;
-		if (!sel || !commentingRef.current || (!comment && images.length === 0)) return;
+		const reconciled = reconcileDoc(docRef.current);
+		const comment = reconciled.text.trim();
+		const { images, files = [] } = reconciled;
+		if (!sel || !commentingRef.current || (!comment && !images.length && !files.length)) return;
 		const body = {
 			...quoteSource(sel),
 			comment: comment || undefined,
 			...(images.length > 0 ? { images } : {}),
+			...(files.length ? { files } : {}),
 		};
 		const dest = destKey();
 		useComposer.getState().addAnnotation(dest, body);
@@ -241,7 +244,8 @@ export function SelectionToolbar({
 		activeTargetRef.current = effective;
 		if (!inSideChat) setAnnotationTarget(effective);
 		needsInitialFocusRef.current = true;
-		setDraft("");
+		setDocSynced({ text: "", images: [], files: [] });
+		editorRef.current?.focus();
 		setCommenting(true);
 	};
 
@@ -252,11 +256,13 @@ export function SelectionToolbar({
 			pendingActionRef.current = "submit";
 			return;
 		}
-		const comment = draftRef.current.trim();
+		const reconciled = reconcileDoc(docRef.current);
+		const comment = reconciled.text.trim();
 		const body = {
 			...quoteSource(sel),
 			comment: comment || undefined,
-			...(imagesRef.current.length > 0 ? { images: imagesRef.current } : {}),
+			...(reconciled.images.length ? { images: reconciled.images } : {}),
+			...(reconciled.files?.length ? { files: reconciled.files } : {}),
 		};
 		// Main chat: the remembered target; inside a side chat: always its own composer.
 		const dest = destKey();
@@ -285,25 +291,11 @@ export function SelectionToolbar({
 	// first typed character goes directly into it, without stealing focus on rerenders.
 	useLayoutEffect(() => {
 		if (!commenting || !needsInitialFocusRef.current) return;
-		const ta = inputRef.current;
-		if (!ta) return;
+		if (!editorRef.current) return;
 		needsInitialFocusRef.current = false;
-		ta.focus({ preventScroll: true });
-		const end = ta.value.length;
-		ta.setSelectionRange(end, end);
+		editorRef.current.focus();
 	}, [commenting]);
 
-	// Auto-growing comment box: one line tall at first, expands with the text
-	// up to COMMENT_MAX_HEIGHT, then scrolls (mirrors the main Composer).
-	useEffect(() => {
-		const ta = inputRef.current;
-		if (!commenting || !ta) return;
-		ta.style.height = "auto";
-		// Never let the placeholder determine the height of an empty editor.
-		const height = draft ? ta.scrollHeight : 0;
-		if (draft) ta.style.height = `${Math.min(height, COMMENT_MAX_HEIGHT)}px`;
-		ta.style.overflowY = height > COMMENT_MAX_HEIGHT ? "auto" : "hidden";
-	}, [commenting, draft]);
     const pendingRange = commenting ? sel?.range : undefined;
     useEffect(() => {
         const onSelectionChange = () => {
@@ -495,18 +487,18 @@ export function SelectionToolbar({
             <RangeHighlightOverlay rootRef={containerRef} ranges={nativeRange ? [nativeRange] : []} tone="native" />
             <RangeHighlightOverlay rootRef={containerRef} ranges={pendingRange ? [pendingRange] : []} tone="pending" />
             {sel && (
-                <SelectionBubble anchor={sel.rect} ref={boxRef} className={commenting ? "!rounded-2xl !p-1.5" : undefined}>
+                <SelectionBubble anchor={sel.rect} ref={boxRef} className={commenting ? "!rounded-[20px] !p-1.5" : undefined}>
 			{/* Read by MessageList: no auto-scroll while the annotation bubble is open. */}
 			<div data-selection-toolbar-active="true" className="contents">
 			{commenting ? (
-				<div className="flex flex-col gap-1 px-1.5 py-1">
-				<AnnotationImageStrip paths={images} onRemove={imageInput.remove} className="px-1" />
+				<div className={clsx("flex w-[240px] max-w-[calc(100vw-2rem)] flex-col gap-1.5", attach.dragging && "rounded-[14px] outline-dashed outline-1 outline-[var(--accent)]")} {...attach.dropProps}>
+				<AnnotationAttachmentStrip images={activeImages} files={activeFiles} onRemoveImage={(n) => setDocSynced(removeImage(docRef.current, n))} onRemoveFile={(n) => setDocSynced(removeFile(docRef.current, n))} className="px-1 pt-0.5" />
 				<div className="flex items-end gap-1.5">
-					<textarea
-						ref={inputRef}
-						rows={1}
-						value={draft}
-						onChange={(e) => setDraft(e.target.value)}
+					<AnnotationAddButton onClick={attach.pick} busy={attach.busy} />
+					<div className="min-w-0 flex-1"><IdeaEditor
+						ref={editorRef}
+						doc={doc}
+						onChange={setDocSynced}
 						onKeyDown={(e) => {
 							if (e.key !== "Enter") return;
 							// Same keys as the main Composer's "enter" mode: Enter sends,
@@ -530,29 +522,27 @@ export function SelectionToolbar({
 								e.preventDefault();
 							}
 						}}
-						onPaste={imageInput.onPaste}
+						onPaste={attach.onPaste}
 						placeholder={t("chatView.selection.annotateAria")}
-						aria-label={t("chatView.selection.annotateAria")}
-						className="w-60 min-w-0 resize-none overflow-x-hidden rounded-xl bg-transparent px-2.5 py-1.5 text-[12px] leading-[1.4] text-[var(--text)] outline-none !outline-none focus:outline-none focus:ring-0 placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-[var(--text-30,var(--text-dim))]"
-					/>
-					<div className="flex shrink-0 items-center gap-1 pb-1">
-						<AnnotationImageButton onClick={imageInput.pick} busy={imageInput.busy} />
+						ariaLabel={t("chatView.selection.annotateAria")}
+						minHeight={28} maxHeight={COMMENT_MAX_HEIGHT}
+						textClass="text-[12.5px] leading-[18px]" bgClass="bg-transparent" boxClass="border-transparent !px-1 !py-[5px]"
+					/></div>
 						<button
 							type="button"
 							aria-label={t("chatView.selection.confirmAnnotationAria")}
 							title={t("chatView.selection.confirmAnnotationTitle")}
 							onClick={submitQuote}
-							className="press-scale flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg-panel)] transition-opacity hover:opacity-80"
+							className="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--text)] text-[var(--bg-panel)] transition-opacity hover:opacity-80"
 						>
-							<ArrowUp size={13} strokeWidth={2.5} />
+							<ArrowUp size={14} strokeWidth={2.4} />
 						</button>
-					</div>
 				</div>
 				</div>
 			) : (
 				<>
 					<BubbleAction
-						icon={<MessageSquareQuote size={12} />}
+						icon={<MessageSquareQuote size={13} />}
 						label={t("chatView.selection.actionAnnotate")}
 						onClick={() => startComment("main")}
 						primary
@@ -561,7 +551,7 @@ export function SelectionToolbar({
 						<>
 							<span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-[var(--line,var(--border))]" />
 							<BubbleAction
-								icon={<MessageSquareQuote size={12} />}
+								icon={<PanelRight size={13} />}
 								label={t("chatView.selection.actionAnnotateToSideChat")}
 								onClick={() => startComment("sidechat")}
 							/>
@@ -571,7 +561,7 @@ export function SelectionToolbar({
 						<>
 							<span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-[var(--line,var(--border))]" />
 							<BubbleAction
-								icon={<CornerUpLeft size={12} />}
+								icon={<CornerUpLeft size={13} />}
 								label={t("chatView.selection.actionSendToMain")}
 								onClick={() => {
 									stageInParent(sessionId, sel.text);

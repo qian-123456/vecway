@@ -121,7 +121,11 @@ export function buildIdeasMarkdown(
 			const tail = legacyImages.map((p) => resolveImageLink(p)).join(" ");
 			body = body.trim().length > 0 ? `${body.trimEnd()} ${tail}` : tail;
 		}
-		return body.trim();
+		return body.replace(/\[(?:文件|File)(?:\s*#\d+)?:\s*([^\]]+?)\s*\]/gu, (_m, raw: string) => {
+			const path = raw.trim();
+			const label = baseFileName(path, path).replace(/[\[\]\\]/g, "\\$&");
+			return `[${label}](${markdownTarget(path)})`;
+		}).trim();
 	};
 
 	const renderContextLines = (item: BacklogItem, indent: string): string[] => {

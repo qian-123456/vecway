@@ -368,7 +368,7 @@ describe("annotation images in the outgoing payload", () => {
 		liveFor(S1);
 		useComposer.setState({
 			drafts: { [S1]: "see this" },
-			annotations: { [S1]: [{ id: "a1", source: "chat", text: "quote", images: ["/tmp/ann.png"] }] },
+			annotations: { [S1]: [{ id: "a1", source: "message", text: "quote", comment: "Check 🖼️ #1 and 📎#1", images: ["/tmp/ann.png"], files: ["/tmp/ann.pdf"] }] },
 		} as never);
 		render(<Composer sessionId={S1} />);
 		await flush();
@@ -380,7 +380,8 @@ describe("annotation images in the outgoing payload", () => {
 			images?: Array<{ type: string; data: string; mimeType: string }>;
 		};
 		expect(sent.images).toEqual([{ type: "image", data: PNG_B64, mimeType: "image/png" }]);
-		expect(message).toContain("[图片: /tmp/ann.png]");
+		expect(message).toContain("[Image #1: /tmp/ann.png]");
+		expect(message).toContain("Check [Image #1: /tmp/ann.png] and [文件 #1: /tmp/ann.pdf]");
 		// The optimistic echo carries the annotation image exactly once (deduped against the text reference).
 		const echo = useLive.getState().sessions[S1]?.pendingUserEchoes[0];
 		expect(echo?.images?.filter((i) => i.path === "/tmp/ann.png")).toHaveLength(1);

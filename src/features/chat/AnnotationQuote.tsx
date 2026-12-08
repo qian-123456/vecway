@@ -6,34 +6,8 @@ import clsx from "clsx";
 import { useRef, useState } from "react";
 import { useLineClampOverflow } from "../../lib/useLineClamp";
 import { useT } from "../../stores/language";
-import { AnnotationImageStrip } from "./AnnotationImages";
+import { renderUserTextWithChips } from "./userTextChips";
 import type { QuoteCard } from "./annotationQuoteParse";
-
-const QUOTE_IMAGE_REF_RE = /\[(?:图片|Image):\s*([^\]]+)\]/gu;
-
-/** Extract `[图片: path]` / `[Image: path]` references from a quote card's comment. */
-export function splitCommentImages(comment: string | undefined): { text: string; images: string[] } {
-	if (!comment) return { text: "", images: [] };
-	const images: string[] = [];
-	const text = comment
-		.replace(QUOTE_IMAGE_REF_RE, (_match, rawPath: string) => {
-			const p = rawPath.trim();
-			if (p && !images.includes(p)) images.push(p);
-			return "";
-		})
-		.replace(/[ \t]+\n/g, "\n")
-		.trim();
-	return { text, images };
-}
-
-/** Collect every unique image path embedded in `cards` (for deduplicating bubble-top strips). */
-export function collectQuoteCardImages(cards: readonly QuoteCard[]): Set<string> {
-	const out = new Set<string>();
-	for (const c of cards) {
-		for (const p of splitCommentImages(c.comment).images) out.add(p);
-	}
-	return out;
-}
 
 const QUOTE_LINES = 3;
 
@@ -121,17 +95,20 @@ function QuoteStrip({ card }: { card: QuoteCard }) {
 /** Quote/note pairs at the top of a sent user bubble; numbers only when there are several. */
 export function QuoteCards({
 	cards,
-	onOpenImage,
+	onOpenImageNum = () => {},
+	resolveImageNum,
+	resolveFileNum,
 }: {
 	cards: readonly QuoteCard[];
 	/** Optional external preview handler (shares the message's ImagePreviewModal gallery). */
-	onOpenImage?: (path: string) => void;
+	onOpenImageNum?: (num: number) => void;
+	resolveImageNum?: (path: string) => number | undefined;
+	resolveFileNum?: (path: string) => number | undefined;
 }) {
 	const numbered = cards.length > 1;
 	return (
 		<div className="flex flex-col gap-2 text-[13px] leading-5">
 			{cards.map((c, i) => {
-				const { text: commentText, images: commentImages } = splitCommentImages(c.comment);
 				return (
 					<div
 						key={c.n}
@@ -147,16 +124,10 @@ export function QuoteCards({
 						)}
 						<div className="flex min-w-0 flex-1 flex-col gap-1">
 							{(c.quote || c.label) && <QuoteStrip card={c} />}
-							{commentText && (
-								// border-l-2 + pl-2 mirrors the quote strip so the comment starts exactly under the quoted text.
-								<div className="whitespace-pre-wrap break-words border-l-2 border-transparent pl-2 text-[var(--text)]">{commentText}</div>
-							)}
-							{commentImages.length > 0 && (
-								<AnnotationImageStrip
-									paths={commentImages}
-									onOpenPath={onOpenImage ? (path) => onOpenImage(path) : undefined}
-									className="border-l-2 border-transparent pl-2 pt-0.5"
-								/>
+							{c.comment && (
+								<div className="whitespace-pre-wrap break-words border-l-2 border-transparent pl-2 text-[var(--text)]">
+									{renderUserTextWithChips(c.comment, onOpenImageNum, { resolveImageNum, resolveFileNum })}
+								</div>
 							)}
 						</div>
 					</div>

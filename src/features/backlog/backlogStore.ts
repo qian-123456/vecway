@@ -10,6 +10,7 @@ export interface BacklogDraft {
 	text: string;
 	kind: BacklogKind;
 	images: string[];
+	files: string[];
 }
 
 export interface BacklogEditBuffer {
@@ -17,6 +18,7 @@ export interface BacklogEditBuffer {
 	/** Editable text: image tokens (`🖼️ #N`) index into `images`. */
 	text: string;
 	images?: string[];
+	files?: string[];
 }
 
 const DRAFT_KEY = "ompws:backlog-draft";
@@ -42,18 +44,19 @@ function readLastKind(): BacklogKind {
 }
 
 function readDraft(key: string, fallbackKind: BacklogKind): BacklogDraft {
-	const empty = { text: "", kind: fallbackKind, images: [] };
+	const empty = { text: "", kind: fallbackKind, images: [], files: [] };
 	try {
 		const raw = localStorage.getItem(key);
 		if (!raw) return empty;
 		const v = JSON.parse(raw) as Partial<BacklogDraft> & { stableImageSlots?: boolean };
 		const doc = {
 			text: typeof v.text === "string" ? v.text : "",
+			files: Array.isArray(v.files) ? v.files.filter((p): p is string => typeof p === "string") : [],
 			images: Array.isArray(v.images)
 				? v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath)
 				: [],
 		};
-		return { ...(v.stableImageSlots ? doc : ensureTokens(doc)), kind: isKind(v.kind) ? v.kind : fallbackKind };
+		return { ...(v.stableImageSlots ? doc : ensureTokens(doc)), files: doc.files, kind: isKind(v.kind) ? v.kind : fallbackKind };
 	} catch {
 		return empty;
 	}
@@ -66,7 +69,7 @@ function readEditBuffer(): BacklogEditBuffer | null {
 		const v = JSON.parse(raw) as Partial<BacklogEditBuffer> & { stableImageSlots?: boolean };
 		if (typeof v.id !== "string" || typeof v.text !== "string") return null;
 		if (!Array.isArray(v.images)) return { id: v.id, text: v.text };
-		const doc = { text: v.text, images: v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath) };
+		const doc = { text: v.text, files: Array.isArray(v.files) ? v.files.filter((p): p is string => typeof p === "string") : [], images: v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath) };
 		return { id: v.id, ...(v.stableImageSlots ? doc : ensureTokens(doc)) };
 	} catch {
 		return null;
@@ -145,7 +148,7 @@ export const useBacklog = create<BacklogState>((set, get) => ({
 		write(DRAFT_KEY, JSON.stringify({ ...draft, stableImageSlots: true }));
 	},
 	clearDraft: () => {
-		set({ draft: { text: "", kind: get().lastKind, images: [] } });
+		set({ draft: { text: "", kind: get().lastKind, images: [], files: [] } });
 		write(DRAFT_KEY, null);
 	},
 	editBuffer: readEditBuffer(),

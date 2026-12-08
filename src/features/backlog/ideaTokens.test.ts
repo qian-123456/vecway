@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
 	docToStored,
+	fileToken,
+	fileTokenRegex,
+	insertAttachments,
+	insertFiles,
+	removeFile,
 	ensureTokens,
 	insertImages,
 	reconcileDoc,
@@ -106,5 +111,32 @@ describe("ensureTokens", () => {
 		});
 		const d = { text: "🖼️ #1", images: ["/a"] };
 		expect(ensureTokens(d)).toBe(d);
+	});
+});
+
+
+describe("mixed file and image attachments", () => {
+	it("round-trips legacy numbered files without conflating image slots", () => {
+		const doc = storedToDoc("[文件: /a.pdf] [图片: /i.png] [File #9: /b.txt] [文件 #4: /a.pdf]");
+		expect(doc).toEqual({ text: "📎 #1 🖼️ #1 📎 #2 📎 #1", images: ["/i.png"], files: ["/a.pdf", "/b.txt"] });
+		expect(docToStored(doc)).toBe("[文件: /a.pdf] [图片: /i.png] [文件: /b.txt] [文件: /a.pdf]");
+		expect(splitTokens(doc.text).filter((part) => part.kind !== "text").map((part) => part.kind)).toEqual(["file", "image", "file", "file"]);
+		expect(fileToken(2)).toBe("📎 #2");
+		expect([...doc.text.matchAll(fileTokenRegex())].map((m) => Number(m[1]))).toEqual([1, 2, 1]);
+	});
+
+	it("compacts each attachment family independently and drops dangling tokens", () => {
+		const doc = { text: "📎 #2 🖼️ #2 📎 #99", images: ["/unused.png", "/used.png"], files: ["/unused.pdf", "/used.pdf"] };
+		expect(reconcileDoc(doc)).toEqual({ text: "📎 #1 🖼️ #1 ", images: ["/used.png"], files: ["/used.pdf"] });
+		expect(removeImage({ text: "🖼️ #1 📎 #1", images: ["/i"], files: ["/f"] }, 1)).toEqual({ text: " 📎 #1", images: [], files: ["/f"] });
+		expect(removeFile({ text: "🖼️ #1 📎 #1 📎 #2 📎 #1", images: ["/i"], files: ["/a", "/b"] }, 1)).toEqual({ text: "🖼️ #1  📎 #1 ", images: ["/i"], files: ["/b"] });
+	});
+
+	it("inserts both families at the caret and reuses existing paths", () => {
+		const result = insertAttachments({ text: "ab", images: ["/i"], files: ["/a"] }, 1, { images: ["/i"], files: ["/a", "/b"] });
+		expect(result.doc).toEqual({ text: "a 🖼️ #1 📎 #1 📎 #2 b", images: ["/i"], files: ["/a", "/b"] });
+		expect(result.caret).toBe("a 🖼️ #1 📎 #1 📎 #2 ".length);
+		expect(insertFiles({ text: "", images: [] }, 0, ["/f"]).doc).toEqual({ text: "📎 #1", images: [], files: ["/f"] });
+		expect(ensureTokens({ text: "x", images: ["/i"], files: ["/f"] }).text).toBe("x 🖼️ #1 📎 #1");
 	});
 });

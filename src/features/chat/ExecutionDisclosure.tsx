@@ -16,12 +16,13 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "
 import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/contracts";
 import { prefersReducedMotion } from "../../lib/motion";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
-import { AttachmentThumb } from "./ImageChips";
+import { AttachmentThumb, FileChip } from "./ImageChips";
+import { parseInlineFiles } from "./fileAttach";
 import { ToolOutputGallery } from "./ToolOutputGallery";
-import { collectUserImages } from "../../stores/live";
+import { collectUserImages, imageMarkerPath } from "../../stores/live";
 import { openImageOrExplain } from "./imageAvailability";
 import { renderUserTextWithChips, stripImageMarkers } from "./userTextChips";
-import { collectQuoteCardImages, QuoteCards } from "./AnnotationQuote";
+import { QuoteCards } from "./AnnotationQuote";
 import { parseAnnotationQuotes } from "./annotationQuoteParse";
 import { useDisplayPrefs } from "../../stores/displayPrefs";
 import { useLive } from "../../stores/live";
@@ -189,19 +190,19 @@ export function UserMessageBubble({
 	);
 	const hasBody = stripImageMarkers(text).length > 0 || /\[(?:File|文件)\s*#|📎\s*#/u.test(text);
 	const quotes = useMemo(() => parseAnnotationQuotes(text), [text]);
-	const quoteImageSet = useMemo(
-		() => (quotes ? collectQuoteCardImages(quotes.cards) : null),
-		[quotes],
-	);
-	const topImages = useMemo(
-		() => (quoteImageSet ? images.filter((img) => !quoteImageSet.has(img.path)) : images),
-		[images, quoteImageSet],
-	);
+	const fileAttachments = useMemo(() => {
+		const seen = new Set<string>();
+		return parseInlineFiles(text).filter((token): token is typeof token & { path: string } => {
+			if (!token.path || seen.has(token.path)) return false;
+			seen.add(token.path);
+			return true;
+		});
+	}, [text]);
 	return (
 		<>
-			{topImages.length > 0 && (
+			{(images.length > 0 || fileAttachments.length > 0) && (
 				<div className="flex max-w-[70%] flex-wrap items-start justify-end gap-1.5">
-					{topImages.map((img) => {
+					{images.map((img) => {
 						const galleryIndex = images.indexOf(img);
 						return (
 							<AttachmentThumb
@@ -214,6 +215,7 @@ export function UserMessageBubble({
 							/>
 						);
 					})}
+					{fileAttachments.map((file) => <FileChip key={file.path} path={file.path} index={file.index} variant="bubble" />)}
 				</div>
 			)}
 			{preview !== null && images.length > 0 && (
@@ -231,10 +233,9 @@ export function UserMessageBubble({
 					{quotes && (
 						<QuoteCards
 							cards={quotes.cards}
-							onOpenImage={(path) => {
-								const idx = images.findIndex((img) => img.path === path);
-								if (idx >= 0) setPreview(idx);
-							}}
+							onOpenImageNum={(num) => void openImageOrExplain(imageSlots, num, setPreview)}
+							resolveImageNum={(path) => { const idx = images.findIndex((img) => img.path === path || imageMarkerPath(img.marker) === path); return idx >= 0 ? idx + 1 : undefined; }}
+							resolveFileNum={(path) => fileAttachments.find((file) => file.path === path)?.index}
 						/>
 					)}
 					{(!quotes || quotes.body) && (

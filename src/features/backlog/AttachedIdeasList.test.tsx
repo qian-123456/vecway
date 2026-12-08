@@ -66,6 +66,17 @@ afterEach(() => {
 });
 
 describe("attachedIdeaUtils", () => {
+	it("preserves files and deduplicates numbered and stored references after base files", () => {
+		const item = backlogItemToAttachedIdea(makeBacklog("files", "[文件: /shared.pdf] [File #8: /new.txt]"));
+		expect(item.files).toEqual(["/shared.pdf", "/new.txt"]);
+		const result = serializeAttachedIdeasForPrompt([
+			item,
+			makeAttached("more", "[文件: /new.txt] 📎 #1", { files: ["/extra.zip"] }),
+		], [], { baseFiles: [{ path: "/shared.pdf" }] });
+		expect(result.files).toEqual(["/new.txt", "/extra.zip"]);
+		expect(result.text).toBe("1. [想法] [文件 #1: /shared.pdf] [文件 #2: /new.txt]\n2. [想法] [文件 #2: /new.txt] [文件 #3: /extra.zip]");
+	});
+
 	it("converts backlog items with inline and legacy ref images into discrete editable copies", () => {
 		const item = makeBacklog("b1", "检查样式 [图片: /one.png] [图片: /one.png]", {
 			kind: "bug",
@@ -121,6 +132,7 @@ describe("attachedIdeaUtils", () => {
 		expect(result).toEqual({
 			text: "[缺陷] 单独一条 [Image #1: /solo.png]",
 			images: ["/solo.png"],
+			files: [],
 			ideaIds: ["solo"],
 		});
 	});

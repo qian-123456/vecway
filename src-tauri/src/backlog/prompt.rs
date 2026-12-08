@@ -103,6 +103,32 @@ impl ImageNumbering {
     }
 }
 
+/// Running file slots across all items in a dispatched message.
+#[derive(Default)]
+struct FileNumbering {
+    paths: Vec<String>,
+}
+
+impl FileNumbering {
+    fn rewrite(&mut self, text: &str) -> String {
+        static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\[(?:文件|File)(?:\s*#\d+)?:\s*([^\]]+?)\s*\]").unwrap()
+        });
+        RE.replace_all(text, |c: &regex::Captures| {
+            let path = c[1].trim();
+            let slot = match self.paths.iter().position(|p| p == path) {
+                Some(i) => i + 1,
+                None => {
+                    self.paths.push(path.to_string());
+                    self.paths.len()
+                }
+            };
+            format!("[文件 #{slot}: {path}]")
+        })
+        .into_owned()
+    }
+}
+
 pub const BUILTIN_DISPATCH_PRESET_IDS: &[&str] = &["confirm", "execute", "plain"];
 
 pub fn default_dispatch_preset(id: &str) -> Option<IdeaDispatchPreset> {
@@ -245,9 +271,10 @@ pub async fn build_batch(state: &AppState, items: &[BacklogItem]) -> String {
         return build_with_preset(state, item, preset.as_ref()).await;
     }
     let mut nums = ImageNumbering::default();
+    let mut files = FileNumbering::default();
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
-        let text = nums.rewrite(&item.text);
+        let text = files.rewrite(&nums.rewrite(&item.text));
         let refs = render_refs(state, item, &mut nums).await;
         entries.push((item.kind, text, refs));
     }
@@ -320,7 +347,8 @@ pub async fn build_with_preset(
     preset: Option<&IdeaDispatchPreset>,
 ) -> String {
     let mut nums = ImageNumbering::default();
-    let text = nums.rewrite(&item.text);
+    let mut files = FileNumbering::default();
+    let text = files.rewrite(&nums.rewrite(&item.text));
     let refs = render_refs(state, item, &mut nums).await;
     compose_single_with_preset(item.kind, &text, &refs, preset)
 }
@@ -377,6 +405,19 @@ async fn render_refs(state: &AppState, item: &BacklogItem, nums: &mut ImageNumbe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_files_globally_and_reuses_paths() {
+        let mut n = FileNumbering::default();
+        assert_eq!(
+            n.rewrite("[文件: /a.pdf] [文件 #9: /b.txt] [File #7: /a.pdf]"),
+            "[文件 #1: /a.pdf] [文件 #2: /b.txt] [文件 #1: /a.pdf]"
+        );
+        assert_eq!(
+            n.rewrite("[File #12: /c.zip] [文件: /b.txt]"),
+            "[文件 #3: /c.zip] [文件 #2: /b.txt]"
+        );
+    }
 
     #[test]
     fn batch_prompt_has_single_preamble_and_closing() {

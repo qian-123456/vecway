@@ -166,7 +166,7 @@ export function IdeasPanel({
 		const d = storedToDoc(item.text, refImagePaths(item.refs));
 		setEditingKind(item.kind);
 		setEditingProject(null);
-		setEditBuffer({ id: item.id, text: d.text, images: d.images });
+		setEditBuffer({ id: item.id, ...d });
 	};
 	const saveEdit = async (id: string) => {
 		const buf = useBacklog.getState().editBuffer;

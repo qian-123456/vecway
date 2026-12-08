@@ -1,6 +1,6 @@
 import type { AttachedIdeaItem, BacklogItem, BacklogKind, IdeaDispatchPreset } from "../../lib/contracts";
 import { applyDispatchPreset } from "./dispatchPresets";
-import { imageToken, imageTokenRegex, refImagePaths, removeImage, storedToDoc, type TokenDoc } from "./ideaTokens";
+import { fileTokenRegex, imageToken, imageTokenRegex, refImagePaths, removeImage, storedToDoc, type TokenDoc } from "./ideaTokens";
 
 const STORED_IMAGE_TAG = /\[图片:\s*([^\]]+?)\s*\]/g;
 const KIND_LABEL: Record<BacklogKind, string> = { bug: "缺陷", idea: "想法" };
@@ -13,6 +13,7 @@ export function backlogItemToAttachedIdea(item: BacklogItem): AttachedIdeaItem {
 		kind: item.kind,
 		text: doc.text,
 		images: doc.images,
+		...(doc.files ? { files: doc.files } : {}),
 	};
 }
 
@@ -111,7 +112,7 @@ export function removeImagePathFromIdea(
 	const target = targetPath.trim();
 	if (!target) return null;
 
-	let next: TokenDoc = { text: item.text, images: [...item.images] };
+	let next: TokenDoc = { text: item.text, images: [...item.images], ...(item.files ? { files: [...item.files] } : {}) };
 	let changed = false;
 
 	while (true) {
@@ -140,6 +141,7 @@ export function removeImagePathFromIdea(
 export interface SerializedAttachedIdeas {
 	text: string;
 	images: string[];
+	files: string[];
 	ideaIds: string[];
 }
 
@@ -152,6 +154,7 @@ export interface SerializedAttachedIdeas {
  */
 export interface SerializeAttachedIdeasOptions {
 	preset?: Pick<IdeaDispatchPreset, "prefix" | "suffix"> | null;
+	baseFiles?: readonly { path: string }[];
 }
 
 export function serializeAttachedIdeasForPrompt(
@@ -159,7 +162,7 @@ export function serializeAttachedIdeasForPrompt(
 	baseImages: readonly { path: string }[] = [],
 	options?: SerializeAttachedIdeasOptions,
 ): SerializedAttachedIdeas {
-	if (items.length === 0) return { text: "", images: [], ideaIds: [] };
+	if (items.length === 0) return { text: "", images: [], files: [], ideaIds: [] };
 
 	const { addedImages, slotByPath } = collectAttachedIdeaImages(items, baseImages);
 	const markerFor = (rawPath: string): string => {
@@ -168,6 +171,17 @@ export function serializeAttachedIdeasForPrompt(
 		return slot !== undefined ? `[Image #${slot}: ${path}]` : "";
 	};
 
+	const addedFiles: string[] = [];
+	const fileSlots = new Map<string, number>();
+	const baseFiles = options?.baseFiles ?? [];
+	baseFiles.forEach(({ path }, i) => { const p = path.trim(); if (p && !fileSlots.has(p)) fileSlots.set(p, i + 1); });
+	const fileMarker = (raw: string | undefined): string => {
+		const path = raw?.trim();
+		if (!path) return "";
+		let slot = fileSlots.get(path);
+		if (slot === undefined) { addedFiles.push(path); slot = baseFiles.length + addedFiles.length; fileSlots.set(path, slot); }
+		return `[文件 #${slot}: ${path}]`;
+	};
 	const entries: Array<{ id: string; kind: BacklogKind; body: string }> = [];
 
 	for (const item of items) {
@@ -185,7 +199,21 @@ export function serializeAttachedIdeasForPrompt(
 			referencedPaths.add(path);
 			return markerFor(path);
 		});
+		const referencedFiles = new Set<string>();
+		const referenceFile = (raw: string | undefined) => {
+			const path = raw?.trim();
+			if (path) referencedFiles.add(path);
+			return fileMarker(path);
+		};
+		body = body.replace(fileTokenRegex(), (_m, n: string) => referenceFile(item.files?.[Number(n) - 1]));
+		body = body.replace(/\[(?:文件|File)(?:\s*#\d+)?:\s*([^\]]+?)\s*\]/gu, (_m, path: string) => referenceFile(path));
 		const extraMarkers: string[] = [];
+		for (const raw of item.files ?? []) {
+			const path = raw.trim();
+			if (!path || referencedFiles.has(path)) continue;
+			referencedFiles.add(path);
+			extraMarkers.push(fileMarker(path));
+		}
 		for (const raw of item.images) {
 			const clean = raw.trim();
 			if (!clean || referencedPaths.has(clean)) continue;
@@ -200,7 +228,7 @@ export function serializeAttachedIdeasForPrompt(
 		entries.push({ id: item.id, kind: item.kind, body: fullBody });
 	}
 
-	if (entries.length === 0) return { text: "", images: [], ideaIds: [] };
+	if (entries.length === 0) return { text: "", images: [], files: [], ideaIds: [] };
 
 	const seenIds = new Set<string>();
 	const ideaIds: string[] = [];
@@ -225,5 +253,5 @@ export function serializeAttachedIdeasForPrompt(
 		: entries.map((entry, idx) => formatEntry(entry, `${idx + 1}. `)).join("\n");
 	const text = options?.preset ? applyDispatchPreset(bodyText, options.preset) : bodyText;
 
-	return { text, images: addedImages, ideaIds };
+	return { text, images: addedImages, files: addedFiles, ideaIds };
 }

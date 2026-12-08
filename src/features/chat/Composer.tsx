@@ -1893,7 +1893,7 @@ export function Composer({
 							"suffix",
 							trackEdit,
 						);
-						const quoteBlocks = formatWithAnnotations("", textAnnotations);
+						const quoteBlocks = formatWithAnnotations("", textAnnotations, { baseImages: slashAttachments, baseFiles: currentSessionFiles });
 						await sendSlashPrompt(
 							target,
 							quoteBlocks ? `${command.trimEnd()}\n\n${quoteBlocks}` : command,
@@ -1941,6 +1941,7 @@ export function Composer({
 			const activeIdeaPreset = resolveDispatchPreset(currentSettings, sendIdeaPresetOverride);
 			const serializedIdeas = serializeAttachedIdeasForPrompt(currentAttachedIdeas, currentSessionImages, {
 				preset: activeIdeaPreset,
+				baseFiles: currentSessionFiles,
 			});
 			const attachedIdeaImages: ImageAttachment[] = serializedIdeas.images.map((path, i) => ({
 				id: `ideaimg-${i + 1}-${path}`,
@@ -1948,14 +1949,15 @@ export function Composer({
 				marker: `[Image #${mainImageAttachments.length + i + 1}]`,
 			}));
 			const baseAttachments = [...mainImageAttachments, ...attachedIdeaImages];
+			const baseFiles = [...currentSessionFiles, ...(serializedIdeas.files ?? []).map((path) => ({ path }))];
 			// Annotation-owned images ship as real attachments (deduped by path) next to the
-			// main ones; the `[图片: path]` references are written by formatWithAnnotations.
+			// main ones, using the same numbered slots in the annotation text.
 			const imageAttachments: ImageAttachment[] = [
 				...baseAttachments,
 				...annotationImageAttachments(textAnnotations, baseAttachments),
 			];
 
-			const quoteBlocks = formatWithAnnotations("", textAnnotations);
+			const quoteBlocks = formatWithAnnotations("", textAnnotations, { baseImages: baseAttachments, baseFiles });
 			const body = quoteBlocks ? outgoingRaw.trimEnd() : outgoingRaw;
 			const prefix = quoteBlocks && body ? `${quoteBlocks}\n\n` : quoteBlocks;
 			const userMessage = prefix + body;

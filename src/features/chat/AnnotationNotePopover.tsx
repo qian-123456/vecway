@@ -8,8 +8,11 @@ import { claimEscape } from "../../lib/escapeClaim";
 import { isComposing } from "../../lib/hooks";
 import { type Annotation, useComposer } from "../../stores/composer";
 import { useT } from "../../stores/language";
-import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { AnnotationImageButton, AnnotationImageStrip, useAnnotationImages } from "./AnnotationImages";
+import { IdeaEditor, type IdeaEditorHandle } from "../backlog/IdeaEditor";
+import { type TokenDoc, ensureTokens, insertAttachments, reconcileDoc, removeImage, removeFile, imageTokenRegex, fileTokenRegex } from "../backlog/ideaTokens";
+import { AnnotationAddButton, AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";
+import { renderUserTextWithChips } from "./userTextChips";
+import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { QuoteBlock } from "./AnnotationQuote";
 
 const CARD_CLASS =
@@ -39,30 +42,31 @@ export function AnnotationNotePopover({
 	onClose: () => void;
 }) {
 	const { t } = useT();
-	const [draft, setDraft] = useState(annotation.comment ?? "");
-	const draftRef = useRef(draft);
-	draftRef.current = draft;
-	const [images, setImages] = useState<string[]>(annotation.images ?? []);
-	const imagesRef = useRef(images);
-	imagesRef.current = images;
-	const setImagesSynced = useCallback((next: string[]) => {
-		imagesRef.current = next;
-		setImages(next);
-	}, []);
+	const [doc, setDoc] = useState<TokenDoc>(() => ensureTokens({ text: annotation.comment ?? "", images: annotation.images ?? [], files: annotation.files ?? [] }));
+	const docRef = useRef(doc);
+	const editorRef = useRef<IdeaEditorHandle>(null);
+	const setDocSynced = useCallback((next: TokenDoc) => { docRef.current = next; setDoc(next); }, []);
+	const activeImageSlots = new Set([...doc.text.matchAll(imageTokenRegex())].map((m) => Number(m[1])));
+	const activeFileSlots = new Set([...doc.text.matchAll(fileTokenRegex())].map((m) => Number(m[1])));
+	const activeImages = doc.images.flatMap((path, i) => activeImageSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
+	const activeFiles = (doc.files ?? []).flatMap((path, i) => activeFileSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
 
 	const settled = useRef(false);
 	const mounted = useRef(true);
 	const closeWhenIdle = useRef(false);
 	const popRef = useRef<HTMLDivElement>(null);
 	const id = annotation.id;
-	const imageInput = useAnnotationImages(
-		images,
-		(next) => {
-			setImagesSynced(next);
-			// Result landed after the popover unmounted (session switch): persist it directly.
+	const imageInput = useAnnotationAttachments(
+		(added) => {
+			const result = insertAttachments(docRef.current, editorRef.current?.caret() ?? docRef.current.text.length, added);
+			setDocSynced(result.doc);
+			editorRef.current?.placeCaret(result.caret);
 			if (!mounted.current) {
+				const reconciled = reconcileDoc(result.doc);
 				useComposer.getState().updateAnnotation(storeKey, id, {
-					images: next.length > 0 ? next : undefined,
+					comment: reconciled.text.trim() || undefined,
+					images: reconciled.images.length ? reconciled.images : undefined,
+					files: reconciled.files?.length ? reconciled.files : undefined,
 				});
 			}
 		},
@@ -83,9 +87,11 @@ export function AnnotationNotePopover({
 		// Discard (Esc) or done: pending results must not touch this annotation afterwards.
 		if (!save) imageInput.invalidate();
 		if (save) {
+			const reconciled = reconcileDoc(docRef.current);
 			useComposer.getState().updateAnnotation(storeKey, id, {
-				comment: draftRef.current.trim() || undefined,
-				images: imagesRef.current.length > 0 ? imagesRef.current : undefined,
+				comment: reconciled.text.trim() || undefined,
+				images: reconciled.images.length ? reconciled.images : undefined,
+				files: reconciled.files?.length ? reconciled.files : undefined,
 			});
 		}
 		onClose();
@@ -126,9 +132,11 @@ export function AnnotationNotePopover({
 		return () => {
 			mounted.current = false;
 			if (settled.current) return;
+			const reconciled = reconcileDoc(docRef.current);
 			useComposer.getState().updateAnnotation(storeKey, id, {
-				comment: draftRef.current.trim() || undefined,
-				images: imagesRef.current.length > 0 ? imagesRef.current : undefined,
+				comment: reconciled.text.trim() || undefined,
+				images: reconciled.images.length ? reconciled.images : undefined,
+				files: reconciled.files?.length ? reconciled.files : undefined,
 			});
 		};
 	}, [storeKey, id]);
@@ -143,12 +151,12 @@ export function AnnotationNotePopover({
 					<span className="whitespace-nowrap">{t("chat.annotation.sourceMessage")}</span>
 				</div>
 				<QuoteBlock text={annotation.text ?? ""} scrollWhenExpanded className="mt-1.5" />
-				<AutoGrowTextarea
-					autoFocus
-					maxHeightPx={160}
-					value={draft}
+				<div className="mt-2.5 rounded-xl border border-[var(--line,var(--border))] bg-[var(--bg)] p-1.5 transition-shadow focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[color-mix(in_oklab,var(--accent)_28%,transparent)]" {...imageInput.dropProps}>
+				<AnnotationAttachmentStrip images={activeImages} files={activeFiles} onRemoveImage={(n) => setDocSynced(removeImage(docRef.current, n))} onRemoveFile={(n) => setDocSynced(removeFile(docRef.current, n))} className="px-1 pb-1.5" />
+				<IdeaEditor
+					ref={editorRef} doc={doc} autoFocus minHeight={48} maxHeight={160}
 					placeholder={t("chat.annotation.notePlaceholder")}
-					onChange={(e) => setDraft(e.target.value)}
+					onChange={setDocSynced}
 					onPaste={imageInput.onPaste}
 					onKeyDown={(e) => {
 						if (isComposing(e)) return;
@@ -158,15 +166,14 @@ export function AnnotationNotePopover({
 							finish.current(true);
 						}
 					}}
-					className="mt-2.5 block min-h-[3.25rem] w-full resize-none rounded-lg border border-[var(--line,var(--border))] bg-[var(--bg)] px-2.5 py-2 text-[12px] leading-relaxed text-[var(--text)] outline-none transition-shadow placeholder:text-[var(--text-30,var(--text-dim))] focus:border-[var(--accent)] focus:ring-2 focus:ring-[color-mix(in_oklab,var(--accent)_28%,transparent)]"
-				/>
+					bgClass="bg-transparent" boxClass="border-transparent !px-1 !py-0.5" textClass="text-[12px] leading-relaxed"
+				/></div>
 				<div className="mt-1 text-[10px] leading-snug text-[var(--text-30,var(--text-dim))]">
 					{t("chat.annotation.keyHint")}
 				</div>
-				<AnnotationImageStrip paths={images} onRemove={imageInput.remove} className="mt-2" />
 				<div className="mt-2 flex items-center justify-between gap-2">
 					<div className="flex items-center gap-1">
-					<AnnotationImageButton onClick={imageInput.pick} busy={imageInput.busy} />
+					<AnnotationAddButton onClick={imageInput.pick} busy={imageInput.busy} />
 					<button
 						type="button"
 						onClick={() => {
@@ -207,6 +214,7 @@ export function AnnotationHoverCard({
 	n: number;
 }) {
 	const { t } = useT();
+	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 	return (
 		<FloatingLayer
 			anchor={anchor}
@@ -222,12 +230,13 @@ export function AnnotationHoverCard({
 					<span className="whitespace-nowrap">{t("chat.annotation.sourceMessage")}</span>
 				</div>
 				<div className={`mt-1.5 border-l-2 border-[var(--text-30)] pl-2.5 ${QUOTE_CLASS}`}>{annotation.text}</div>
+				<AnnotationAttachmentStrip images={annotation.images?.map((path, i) => ({ path, index: i + 1 }))} files={annotation.files?.map((path, i) => ({ path, index: i + 1 }))} className="mt-1.5 border-l-2 border-transparent pl-2.5" />
 				{annotation.comment && (
 					<div className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-transparent pl-2.5 text-[12px] text-[var(--text)]">
-						{t("chat.annotation.notePrefix", { comment: annotation.comment })}
+						{renderUserTextWithChips(annotation.comment, (n) => setPreviewIndex(n - 1))}
 					</div>
 				)}
-				<AnnotationImageStrip paths={annotation.images} className="mt-1.5 border-l-2 border-transparent pl-2.5" />
+				{previewIndex !== null && annotation.images?.[previewIndex] && <ImagePreviewModal images={annotation.images.map((path, i) => ({ path, marker: `#${i + 1}` }))} initialIndex={previewIndex} onClose={() => setPreviewIndex(null)} />}
 			</div>
 		</FloatingLayer>
 	);

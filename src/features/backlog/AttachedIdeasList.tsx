@@ -1,6 +1,10 @@
+import { openPath } from "@tauri-apps/plugin-opener";
+import { errMsg } from "../../lib/dialogs";
+import { toast } from "../../lib/toast";
+import { getImageTokenPalette } from "../chat/imageTokens";
 import clsx from "clsx";
-import { Check, ChevronDown, ChevronUp, Pencil, Settings as SettingsIcon, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Paperclip, Pencil, Settings as SettingsIcon, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { FloatingLayer, LIGHTBOX_SELECTOR, MODAL_SELECTOR } from "../../components/FloatingLayer";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import type { AttachedIdeaItem, BacklogKind, IdeaDispatchPreset } from "../../lib/contracts";
@@ -9,16 +13,32 @@ import { claimEscape, isEscapeClaimed } from "../../lib/escapeClaim";
 import { isComposing } from "../../lib/hooks";
 import { useT } from "../../stores/language";
 import { AttachmentThumb } from "../chat/ImageChips";
-import { renderHighlightedText } from "../chat/composerTextTokens";
+import { renderHighlightedText, type HighlightImageOpen } from "../chat/composerTextTokens";
 import { IdeaEditor, type IdeaEditorHandle } from "./IdeaEditor";
-import { AddImageButton, useImageAttach } from "./IdeaImages";
+import { AddImageButton, IdeaAttachmentStrip, useIdeaAttach } from "./IdeaImages";
 import { CHIP, KIND_META } from "./ideaStyles";
-import { ensureTokens, insertImages, reconcileDoc, removeImage, type TokenDoc } from "./ideaTokens";
+import { ensureTokens, insertAttachments, reconcileDoc, splitTokens, type TokenDoc } from "./ideaTokens";
 import {
 	collectAttachedIdeaImages,
 	remapIdeaTextTokensForDisplay,
 	removeImagePathFromIdea,
 } from "./attachedIdeaUtils";
+
+function AttachedIdeaText({ text, item, image }: { text: string; item: AttachedIdeaItem; image: HighlightImageOpen }) {
+	const { t } = useT();
+	return splitTokens(text).map((segment, i) => {
+		if (segment.kind !== "file") return <Fragment key={i}>{renderHighlightedText(segment.kind === "text" ? segment.value : segment.raw, image, false)}</Fragment>;
+		const path = item.files?.[segment.index - 1];
+		if (!path) return null;
+		const hex = getImageTokenPalette(segment.index).hex;
+		return <button key={i} type="button" title={t("backlog.clickToOpenFile", { path })}
+			className="mx-0.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1 align-baseline text-[11px] font-medium hover:brightness-125"
+			style={{ color: hex, backgroundColor: `${hex}22` }}
+			onClick={() => { void openPath(path).catch((err: unknown) => toast.error(t("backlog.openFileFailed", { error: errMsg(err) }))); }}>
+			<Paperclip className="h-3 w-3" />#{segment.index}
+		</button>;
+	});
+}
 
 const EMPTY_SLOT_MAP: ReadonlyMap<string, number> = new Map();
 
@@ -93,17 +113,15 @@ function AttachedIdeaEditRow({
 	index,
 	onSave,
 	onCancel,
-	onOpenPreview,
 }: {
 	item: AttachedIdeaItem;
 	index: number;
 	onSave: (next: AttachedIdeaItem) => void;
 	onCancel: () => void;
-	onOpenPreview: (images: string[], index: number) => void;
 }) {
 	const { t } = useT();
 	const [doc, setDoc] = useState<TokenDoc>(() =>
-		ensureTokens({ text: item.text, images: [...item.images] }),
+		ensureTokens({ text: item.text, images: [...item.images], ...(item.files ? { files: [...item.files] } : {}) }),
 	);
 	const docRef = useRef<TokenDoc>(doc);
 	const boxRef = useRef<HTMLDivElement>(null);
@@ -114,25 +132,26 @@ function AttachedIdeaEditRow({
 		setDoc(next);
 	};
 
-	const attach = useImageAttach((paths) => {
+	const attach = useIdeaAttach((added) => {
 		const current = docRef.current;
 		const caret = editorRef.current?.caret() ?? current.text.length;
-		const inserted = insertImages(current, caret, paths);
+		const inserted = insertAttachments(current, caret, added);
 		editorRef.current?.placeCaret(inserted.caret);
 		updateDoc(inserted.doc);
 	});
 
 	const cleaned = reconcileDoc(doc);
-	const canSave = cleaned.text.trim().length > 0 || cleaned.images.length > 0;
+	const canSave = cleaned.text.trim().length > 0 || cleaned.images.length > 0 || (cleaned.files?.length ?? 0) > 0;
 
 	const commitSave = () => {
 		const latest = reconcileDoc(docRef.current);
 		const text = latest.text.trim();
-		if (!text && latest.images.length === 0) return;
+		if (!text && latest.images.length === 0 && !latest.files?.length) return;
 		onSave({
 			...item,
 			text,
 			images: latest.images,
+			files: latest.files,
 		});
 	};
 
@@ -145,6 +164,7 @@ function AttachedIdeaEditRow({
 					attach.dragging && "outline-dashed outline-1 outline-[var(--accent)]",
 				)}
 			>
+				<IdeaAttachmentStrip doc={doc} onChange={updateDoc} />
 				<IdeaEditor
 					ref={editorRef}
 					doc={doc}
@@ -174,21 +194,6 @@ function AttachedIdeaEditRow({
 				/>
 			</div>
 
-			{doc.images.length > 0 && (
-				<div className="flex flex-wrap items-center gap-1.5">
-					{doc.images.map((path, imgIdx) => (
-						<AttachmentThumb
-							key={`${path}-${imgIdx}`}
-							path={path}
-							index={imgIdx + 1}
-							showIndex
-							variant="strip"
-							onOpen={() => onOpenPreview(doc.images, imgIdx)}
-							onRemove={() => updateDoc(removeImage(docRef.current, imgIdx + 1))}
-						/>
-					))}
-				</div>
-			)}
 
 			<div className="flex items-center justify-between gap-2">
 				<div className="flex items-center gap-1.5">
@@ -197,7 +202,7 @@ function AttachedIdeaEditRow({
 					</span>
 					<KindChip kind={item.kind} />
 					<AddImageButton onClick={attach.pick} className={ICON_BTN} />
-					{attach.fileInput}
+
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
 					<button
@@ -478,15 +483,6 @@ export function AttachedIdeasList({
 										setEditingId(null);
 									}}
 									onCancel={() => setEditingId(null)}
-									onOpenPreview={
-										externalImages
-											? (imgs, idx) => {
-													const path = imgs[idx]?.trim();
-													const slot = path ? activeSlotByPath.get(path) : undefined;
-													if (slot !== undefined) onOpenExternalImage?.(slot - 1);
-												}
-											: openPreview
-									}
 								/>
 							) : (
 								<div className="flex items-start gap-2">
@@ -497,18 +493,18 @@ export function AttachedIdeasList({
 											</span>
 											<KindChip kind={item.kind} />
 											<div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12px] leading-[19px] text-[var(--text)]">
-												{renderHighlightedText(
-													remapIdeaTextTokensForDisplay(item, activeSlotByPath),
-													{
+												{<AttachedIdeaText
+													text={remapIdeaTextTokensForDisplay(item, activeSlotByPath)}
+													item={item}
+													image={{
 														onOpen: (n) =>
 															externalImages
 																? onOpenExternalImage?.(n - 1)
 																: openPreview(internalIndex?.allImages ?? [], n - 1),
 														label: t("chat.clickToZoom"),
 														count: activeImageCount,
-													},
-													false,
-												)}
+													}}
+												/>}
 											</div>
 										</div>
 									</div>

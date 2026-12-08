@@ -20,6 +20,7 @@ export interface Annotation {
 	comment?: string;
 	/** Local image paths attached to this annotation's comment. */
 	images?: string[];
+	files?: string[];
 	/** Free-form origin shown instead of the source kind (e.g. 「来自辅助对话：标题」). */
 	label?: string;
 	/** 0-based identical-match index within answerPart, or the whole message when absent. */
@@ -102,7 +103,7 @@ export interface ComposerState {
 	/** Discrete attached backlog ideas per session (editable in-place). */
 	attachedIdeas: Record<string, AttachedIdeaItem[]>;
 	addAttachedIdeas(sessionId: string, items: readonly AttachedIdeaItem[]): void;
-	updateAttachedIdea(sessionId: string, id: string, patch: { text: string; images: string[] }): void;
+	updateAttachedIdea(sessionId: string, id: string, patch: { text: string; images: string[]; files?: string[] }): void;
 	removeAttachedIdea(sessionId: string, id: string): void;
 	restoreAttachedIdea(sessionId: string, item: AttachedIdeaItem, index: number): void;
 	setAttachedIdeas(sessionId: string, items: AttachedIdeaItem[]): void;
@@ -593,7 +594,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			const next = list.map((item) => {
 				if (item.id !== id) return item;
 				changed = true;
-				return { ...item, text: patch.text, images: [...patch.images] };
+				return { ...item, text: patch.text, images: [...patch.images], ...(patch.files !== undefined ? { files: [...patch.files] } : {}) };
 			});
 			return changed ? { attachedIdeas: { ...s.attachedIdeas, [sessionId]: next } } : s;
 		}),
@@ -805,16 +806,10 @@ function isImageAnnotation(a: Annotation): boolean {
 	);
 }
 
-/** `[图片: path]` references appended to an annotation's comment so the agent can open the files. */
-function withImageRefs(comment: string | undefined, images: readonly string[] | undefined): string {
-	const refs = (images ?? []).map((p) => `[图片: ${p}]`).join(" ");
-	return [comment ?? "", refs].filter(Boolean).join(" ");
-}
-
 /**
  * Outgoing attachments for the images owned by `anns` (deduped by path, also
- * against `existing` composer attachments). Each marker equals the
- * `[图片: path]` reference `formatWithAnnotations` writes into the message, so
+ * against `existing` composer attachments). Numbered markers share the same
+ * image slots as `formatWithAnnotations`, so
  * the payload and the text point at the same image. Senders MUST append this to
  * their own `ImageAttachment[]` and pass the same annotation list to
  * `formatWithAnnotations`; the images stay on the annotation (never copied into
@@ -831,7 +826,7 @@ export function annotationImageAttachments(
 		for (const path of a.images ?? []) {
 			if (seen.has(path)) continue;
 			seen.add(path);
-			out.push({ id: `annimg-${out.length + 1}-${path}`, path, marker: `[图片: ${path}]` });
+			out.push({ id: `annimg-${out.length + 1}-${path}`, path, marker: `[Image #${existing.length + out.length + 1}]` });
 		}
 	}
 	return out;
@@ -840,13 +835,41 @@ export function annotationImageAttachments(
 export function formatWithAnnotations(
 	text: string,
 	anns: Annotation[],
+	options?: {
+		baseImages?: ReadonlyArray<{ path?: string | null }>;
+		baseFiles?: ReadonlyArray<{ path?: string | null }>;
+	},
 ): string {
 	const nonImageAnns = anns.filter((a) => !isImageAnnotation(a));
 	if (nonImageAnns.length === 0) return text;
+	const slots = (base: ReadonlyArray<{ path?: string | null }>, paths: string[]) => {
+		const map = new Map<string, number>();
+		base.forEach((item, i) => { if (item.path && !map.has(item.path)) map.set(item.path, i + 1); });
+		let next = base.length + 1;
+		for (const path of paths) if (!map.has(path)) map.set(path, next++);
+		return map;
+	};
+	const imageSlots = slots(options?.baseImages ?? [], nonImageAnns.flatMap((a) => a.images ?? []));
+	const fileSlots = slots(options?.baseFiles ?? [], nonImageAnns.flatMap((a) => a.files ?? []));
 	const blocks = nonImageAnns.map((a, i) => {
 		const n = i + 1;
 		const lines: string[] = [];
-		const comment = withImageRefs(a.comment, a.images);
+		const referencedImages = new Set<string>();
+		const referencedFiles = new Set<string>();
+		let comment = (a.comment ?? "").replace(/(🖼️|📎)\s*#(\d+)/gu, (token, kind: string, rawNum: string) => {
+			const image = kind === "🖼️";
+			const path = (image ? a.images : a.files)?.[Number(rawNum) - 1];
+			if (!path) return token;
+			(image ? referencedImages : referencedFiles).add(path);
+			return image ? `[Image #${imageSlots.get(path)}: ${path}]` : `[文件 #${fileSlots.get(path)}: ${path}]`;
+		});
+		const refs = [
+			...[...new Set(a.images ?? [])].filter((path) => !referencedImages.has(path))
+				.map((path) => `[Image #${imageSlots.get(path)}: ${path}]`),
+			...[...new Set(a.files ?? [])].filter((path) => !referencedFiles.has(path))
+				.map((path) => `[文件 #${fileSlots.get(path)}: ${path}]`),
+		];
+		comment = [comment, ...refs].filter(Boolean).join(" ");
 		if (a.source === "diff" && a.file) {
 			const where = a.lines ? ` 第 ${a.lines} 行` : "";
 			lines.push(`[${n}] 文件 ${a.file}${where}：${comment}`.trimEnd());

@@ -36,6 +36,7 @@ vi.mock("../../lib/dialogs", async (orig) => ({
 }));
 
 import { UserRow } from "./MessageList";
+import { UserMessageBubble } from "./ExecutionDisclosure";
 import { imageContentsFromPaths, rpcSend, treeNavigate } from "../../lib/ipc";
 import { ensureLive } from "../../lib/ensureLive";
 import { emptySessionLive, useLive } from "../../stores/live";
@@ -160,7 +161,7 @@ describe("UserRow long message inline disclosure", () => {
 		expect(screen.getByRole("button", { name: /查看更多|view more/i })).toBeTruthy();
 	});
 
-	it("collapses tall quoted messages behind 查看更多 and renders quote images as clickable previews", () => {
+	it("collapses tall quoted messages behind 查看更多 and renders quote images as clickable previews", async () => {
 		heights = { scroll: 240, client: 120 };
 		const quoted = [
 			"[1]",
@@ -182,10 +183,36 @@ describe("UserRow long message inline disclosure", () => {
 		const toggleBtn = screen.getByRole("button", { name: /查看更多|view more/i });
 		fireEvent.click(toggleBtn);
 		expect(container.querySelector(".max-h-\\[136px\\]")).toBeNull();
-		// Clicking the quote image thumbnail opens the lightbox.
-		const thumbBtn = screen.getByRole("button", { name: "批注图片" });
-		fireEvent.click(thumbBtn);
-		expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
+		// All thumbnails live above the bubble, never below quote comments.
+		const card = screen.getAllByTestId("user-quote-card")[0];
+		expect(card.querySelector("img")).toBeNull();
+		const chip = screen.getByRole("button", { name: /🖼️#1/ });
+		expect(card.contains(chip)).toBe(true);
+		fireEvent.click(chip);
+		await waitFor(() => expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy());
+	});
+	it.each(["row", "disclosure"])("keeps annotation images and files in the top strip with inline chips (%s)", (kind) => {
+		const text = "[1]\n> quote\n批注：See [Image #1: /clip/a.png] and [文件 #1: /clip/a.pdf]";
+		const { container } = render(kind === "row" ? <UserRow sessionId="s1" item={userItem(text)} /> : <UserMessageBubble text={text} />);
+		const card = screen.getByTestId("user-quote-card");
+		expect(card.textContent).toContain("🖼️#1");
+		expect(card.textContent).toContain("📎#1");
+		expect(card.querySelector("img")).toBeNull();
+		const thumb = container.querySelector('img[src="/clip/a.png"]');
+		expect(thumb).toBeTruthy();
+		expect(card.contains(thumb)).toBe(false);
+		expect(container.textContent).toContain("a.pdf");
+	});
+	it.each(["row", "disclosure"])("resolves legacy attachment references to matching top-strip slots (%s)", (kind) => {
+		const text = "[1]\n> quote\n批注：[Image: /clip/second.png] [File: /clip/note.txt]";
+		const images = [{ id: "first", path: "/clip/first.png", marker: "[Image #1]" }, { id: "second", path: "/clip/second.png", marker: "[Image #2]" }];
+		const item = { ...userItem(text), images };
+		const { container } = render(kind === "row" ? <UserRow sessionId="s1" item={item} /> : <UserMessageBubble text={text} images={images} />);
+		const card = screen.getByTestId("user-quote-card");
+		expect(card.textContent).toContain("🖼️#2");
+		expect(card.textContent).toContain("📎#1");
+		expect(container.querySelectorAll("img")).toHaveLength(2);
+		expect(card.querySelector("img")).toBeNull();
 	});
 });
 

@@ -18,7 +18,7 @@ export function stripImageMarkers(text: string): string {
 			"",
 		)
 		.replace(
-			/\[(?:Image|图片)\s*#\d+(?:,\s*\d+x\d+)?(?::\s*[^\]]+)?\]|\[图片(?::\s*[^\]]+)?\]|🖼️\s*#\d+|\[(?:File|文件)\s*#\d+(?::\s*[^\]]+)?\]|📎\s*#\d+/gu,
+			/\[(?:Image|图片)\s*#\d+(?:,\s*\d+x\d+)?(?::\s*[^\]]+)?\]|\[(?:Image|图片|File|文件):\s*[^\]]+\]|🖼️\s*#\d+|\[(?:File|文件)\s*#\d+(?::\s*[^\]]+)?\]|📎\s*#\d+/gu,
 			"",
 		)
 		.trim();
@@ -26,18 +26,23 @@ export function stripImageMarkers(text: string): string {
 
 
 const USER_MARKER_RE =
-	/\[(?:Image|图片)\s*#(\d+)(?:,\s*\d+x\d+)?(?::\s*[^\]]+)?\]|🖼️\s*#(\d+)/gu;
+	/\[(?:Image|图片)\s*#(\d+)(?:,\s*\d+x\d+)?(?::\s*([^\]]+))?\]|🖼️\s*#(\d+)|\[(?:Image|图片):\s*([^\]]+)\]/gu;
 
 /** File-attachment marker `[文件 #N: path]` / `[File #N: path]` / `📎#N`;
  * groups: 1=num 2=path, 3=num (emoji form). */
 const USER_FILE_MARKER_RE =
-	/\[(?:File|文件)\s*#(\d+)(?::\s*([^\]]+))?\]|📎\s*#(\d+)/gu;
+	/\[(?:File|文件)\s*#(\d+)(?::\s*([^\]]+))?\]|📎\s*#(\d+)|\[(?:File|文件):\s*([^\]]+)\]/gu;
 
+interface ChipOptions {
+	resolveImageNum?: (path: string) => number | undefined;
+	resolveFileNum?: (path: string) => number | undefined;
+}
 /** User bubble text with image markers kept in place as clickable `#n`
  *  chips (Composer palette). Annotation-header noise is still stripped. */
 export function renderUserTextWithChips(
 	text: string,
 	onOpen: (markerNum: number) => void,
+	options?: ChipOptions,
 ): React.ReactNode[] {
 	const cleaned = text
 		.replace(
@@ -57,14 +62,14 @@ export function renderUserTextWithChips(
 		// Mid-text skill: text before, token, text after.
 		if (lead.tail !== undefined) {
 			return [
-				...renderUserTextWithChipsBody(lead.rest, onOpen, "pre-"),
+				...renderUserTextWithChipsBody(lead.rest, onOpen, "pre-", options),
 				badge,
-				...renderUserTextWithChipsBody(lead.tail, onOpen, "post-"),
+				...renderUserTextWithChipsBody(lead.tail, onOpen, "post-", options),
 			];
 		}
-		return [badge, ...renderUserTextWithChipsBody(lead.rest, onOpen)];
+		return [badge, ...renderUserTextWithChipsBody(lead.rest, onOpen, "", options)];
 	}
-	return renderUserTextWithChipsBody(cleaned, onOpen);
+	return renderUserTextWithChipsBody(cleaned, onOpen, "", options);
 }
 
 function FilePlainToken({ num, hex }: { num: number; hex: string }) {
@@ -128,6 +133,7 @@ function renderUserTextWithChipsBody(
 	cleaned: string,
 	onOpen: (markerNum: number) => void,
 	keyPrefix = "",
+	options?: ChipOptions,
 ): React.ReactNode[] {
 	const parts: React.ReactNode[] = [];
 	// Merge image + file markers, ordered by position.
@@ -143,10 +149,11 @@ function renderUserTextWithChipsBody(
 	for (const { at, len, kind, m } of markers) {
 		if (at < last) continue; // overlapping alternative — keep the earlier one
 		if (at > last) parts.push(<PrivacyText key={`${keyPrefix}t-${last}`} text={cleaned.slice(last, at)} />);
-		const num = Number.parseInt(m[1] ?? m[2] ?? m[3] ?? "1", 10) || 1;
+		const path = (m[2] ?? m[4])?.trim();
+		const resolved = path ? (kind === "img" ? options?.resolveImageNum?.(path) : options?.resolveFileNum?.(path)) : undefined;
+		const num = resolved ?? (Number.parseInt(m[1] ?? m[3] ?? "1", 10) || 1);
 		const palette = getImageTokenPalette(num);
 		if (kind === "file") {
-			const path = m[2]?.trim();
 			if (!path) {
 				// No path to open: a button would be dead, so show a plain token.
 				parts.push(<FilePlainToken key={`${keyPrefix}file-${at}`} num={num} hex={palette.hex} />);

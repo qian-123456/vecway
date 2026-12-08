@@ -714,7 +714,7 @@ fn marker_detail_re() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"\[Image #(?P<num1>\d+)(?:,\s*(?P<w>\d+)x(?P<h>\d+))?(?::\s*(?P<path1>[^\]]+))?\]|\[图片(?:\s*#(?P<num2>\d+))?(?::\s*(?P<path2>[^\]]+))?\]",
+            r"\[Image(?:\s*#(?P<num1>\d+)(?:,\s*(?P<w>\d+)x(?P<h>\d+))?(?::\s*(?P<path1>[^\]]+))?|:\s*(?P<path3>[^\]]+))\]|\[图片(?:\s*#(?P<num2>\d+))?(?::\s*(?P<path2>[^\]]+))?\]",
         )
         .unwrap()
     })
@@ -803,70 +803,14 @@ fn parse_images_in(
     }
 
     let native_count = images.len();
-    let check_text =
-        |text: &str, images: &mut Vec<crate::contracts::ImageAttachment>, idx: &mut usize| {
-            for caps in marker_detail_re().captures_iter(text) {
-                let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
-                let w = caps.name("w").and_then(|m| m.as_str().parse::<u32>().ok());
-                let h = caps.name("h").and_then(|m| m.as_str().parse::<u32>().ok());
-                let raw_path = caps
-                    .name("path1")
-                    .or_else(|| caps.name("path2"))
-                    .map(|m| m.as_str().trim().to_string());
-                let resolved_path = raw_path.and_then(|p| {
-                    crate::paths::resolve_image_path_in(&p, images_dir)
-                        .map(|pb| pb.to_string_lossy().into_owned())
-                });
-
-                // Numbered markers refer to native image slots, even when the
-                // marker's clipboard path differs from the persisted blob path.
-                // Width is metadata, never an indication that a slot is unused.
-                let number = caps
-                    .name("num1")
-                    .or_else(|| caps.name("num2"))
-                    .and_then(|m| m.as_str().parse::<usize>().ok());
-                let existing_index = number
-                    .and_then(|n| n.checked_sub(1))
-                    .filter(|&n| n < native_count)
-                    .or_else(|| {
-                        resolved_path.as_ref().and_then(|path| {
-                            images
-                                .iter()
-                                .position(|img| img.path.as_ref() == Some(path))
-                        })
-                    });
-                if let Some(existing) = existing_index.map(|n| &mut images[n]) {
-                    if existing.width.is_none() {
-                        existing.width = w;
-                    }
-                    if existing.height.is_none() {
-                        existing.height = h;
-                    }
-                    if existing.path.is_none() && resolved_path.is_some() {
-                        existing.path = resolved_path;
-                    }
-                    existing.marker = Some(whole.to_string());
-                } else if resolved_path.is_some() {
-                    images.push(crate::contracts::ImageAttachment {
-                        id: format!("img-{}", *idx),
-                        marker: Some(whole.to_string()),
-                        path: resolved_path,
-                        mime_type: None,
-                        width: w,
-                        height: h,
-                    });
-                    *idx += 1;
-                }
-            }
-        };
-
+    let mut texts: Vec<&str> = Vec::new();
     match content {
-        Some(Value::String(s)) => check_text(s, &mut images, &mut idx),
+        Some(Value::String(s)) => texts.push(s.as_str()),
         Some(Value::Array(blocks)) => {
             for b in blocks {
                 if b.get("type").and_then(Value::as_str) == Some("text") {
                     if let Some(t) = b.get("text").and_then(Value::as_str) {
-                        check_text(t, &mut images, &mut idx);
+                        texts.push(t);
                     }
                 }
             }
@@ -874,6 +818,102 @@ fn parse_images_in(
         _ => {}
     }
 
+    // Reserve native slots explicitly referenced by numbered markers so legacy
+    // unnumbered `[图片: path]` / `[Image: path]` references never steal them.
+    let mut reserved_slots = std::collections::HashSet::new();
+    for text in &texts {
+        for caps in marker_detail_re().captures_iter(text) {
+            let number = caps
+                .name("num1")
+                .or_else(|| caps.name("num2"))
+                .and_then(|m| m.as_str().parse::<usize>().ok());
+            if let Some(slot) = number
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&n| n < native_count)
+            {
+                reserved_slots.insert(slot);
+            }
+        }
+    }
+
+    let mut claimed = vec![false; native_count];
+    let mut marker_paths: Vec<Option<String>> = vec![None; native_count];
+
+    for text in texts {
+        for caps in marker_detail_re().captures_iter(text) {
+            let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
+            let w = caps.name("w").and_then(|m| m.as_str().parse::<u32>().ok());
+            let h = caps.name("h").and_then(|m| m.as_str().parse::<u32>().ok());
+            let raw_path = caps
+                .name("path1")
+                .or_else(|| caps.name("path2"))
+                .or_else(|| caps.name("path3"))
+                .map(|m| m.as_str().trim().to_string());
+            let resolved_path = raw_path.and_then(|p| {
+                crate::paths::resolve_image_path_in(&p, images_dir)
+                    .map(|pb| pb.to_string_lossy().into_owned())
+            });
+
+            // Numbered markers refer to native image slots, even when the
+            // marker's clipboard path differs from the persisted blob path.
+            // Unnumbered legacy `[图片: path]` / `[Image: path]` markers bind to
+            // the next unclaimed, unreserved native slot rather than duplicating.
+            let number = caps
+                .name("num1")
+                .or_else(|| caps.name("num2"))
+                .and_then(|m| m.as_str().parse::<usize>().ok());
+            let existing_index = number
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&n| n < native_count)
+                .or_else(|| {
+                    resolved_path.as_ref().and_then(|path| {
+                        images.iter().enumerate().position(|(i, img)| {
+                            img.path.as_ref() == Some(path)
+                                || marker_paths.get(i).and_then(Option::as_ref) == Some(path)
+                        })
+                    })
+                })
+                .or_else(|| {
+                    if number.is_none() {
+                        (0..native_count).find(|&i| !claimed[i] && !reserved_slots.contains(&i))
+                    } else {
+                        None
+                    }
+                });
+            if let Some(slot) = existing_index {
+                if slot < native_count {
+                    claimed[slot] = true;
+                }
+                if resolved_path.is_some() {
+                    if let Some(mp) = marker_paths.get_mut(slot) {
+                        *mp = resolved_path.clone();
+                    }
+                }
+                let existing = &mut images[slot];
+                if existing.width.is_none() {
+                    existing.width = w;
+                }
+                if existing.height.is_none() {
+                    existing.height = h;
+                }
+                if existing.path.is_none() && resolved_path.is_some() {
+                    existing.path = resolved_path;
+                }
+                existing.marker = Some(whole.to_string());
+            } else if resolved_path.is_some() {
+                marker_paths.push(resolved_path.clone());
+                images.push(crate::contracts::ImageAttachment {
+                    id: format!("img-{}", idx),
+                    marker: Some(whole.to_string()),
+                    path: resolved_path,
+                    mime_type: None,
+                    width: w,
+                    height: h,
+                });
+                idx += 1;
+            }
+        }
+    }
     images
 }
 
@@ -1455,6 +1495,54 @@ mod tests {
             images[1].marker.as_deref(),
             Some("[Image #2: /missing/two.png]")
         );
+    }
+
+    #[test]
+    fn unnumbered_legacy_image_markers_bind_unclaimed_native_slots_without_duplicating() {
+        let dir = std::env::temp_dir().join(format!("vecway-legacy-img-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = dir.join("one.png");
+        let two = dir.join("two.png");
+        std::fs::write(&one, []).unwrap();
+        std::fs::write(&two, []).unwrap();
+
+        // Legacy annotation message with 2 native blob images and 2 unnumbered `[图片: path]` tags.
+        let content = serde_json::json!([
+            {"type": "image", "path": "/blob/one.webp"},
+            {"type": "image", "path": "/blob/two.webp"},
+            {"type": "text", "text": format!("[1]\n> q\n批注：[图片: {}] [图片: {}]", one.display(), two.display())}
+        ]);
+        let images = parse_images(Some(&content));
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].path.as_deref(), Some("/blob/one.webp"));
+        assert_eq!(
+            images[0].marker.as_deref(),
+            Some(format!("[图片: {}]", one.display()).as_str())
+        );
+        assert_eq!(images[1].path.as_deref(), Some("/blob/two.webp"));
+        assert_eq!(
+            images[1].marker.as_deref(),
+            Some(format!("[图片: {}]", two.display()).as_str())
+        );
+
+        // Mixed: unnumbered annotation tag before numbered body tag must not steal slot 1.
+        let mixed = serde_json::json!([
+            {"type": "image", "path": "/blob/main.webp"},
+            {"type": "image", "path": "/blob/ann.webp"},
+            {"type": "text", "text": format!("[1]\n> q\n批注：[图片: {}]\n\n[Image #1: {}]", two.display(), one.display())}
+        ]);
+        let mixed_images = parse_images(Some(&mixed));
+        assert_eq!(mixed_images.len(), 2);
+        assert_eq!(
+            mixed_images[0].marker.as_deref(),
+            Some(format!("[Image #1: {}]", one.display()).as_str())
+        );
+        assert_eq!(
+            mixed_images[1].marker.as_deref(),
+            Some(format!("[图片: {}]", two.display()).as_str())
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

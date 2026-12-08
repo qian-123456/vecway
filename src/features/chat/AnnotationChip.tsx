@@ -10,7 +10,11 @@ import { type Annotation, useComposer } from "../../stores/composer";
 import { useLive } from "../../stores/live";
 import { claimEscape } from "../../lib/escapeClaim";
 import { setQuoteOccurrenceHint } from "./annotationLocate";
-import { AnnotationImageButton, AnnotationImageStrip, useAnnotationImages } from "./AnnotationImages";
+import { AnnotationAddButton, AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";
+import { IdeaEditor, type IdeaEditorHandle } from "../backlog/IdeaEditor";
+import { type TokenDoc, ensureTokens, insertAttachments, reconcileDoc, removeImage, removeFile, imageTokenRegex, fileTokenRegex } from "../backlog/ideaTokens";
+import { renderUserTextWithChips } from "./userTextChips";
+import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { tNow, useT } from "../../stores/language";
 
 /** Grace period so the pointer can cross the (zero-gap) seam between chip and popover. */
@@ -65,31 +69,32 @@ function AnnotationEntry({
 	const updateAnnotation = useComposer((s) => s.updateAnnotation);
 	const removeAnnotation = useComposer((s) => s.removeAnnotation);
 	const scrollToItem = useLive((s) => s.scrollToItem);
-	const [draft, setDraft] = useState("");
-	// Enter/Esc unmount the input, which can also fire blur; only the first commit counts.
+	const [doc, setDoc] = useState<TokenDoc>(() => ensureTokens({ text: a.comment ?? "", images: a.images ?? [], files: a.files ?? [] }));
+	const docRef = useRef(doc);
+	const editorRef = useRef<IdeaEditorHandle>(null);
+	const setDocSynced = useCallback((next: TokenDoc) => { docRef.current = next; setDoc(next); }, []);
 	const settledRef = useRef(true);
-	const [draftImages, setDraftImages] = useState<string[]>([]);
-	// Mirrors draftImages synchronously: an addition that lands right before a deferred save must be seen by it.
-	const draftImagesRef = useRef<string[]>([]);
-	const setDraftImagesSynced = useCallback((next: string[]) => {
-		draftImagesRef.current = next;
-		setDraftImages(next);
-	}, []);
-	// After the editor closed (e.g. the native picker stole focus) additions go straight to the store.
-	const changeImages = useCallback(
-		(next: string[]) => {
-			setDraftImagesSynced(next);
-			if (settledRef.current) {
-				useComposer.getState().updateAnnotation(sessionId, a.id, {
-					images: next.length > 0 ? next : undefined,
-				});
-			}
-		},
-		[sessionId, a.id],
-	);
+	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+	const activeImageSlots = new Set([...doc.text.matchAll(imageTokenRegex())].map((m) => Number(m[1])));
+	const activeFileSlots = new Set([...doc.text.matchAll(fileTokenRegex())].map((m) => Number(m[1])));
+	const activeImages = doc.images.flatMap((path, i) => activeImageSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
+	const activeFiles = (doc.files ?? []).flatMap((path, i) => activeFileSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
+	const changeAttachments = (added: { images: string[]; files: string[] }) => {
+		const result = insertAttachments(docRef.current, editorRef.current?.caret() ?? docRef.current.text.length, added);
+		setDocSynced(result.doc);
+		editorRef.current?.placeCaret(result.caret);
+		if (settledRef.current) {
+			const reconciled = reconcileDoc(result.doc);
+			useComposer.getState().updateAnnotation(sessionId, a.id, {
+				comment: reconciled.text.trim() || undefined,
+				images: reconciled.images.length ? reconciled.images : undefined,
+				files: reconciled.files?.length ? reconciled.files : undefined,
+			});
+		}
+	};
 	const closeWhenIdleRef = useRef(false);
 	const finishRef = useRef<(save: boolean) => void>(() => {});
-	const imageInput = useAnnotationImages(editing ? draftImages : (a.images ?? []), changeImages, () => {
+	const imageInput = useAnnotationAttachments(changeAttachments, () => {
 		if (closeWhenIdleRef.current) {
 			closeWhenIdleRef.current = false;
 			finishRef.current(true);
@@ -97,8 +102,7 @@ function AnnotationEntry({
 	});
 
 	const startEdit = () => {
-		setDraft(a.comment ?? "");
-		setDraftImagesSynced(a.images ?? []);
+		setDocSynced(ensureTokens({ text: a.comment ?? "", images: a.images ?? [], files: a.files ?? [] }));
 		settledRef.current = false;
 		onEdit(a.id);
 	};
@@ -114,9 +118,11 @@ function AnnotationEntry({
 		// Esc: pending results belong to the discarded edit.
 		if (!save) imageInput.invalidate();
 		if (save) {
+			const reconciled = reconcileDoc(docRef.current);
 			updateAnnotation(sessionId, a.id, {
-				comment: draft.trim() || undefined,
-				images: draftImagesRef.current.length > 0 ? draftImagesRef.current : undefined,
+				comment: reconciled.text.trim() || undefined,
+				images: reconciled.images.length ? reconciled.images : undefined,
+				files: reconciled.files?.length ? reconciled.files : undefined,
 			});
 		}
 		onEdit(null);
@@ -126,11 +132,10 @@ function AnnotationEntry({
 	// Edit opened from outside (marker badge): seed the draft once the entry is mounted.
 	useEffect(() => {
 		if (editing && settledRef.current) {
-			setDraft(a.comment ?? "");
-			setDraftImagesSynced(a.images ?? []);
+			setDocSynced(ensureTokens({ text: a.comment ?? "", images: a.images ?? [], files: a.files ?? [] }));
 			settledRef.current = false;
 		}
-	}, [editing, a.comment, a.images]);
+	}, [editing, a.comment, a.images, a.files, setDocSynced]);
 
 	return (
 		<li className="flex gap-2 px-3 py-2">
@@ -144,13 +149,13 @@ function AnnotationEntry({
 					{a.text}
 				</div>
 				{editing ? (
-					<>
-					<textarea
-						autoFocus
-						rows={2}
-						value={draft}
+					<div {...imageInput.dropProps}>
+					<AnnotationAttachmentStrip images={activeImages} files={activeFiles} onRemoveImage={(n) => setDocSynced(removeImage(docRef.current, n))} onRemoveFile={(n) => setDocSynced(removeFile(docRef.current, n))} className="mt-1 mb-1" />
+					<IdeaEditor
+						ref={editorRef} autoFocus minHeight={48} maxHeight={160}
+						doc={doc}
 						placeholder={t("chat.annotation.inputPlaceholder")}
-						onChange={(e) => setDraft(e.target.value)}
+						onChange={setDocSynced}
 						onKeyDown={(e) => {
 							if (isComposing(e)) return;
 							if (e.key === "Enter" && !e.shiftKey) {
@@ -165,21 +170,21 @@ function AnnotationEntry({
 						}}
 						onBlur={() => finish(true)}
 						onPaste={imageInput.onPaste}
-						className="mt-1 w-full resize-none rounded-md border border-[var(--line,var(--border))] bg-[var(--bg)] px-2 py-1 text-[12px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-30,var(--text-dim))] focus:border-[var(--text-30,var(--border))]"
+						bgClass="bg-transparent" boxClass="rounded-md border-[var(--line,var(--border))]" textClass="text-[12px] leading-relaxed"
 					/>
-					<AnnotationImageStrip paths={draftImages} onRemove={imageInput.remove} className="mt-1" />
 					<div className="mt-1 flex items-center">
-						<AnnotationImageButton onClick={imageInput.pick} busy={imageInput.busy} />
+						<AnnotationAddButton onClick={imageInput.pick} busy={imageInput.busy} />
 					</div>
-					</>
+					</div>
 				) : (
 					<>
+						<AnnotationAttachmentStrip images={a.images?.map((path, i) => ({ path, index: i + 1 }))} files={a.files?.map((path, i) => ({ path, index: i + 1 }))} className="mt-1" />
 						{a.comment && (
 							<div className="mt-1 whitespace-pre-wrap break-words text-[11px] text-[var(--text-40,var(--text-dim))]">
-								{t("chat.annotation.notePrefix", { comment: a.comment })}
+								{renderUserTextWithChips(a.comment, (n) => setPreviewIndex(n - 1))}
 							</div>
 						)}
-						<AnnotationImageStrip paths={a.images} className="mt-1" />
+						{previewIndex !== null && a.images?.[previewIndex] && <ImagePreviewModal images={a.images.map((path, i) => ({ path, marker: `#${i + 1}` }))} initialIndex={previewIndex} onClose={() => setPreviewIndex(null)} />}
 					</>
 				)}
 			</div>

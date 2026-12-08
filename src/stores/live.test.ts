@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isFlowBusy, makeUserEcho, normalizedStreamingContent, pruneRemovedSessions, queuedEchoIds, useLive } from "./live";
+import { collectUserImages, isFlowBusy, makeUserEcho, normalizedStreamingContent, pruneRemovedSessions, queuedEchoIds, useLive } from "./live";
 import { useComposer } from "./composer";
 import { useHeldQueue } from "../features/chat/heldQueue";
 
@@ -1436,5 +1436,31 @@ describe("live reducer — no-op identity preservation and normalized streaming 
 		const sessionsBefore = useLive.getState().sessions;
 		frame({ type: "response", command: "set_fast_mode", success: true, data: { enabled: true, active: true } });
 		expect(useLive.getState().sessions).toBe(sessionsBefore);
+	});
+});
+
+describe("collectUserImages", () => {
+	it("binds legacy unnumbered annotation markers to unclaimed persisted blob slots without duplicating", () => {
+		const images = [
+			{ id: "img-1", path: "/blobs/one.webp", marker: "[图片 #1]" },
+			{ id: "img-2", path: "/blobs/two.webp", marker: "[图片 #2]" },
+		];
+		const text = "[1]\n> q\n批注：[图片: /vecway/images/a.png] [图片: /vecway/images/b.png]";
+		const collected = collectUserImages(text, images);
+		expect(collected).toHaveLength(2);
+		expect(collected[0]).toMatchObject({ path: "/blobs/one.webp", marker: "[图片: /vecway/images/a.png]" });
+		expect(collected[1]).toMatchObject({ path: "/blobs/two.webp", marker: "[图片: /vecway/images/b.png]" });
+	});
+
+	it("keeps reserved numbered slots intact when mixed with legacy unnumbered markers", () => {
+		const images = [
+			{ id: "img-1", path: "/blobs/main.webp", marker: "[图片 #1]" },
+			{ id: "img-2", path: "/blobs/ann.webp", marker: "[图片 #2]" },
+		];
+		const text = "[1]\n> q\n批注：[Image: /vecway/images/ann.png]\n\n[Image #1: /vecway/images/main.png]";
+		const collected = collectUserImages(text, images);
+		expect(collected).toHaveLength(2);
+		expect(collected[0]).toMatchObject({ path: "/blobs/main.webp", marker: "[图片 #1]" });
+		expect(collected[1]).toMatchObject({ path: "/blobs/ann.webp", marker: "[Image: /vecway/images/ann.png]" });
 	});
 });

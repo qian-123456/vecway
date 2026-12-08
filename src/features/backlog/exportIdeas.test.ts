@@ -169,3 +169,10 @@ describe("exportIdeasToMarkdown", () => {
 		expect(mocks.toastError).not.toHaveBeenCalled();
 	});
 });
+
+
+it("exports file tags as inline Markdown links with spaced targets", () => {
+	const { markdown } = buildIdeasMarkdown([makeItem({ text: "Read [文件: /docs/report (final).pdf] and [File #9: /docs/readme.txt]" })], {});
+	expect(markdown).toContain("[report (final).pdf](</docs/report (final).pdf>)");
+	expect(markdown).toContain("[readme.txt](/docs/readme.txt)");
+});

@@ -26,7 +26,7 @@ beforeEach(() => {
 	);
 	backlogAdd.mockReset().mockResolvedValue({ id: "n1" });
 	backlogList.mockReset().mockResolvedValue([]);
-	useBacklog.setState({ draft: { text: "", kind: "idea", images: [] }, lastKind: "idea", captureProject: null });
+	useBacklog.setState({ draft: { text: "", kind: "idea", images: [], files: [] }, lastKind: "idea", captureProject: null });
 	useUi.setState({ selectedSessionId: "s1", modal: null });
 	useSessions.setState({ sessions: { s1: { id: "s1", cwd: "/work/proj", title: "Test Project" } } } as never);
 });
@@ -54,7 +54,7 @@ describe("QuickCapture modal layer", () => {
 		expect(screen.getByText("想法")).toBeTruthy();
 		expect(screen.getByText("proj")).toBeTruthy();
 		expect(screen.getByText("附带当前会话")).toBeTruthy();
-		expect(screen.getByLabelText("添加图片")).toBeTruthy();
+		expect(screen.getByLabelText("添加图片或文件")).toBeTruthy();
 	});
 
 	it("submitting closes the modal and triggers success toast", async () => {

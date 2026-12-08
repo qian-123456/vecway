@@ -489,7 +489,15 @@ function slimSubagent(info: SubagentInfo): SubagentInfo {
 let nextEchoId = 1;
 
 const ECHO_IMAGE_RE =
-	/\[(?:Image|图片)\s*#\d+(?:,\s*\d+x\d+)?(?::\s*([^\]]+))?\]|\[图片:\s*([^\]]+)\]|!\[[^\]]*\]\(([^)\s]+)\)/g;
+	/\[(?:Image|图片)\s*#\d+(?:,\s*\d+x\d+)?(?::\s*([^\]]+))?\]|\[(?:Image|图片):\s*([^\]]+)\]|!\[[^\]]*\]\(([^)\s]+)\)/g;
+
+/** Extract the path embedded in an image marker like `[Image #1: /a.png]` or `[图片: /a.png]`. */
+export function imageMarkerPath(marker?: string | null): string | null {
+	if (!marker) return null;
+	const m = marker.match(/^\[(?:Image|图片)(?:\s*#\d+(?:,\s*\d+x\d+)?)?:\s*([^\]]+)\]\s*$/u);
+	return m?.[1]?.trim() || null;
+}
+
 /** Merge structured attachments and inline references. A numbered marker names
  * an attachment slot, not a second file: persisted images may use blob paths
  * while the marker retains the original clipboard path. */
@@ -498,7 +506,12 @@ export function collectUserImages(
 	images?: ImageAttachment[],
 ): ImageAttachment[] {
 	const all: ImageAttachment[] = [...(images ?? [])];
-	const known = new Set(all.map((img) => img.path).filter(Boolean));
+	const known = new Set<string>();
+	for (const img of all) {
+		if (img.path) known.add(img.path);
+		const mp = imageMarkerPath(img.marker);
+		if (mp) known.add(mp);
+	}
 	const markerNumber = (marker?: string | null) =>
 		marker?.match(/^\[(?:Image|图片)\s*#(\d+)/)?.[1];
 	const slots = new Map(
@@ -507,22 +520,54 @@ export function collectUserImages(
 			return num ? [[num, img] as const] : [];
 		}),
 	);
+	const matches = [...text.matchAll(ECHO_IMAGE_RE)];
+	const reservedNums = new Set(
+		matches.map((m) => markerNumber(m[0])).filter((n): n is string => Boolean(n)),
+	);
+	// Track initial structured slots whose marker carries no path (e.g. persisted native
+	// `[图片 #1]` blocks) so legacy unnumbered `[图片: path]` tags claim them instead of duplicating.
+	const claimedInitial = new Set<number>();
+	const initialCount = all.length;
 	let i = all.length;
-	for (const m of text.matchAll(ECHO_IMAGE_RE)) {
+	for (const m of matches) {
 		const path = (m[1] ?? m[2] ?? m[3])?.trim() || null;
 		const num = markerNumber(m[0]);
 		const existing = num ? slots.get(num) : undefined;
 		if (existing) {
+			const idx = all.indexOf(existing);
+			if (idx >= 0 && idx < initialCount) claimedInitial.add(idx);
 			// A resolvable inline path also repairs an unresolved structured blob.
 			if (!existing.path && path) {
 				const replacement = { ...existing, path };
-				all[all.indexOf(existing)] = replacement;
+				all[idx] = replacement;
 				slots.set(num!, replacement);
+				known.add(path);
+			} else if (path) {
 				known.add(path);
 			}
 			continue;
 		}
 		if (path && known.has(path)) continue;
+		if (!num && path) {
+			const freeIdx = all.findIndex((img, idx) => {
+				if (idx >= initialCount || claimedInitial.has(idx)) return false;
+				if (imageMarkerPath(img.marker)) return false;
+				const slotNum = markerNumber(img.marker);
+				return !slotNum || !reservedNums.has(slotNum);
+			});
+			if (freeIdx >= 0) {
+				claimedInitial.add(freeIdx);
+				const current = all[freeIdx];
+				const replacement: ImageAttachment = {
+					...current,
+					path: current.path ?? path,
+					marker: m[0],
+				};
+				all[freeIdx] = replacement;
+				known.add(path);
+				continue;
+			}
+		}
 		if (path) known.add(path);
 		const image = { id: `pending-img-${i++}`, path, marker: m[0] };
 		all.push(image);

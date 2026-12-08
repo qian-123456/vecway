@@ -1,3 +1,6 @@
+import { openPath } from "@tauri-apps/plugin-opener";
+import { errMsg } from "../../lib/dialogs";
+import { toast } from "../../lib/toast";
 import { ChevronDown, Paperclip } from "lucide-react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
@@ -11,6 +14,7 @@ import { useT, tNow } from "../../stores/language";
 export interface IdeaEditorHandle {
 	/** Current caret offset in the text (end of text when unfocused). */
 	caret(): number;
+	focus(): void;
 	/** Focus and place the caret at `pos` once the next doc update has rendered. */
 	placeCaret(pos: number): void;
 }
@@ -20,6 +24,7 @@ const previewImages = (images: string[]) =>
 
 interface ImageMark {
 	index: number;
+	isFile?: boolean;
 	left: number;
 	top: number;
 	width: number;
@@ -38,6 +43,7 @@ export const IdeaEditor = forwardRef<
 		doc: TokenDoc;
 		onChange: (doc: TokenDoc) => void;
 		placeholder?: string;
+		ariaLabel?: string;
 		autoFocus?: boolean;
 		minHeight: number;
 		maxHeight: number;
@@ -54,7 +60,7 @@ export const IdeaEditor = forwardRef<
 		bgClass?: string;
 	}
 >(function IdeaEditor(
-	{ doc, onChange, placeholder, autoFocus, minHeight, maxHeight, rows = 1, onKeyDown, onPaste, onBlur, onFocus, boxClass = "", textClass = "text-xs leading-5", bgClass = "bg-[var(--bg)]" },
+	{ doc, onChange, placeholder, ariaLabel, autoFocus, minHeight, maxHeight, rows = 1, onKeyDown, onPaste, onBlur, onFocus, boxClass = "", textClass = "text-xs leading-5", bgClass = "bg-[var(--bg)]" },
 	ref,
 ) {
 	const { t } = useT();
@@ -75,7 +81,7 @@ export const IdeaEditor = forwardRef<
 	const syncText = (textarea: HTMLTextAreaElement) => {
 		if (textarea.value === publishedText.current) return;
 		publishedText.current = textarea.value;
-		onChange({ text: textarea.value, images: doc.images });
+		onChange({ text: textarea.value, images: doc.images, ...(doc.files ? { files: doc.files } : {}) });
 	};
 	const endComposition = (textarea: HTMLTextAreaElement) => {
 		composing.current = false;
@@ -96,6 +102,7 @@ export const IdeaEditor = forwardRef<
 	useImperativeHandle(
 		ref,
 		() => ({
+			focus: () => taRef.current?.focus(),
 			caret: () => taRef.current?.selectionStart ?? doc.text.length,
 			placeCaret: (pos) => {
 				pendingCaret.current = pos;
@@ -122,12 +129,12 @@ export const IdeaEditor = forwardRef<
 	useLayoutEffect(() => {
 		const mirror = mirrorRef.current;
 		const node = mirror?.firstChild;
-		if (!mirror || !node || doc.images.length === 0) {
+		if (!mirror || !node || doc.images.length === 0 && !doc.files?.length) {
 			setMarks((previous) => (previous.length > 0 ? [] : previous));
 			setTints((previous) => (previous.length > 0 ? [] : previous));
 			return;
 		}
-		const matches = [...text.matchAll(imageTokenRegex())].filter((match) => doc.images[Number(match[1]) - 1]);
+		const matches = [...text.matchAll(/(🖼️|📎)\s*#(\d+)/gu)].filter((match) => (match[1] === "📎" ? doc.files : doc.images)?.[Number(match[2]) - 1]);
 		if (matches.length === 0) {
 			setMarks((previous) => (previous.length > 0 ? [] : previous));
 			setTints((previous) => (previous.length > 0 ? [] : previous));
@@ -141,13 +148,14 @@ export const IdeaEditor = forwardRef<
 			const scale = width / parseFloat(getComputedStyle(mirror).width) || 1;
 			const nextMarks: ImageMark[] = [];
 			const nextTints: ImageMark[] = [];
-			const collectRects = (index: number, start: number, end: number, out: ImageMark[]) => {
+			const collectRects = (index: number, start: number, end: number, out: ImageMark[], isFile: boolean) => {
 				range.setStart(node, start);
 				range.setEnd(node, end);
 				for (const rect of range.getClientRects()) {
 					if (rect.width > 0 && rect.height > 0) {
 						out.push({
 							index,
+							isFile,
 							left: (rect.left - left) / scale,
 							top: (rect.top - top) / scale,
 							width: rect.width / scale,
@@ -157,12 +165,12 @@ export const IdeaEditor = forwardRef<
 				}
 			};
 			for (const match of matches) {
-				const index = Number(match[1]);
+				const index = Number(match[2]);
 				const start = match.index;
 				const end = start + match[0].length;
-				collectRects(index, start, end, nextMarks);
+				collectRects(index, start, end, nextMarks, match[1] === "📎");
 				// The suffix is always `#` followed by the captured digits. Leave the emoji in its native colors.
-				collectRects(index, end - match[1].length - 1, end, nextTints);
+				collectRects(index, end - match[2].length - 1, end, nextTints, match[1] === "📎");
 			}
 			setMarks(nextMarks);
 			setTints(nextTints);
@@ -172,7 +180,7 @@ export const IdeaEditor = forwardRef<
 		const observer = new ResizeObserver(measure);
 		observer.observe(mirror);
 		return () => observer.disconnect();
-	}, [text, doc.images, textClass, boxClass]);
+	}, [text, doc.images, doc.files, textClass, boxClass]);
 
 	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} ${boxClass}`;
 	const slots = preview === null ? null : new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));
@@ -191,6 +199,7 @@ export const IdeaEditor = forwardRef<
 				spellCheck={false}
 				rows={rows}
 				placeholder={placeholder}
+				aria-label={ariaLabel}
 				onChange={(e) => {
 					if (composing.current) setPreedit(e.currentTarget.value);
 					else syncText(e.currentTarget);
@@ -210,7 +219,7 @@ export const IdeaEditor = forwardRef<
 					const ta = e.currentTarget;
 					if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey && ta.selectionStart === ta.selectionEnd) {
 						const token = adjacentAttachmentToken(ta.value, ta.selectionStart, e.key);
-						if (token && !token.isFile) {
+						if (token) {
 							// Let the native deletion replace this selection and create the undo entry.
 							ta.setSelectionRange(token.start, token.end);
 						}
@@ -235,8 +244,13 @@ export const IdeaEditor = forwardRef<
 				}}
 				onClick={(e) => {
 					if (e.detail !== 1 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || composing.current) return;
-					const index = markAt(e)?.dataset.imageIndex;
-					if (index !== undefined) setPreview(Number(index) - 1);
+					const mark = markAt(e);
+					const index = mark?.dataset.imageIndex;
+					if (index === undefined) return;
+					if (mark?.dataset.file === "true") {
+						const path = doc.files?.[Number(index) - 1];
+						if (path) void openPath(path).catch((err: unknown) => toast.error(t("backlog.openFileFailed", { error: errMsg(err) })));
+					} else setPreview(Number(index) - 1);
 				}}
 				onFocus={onFocus}
 				className={`${base} absolute inset-0 block resize-none overflow-auto ${bgClass} text-[var(--text)] caret-[var(--text)] placeholder:text-[var(--text-30,var(--text-dim))] [scrollbar-width:none] focus:outline-none [&::-webkit-scrollbar]:hidden`}
@@ -245,7 +259,7 @@ export const IdeaEditor = forwardRef<
 			{/* Blend only the number ink against the native control. Clip the layer inside the textarea border when scrolling. */}
 			{tints.length > 0 && (
 				<div aria-hidden className="pointer-events-none absolute inset-0 mix-blend-lighten [clip-path:inset(1px)] dark:mix-blend-darken">
-					{tints.map(({ index, top, ...rect }, i) => (
+					{tints.map(({ index, isFile: _isFile, top, ...rect }, i) => (
 						<span
 							key={i}
 							className="absolute bg-[color-mix(in_srgb,var(--idea-mark-color)_88%,black)] dark:bg-[color:var(--idea-mark-color)]"
@@ -256,17 +270,18 @@ export const IdeaEditor = forwardRef<
 			)}
 			<div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
 				<div ref={marksRef} style={{ transform: `translateY(${-scrollTop}px)` }}>
-					{marks.map(({ index, ...rect }, i) => {
-						const path = doc.images[index - 1];
+					{marks.map(({ index, isFile, ...rect }, i) => {
+						const path = (isFile ? doc.files : doc.images)?.[index - 1];
 						if (!path) return null;
 						const hex = getImageTokenPalette(index).hex;
 						return (
 							<span
 								key={i}
 								data-image-index={index}
+								data-file={isFile}
 								className="absolute border-b-2 border-[color-mix(in_srgb,var(--idea-mark-color)_88%,black)] dark:border-[color:var(--idea-mark-color)]"
 								style={{ ...rect, "--idea-mark-color": hex } as CSSProperties}
-								title={t("backlog.clickToPreview", { path })}
+								title={t(isFile ? "backlog.clickToOpenFile" : "backlog.clickToPreview", { path })}
 							/>
 						);
 					})}
@@ -392,15 +407,18 @@ export function IdeaTextView({
 	const renderSegments = (text: string) =>
 		splitTokens(text).map((s, i) => {
 			if (s.kind === "text") return <span key={`t${i}-${s.value.length}`}>{s.value}</span>;
-			const path = doc.images[s.index - 1];
+			const path = (s.kind === "file" ? doc.files : doc.images)?.[s.index - 1];
 			if (!path) return null;
 			const hex = getImageTokenPalette(s.index).hex;
 			return (
 				<button
 					key={`i${i}-${s.index}`}
 					type="button"
-					onClick={() => setPreview(s.index - 1)}
-					title={t("backlog.clickToPreview", { path })}
+					onClick={() => {
+						if (s.kind === "file") void openPath(path).catch((err: unknown) => toast.error(t("backlog.openFileFailed", { error: errMsg(err) })));
+						else setPreview(s.index - 1);
+					}}
+					title={t(s.kind === "file" ? "backlog.clickToOpenFile" : "backlog.clickToPreview", { path })}
 					className="mx-0.5 inline-flex items-center gap-0.5 rounded px-1 align-baseline text-[11px] font-medium hover:brightness-125"
 					style={{ color: hex, backgroundColor: `${hex}22` }}
 				>

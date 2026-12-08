@@ -487,9 +487,10 @@ export interface BacklogPatch {
 export interface AttachedIdeaItem {
 	id: string;
 	kind: BacklogKind;
-	/** Editable body using inline `🖼️ #N` placeholders aligned with `images`. */
+	/** Editable body using inline `🖼️ #N` / `📎 #N` placeholders aligned with `images` / `files`. */
 	text: string;
 	images: string[];
+	files?: string[];
 }
 
 export interface GitFileChange {
