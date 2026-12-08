@@ -46,6 +46,26 @@ export const OPEN_DEADLINE_MS = 1500;
 /** Viewport distance-from-bottom (px) at which the stream counts as pinned. */
 export const NEAR_BOTTOM_PX = 120;
 
+/** Ignore subpixel observer noise, but always invalidate a column breakpoint change. */
+export function hasWidthLayoutChanged(prevWidth: number, nextWidth: number, prevWide: boolean, nextWide: boolean): boolean {
+	return nextWidth > 0 && (Math.abs(nextWidth - prevWidth) >= 2 || prevWide !== nextWide);
+}
+
+/** Distinguish a missing virtual range from a mounted range outside the viewport. */
+export function detectBlankViewport(input: {
+	rowsCount: number;
+	viewportHeight: number;
+	viewportRectHeight: number;
+	mountedRowCount: number;
+	anyRowHasHeight: boolean;
+	anyContentVisible: boolean;
+}): "empty_range" | "offscreen" | null {
+	if (input.rowsCount <= 0 || input.viewportHeight <= 0) return null;
+	if (input.mountedRowCount === 0) return "empty_range";
+	if (input.viewportRectHeight > 0 && input.anyRowHasHeight && !input.anyContentVisible) return "offscreen";
+	return null;
+}
+
 /** State for a (re)opened session, before any stale scroll event from the
  *  previous content can be processed. `now` arms the open deadline. */
 export function initialFollowScroll(now: number): FollowScrollState {

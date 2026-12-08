@@ -2107,71 +2107,34 @@ button[role="switch"][aria-checked="true"]:active:not(:disabled) .apple-switch-k
 	}
 }
 
-@property --fade-top {
-	syntax: "<length>";
-	inherits: false;
-	initial-value: 0px;
+/* Keep edge fades outside the scrolling layer to avoid WKWebView mask invalidation. */
+.thread-fade-shell {
+	--thread-fade-bg: var(--bg);
 }
-@property --fade-bottom {
-	syntax: "<length>";
-	inherits: false;
-	initial-value: 0px;
+.vibrancy-chrome .thread-fade-shell {
+	--thread-fade-bg: var(--bg-panel);
 }
-@keyframes thread-scroll-fade {
-	0% {
-		--fade-top: 0px;
-		--fade-bottom: 12px;
-	}
-	4%,
-	96% {
-		--fade-top: 18px;
-		--fade-bottom: 12px;
-	}
-	100% {
-		--fade-top: 18px;
-		--fade-bottom: 0px;
-	}
+.thread-fade-shell::before,
+.thread-fade-shell::after {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	pointer-events: none;
+	z-index: var(--z-local-raised);
 }
-/* Fade the thread scroll edges (top 1rem, bottom 12px above the composer)
- * with masks instead of borders/shadows; progressively enhance via scroll-driven
- * animation when supported so top/bottom edges stay crisp at scroll bounds. */
-.thread-fade-mask {
-	-webkit-mask-image: linear-gradient(
-		to bottom,
-		transparent 0,
-		black 1rem,
-		black calc(100% - 12px),
-		transparent 100%
-	);
-	mask-image: linear-gradient(
-		to bottom,
-		transparent 0,
-		black 1rem,
-		black calc(100% - 12px),
-		transparent 100%
-	);
+.thread-fade-shell::before {
+	top: 0;
+	height: 1rem;
+	background: linear-gradient(to bottom, var(--thread-fade-bg), transparent);
 }
-@supports (animation-timeline: scroll()) {
-	.thread-fade-mask {
-		--fade-top: 0px;
-		--fade-bottom: 0px;
-		-webkit-mask-image: linear-gradient(
-			to bottom,
-			transparent 0,
-			black var(--fade-top),
-			black calc(100% - var(--fade-bottom)),
-			transparent 100%
-		);
-		mask-image: linear-gradient(
-			to bottom,
-			transparent 0,
-			black var(--fade-top),
-			black calc(100% - var(--fade-bottom)),
-			transparent 100%
-		);
-		animation: thread-scroll-fade linear both;
-		animation-timeline: scroll(self);
-	}
+.thread-fade-shell::after {
+	bottom: 0;
+	height: 12px;
+	background: linear-gradient(to top, var(--thread-fade-bg), transparent);
+}
+html[data-wallpaper="true"] .thread-fade-shell::before,
+html[data-wallpaper="true"] .thread-fade-shell::after {
+	display: none;
 }
 
 /* highlight.js syntax colors, scoped per mode so both dark and light themes

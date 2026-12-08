@@ -8,6 +8,8 @@ import {
 	onScrollPosition,
 	onWroteBottom,
 	canDetachByGesture,
+	hasWidthLayoutChanged,
+	detectBlankViewport,
 	shouldCompensateResize,
 	shouldFollow,
 } from "./followScroll";
@@ -193,5 +195,41 @@ describe("canDetachByGesture", () => {
 
 	it("ignores mostly-horizontal swipes", () => {
 		expect(canDetachByGesture(m, 60, -5)).toBe(false);
+	});
+});
+
+describe("width layout invalidation", () => {
+	it.each([
+		[420, 880, false, true, true],
+		[880, 420, true, false, true],
+		[420, 422, false, false, true],
+		[420, 421, false, false, false],
+		[864, 864, false, true, true],
+		[420, 0, false, true, false],
+		[420, -1, false, true, false],
+	] as const)("compares widths %s → %s and breakpoint %s → %s", (prev, next, prevWide, nextWide, changed) => {
+		expect(hasWidthLayoutChanged(prev, next, prevWide, nextWide)).toBe(changed);
+	});
+});
+
+describe("blank viewport detection", () => {
+	const visible = {
+		rowsCount: 10, viewportHeight: 600, viewportRectHeight: 600,
+		mountedRowCount: 3, anyRowHasHeight: true, anyContentVisible: true,
+	};
+	it("ignores empty transcripts and unmeasurable scrollers", () => {
+		expect(detectBlankViewport({ ...visible, rowsCount: 0, mountedRowCount: 0 })).toBeNull();
+		expect(detectBlankViewport({ ...visible, viewportHeight: 0, mountedRowCount: 0 })).toBeNull();
+	});
+	it("detects an empty virtual range even without a viewport rect", () => {
+		expect(detectBlankViewport({ ...visible, mountedRowCount: 0, viewportRectHeight: 0 })).toBe("empty_range");
+	});
+	it("detects mounted rows outside a measurable viewport", () => {
+		expect(detectBlankViewport({ ...visible, anyContentVisible: false })).toBe("offscreen");
+	});
+	it("accepts visible live content and waits for actual row geometry", () => {
+		expect(detectBlankViewport(visible)).toBeNull();
+		expect(detectBlankViewport({ ...visible, anyContentVisible: false, anyRowHasHeight: false })).toBeNull();
+		expect(detectBlankViewport({ ...visible, anyContentVisible: false, viewportRectHeight: 0 })).toBeNull();
 	});
 });

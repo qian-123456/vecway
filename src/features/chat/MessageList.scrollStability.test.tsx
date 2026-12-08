@@ -5,6 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
+import type { Virtualizer } from "@tanstack/react-virtual";
+
+const virtualizerCapture = vi.hoisted(() => ({ current: null as Virtualizer<HTMLDivElement, Element> | null }));
+vi.mock("@tanstack/react-virtual", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@tanstack/react-virtual")>();
+	return {
+		...actual,
+		useVirtualizer: (...args: Parameters<typeof actual.useVirtualizer>) => {
+			const v = actual.useVirtualizer(...args);
+			virtualizerCapture.current = v as unknown as Virtualizer<HTMLDivElement, Element>;
+			return v;
+		},
+	};
+});
 
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/ipc")>()),
@@ -54,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 function attachScrollMetrics(
@@ -382,5 +397,109 @@ describe("MessageList streaming scroll stability", () => {
 
 		// Must stay anchored at 1000 (header stays under cursor), NEVER teleporting to 3400!
 		expect(ctl.getScrollTop()).toBe(1000);
+	});
+
+	it("invalidates narrow-width heights and keeps an idle chat following across the wide breakpoint", () => {
+		vi.useFakeTimers();
+		let width = 420;
+		let rowHeight = 900;
+		const callbacks = new Map<ResizeObserver, { cb: ResizeObserverCallback; nodes: Set<Element> }>();
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(cb: ResizeObserverCallback) { callbacks.set(this as unknown as ResizeObserver, { cb, nodes: new Set() }); }
+			observe(node: Element) { callbacks.get(this as unknown as ResizeObserver)!.nodes.add(node); }
+			unobserve() {}
+			disconnect() { callbacks.delete(this as unknown as ResizeObserver); }
+		});
+		vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => rowHeight);
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, items: [
+			makeItem({ id: "u1", kind: "user", text: "Explain layout" }),
+			makeItem({ id: "a1", kind: "assistant", text: "A completed reply", stopReason: "stop" }),
+		] } } });
+		const scrollRef = createRef<HTMLDivElement>();
+		render(<div ref={scrollRef}><MessageList sessionId="s1" scrollRef={scrollRef} /></div>);
+		const el = scrollRef.current!;
+		const ctl = attachScrollMetrics(el, { scrollHeight: 3000, clientHeight: 600, initialScrollTop: 2400 });
+		act(() => { vi.advanceTimersByTime(1000); });
+		const v = virtualizerCapture.current!;
+		const measure = vi.spyOn(v, "measure");
+		v.itemSizeCache.set("stale-unmounted-row", 1900);
+		act(() => {
+			width = 880;
+			rowHeight = 400;
+			ctl.setScrollHeight(1800);
+			el.scrollTop = 900;
+			for (const [observer, { cb, nodes }] of [...callbacks]) {
+				if (nodes.has(el)) cb([], observer);
+			}
+			vi.advanceTimersByTime(0);
+		});
+		expect(measure).toHaveBeenCalled();
+		expect(v.itemSizeCache.has("stale-unmounted-row")).toBe(false);
+		expect(ctl.getScrollTop()).toBe(1200);
+		// A subsequent tail commit still follows: resizing must not detach the machine.
+		act(() => {
+			ctl.setScrollHeight(2200);
+			useLive.setState((state) => ({ sessions: { ...state.sessions, s1: { ...state.sessions.s1, items: [
+				...state.sessions.s1.items,
+				makeItem({ id: "u2", kind: "user", text: "Next question" }),
+			] } } }));
+		});
+		expect(ctl.getScrollTop()).toBe(1600);
+	});
+
+	it("recovers mounted rows when a stale zero-height virtualizer rect empties the range", () => {
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, items: [
+			makeItem({ id: "u1", kind: "user", text: "Recover history" }),
+		] } } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const view = render(<div ref={scrollRef}><MessageList sessionId="s1" scrollRef={scrollRef} /></div>);
+		attachScrollMetrics(scrollRef.current!, { scrollHeight: 1200, clientHeight: 600, initialScrollTop: 600 });
+		const v = virtualizerCapture.current!;
+		act(() => {
+			v.scrollRect = { width: 800, height: 0 };
+			v.measure();
+		});
+		expect(v.scrollRect?.height).toBe(600);
+		expect(view.container.querySelectorAll("[data-index]").length).toBeGreaterThan(0);
+	});
+
+	it.each([false, true])("heals mounted rows above the viewport while detached=%s", (detached) => {
+		let now = 10_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, items: [
+			makeItem({ id: "u1", kind: "user", text: "Read history" }),
+			makeItem({ id: "a1", kind: "assistant", text: "A completed reply", stopReason: "stop" }),
+		] } } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const onScrollState = vi.fn();
+		render(<div ref={scrollRef}><MessageList sessionId="s1" scrollRef={scrollRef} onScrollState={onScrollState} /></div>);
+		const el = scrollRef.current!;
+		const ctl = attachScrollMetrics(el, { scrollHeight: 3000, clientHeight: 600, initialScrollTop: 2400 });
+		now += 1000;
+		if (detached) {
+			act(() => {
+				fireEvent.wheel(el, { deltaY: -100 });
+				el.scrollTop = 950;
+				fireEvent.scroll(el);
+			});
+		}
+		let offscreen = true;
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			const top = this === el ? 100 : this.hasAttribute("data-index") ? (offscreen ? -600 : 100) : 0;
+			const height = this === el ? 600 : this.hasAttribute("data-index") ? 400 : 0;
+			return { top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON() {} };
+		});
+		const v = virtualizerCapture.current!;
+		const originalMeasure = v.measure;
+		const measure = vi.spyOn(v, "measure").mockImplementation(() => {
+			offscreen = false;
+			originalMeasure();
+		});
+		// Shift the rendered padding without changing transcript rows or tail state.
+		act(() => { v.resizeItem(0, 750); });
+		expect(measure).toHaveBeenCalled();
+		expect(ctl.getScrollTop()).toBe(detached ? 950 : 2400);
+		if (detached) expect(onScrollState).toHaveBeenLastCalledWith(expect.objectContaining({ nearBottom: false }));
 	});
 });

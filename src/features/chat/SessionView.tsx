@@ -318,7 +318,7 @@ export function SessionView({
 		>
 			{centered && <div className="min-h-[24px] flex-[0.95]" aria-hidden="true" />}
 			{centered && <StartGlow />}
-					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "min-h-[120px] flex-1"}`}>
+					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "thread-fade-shell min-h-[120px] flex-1"}`}>
 						{!compact && <TopCapsule />}
 						{!compact && (
 							<ChatTrace sessionId={sessionId} scrollRef={scrollRef} />
@@ -326,7 +326,7 @@ export function SessionView({
 						{!compact && <ThreadFindBar sessionId={sessionId} />}
 						<div
 							ref={scrollRef}
-							className="thread-fade-mask relative h-full overflow-y-auto overflow-x-clip"
+							className="relative h-full overflow-y-auto overflow-x-clip"
 						>
 							<MessageList
 								sessionId={sessionId}

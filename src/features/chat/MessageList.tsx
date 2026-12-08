@@ -123,6 +123,8 @@ import {
 import {
 	canDetachByGesture,
 	detach,
+	detectBlankViewport,
+	hasWidthLayoutChanged,
 	NEAR_BOTTOM_PX,
 	initialFollowScroll,
 	onScrollPosition,
@@ -179,6 +181,7 @@ const EMPTY_TOOLS: Record<string, LiveTool> = {};
 const EMPTY_STEPS: readonly StepShape[] = [];
 /** Grace window after tail content changes during which ResizeObserver may still pin to bottom. */
 const TAIL_SETTLE_FOLLOW_MS = 800;
+const MAX_BLANK_HEALS = 2;
 /** Ignore passive involuntary scroll events right after detached handoff restoration. */
 const HANDOFF_SCROLL_SUPPRESS_MS = 200;
 
@@ -2454,6 +2457,12 @@ export function MessageList({
 	const blocks = useMemo(() => groupTurnBlocks(visible), [visible]);
 	// Virtualizer rows: long turns are split so no single row is huge.
 	const rows = useMemo(() => buildHistoryRows(blocks), [blocks]);
+	const rowsLenRef = useRef(rows.length);
+	rowsLenRef.current = rows.length;
+	const blankHealCountRef = useRef(0);
+	useLayoutEffect(() => {
+		blankHealCountRef.current = 0;
+	}, [sessionId, rows.length]);
 
 	// Subagents outlive the parent prompt turn: extend each turn's span to the
 	// subagents it dispatched (running ones keep its title live).
@@ -2556,6 +2565,82 @@ export function MessageList({
 		getItemKey: (index) => rows[index]?.id ?? index,
 	});
 	virtualizerRef.current = virtualizer;
+
+	const remeasureMountedRows = (v: Virtualizer<HTMLDivElement, Element>) => {
+		for (const node of listBoxRef.current?.querySelectorAll<HTMLElement>("[data-index]") ?? []) {
+			v.measureElement(node);
+		}
+	};
+	const syncVirtualizerRect = (v: Virtualizer<HTMLDivElement, Element>, scroller: HTMLDivElement) => {
+		const height = Math.round(scroller.clientHeight);
+		const width = Math.round(scroller.clientWidth);
+		if (height > 0 && (!v.scrollRect || v.scrollRect.height !== height || v.scrollRect.width !== width)) {
+			v.scrollRect = { width, height };
+		}
+	};
+	const healBlankViewport = () => {
+		const el = scrollRef.current;
+		const box = listBoxRef.current;
+		const container = containerRef.current;
+		const v = virtualizerRef.current;
+		if (!el || !box || !v) return;
+		const mountedNodes = box.querySelectorAll<HTMLElement>("[data-index]");
+		const vpRect = el.getBoundingClientRect();
+		let anyRowHasHeight = false;
+		let anyContentVisible = false;
+		for (const node of mountedNodes) {
+			const r = node.getBoundingClientRect();
+			if (r.height > 0) anyRowHasHeight = true;
+			if (r.height > 0 && r.bottom > vpRect.top && r.top < vpRect.bottom) anyContentVisible = true;
+		}
+		if (!anyContentVisible && container) {
+			for (const child of container.children) {
+				if (child === box) continue;
+				const r = child.getBoundingClientRect();
+				if (r.height > 0 && r.bottom > vpRect.top && r.top < vpRect.bottom) {
+					anyContentVisible = true;
+					break;
+				}
+			}
+		}
+		const reason = detectBlankViewport({
+			rowsCount: rowsLenRef.current,
+			viewportHeight: el.clientHeight,
+			viewportRectHeight: vpRect.height,
+			mountedRowCount: mountedNodes.length,
+			anyRowHasHeight,
+			anyContentVisible,
+		});
+		if (!reason) {
+			blankHealCountRef.current = 0;
+			return;
+		}
+		if (blankHealCountRef.current >= MAX_BLANK_HEALS) return;
+		blankHealCountRef.current += 1;
+		syncVirtualizerRect(v, el);
+		if (reason === "empty_range") {
+			if (!shouldFollow(followRef.current)) v.scrollOffset = el.scrollTop;
+			v.measure();
+			return;
+		}
+		if (shouldFollow(followRef.current)) {
+			recentTailFollowUntilRef.current = Date.now() + TAIL_SETTLE_FOLLOW_MS;
+			v.measure();
+			remeasureMountedRows(v);
+			box.style.height = `${v.getTotalSize()}px`;
+			if (!isAnnotating(el)) {
+				el.scrollTop = el.scrollHeight;
+				followRef.current = onWroteBottom(followRef.current, Date.now());
+			}
+		} else {
+			remeasureMountedRows(v);
+			box.style.height = `${v.getTotalSize()}px`;
+			el.scrollTop = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
+			v.scrollOffset = el.scrollTop;
+			v.measure();
+			emitScrollState({ nearBottom: el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX });
+		}
+	};
 	// Above-fold size changes must be compensated in every scroll direction.
 	// TanStack's default skips re-measurements during backward scroll, so a
 	// row above the viewport that grows after mount (visualize iframe 240px →
@@ -2656,6 +2741,7 @@ export function MessageList({
 		let pointerDown = false;
 		const markInput = () => {
 			lastInputAt = Date.now();
+			blankHealCountRef.current = 0;
 		};
 		const handleScroll = () => {
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -2663,6 +2749,7 @@ export function MessageList({
 			prevTop = el.scrollTop;
 			const now = Date.now();
 			const userActive = pointerDown || now - lastInputAt < USER_INPUT_WINDOW_MS;
+			if (userActive) blankHealCountRef.current = 0;
 			if (!userActive && now < suppressInvoluntaryScrollUntilRef.current) {
 				captureLiveViewport();
 				return;
@@ -2759,9 +2846,34 @@ export function MessageList({
 		const el = scrollRef.current;
 		const target = containerRef.current;
 		if (!el || !target) return;
+		let prevWidth = Math.round(target.clientWidth);
+		let prevWide = el.clientWidth >= 864;
+		let blankVerifyTimer = 0;
 		const ro = new ResizeObserver(() => {
 			const el2 = scrollRef.current;
 			const now = Date.now();
+			const v = virtualizerRef.current;
+			if (el2 && v) {
+				const nextWidth = Math.round(target.clientWidth);
+				const nextWide = el2.clientWidth >= 864;
+				if (hasWidthLayoutChanged(prevWidth, nextWidth, prevWide, nextWide)) {
+					prevWidth = nextWidth;
+					prevWide = nextWide;
+					blankHealCountRef.current = 0;
+					syncVirtualizerRect(v, el2);
+					if (shouldFollow(followRef.current)) {
+						recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+						v.measure();
+					}
+					// Detached readers retain above-fold cached sizes and their reading anchor.
+					remeasureMountedRows(v);
+					clearTimeout(blankVerifyTimer);
+					blankVerifyTimer = window.setTimeout(() => {
+						blankVerifyTimer = 0;
+						healBlankViewport();
+					}, 0);
+				}
+			}
 			const allowAutoPin =
 				liveVisibleRef.current ||
 				followRef.current.phase === "opening" ||
@@ -2784,8 +2896,10 @@ export function MessageList({
 			captureLiveViewport();
 		});
 		ro.observe(target);
+		ro.observe(el);
 		return () => {
 			ro.disconnect();
+			clearTimeout(blankVerifyTimer);
 			if (scrollTimerRef.current) {
 				clearTimeout(scrollTimerRef.current);
 				scrollTimerRef.current = 0;
@@ -2814,6 +2928,7 @@ export function MessageList({
 	if (liveVisible) liveSeenAtRef.current = Date.now();
 	const totalSize = virtualizer.getTotalSize();
 	const virtualRows = virtualizer.getVirtualItems();
+	const firstVirtualStart = virtualRows[0]?.start ?? -1;
 	const isDetachedHandoffRender =
 		prevLiveStateRef.current.sessionId === sessionId &&
 		prevLiveStateRef.current.liveVisible &&
@@ -2916,12 +3031,15 @@ export function MessageList({
 		} else if (isHandoffCommit) {
 			liveViewportRef.current = null;
 		}
+		if (!isHandoffCommit) healBlankViewport();
 	}, [
 		sessionId,
 		rows.length,
 		pendingEchoes.length,
 		liveVisible,
 		totalSize,
+		virtualRows.length,
+		firstVirtualStart,
 		lastAnswerId,
 		virtualizer,
 		scrollRef,

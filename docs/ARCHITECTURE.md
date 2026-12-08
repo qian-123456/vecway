@@ -1409,7 +1409,7 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   consecutive read/search/list/find/grep/glob tools into one exploration unit ("已浏览 3 个文件、2 次搜索").
   Structured assistant content preserves source order through text, private thinking, narration, and tool calls. Narration is explicit public prose (including narration-marked thinking), never inferred from model names or prose patterns; ordinary text retains existing think-tag normalization. Only final ordinary prose can become the answer; trailing terminal tool calls do not disqualify it. Legacy transcripts without ordered parts retain their existing fallback.
 - Visual language is Codex-like (tokens in `index.css`: `--text-60/40/30`, `--line`, `--ghost-hover`, `--chat-user-bg`,
-  `.shimmer-text`, `.thread-fade-mask`): user = right bubble (max 70%, radius 22px); assistant = plain prose; activity =
+  `.shimmer-text`, `.thread-fade-shell`): user = right bubble (max 70%, radius 22px); assistant = plain prose; activity =
   single muted rows with hover chevron; no gradients/glows/colored cards; color only on small status icons.
 - Execution disclosure (`ExecutionDisclosure.tsx`): `TurnSteps` renders activity rows for finished turns and live streaming
   (ThinkingRow, ToolCard rows, ExplorationGroupRow, NoticeStep); finished turns collapse under a "已处理 2分3秒" ghost divider.
