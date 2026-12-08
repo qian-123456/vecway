@@ -4,7 +4,7 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
-## [v0.5.0] - 2026-12-08
+## [v0.4.1] - 2026-12-08
 
 ### 新特性 / Features
 - **空间构建器与项目选择 / Space Builder & Project Picker**：新增空间构建器流程（草稿卡片、轮次卡片与面板生命周期），新增可排序、可筛选的项目选择器，并加入空间感知的 vecway-space 扩展。 / Added a space builder flow with draft cards, turn cards and panel lifecycle, a sortable and filterable project picker, and a space-aware vecway-space extension.
