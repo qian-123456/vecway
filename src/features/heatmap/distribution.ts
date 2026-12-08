@@ -9,7 +9,7 @@
  * - Context window gauge & limits
  */
 
-import type { SubagentSummary, TranscriptItem } from "../../lib/contracts";
+import type { SessionHeatmapEntry, SubagentSummary, TranscriptItem } from "../../lib/contracts";
 import { tNow } from "../../stores/language";
 
 export type CategoryKey = "tools" | "skills" | "system" | "mcp" | "prose";
@@ -81,10 +81,8 @@ export function resolveModelLimit(modelId = ""): { limit: number; normalizedName
 	return { limit: 200_000, normalizedName: modelId || "Claude 3.7 Sonnet" };
 }
 
-/** Fast token estimate from text length if exact usage is missing. */
-function estimateTokens(text?: string | null): number {
-	if (!text) return 0;
-	return Math.max(1, Math.round(text.length / 3.6));
+function estimateChars(chars: number): number {
+	return chars > 0 ? Math.max(1, Math.round(chars / 3.6)) : 0;
 }
 
 const CATEGORY_META: Record<
@@ -105,7 +103,26 @@ export function analyzeMainDistribution(
 	items: TranscriptItem[],
 	modelId?: string,
 ): AgentDistributionAnalysis {
-	const { limit: limitTokens, normalizedName: modelName } = resolveModelLimit(modelId);
+	return analyzeMainDistributionFromIndex(items.map((item) => ({
+		id: item.id, kind: item.kind, hidden: item.hidden ?? false,
+		textChars: item.text?.length ?? 0, thinkingChars: item.thinking?.length ?? 0,
+		usage: item.usage,
+		toolCalls: item.toolCalls.map((call) => {
+			const args = call.args as Record<string, unknown> | null;
+			const path = typeof args?.path === "string" ? args.path : typeof args?.uri === "string" ? args.uri : "";
+			const command = typeof args?.command === "string" ? args.command : "";
+			return { id: call.id, name: call.name, argsChars: JSON.stringify(call.args).length, label: command || path || JSON.stringify(call.args).slice(0, 90), groupKey: command || path || undefined, skillName: call.name === "read" && /^skill:/.test(path) ? path.split(/[#?]/)[0] : undefined };
+		}),
+		toolResult: item.toolResult ? { toolCallId: item.toolResult.toolCallId, toolName: item.toolResult.toolName, textChars: item.toolResult.textChars ?? item.toolResult.text.length, isError: Boolean(item.toolResult.isError || (item.toolResult as unknown as Record<string, unknown>).is_error) } : null,
+	})), modelId);
+}
+
+/** Both transcript adapters use the same compact aggregation path. */
+export function analyzeMainDistributionFromIndex(
+	items: SessionHeatmapEntry[],
+	modelId?: string,
+): AgentDistributionAnalysis {
+	const { limit: limitTokens, normalizedName: modelName } = resolveModelLimit(modelId ?? items.find((item) => item.model)?.model ?? undefined);
 
 	// Accumulators
 	let systemTokens = 0;
@@ -114,16 +131,13 @@ export function analyzeMainDistribution(
 	// Index all tool results by toolCallId
 	const resultsByCallId = new Map<
 		string,
-		{ text: string; isError: boolean; itemId: string }
+		{ textChars: number; isError: boolean; itemId: string }
 	>();
 	for (const item of items) {
 		if (item.toolResult) {
 			resultsByCallId.set(item.toolResult.toolCallId, {
-				text: item.toolResult.text,
-				isError: Boolean(
-					item.toolResult.isError ||
-						(item.toolResult as unknown as Record<string, unknown> | undefined)?.is_error,
-				),
+				textChars: item.toolResult.textChars,
+				isError: item.toolResult.isError,
 				itemId: item.id,
 			});
 		}
@@ -161,36 +175,23 @@ export function analyzeMainDistribution(
 
 		// 1. System Prompt
 		if (item.kind === "system" || item.kind === "custom") {
-			const tok = itemUsageTotal || estimateTokens(item.text);
+			const tok = itemUsageTotal || estimateChars(item.textChars);
 			systemTokens += tok;
 			continue;
 		}
 
 		// 2. Prose / Assistant Thinking
 		if (item.kind === "assistant" || item.kind === "user") {
-			const thinkingTok = estimateTokens(item.thinking);
-			const textTok = item.usage?.output || estimateTokens(item.text);
+			const thinkingTok = estimateChars(item.thinkingChars);
+			const textTok = item.usage?.output || estimateChars(item.textChars);
 			proseTokens += thinkingTok + textTok;
 		}
 
 		// 3. Tool Calls
-		for (const call of item.toolCalls) {
-			const rawArgs = call.args as Record<string, unknown> | null;
-			const pathVal =
-				typeof rawArgs?.path === "string"
-					? rawArgs.path
-					: typeof rawArgs?.uri === "string"
-						? rawArgs.uri
-						: "";
-
-			// A: Check if Skill injection (e.g. read skill://foo)
-			if (
-				call.name === "read" &&
-				(pathVal.startsWith("skill://") || pathVal.startsWith("skill:"))
-			) {
-				const skillUri = pathVal.split(/[:#?]/)[0].startsWith("skill://")
-					? pathVal.split(/[#?]/)[0]
-					: `skill://${pathVal.replace(/^skill:?\/?\/?/, "").split(/[#?]/)[0]}`;
+		for (const call of item.toolCalls ?? []) {
+			const pathVal = call.groupKey ?? "";
+			if (call.skillName) {
+				const skillUri = call.skillName;
 
 				const prev = skillMap.get(skillUri) ?? {
 					tokens: 0,
@@ -199,7 +200,7 @@ export function analyzeMainDistribution(
 					callsList: [],
 				};
 				const res = resultsByCallId.get(call.id);
-				const tok = estimateTokens(res?.text) || 1200;
+				const tok = estimateChars(res?.textChars ?? 0) || 1200;
 				skillMap.set(skillUri, {
 					tokens: prev.tokens + tok,
 					calls: prev.calls + 1,
@@ -208,7 +209,7 @@ export function analyzeMainDistribution(
 						...prev.callsList,
 						{
 							id: call.id,
-							label: pathVal,
+							label: call.label,
 							tokens: tok,
 							outputTokens: tok,
 							isError: false,
@@ -226,20 +227,13 @@ export function analyzeMainDistribution(
 				call.name.startsWith("mcp_");
 
 			const res = resultsByCallId.get(call.id);
-			const argTok = estimateTokens(JSON.stringify(call.args));
-			const outTok = estimateTokens(res?.text);
+			const argTok = estimateChars(call.argsChars);
+			const outTok = estimateChars(res?.textChars ?? 0);
 			const callTok = argTok + outTok;
 			const isErr = res?.isError ?? false;
 			const isGiant = outTok >= 8000;
 
-			let callSummary = "";
-			if (call.name === "bash" && typeof rawArgs?.command === "string") {
-				callSummary = rawArgs.command.slice(0, 90);
-			} else if (pathVal) {
-				callSummary = pathVal.slice(0, 90);
-			} else {
-				callSummary = JSON.stringify(call.args).slice(0, 90);
-			}
+			const callSummary = call.label.slice(0, 90);
 
 			const callItem: DrilldownCallItem = {
 				id: call.id,
@@ -271,16 +265,11 @@ export function analyzeMainDistribution(
 
 			// C: Native Tool Calls
 			let toolLabel = call.name;
-			if (call.name === "bash" && typeof rawArgs?.command === "string") {
-				const cmd = rawArgs.command.trim().split(/\s+/)[0] || "bash";
-				const sub = rawArgs.command.trim().split(/\s+/)[1] || "";
+			if (call.name === "bash" && call.groupKey) {
+				const [cmd = "bash", sub = ""] = call.groupKey.trim().split(/\s+/);
 				toolLabel = `bash: ${cmd}${sub ? ` ${sub}` : ""}`;
-			} else if (
-				(call.name === "read" || call.name === "edit" || call.name === "write") &&
-				pathVal
-			) {
-				const fileName = pathVal.split("/").pop() || pathVal;
-				toolLabel = `${call.name}: ${fileName}`;
+			} else if (["read", "edit", "write"].includes(call.name) && pathVal) {
+				toolLabel = `${call.name}: ${pathVal.split("/").pop() || pathVal}`;
 			}
 
 			const prev = toolMap.get(toolLabel) ?? {

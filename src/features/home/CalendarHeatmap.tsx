@@ -322,7 +322,7 @@ function HeatmapContent() {
 						top: `${popoverPos.y}px`,
 						transform: `translate(${popoverPos.xAlign}, ${popoverPos.yAlign})`,
 					}}
-					className="pointer-events-none z-(--z-popover) w-[260px] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]/95 p-3 text-[11.5px] leading-snug text-[var(--text)] shadow-apple-card backdrop-blur-md"
+					className="pointer-events-none z-(--z-popover) w-[260px] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[11.5px] leading-snug text-[var(--text)] shadow-apple-card"
 				>
 					{/* Header: Date + Weekday */}
 					<div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-divider)] pb-1.5">

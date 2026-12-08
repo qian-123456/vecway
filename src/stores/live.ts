@@ -124,6 +124,12 @@ export interface LiveTool {
 	text: string;
 	details: unknown | null;
 	images?: ToolOutputImage[];
+	bodyOmitted?: boolean;
+	argsOmitted?: boolean;
+	textChars?: number;
+	diffAdds?: number;
+	diffDels?: number;
+	imageCount?: number;
 	/** Start time epoch ms */
 	startedAt?: number;
 	/** End time epoch ms */
@@ -1131,6 +1137,7 @@ function reduce(
 						toolCallId: id,
 						toolName: str(frame.toolName),
 						args: frame.args,
+						argsOmitted: frame.argsOmitted === true,
 						intent: typeof frame.intent === "string" ? frame.intent : null,
 						status: "running",
 						text: "",
@@ -1155,6 +1162,12 @@ function reduce(
 						// TaskToolDetails arrive here (progress/results), keep them.
 						details: partial.details ?? tool.details,
 						images: toolOutputImages(partial.content) ?? tool.images,
+						bodyOmitted: partial.bodyOmitted === true,
+						argsOmitted: typeof partial.argsOmitted === "boolean" ? partial.argsOmitted : tool.argsOmitted,
+						textChars: typeof partial.textChars === "number" ? partial.textChars : undefined,
+						diffAdds: typeof partial.diffAdds === "number" ? partial.diffAdds : undefined,
+						diffDels: typeof partial.diffDels === "number" ? partial.diffDels : undefined,
+						imageCount: typeof partial.imageCount === "number" ? partial.imageCount : undefined,
 					},
 				},
 			};
@@ -1166,18 +1179,44 @@ function reduce(
 			const result = asFrame(frame.result);
 			const endTs =
 				typeof frame.timestamp === "number" ? frame.timestamp : Date.now();
+			const completed: LiveTool = {
+				...tool,
+				status: frame.isError === true ? "error" : "done",
+				text: resultText(result) || tool.text,
+				details: result.details ?? null,
+				images: toolOutputImages(result.content) ?? tool.images,
+				argsOmitted: typeof result.argsOmitted === "boolean" ? result.argsOmitted : tool.argsOmitted,
+				bodyOmitted: result.bodyOmitted === true,
+				textChars: typeof result.textChars === "number" ? result.textChars : tool.textChars,
+				diffAdds: typeof result.diffAdds === "number" ? result.diffAdds : tool.diffAdds,
+				diffDels: typeof result.diffDels === "number" ? result.diffDels : tool.diffDels,
+				imageCount: typeof result.imageCount === "number" ? result.imageCount : tool.imageCount,
+				endedAt: endTs,
+			};
+			if (!["ask", "task", "agent", "vecway_automation"].includes(tool.toolName)) {
+				const details = asFrame(completed.details);
+				const diff = typeof details.diff === "string" ? details.diff : "";
+				let adds = 0;
+				let dels = 0;
+				for (const line of diff.split("\n")) {
+					if (line.startsWith("+") && !line.startsWith("+++")) adds++;
+					if (line.startsWith("-") && !line.startsWith("---")) dels++;
+				}
+				completed.textChars = typeof result.textChars === "number" ? result.textChars : completed.text.length || tool.textChars;
+				completed.diffAdds = typeof result.diffAdds === "number" ? result.diffAdds : diff ? adds : tool.diffAdds;
+				completed.diffDels = typeof result.diffDels === "number" ? result.diffDels : diff ? dels : tool.diffDels;
+				completed.imageCount = typeof result.imageCount === "number" ? result.imageCount : completed.images?.length ?? tool.imageCount ?? 0;
+				completed.bodyOmitted = result.bodyOmitted === true || Boolean(completed.textChars || diff || completed.diffAdds || completed.diffDels || completed.imageCount);
+				completed.text = "";
+				completed.images = undefined;
+				const { diff: _diff, ...summary } = details;
+				completed.details = summary;
+			}
 			return {
 				...live,
 				tools: {
 					...live.tools,
-					[id]: {
-						...tool,
-						status: frame.isError === true ? "error" : "done",
-						text: resultText(result) || tool.text,
-						details: result.details ?? null,
-						images: toolOutputImages(result.content) ?? tool.images,
-						endedAt: endTs,
-					},
+					[id]: completed,
 				},
 			};
 		}
@@ -1210,6 +1249,7 @@ function reduce(
 					streamingMessage: null,
 					tools: {},
 					liveRequests: [],
+					thinkingDurations: {},
 					...archiveRetry(live, typeof frame.timestamp === "number" ? frame.timestamp : Date.now()),
 				};
 			}
@@ -1227,6 +1267,7 @@ function reduce(
 				streamingMessage: null,
 				tools: {},
 				liveRequests: [],
+				thinkingDurations: {},
 				// Turn finished: collapse its retry rows into a history entry.
 				...archiveRetry(live, typeof frame.timestamp === "number" ? frame.timestamp : Date.now()),
 			};

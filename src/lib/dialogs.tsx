@@ -82,7 +82,7 @@ function ConfirmDialogView({
 			aria-hidden={exiting || undefined}
 			inert={exiting}
 			style={{ zIndex: Z_LAYER.modal }}
-			className={`apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] backdrop-blur-sm p-6${exiting ? " pointer-events-none" : ""}`}
+			className={`apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-6${exiting ? " pointer-events-none" : ""}`}
 			onMouseDown={(e) => {
 				if (exiting) return;
 				backdropPressedRef.current = e.target === e.currentTarget;

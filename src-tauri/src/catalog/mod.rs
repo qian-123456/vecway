@@ -12,6 +12,7 @@ pub(crate) mod fs_id;
 pub(crate) mod parse;
 mod scan;
 pub mod search;
+pub mod session_index;
 pub(crate) mod status;
 pub(crate) mod store;
 mod tasks;

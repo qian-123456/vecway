@@ -4,7 +4,7 @@
  */
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ChevronRight, FolderOpen, RotateCcw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, FolderOpen, RotateCcw, ShieldCheck, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { SUPPORTED_LOCALES, type Locale } from "../../../lib/i18n";
 import { useT } from "../../../stores/language";
@@ -12,6 +12,7 @@ import { Segmented } from "../../../components/Segmented";
 import { errMsg } from "../../../lib/dialogs";
 import { macosPermissionsStatus, ompConfigSet, type MacosPermissionsStatus } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
+import { useOmpUpdate } from "../../../stores/ompUpdate";
 import { toModelKey } from "../../../lib/models";
 import { formatShortModel } from "../../chat/turnGrouping";
 import { asRecord, roleValue, splitRoleValue } from "../modelRoles";
@@ -53,6 +54,10 @@ export function GeneralSection() {
 
 	const [permStatus, setPermStatus] = useState<MacosPermissionsStatus | null>(null);
 	const [permissionsOpen, setPermissionsOpen] = useState(false);
+	const ompSelfTest = useOmpUpdate((s) => s.selfTest);
+	const ompSelfTestRunning = useOmpUpdate((s) => s.selfTestRunning);
+	const ompUpdating = useOmpUpdate((s) => s.updating);
+	const runOmpSelfTest = useOmpUpdate((s) => s.runSelfTest);
 
 	useEffect(() => {
 		let alive = true;
@@ -431,6 +436,79 @@ export function GeneralSection() {
 					disabled={!settings}
 					onChange={(v) => save({ diagnosticsEnabled: v })}
 				/>
+				<SettingRow
+					fieldId="ompEngineSelfTest"
+					label={t("settingsSections.general.ompSelfTestLabel")}
+					description={t("settingsSections.general.ompSelfTestDesc")}
+					control={
+						<div className="flex flex-wrap items-center gap-2">
+							{ompSelfTest ? (
+								<Chip
+									tone={ompSelfTest.passed ? "success" : ompSelfTest.criticalFailure ? "danger" : "warning"}
+									icon={ompSelfTest.passed ? CheckCircle2 : ompSelfTest.criticalFailure ? XCircle : AlertTriangle}
+								>
+									{ompSelfTest.passed
+										? t("settingsSections.about.selfTestPassed")
+										: ompSelfTest.criticalFailure
+											? t("settingsSections.about.selfTestFailed")
+											: t("settingsSections.about.selfTestWarnings")}
+								</Chip>
+							) : null}
+							<Button
+								size="sm"
+								variant="secondary"
+								icon={ShieldCheck}
+								loading={ompSelfTestRunning}
+								disabled={ompSelfTestRunning || ompUpdating}
+								onClick={() => void runOmpSelfTest()}
+							>
+								{ompSelfTestRunning ? t("settingsSections.about.selfTestRunning") : t("settingsSections.about.runSelfTest")}
+							</Button>
+						</div>
+					}
+				>
+					{ompSelfTest ? (
+						<div className="rounded-lg hairline bg-[var(--well-bg)] p-3 text-xs space-y-2">
+							<div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+								{ompSelfTest.version ? <span className="font-mono">{ompSelfTest.version}</span> : null}
+								<span className="font-mono text-[var(--text-dim)]">
+									{t("settingsSections.about.selfTestDuration", { ms: String(ompSelfTest.durationMs) })}
+								</span>
+							</div>
+							<ul className="divide-y divide-[var(--border-divider)] rounded-md bg-[var(--bg-panel)] hairline">
+								{ompSelfTest.checks.map((item) => (
+									<li key={item.id} className="px-2.5 py-2 space-y-1">
+										<div className="flex flex-wrap items-center gap-2">
+											<Chip
+												tone={item.passed ? "success" : item.severity === "critical" ? "danger" : "warning"}
+												icon={item.passed ? CheckCircle2 : item.severity === "critical" ? XCircle : AlertTriangle}
+											>
+												{item.passed
+													? t("settingsSections.about.selfTestCheckPass")
+													: item.severity === "critical"
+														? t("settingsSections.about.selfTestCheckFail")
+														: t("settingsSections.about.selfTestCheckWarn")}
+											</Chip>
+											<Chip tone={item.severity === "critical" ? "danger" : "warning"}>
+												{item.severity === "critical"
+													? t("settingsSections.about.selfTestSeverityCritical")
+													: t("settingsSections.about.selfTestSeverityWarning")}
+											</Chip>
+											<span className="min-w-0 flex-1 break-words text-[var(--text)]">
+												{item.label}
+											</span>
+										</div>
+										{item.detail ? (
+											<pre className="whitespace-pre-wrap break-all rounded bg-[var(--well-bg)] px-2 py-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+												{item.detail}
+											</pre>
+										) : null}
+									</li>
+								))}
+							</ul>
+						</div>
+					) : null}
+				</SettingRow>
 			</SettingsCard>
 
 			<OmpSections page="general" />

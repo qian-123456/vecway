@@ -7,7 +7,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { DiffFileStat, ToolResultInfo, TurnCheckpoint } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { useHomeDir } from "../../lib/hooks";
-import { gitDiff, gitDiffStats } from "../../lib/ipc";
+import { getToolDetail, gitDiff, gitDiffStats } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { openFileLink } from "../../stores/filePreview";
 import { useT } from "../../stores/language";
@@ -17,6 +17,8 @@ import {
 	collectTurnDiffSummary,
 	normalizeTurnFilePath,
 	isLocalFilePath,
+	splitToolDiffByFile,
+	synthesizeAddedFileDiff,
 	type TurnDiffStatus,
 } from "./turnDiffs";
 
@@ -53,7 +55,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 	sessionId: string;
 	steps: readonly StepShape[];
 	toolResultsByCallId?: ReadonlyMap<string, ToolResultInfo>;
-	liveTools?: Readonly<Record<string, { status?: string; details?: unknown }>>;
+	liveTools?: Readonly<Record<string, { status?: string; details?: unknown; diffAdds?: number; diffDels?: number }>>;
 	turnCheckpoint?: TurnCheckpoint;
 	sessionCwd?: string;
 	isLatestTurn?: boolean;
@@ -83,13 +85,13 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 			: null;
 	const sha = statsSource?.sha;
 	const baseSha = statsSource?.baseSha;
-	const statsKey = sha ? `${sessionCwd}:${baseSha ?? ""}:${sha}` : "";
+	const statsKey = sha ? `${sessionCwd}:${baseSha ?? ""}:${sha}` : `${sessionId}:${summary.files.flatMap((file) => file.toolCallIds ?? []).join(":")}`;
 	const [statsState, setStatsState] = useState<{
 		key: string;
 		byPath?: Record<string, DiffFileStat>;
 	}>({ key: "" });
 	const statsByPath = turnDiffStatsCache.get(statsKey) ?? (statsState.key === statsKey ? statsState.byPath : undefined);
-	const statsLoading = Boolean(statsKey && !statsByPath && statsState.key !== statsKey);
+	const statsLoading = Boolean(sha && !statsByPath && statsState.key !== statsKey);
 
 	useEffect(() => {
 		if (!sha || turnDiffStatsCache.has(statsKey)) return;
@@ -119,7 +121,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 		const fromAuthoritativeGit = stat !== undefined;
 		return {
 			...f,
-			diff: statsSource ? fetched?.diff ?? null : f.diff,
+			diff: statsSource ? fetched?.diff ?? null : f.diff ?? fetched?.diff ?? null,
 			adds: stat ? stat.added : fetched?.hasCounts ? fetched.adds : f.adds,
 			dels: stat ? stat.deleted : fetched?.hasCounts ? fetched.dels : f.dels,
 			binary: stat?.binary ?? f.binary,
@@ -142,7 +144,9 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 	}
 
 	const loadSingleFileDiff = useCallback((path: string) => {
-		if (!sha || statsByPath?.[path]?.binary) return;
+		if (statsByPath?.[path]?.binary) return;
+		const file = summary.files.find((entry) => entry.path === path);
+		if (!sha && (file?.diff || !file?.toolCallIds?.length)) return;
 		const cur = fetchedByPath[path];
 		if (cur?.sourceKey === statsKey) return;
 		setFetchedByPath((prev) => ({
@@ -157,7 +161,18 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 				hasCounts: false,
 			},
 		}));
-		void gitDiff(sessionCwd, path, sha)
+		const patch = sha ? gitDiff(sessionCwd, path, sha) : Promise.all(file!.toolCallIds!.map(async (id) => {
+			const detail = await getToolDetail(sessionId, id);
+			const details = detail.details as { diff?: string } | null | undefined;
+			if (details?.diff) {
+				return splitToolDiffByFile(details.diff, [file!.openPath])
+					.filter((section) => normalizeTurnFilePath(section.rawPath, sessionCwd) === path)
+					.map((section) => section.diff).join("\n");
+			}
+			const args = detail.args as { content?: string } | null | undefined;
+			return ["write", "write_file"].includes(detail.toolName) && typeof args?.content === "string" ? synthesizeAddedFileDiff(args.content) : "";
+		})).then((parts) => parts.filter(Boolean).join("\n"));
+		void patch
 			.then((patch) => {
 				const trimmed = patch.trim() ? patch : null;
 				const counts = trimmed ? diffCounts(parseDiff(trimmed)) : { adds: 0, dels: 0 };
@@ -188,7 +203,7 @@ export const TurnDiffCard = memo(function TurnDiffCard({
 					},
 				}));
 			});
-	}, [sha, statsKey, statsByPath, fetchedByPath, sessionCwd]);
+	}, [sha, statsKey, statsByPath, fetchedByPath, sessionCwd, sessionId, summary.files]);
 
 	// Wait for binary metadata before requesting patches, including rows opened while stats load.
 	useEffect(() => {

@@ -1,14 +1,16 @@
 //! Transcript normalization (`get_transcript`) and transcript usage sums.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use serde_json::Value;
 
 use super::parse::{content_text, resolve_blob_path};
 use crate::contracts::{
-    AssistantContentPart, SessionSnapshot, ToolCall, ToolOutputImage, ToolResultInfo,
+    AssistantContentPart, SessionSnapshot, ToolCall, ToolDetail, ToolOutputImage, ToolResultInfo,
     TranscriptItem, TranscriptKind, TranscriptPage, Usage,
 };
 
@@ -26,6 +28,27 @@ pub fn read_page(
     session_id: &str,
     from_offset: u64,
     tail_id: Option<&str>,
+) -> std::io::Result<TranscriptPage> {
+    read_page_with_mode(path, session_id, from_offset, tail_id, true)
+}
+
+/// Read complete lines from `from_offset` with full un-omitted tool args, text,
+/// diffs, and images (used by mobile remote view and Markdown export).
+pub fn read_page_full(
+    path: &Path,
+    session_id: &str,
+    from_offset: u64,
+    tail_id: Option<&str>,
+) -> std::io::Result<TranscriptPage> {
+    read_page_with_mode(path, session_id, from_offset, tail_id, false)
+}
+
+fn read_page_with_mode(
+    path: &Path,
+    session_id: &str,
+    from_offset: u64,
+    tail_id: Option<&str>,
+    compact: bool,
 ) -> std::io::Result<TranscriptPage> {
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
@@ -64,7 +87,10 @@ pub fn read_page(
         consumed += n as u64;
         let value = serde_json::from_slice::<Value>(&line[..n - 1]).ok();
         tail = value.as_ref().and_then(value_id);
-        if let Some(item) = value.as_ref().and_then(normalize_entry) {
+        if let Some(item) = value
+            .as_ref()
+            .and_then(|v| normalize_entry_with_mode(v, compact))
+        {
             items.push(item);
         }
     }
@@ -185,14 +211,396 @@ pub(crate) fn extract_space_details(details: &Value, out: &mut serde_json::Map<S
     }
 }
 
-fn slim_details(tool_name: &str, details: Option<&Value>) -> Option<Value> {
-    let details = details?;
-    if matches!(tool_name, "task" | "agent" | "ask") {
-        return Some(details.clone());
+/// Max bytes retained for a single collapsed tool-call argument value (Layer 1).
+pub(crate) const ARG_VALUE_MAX_BYTES: usize = 2048;
+/// Max bytes retained for any unknown field before Layer 2 guardrail omits it.
+pub(crate) const UNKNOWN_FIELD_MAX_BYTES: usize = 4096;
+/// Max bytes retained for structured inline UI arg fields (`questions`, `options`, `todos`, `draft`).
+const SURFACE_ARG_MAX_BYTES: usize = 16 * 1024;
+const TASK_PREVIEW_MAX_CHARS: usize = 160;
+const LONG_LABEL_ARG_PREVIEW_CHARS: usize = 240;
+
+pub(crate) fn is_surface_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "ask" | "task" | "agent" | "vecway_automation" | "vecway_space"
+    )
+}
+
+/// Check whether a JSON value's rough serialized byte footprint exceeds `limit`
+/// without allocating a string. Returns the running byte count once exceeded.
+pub(crate) fn json_exceeds_bytes(v: &Value, limit: usize) -> Option<usize> {
+    fn walk(v: &Value, acc: &mut usize, limit: usize) -> bool {
+        match v {
+            Value::Null => *acc += 4,
+            Value::Bool(b) => *acc += if *b { 4 } else { 5 },
+            Value::Number(_) => *acc += 12,
+            Value::String(s) => *acc += s.len() + 2,
+            Value::Array(items) => {
+                *acc += 2;
+                for item in items {
+                    if *acc > limit || walk(item, acc, limit) {
+                        return true;
+                    }
+                    *acc += 1;
+                }
+            }
+            Value::Object(map) => {
+                *acc += 2;
+                for (k, val) in map {
+                    *acc += k.len() + 4;
+                    if *acc > limit || walk(val, acc, limit) {
+                        return true;
+                    }
+                }
+            }
+        }
+        *acc > limit
     }
+    let mut acc = 0usize;
+    walk(v, &mut acc, limit).then_some(acc)
+}
+
+/// Log a once-per-(tool, field) diagnostic warning when Layer 2 omits an
+/// oversized unknown field (> 4 KiB). Bounded to 512 unique keys per process.
+pub(crate) fn warn_oversized_unknown_field(tool_name: &str, field_key: &str, byte_len: usize) {
+    static SEEN: LazyLock<parking_lot::Mutex<HashSet<String>>> =
+        LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+    let key = format!("{tool_name}:{field_key}");
+    let mut guard = SEEN.lock();
+    if guard.len() < 512 && guard.insert(key) {
+        tracing::warn!(
+            tool = tool_name,
+            field = field_key,
+            bytes = byte_len,
+            limit = UNKNOWN_FIELD_MAX_BYTES,
+            "omitted oversized unknown tool field"
+        );
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> Option<String> {
+    let mut iter = s.char_indices();
+    if let Some((byte_idx, _)) = iter.nth(max_chars) {
+        Some(s[..byte_idx].to_string())
+    } else {
+        None
+    }
+}
+
+fn is_known_heavy_arg_key(key: &str) -> bool {
+    matches!(
+        key,
+        "content"
+            | "oldText"
+            | "newText"
+            | "old_str"
+            | "new_str"
+            | "old_string"
+            | "new_string"
+            | "edits"
+            | "input"
+            | "code"
+            | "patch"
+            | "diff"
+            | "body"
+            | "data"
+            | "text"
+            | "prompt"
+            | "message"
+            | "files"
+            | "args"
+            | "context"
+            | "offset"
+            | "limit"
+            | "line"
+            | "start_line"
+            | "end_line"
+            | "timeout"
+            | "cwd"
+            | "env"
+            | "replace_all"
+            | "append"
+            | "overwrite"
+            | "recursive"
+            | "glob"
+            | "include"
+            | "exclude"
+            | "max_results"
+    )
+}
+
+fn is_known_ordinary_detail_key(key: &str) -> bool {
+    matches!(
+        key,
+        "diff"
+            | "displayContent"
+            | "oldText"
+            | "newText"
+            | "perFileResults"
+            | "stdout"
+            | "stderr"
+            | "output"
+            | "content"
+            | "lines"
+            | "totalLines"
+            | "matches"
+            | "files"
+            | "draftId"
+            | "action"
+            | "scheduleId"
+            | "spaceId"
+            | "draft"
+            | "truncated"
+            | "exitCode"
+    )
+}
+
+fn is_known_surface_detail_key(tool_name: &str, key: &str) -> bool {
+    match tool_name {
+        "ask" => matches!(
+            key,
+            "questions"
+                | "answers"
+                | "results"
+                | "cancelled"
+                | "selected"
+                | "customText"
+                | "summary"
+        ),
+        "task" | "agent" | "" => matches!(
+            key,
+            "progress"
+                | "results"
+                | "questions"
+                | "answers"
+                | "agent"
+                | "status"
+                | "sessionFile"
+                | "subagents"
+                | "summary"
+                | "description"
+                | "id"
+                | "index"
+                | "task"
+                | "assignment"
+        ),
+        _ => false,
+    }
+}
+
+/// Layer 1 + Layer 2 filter for `ToolCall.args`.
+/// Keeps only lightweight args needed for the collapsed 1-line label and
+/// inline surface cards; strips heavy/unknown fields and reports `args_omitted`.
+pub(crate) fn slim_tool_args(tool_name: &str, args: &Value) -> (Value, bool) {
+    let Some(map) = args.as_object() else {
+        if args.is_null() {
+            return (Value::Null, false);
+        }
+        if let Some(bytes) = json_exceeds_bytes(args, ARG_VALUE_MAX_BYTES) {
+            if bytes > UNKNOWN_FIELD_MAX_BYTES {
+                warn_oversized_unknown_field(tool_name, "<args>", bytes);
+            }
+            return (Value::Null, true);
+        }
+        return (args.clone(), false);
+    };
+
+    let lower = tool_name.to_ascii_lowercase();
+    let is_ask = lower == "ask";
+    let is_todo = matches!(lower.as_str(), "todo" | "todo_write" | "todowrite");
+    let is_vecway_surface = matches!(lower.as_str(), "vecway_automation" | "vecway_space");
+
     let mut out = serde_json::Map::new();
-    if let Some(diff) = details.get("diff").filter(|d| d.is_string()) {
-        out.insert("diff".into(), diff.clone());
+    let mut omitted = false;
+
+    for (k, v) in map {
+        let key = k.as_str();
+        if key == "task" {
+            if let Some(s) = v.as_str() {
+                if let Some(short) = truncate_chars(s, TASK_PREVIEW_MAX_CHARS) {
+                    out.insert(k.clone(), Value::String(short));
+                    omitted = true;
+                } else {
+                    out.insert(k.clone(), v.clone());
+                }
+            } else if json_exceeds_bytes(v, ARG_VALUE_MAX_BYTES).is_some() {
+                omitted = true;
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+            continue;
+        }
+
+        let is_surface_arg = (is_ask && matches!(key, "questions" | "options"))
+            || (is_todo && key == "todos")
+            || (is_vecway_surface && matches!(key, "action" | "draft"));
+
+        if is_surface_arg {
+            if let Some(bytes) = json_exceeds_bytes(v, SURFACE_ARG_MAX_BYTES) {
+                warn_oversized_unknown_field(tool_name, key, bytes);
+                omitted = true;
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+            continue;
+        }
+
+        let is_label_key = matches!(
+            key,
+            "path"
+                | "file"
+                | "filePath"
+                | "target_file"
+                | "command"
+                | "cmd"
+                | "pattern"
+                | "query"
+                | "q"
+                | "regex"
+                | "search_query"
+                | "dir"
+                | "folder"
+                | "directory"
+                | "root"
+                | "url"
+                | "uri"
+                | "description"
+                | "agent"
+                | "name"
+                | "i"
+        );
+
+        if is_label_key {
+            if json_exceeds_bytes(v, ARG_VALUE_MAX_BYTES).is_some() {
+                if let Some(s) = v.as_str() {
+                    let preview = truncate_chars(s, LONG_LABEL_ARG_PREVIEW_CHARS)
+                        .unwrap_or_else(|| s.to_string());
+                    out.insert(k.clone(), Value::String(preview));
+                }
+                omitted = true;
+            } else {
+                out.insert(k.clone(), v.clone());
+            }
+            continue;
+        }
+
+        // Non-allowlisted arg key: strip it and apply Layer 2 guardrail if unknown & > 4 KiB.
+        omitted = true;
+        if !is_known_heavy_arg_key(key) {
+            if let Some(bytes) = json_exceeds_bytes(v, UNKNOWN_FIELD_MAX_BYTES) {
+                warn_oversized_unknown_field(tool_name, key, bytes);
+            }
+        }
+    }
+
+    (Value::Object(out), omitted)
+}
+
+/// Count added (`+`, not `+++`) and deleted (`-`, not `---`) lines in a diff
+/// string (supports both unified git diff and OMP's `+40|line` format).
+pub(crate) fn count_diff_lines(diff: &str) -> (Option<u32>, Option<u32>) {
+    let mut adds = 0u32;
+    let mut dels = 0u32;
+    for line in diff.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            adds = adds.saturating_add(1);
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            dels = dels.saturating_add(1);
+        }
+    }
+    if adds == 0 && dels == 0 {
+        (None, None)
+    } else {
+        (Some(adds), Some(dels))
+    }
+}
+
+/// Apply Layer 2 guardrail to surface tool `details` (`ask`, `task`, `agent`):
+/// retain known fields and small extras, but drop any unknown field > 4 KiB
+/// with a once-per-key warning. Returns `(guarded_details, omitted_any)`.
+pub(crate) fn guard_surface_details(tool_name: &str, details: &Value) -> (Option<Value>, bool) {
+    let Some(map) = details.as_object() else {
+        if let Some(bytes) = json_exceeds_bytes(details, UNKNOWN_FIELD_MAX_BYTES) {
+            warn_oversized_unknown_field(tool_name, "<details>", bytes);
+            return (None, true);
+        }
+        return (Some(details.clone()), false);
+    };
+    let mut out = serde_json::Map::with_capacity(map.len());
+    let mut omitted = false;
+    for (k, v) in map {
+        if !is_known_surface_detail_key(tool_name, k) {
+            if let Some(bytes) = json_exceeds_bytes(v, UNKNOWN_FIELD_MAX_BYTES) {
+                warn_oversized_unknown_field(tool_name, k, bytes);
+                omitted = true;
+                continue;
+            }
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    ((!out.is_empty()).then_some(Value::Object(out)), omitted)
+}
+
+/// Scan ordinary tool `details` for unknown oversized fields (> 4 KiB) so
+/// future OMP schema additions are surfaced via Layer 2 diagnostics.
+pub(crate) fn warn_unknown_oversized_details(tool_name: &str, details: &Value) -> bool {
+    let Some(map) = details.as_object() else {
+        if let Some(bytes) = json_exceeds_bytes(details, UNKNOWN_FIELD_MAX_BYTES) {
+            warn_oversized_unknown_field(tool_name, "<details>", bytes);
+            return true;
+        }
+        return false;
+    };
+    let mut found = false;
+    for (k, v) in map {
+        if !is_known_ordinary_detail_key(k) {
+            if let Some(bytes) = json_exceeds_bytes(v, UNKNOWN_FIELD_MAX_BYTES) {
+                warn_oversized_unknown_field(tool_name, k, bytes);
+                found = true;
+            }
+        }
+    }
+    found
+}
+
+/// Layer 1 + Layer 2 filter for `ToolResultInfo.details`.
+/// Returns `(slimmed_details, omitted_unknown_oversized_field)`.
+pub(crate) fn slim_details(tool_name: &str, details: Option<&Value>) -> (Option<Value>, bool) {
+    slim_details_with_mode(tool_name, details, true)
+}
+
+/// Legacy details slimming (keeps `details.diff` for ordinary tools while
+/// dropping redundant `displayContent`/`oldText`/`newText`/`perFileResults`).
+pub(crate) fn slim_details_legacy(tool_name: &str, details: Option<&Value>) -> Option<Value> {
+    slim_details_with_mode(tool_name, details, false).0
+}
+
+fn slim_details_with_mode(
+    tool_name: &str,
+    details: Option<&Value>,
+    compact: bool,
+) -> (Option<Value>, bool) {
+    let Some(details) = details else {
+        return (None, false);
+    };
+    if matches!(tool_name, "task" | "agent" | "ask") {
+        return if compact {
+            guard_surface_details(tool_name, details)
+        } else {
+            (Some(details.clone()), false)
+        };
+    }
+    let unknown_oversized = if compact {
+        warn_unknown_oversized_details(tool_name, details)
+    } else {
+        false
+    };
+    let mut out = serde_json::Map::new();
+    if !compact {
+        if let Some(diff) = details.get("diff").filter(|d| d.is_string()) {
+            out.insert("diff".into(), diff.clone());
+        }
     }
     let has_draft_id = details
         .get("draftId")
@@ -203,7 +611,10 @@ fn slim_details(tool_name: &str, details: Option<&Value>) -> Option<Value> {
     } else if tool_name == "vecway_automation" || has_draft_id {
         extract_automation_details(details, &mut out);
     }
-    (!out.is_empty()).then_some(Value::Object(out))
+    (
+        (!out.is_empty()).then_some(Value::Object(out)),
+        unknown_oversized,
+    )
 }
 
 #[cfg(test)]
@@ -218,6 +629,10 @@ pub fn normalize_lines(bytes: &[u8]) -> Vec<TranscriptItem> {
 
 /// Normalize display content while retaining hidden entries that link the tree.
 pub fn normalize_entry(v: &Value) -> Option<TranscriptItem> {
+    normalize_entry_with_mode(v, true)
+}
+
+fn normalize_entry_with_mode(v: &Value, compact: bool) -> Option<TranscriptItem> {
     let mut item = TranscriptItem {
         id: s(v, "id"),
         parent_id: v
@@ -228,7 +643,7 @@ pub fn normalize_entry(v: &Value) -> Option<TranscriptItem> {
         ..Default::default()
     };
     match v.get("type").and_then(Value::as_str)? {
-        "message" => normalize_message(v.get("message")?, &mut item),
+        "message" => normalize_message(v.get("message")?, &mut item, compact),
         "custom_message" => {
             // A user-invoked skill (`/skill:x args`) starts its own turn. Kept as
             // a generic custom item it would be folded into the previous turn as
@@ -278,12 +693,12 @@ pub fn normalize_entry(v: &Value) -> Option<TranscriptItem> {
     Some(item)
 }
 
-fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
+fn normalize_message(msg: &Value, item: &mut TranscriptItem, compact: bool) {
     let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
     match role {
         "user" => {
             if msg.get("toolCallId").is_some() || msg.get("toolName").is_some() {
-                normalize_tool_result(msg, item);
+                normalize_tool_result(msg, item, compact);
             } else {
                 item.kind = TranscriptKind::User;
                 item.user_submitted_at = msg.get("timestamp").and_then(Value::as_i64);
@@ -344,17 +759,24 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
                         if !id.is_empty() {
                             assistant_parts.push(AssistantContentPart::Tool { id: id.clone() });
                         }
-                        let args = block.get("arguments").cloned().unwrap_or(Value::Null);
+                        let name = s(block, "name");
+                        let raw_args = block.get("arguments").unwrap_or(&Value::Null);
                         let intent = block
                             .get("intent")
                             .and_then(Value::as_str)
-                            .or_else(|| args.get("i").and_then(Value::as_str))
+                            .or_else(|| raw_args.get("i").and_then(Value::as_str))
                             .map(str::to_string);
+                        let (args, args_omitted) = if compact {
+                            slim_tool_args(&name, raw_args)
+                        } else {
+                            (raw_args.clone(), false)
+                        };
                         item.tool_calls.push(ToolCall {
                             id,
-                            name: s(block, "name"),
+                            name,
                             args,
                             intent,
+                            args_omitted,
                         });
                     }
                     _ => {}
@@ -393,7 +815,7 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
             item.ttft = num_u64(msg.get("ttft"));
             item.completed_at = num_i64(msg.get("completedAt"));
         }
-        "toolResult" => normalize_tool_result(msg, item),
+        "toolResult" => normalize_tool_result(msg, item, compact),
         "bashExecution" | "pythonExecution" => {
             item.kind = TranscriptKind::Bash;
             let cmd = msg
@@ -433,25 +855,83 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem) {
     }
 }
 
-fn normalize_tool_result(msg: &Value, item: &mut TranscriptItem) {
+fn normalize_tool_result(msg: &Value, item: &mut TranscriptItem, compact: bool) {
     let tool_name = s(msg, "toolName");
     let content = msg.get("content");
-    let details = slim_details(&tool_name, msg.get("details"));
+    let raw_details = msg.get("details");
+    let full_text = content_text(content);
+    let text_chars = Some(full_text.chars().count() as u64);
+    let raw_diff = raw_details
+        .and_then(|d| d.get("diff"))
+        .and_then(Value::as_str);
+    let (diff_adds, diff_dels) = raw_diff.map_or((None, None), count_diff_lines);
+    let (details, unknown_oversized) = slim_details_with_mode(&tool_name, raw_details, compact);
+    let keep_full = !compact || is_surface_tool(&tool_name);
+
+    let (text, images, image_count, body_omitted) = if keep_full {
+        let images = tool_output_images(content);
+        let image_count = (!images.is_empty()).then_some(images.len() as u32);
+        (full_text, images, image_count, compact && unknown_oversized)
+    } else {
+        let img_count = count_tool_output_images(content);
+        let image_count = (img_count > 0).then_some(img_count);
+        let omitted =
+            !full_text.is_empty() || raw_diff.is_some() || img_count > 0 || unknown_oversized;
+        (String::new(), Vec::new(), image_count, omitted)
+    };
+
     item.kind = TranscriptKind::ToolResult;
     item.tool_result = Some(ToolResultInfo {
         tool_call_id: s(msg, "toolCallId"),
         tool_name,
-        text: content_text(content),
+        text,
         is_error: msg.get("isError").and_then(Value::as_bool).unwrap_or(false),
         details,
-        images: tool_output_images(content),
+        images,
+        body_omitted,
+        text_chars,
+        diff_adds,
+        diff_dels,
+        image_count,
     });
 }
 
 const MAX_TOOL_OUTPUT_IMAGES: usize = 32;
 const MAX_INLINE_TOOL_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
-fn tool_output_images(content: Option<&Value>) -> Vec<ToolOutputImage> {
+/// Zero-allocation count of valid tool output images matching `tool_output_images`.
+pub(crate) fn count_tool_output_images(content: Option<&Value>) -> u32 {
+    content
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|block| {
+            if block.get("type").and_then(Value::as_str) != Some("image") {
+                return false;
+            }
+            let Some(mime) = block.get("mimeType").and_then(Value::as_str) else {
+                return false;
+            };
+            if !matches!(
+                mime,
+                "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
+            ) {
+                return false;
+            }
+            let Some(data) = block.get("data").and_then(Value::as_str) else {
+                return false;
+            };
+            if let Some(hash) = data.strip_prefix("blob:sha256:") {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            } else {
+                valid_tool_image_base64(data)
+            }
+        })
+        .take(MAX_TOOL_OUTPUT_IMAGES)
+        .count() as u32
+}
+
+pub(crate) fn tool_output_images(content: Option<&Value>) -> Vec<ToolOutputImage> {
     let mut remaining_inline_bytes = MAX_INLINE_TOOL_OUTPUT_BYTES;
     content
         .and_then(Value::as_array)
@@ -690,6 +1170,95 @@ pub fn extract_space_state_from_entry(v: &mut Value) -> Option<Value> {
         .map(Value::take)
 }
 
+/// Layer 3 on-demand fetch: stream the JSONL transcript line-by-line (no full-file
+/// buffering) and return the un-filtered `ToolDetail` (full args, output text,
+/// details including diff, and images) for `tool_call_id`.
+pub fn read_tool_detail(path: &Path, tool_call_id: &str) -> std::io::Result<Option<ToolDetail>> {
+    if tool_call_id.is_empty() {
+        return Ok(None);
+    }
+    let f = File::open(path)?;
+    let mut reader = BufReader::with_capacity(256 * 1024, f);
+    let needle = tool_call_id.as_bytes();
+    let mut line = Vec::new();
+
+    let mut found_call = false;
+    let mut found_result = false;
+    let mut detail = ToolDetail {
+        tool_call_id: tool_call_id.to_string(),
+        ..Default::default()
+    };
+
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = if line.last() == Some(&b'\n') {
+            &line[..n - 1]
+        } else {
+            &line[..n]
+        };
+        if trimmed.is_empty() || !contains(trimmed, needle) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(trimmed) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
+        if role == "assistant" && !found_call {
+            for block in msg
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if block.get("type").and_then(Value::as_str) == Some("toolCall")
+                    && block.get("id").and_then(Value::as_str) == Some(tool_call_id)
+                {
+                    if detail.tool_name.is_empty() {
+                        detail.tool_name = s(block, "name");
+                    }
+                    detail.args = block.get("arguments").cloned();
+                    found_call = true;
+                    break;
+                }
+            }
+        } else if (role == "toolResult"
+            || (role == "user"
+                && (msg.get("toolCallId").is_some() || msg.get("toolName").is_some())))
+            && msg.get("toolCallId").and_then(Value::as_str) == Some(tool_call_id)
+        {
+            let name = s(msg, "toolName");
+            if !name.is_empty() {
+                detail.tool_name = name;
+            }
+            let content = msg.get("content");
+            detail.text = content_text(content);
+            detail.is_error = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            detail.details = msg.get("details").cloned();
+            detail.images = tool_output_images(content);
+            found_result = true;
+        }
+        if found_call && found_result {
+            break;
+        }
+    }
+
+    if found_call || found_result {
+        Ok(Some(detail))
+    } else {
+        Ok(None)
+    }
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -797,7 +1366,10 @@ mod tests {
         assert_eq!(a.usage.as_ref().unwrap().total_tokens, Some(115));
         assert_eq!(a.parent_id.as_deref(), Some("u"));
         let r = get("r").tool_result.as_ref().unwrap();
-        assert_eq!((r.tool_call_id.as_str(), r.text.as_str()), ("c1", "a.txt"));
+        assert_eq!(r.tool_call_id, "c1");
+        assert_eq!(r.text, "");
+        assert!(r.body_omitted);
+        assert_eq!(r.text_chars, Some(5));
         assert_eq!(get("k").text.as_deref(), Some("sum"));
     }
 
@@ -1108,13 +1680,13 @@ mod tests {
         assert_eq!(items[0].kind, TranscriptKind::ToolResult);
         let r = items[0].tool_result.as_ref().unwrap();
         assert_eq!(r.tool_call_id, "c1");
-        assert_eq!(r.text, "output");
+        assert_eq!(r.text, "");
+        assert!(r.body_omitted);
+        assert_eq!(r.text_chars, Some(6));
         assert!(r.is_error);
         assert!(items[0].images.is_empty());
-        assert_eq!(
-            serde_json::to_value(&r.images).unwrap(),
-            serde_json::json!([{"mimeType":"image/jpeg","data":"/9j/"}]),
-        );
+        assert!(r.images.is_empty());
+        assert_eq!(r.image_count, Some(1));
     }
 
     #[test]
@@ -1131,19 +1703,24 @@ mod tests {
             {"type":"image","mimeType":"image/png","data":"AB=="},
             {"type":"image","mimeType":"image/png","data":"AA-_"}
         ]}}"#;
-        let item = normalize_entry(&serde_json::from_str(line).unwrap()).unwrap();
-        assert_eq!(item.kind, TranscriptKind::ToolResult);
-        assert!(!item.hidden);
-        assert!(item.images.is_empty());
-        let result = item.tool_result.unwrap();
-        assert!(result.text.is_empty());
+        let parsed: Value = serde_json::from_str(line).unwrap();
+        let raw_images = tool_output_images(parsed.pointer("/message/content"));
         assert_eq!(
-            serde_json::to_value(result.images).unwrap(),
+            serde_json::to_value(raw_images).unwrap(),
             serde_json::json!([
                 {"mimeType":"image/png","data":"iVBORw0KGgo="},
                 {"mimeType":"image/gif"}
             ]),
         );
+        let item = normalize_entry(&parsed).unwrap();
+        assert_eq!(item.kind, TranscriptKind::ToolResult);
+        assert!(!item.hidden);
+        assert!(item.images.is_empty());
+        let result = item.tool_result.unwrap();
+        assert!(result.text.is_empty());
+        assert!(result.body_omitted);
+        assert!(result.images.is_empty());
+        assert_eq!(result.image_count, Some(2));
         let without_images = serde_json::to_value(ToolResultInfo::default()).unwrap();
         assert!(without_images.get("images").is_none());
         let decoded: ToolResultInfo = serde_json::from_value(without_images).unwrap();
@@ -1228,14 +1805,21 @@ mod tests {
             details("read", r#"{"displayContent":"out","totalLines":1}"#),
             None
         );
-        // edit: only the diff survives.
-        assert_eq!(
-            details(
+        // edit: diff body is stripped for collapsed list view; diff stats carry the badge.
+        let edit_item = normalize_entry(
+            &serde_json::from_str(&line(
                 "edit",
-                r#"{"diff":" 1|a","oldText":"a","newText":"b","perFileResults":[1]}"#
-            ),
-            Some(serde_json::json!({"diff":" 1|a"}))
-        );
+                r#"{"diff":" 1|a\n-2|old\n+2|new","oldText":"a","newText":"b","perFileResults":[1]}"#,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let edit_res = edit_item.tool_result.unwrap();
+        assert_eq!(edit_res.details, None);
+        assert!(edit_res.body_omitted);
+        assert_eq!(edit_res.diff_adds, Some(1));
+        assert_eq!(edit_res.diff_dels, Some(1));
+        assert_eq!(edit_res.text_chars, Some(3));
         // task / ask results are rendered from details.
         let task = r#"{"results":[{"id":"A"}],"progress":[]}"#;
         assert_eq!(
@@ -1319,6 +1903,212 @@ mod tests {
         assert_eq!(found["mode"], "active");
         assert_eq!(found["drafts"][0]["draftId"], "sd-1");
         assert_eq!(found["drafts"][0]["draft"]["name"], "Writing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collapsed_tool_filter_strips_heavy_args_and_result_body_while_keeping_badges() {
+        let big_content = "fn main() {}\n".repeat(400);
+        let call_entry = serde_json::json!({
+            "type": "message",
+            "id": "a1",
+            "timestamp": "T1",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": "tc-write",
+                    "name": "write",
+                    "arguments": {
+                        "path": "src/main.rs",
+                        "content": big_content
+                    }
+                }, {
+                    "type": "toolCall",
+                    "id": "tc-task",
+                    "name": "task",
+                    "arguments": {
+                        "agent": "worker",
+                        "description": "Audit code",
+                        "task": "t".repeat(220)
+                    }
+                }]
+            }
+        });
+        let item = normalize_entry(&call_entry).unwrap();
+        assert_eq!(
+            item.tool_calls[0].args,
+            serde_json::json!({ "path": "src/main.rs" })
+        );
+        assert!(item.tool_calls[0].args_omitted);
+        assert_eq!(item.tool_calls[1].args["agent"], "worker");
+        assert_eq!(
+            item.tool_calls[1].args["task"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            160
+        );
+        assert!(item.tool_calls[1].args_omitted);
+
+        let res_entry = serde_json::json!({
+            "type": "message",
+            "id": "r1",
+            "timestamp": "T2",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-write",
+                "toolName": "edit",
+                "content": [
+                    { "type": "text", "text": "applied 2 hunks" },
+                    { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+                ],
+                "details": {
+                    "diff": "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2\n ctx"
+                }
+            }
+        });
+        let res_item = normalize_entry(&res_entry).unwrap();
+        let tr = res_item.tool_result.unwrap();
+        assert!(tr.body_omitted);
+        assert_eq!(tr.text, "");
+        assert_eq!(tr.text_chars, Some(15));
+        assert_eq!(tr.diff_adds, Some(2));
+        assert_eq!(tr.diff_dels, Some(1));
+        assert!(tr.details.is_none());
+        assert!(tr.images.is_empty());
+        assert_eq!(tr.image_count, Some(1));
+    }
+
+    #[test]
+    fn layer2_guardrail_omits_oversized_unknown_fields_on_surface_and_ordinary_tools() {
+        let huge = "x".repeat(UNKNOWN_FIELD_MAX_BYTES + 256);
+        let task_entry = serde_json::json!({
+            "type": "message",
+            "id": "r-task",
+            "timestamp": "T",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-task",
+                "toolName": "task",
+                "content": [{ "type": "text", "text": "done" }],
+                "details": {
+                    "progress": [{ "step": 1 }],
+                    "futureGiantBlob": huge
+                }
+            }
+        });
+        let item = normalize_entry(&task_entry).unwrap();
+        let tr = item.tool_result.unwrap();
+        let det = tr.details.unwrap();
+        assert!(det.get("progress").is_some());
+        assert!(det.get("futureGiantBlob").is_none());
+        assert!(tr.body_omitted);
+        assert_eq!(tr.text, "done");
+
+        let unknown_tool_entry = serde_json::json!({
+            "type": "message",
+            "id": "r-unk",
+            "timestamp": "T",
+            "message": {
+                "role": "toolResult",
+                "toolCallId": "tc-unk",
+                "toolName": "custom_future_tool",
+                "content": [],
+                "details": {
+                    "futureGiantPayload": "y".repeat(UNKNOWN_FIELD_MAX_BYTES + 100)
+                }
+            }
+        });
+        let unk = normalize_entry(&unknown_tool_entry)
+            .unwrap()
+            .tool_result
+            .unwrap();
+        assert!(unk.details.is_none());
+        assert!(unk.body_omitted);
+    }
+
+    #[test]
+    fn read_tool_detail_streams_full_original_args_text_diff_and_images() {
+        let dir = std::env::temp_dir().join(format!("ompws-detail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        let full_content = "line1\nline2\n".repeat(300);
+        let diff = "--- a/f.rs\n+++ b/f.rs\n-old\n+new\n";
+        let lines = [
+            serde_json::json!({
+                "type": "message",
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "toolCall",
+                        "id": "tc-full",
+                        "name": "edit",
+                        "arguments": { "path": "f.rs", "content": full_content }
+                    }]
+                }
+            }),
+            serde_json::json!({
+                "type": "message",
+                "id": "r1",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "tc-full",
+                    "toolName": "edit",
+                    "isError": false,
+                    "content": [
+                        { "type": "text", "text": "edited successfully" },
+                        { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+                    ],
+                    "details": { "diff": diff, "extra": 42 }
+                }
+            }),
+        ];
+        let body = lines.iter().map(|v| format!("{v}\n")).collect::<String>();
+        std::fs::write(&path, body).unwrap();
+
+        let detail = read_tool_detail(&path, "tc-full").unwrap().unwrap();
+        assert_eq!(detail.tool_call_id, "tc-full");
+        assert_eq!(detail.tool_name, "edit");
+        assert_eq!(detail.args.unwrap()["content"], full_content);
+        assert_eq!(detail.text, "edited successfully");
+        assert!(!detail.is_error);
+        assert_eq!(detail.details.unwrap()["diff"], diff);
+        assert_eq!(detail.images.len(), 1);
+        assert_eq!(detail.images[0].data.as_deref(), Some("iVBORw0KGgo="));
+        assert!(read_tool_detail(&path, "missing").unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_page_full_preserves_unomitted_tool_args_text_diff_and_images() {
+        let dir = std::env::temp_dir().join(format!("ompws-full-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        let body = concat!(
+            r#"{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"write","arguments":{"path":"x.rs","content":"fn f() {}"}}]}}"#,
+            "\n",
+            r#"{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"c1","toolName":"edit","content":[{"type":"text","text":"wrote x.rs"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}],"details":{"diff":"-a\n+b","oldText":"a","newText":"b"}}}"#,
+            "\n",
+        );
+        std::fs::write(&path, body).unwrap();
+
+        let compact = read_page(&path, "S", 0, None).unwrap();
+        assert!(compact.items[0].tool_calls[0].args_omitted);
+        assert!(compact.items[1].tool_result.as_ref().unwrap().body_omitted);
+
+        let full = read_page_full(&path, "S", 0, None).unwrap();
+        assert!(!full.items[0].tool_calls[0].args_omitted);
+        assert_eq!(full.items[0].tool_calls[0].args["content"], "fn f() {}");
+        let tr = full.items[1].tool_result.as_ref().unwrap();
+        assert!(!tr.body_omitted);
+        assert_eq!(tr.text, "wrote x.rs");
+        assert_eq!(tr.details, Some(serde_json::json!({ "diff": "-a\n+b" })));
+        assert_eq!(tr.images.len(), 1);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

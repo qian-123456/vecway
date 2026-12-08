@@ -2,6 +2,20 @@
 import type { TranscriptItem } from "../../../lib/contracts";
 import { filterVisibleItems } from "../messageTrace";
 import { trimSideChatItems } from "../sideChatView";
+import type { AgentMessage } from "../../../stores/live";
+import { stripImageMarkers } from "../userTextChips";
+
+export function inFlightMatches(message: AgentMessage | null | undefined, query: string): FindMatch[] {
+	if (!message || message.role !== "assistant") return [];
+	let answer = "";
+	for (const raw of Array.isArray(message.content) ? message.content : []) {
+		const part = raw as Record<string, unknown>;
+		if (part.type === "tool_use" || part.type === "toolCall") answer = "";
+		else if (part.type === "text" && typeof part.text === "string" && part.text.trim()) answer = part.narration === true ? "" : part.text;
+		else if ((part.type === "thinking" || part.type === "thought") && (part.thinking || part.text)) answer = "";
+	}
+	return matchOffsets(stripImageMarkers(answer), query).map((_, occurrence) => ({ itemId: "live-answer", occurrence }));
+}
 
 export interface FindMatch {
 	/** Transcript item id (DOM anchor is `msg-<itemId>`). */

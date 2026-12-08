@@ -164,7 +164,7 @@ export function TemplateEditor({
 	return createPortal(
 		<div
 			style={{ zIndex: Z_LAYER.modal }}
-			className="apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-6 backdrop-blur-md"
+			className="apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-6"
 			onMouseDown={(e) => {
 				if (e.target === e.currentTarget && !saving) onClose();
 			}}

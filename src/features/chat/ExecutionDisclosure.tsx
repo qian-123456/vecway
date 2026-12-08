@@ -91,7 +91,7 @@ export type StepShape =
 	| {
 			id: string;
 			kind: "tool";
-			call: { id: string; name: string; args: unknown; intent: string | null };
+			call: { id: string; name: string; args: unknown; intent: string | null; argsOmitted?: boolean };
 			result?: ToolResultInfo;
 			item?: TranscriptItem;
 			/** Live rows: the completed request that issued this call. */
@@ -499,7 +499,11 @@ export function TurnSteps({
 	/** Per-request stats, placed under the row each request ends on. */
 	statsPlan?: TurnStatsPlan;
 }) {
-	const units = useMemo(() => groupActivityUnits(steps), [steps]);
+	const [windowSize, setWindowSize] = useState(25);
+	useEffect(() => setWindowSize(25), [sessionId]);
+	const highlightedIndex = steps.findIndex((step) => step.id === highlightedStepId || (step.kind === "tool" && step.call.id === highlightedStepId));
+	const start = steps.length > 30 ? Math.min(Math.max(0, steps.length - windowSize), highlightedIndex < 0 ? steps.length : highlightedIndex) : 0;
+	const units = useMemo(() => groupActivityUnits(start ? steps.slice(start) : steps), [steps, start]);
 	const unitSteps = useMemo(
 		() => units.map((unit) => (unit.kind === "group" ? unit.steps : [unit.step])),
 		[units],
@@ -587,6 +591,12 @@ export function TurnSteps({
 						output={res?.text || live?.text || ""}
 						details={res?.details ?? live?.details}
 						images={res?.images ?? live?.images}
+						bodyOmitted={res?.bodyOmitted ?? live?.bodyOmitted}
+						argsOmitted={call.argsOmitted ?? live?.argsOmitted}
+						textChars={res?.textChars ?? live?.textChars}
+						diffAdds={res?.diffAdds ?? live?.diffAdds}
+						diffDels={res?.diffDels ?? live?.diffDels}
+						imageCount={res?.imageCount ?? live?.imageCount}
 						expanded={forceFor(step) ?? undefined}
 						callId={call.id}
 						startedAt={live?.startedAt}
@@ -684,6 +694,7 @@ export function TurnSteps({
 
 	return (
 		<div className="flex flex-col gap-1">
+			{start > 0 && <button type="button" className="self-start whitespace-nowrap py-1 text-[12px] text-[var(--text-50)] hover:text-[var(--text)]" onClick={() => setWindowSize((size) => size + 50)}>展开更早 {start} 步</button>}
 			{units.map((unit, i) => {
 				if (unit.kind === "group") {
 					return (

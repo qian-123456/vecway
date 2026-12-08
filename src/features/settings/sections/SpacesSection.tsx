@@ -1850,7 +1850,7 @@ export function SpacesSection() {
 							aria-modal="true"
 							data-layer="modal"
 							style={{ zIndex: Z_LAYER.modal }}
-							className="fixed inset-0 flex items-center justify-center bg-black/45 p-6 backdrop-blur-[2px]"
+							className="fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-6"
 							onClick={(e) => {
 								if (e.target === e.currentTarget) setExpandedEditor(null);
 							}}

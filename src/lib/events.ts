@@ -6,6 +6,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
 	OmpInstallProgress,
+	OmpUpdateStageEvent,
 	OauthUiEvent,
 	SearchIndexStatus,
 	ServiceInfo,
@@ -80,6 +81,11 @@ export const onOmpInstall = (
 	cb: (p: OmpInstallProgress) => void,
 ): Promise<UnlistenFn> =>
 	listen<OmpInstallProgress>("omp:install", (e) => cb(e.payload));
+
+export const onOmpUpdateStage = (
+	cb: (p: OmpUpdateStageEvent) => void,
+): Promise<UnlistenFn> =>
+	listen<OmpUpdateStageEvent>("omp:update-stage", (e) => cb(e.payload));
 
 export const onBacklogChanged = (cb: () => void): Promise<UnlistenFn> =>
 	listen<null>("backlog:changed", () => cb());

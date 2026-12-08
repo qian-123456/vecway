@@ -1,5 +1,23 @@
 /** Settings ▸ 版本与更新 (`about`): app version, omp version, `omp update` and stale-session switching. */
-import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronRight, Copy, Download, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+	AlertCircle,
+	AlertTriangle,
+	ArrowUpCircle,
+	CheckCircle2,
+	ChevronDown,
+	ChevronRight,
+	Copy,
+	Download,
+	ExternalLink,
+	Loader2,
+	RefreshCw,
+	RotateCw,
+	ShieldAlert,
+	ShieldCheck,
+	XCircle,
+} from "lucide-react";
+import type { OmpSelfTestCheck, OmpUpdateStageEvent } from "../../../lib/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "../../../components/Markdown";
 import { useT } from "../../../stores/language";
@@ -33,12 +51,59 @@ function nameOf(id: string): string {
 	return meta ? sessionDisplayName(meta) : id;
 }
 
+const UPDATE_STAGE_ORDER = ["backing_up", "updating", "verifying"] as const;
+
+function updateStageLabelKey(stage: OmpUpdateStageEvent["stage"]) {
+	switch (stage) {
+		case "backing_up":
+			return "settingsSections.about.stageBackingUp" as const;
+		case "updating":
+			return "settingsSections.about.stageUpdating" as const;
+		case "verifying":
+			return "settingsSections.about.stageVerifying" as const;
+		case "rolling_back":
+			return "settingsSections.about.stageRollingBack" as const;
+		case "done":
+			return "settingsSections.about.stageDone" as const;
+	}
+}
+
+function selfTestCheckOutcome(check: OmpSelfTestCheck) {
+	if (check.passed) {
+		return { tone: "success" as const, labelKey: "settingsSections.about.selfTestCheckPass" as const, icon: CheckCircle2 };
+	}
+	if (check.severity === "critical") {
+		return { tone: "danger" as const, labelKey: "settingsSections.about.selfTestCheckFail" as const, icon: XCircle };
+	}
+	return { tone: "warning" as const, labelKey: "settingsSections.about.selfTestCheckWarn" as const, icon: AlertTriangle };
+}
+
 import { SectionJumpBar } from "../SectionJumpBar";
 
 export function AboutSection() {
 	const { t, locale } = useT();
 	const ompUpdate = useOmpUpdate();
-	const { appVersion, info, status, checking, updating, lastCheckedAt, error, lastOutput, loadInfo, check, runUpdate } = ompUpdate;
+	const {
+		appVersion,
+		info,
+		status,
+		checking,
+		updating,
+		lastCheckedAt,
+		error,
+		lastOutput,
+		preflight,
+		preflightLoading,
+		updateStage,
+		selfTest,
+		selfTestRunning,
+		rolledBack,
+		loadInfo,
+		check,
+		runPreflight,
+		runSelfTest,
+		runUpdate,
+	} = ompUpdate;
 	const { updateNotes: ompUpdateNotes, lastUpdate: ompLastUpdate, changelogEntries: ompChangelogEntries,
 		changelogLoading: ompChangelogLoading, changelogError: ompChangelogError, loadChangelog: loadOmpChangelog } = ompUpdate;
 	const {
@@ -68,6 +133,14 @@ export function AboutSection() {
 	const [switching, setSwitching] = useState(false);
 	const [ompChangelogExpanded, setOmpChangelogExpanded] = useState<boolean | null>(null);
 	const [ompShowAll, setOmpShowAll] = useState(false);
+	const [preflightFilesOpen, setPreflightFilesOpen] = useState(false);
+	const [forceConfirmOpen, setForceConfirmOpen] = useState(false);
+	useEffect(() => {
+		if (!rolledBack || updating) setForceConfirmOpen(false);
+	}, [rolledBack, updating]);
+	useEffect(() => {
+		setPreflightFilesOpen(false);
+	}, [preflight?.currentVersion, preflight?.targetVersion]);
 	const ompChangelogOpen = ompChangelogExpanded ?? !!ompLastUpdate;
 	const ompRangeEntries = useMemo(() => ompLastUpdate
 		? selectChangelogRange(ompChangelogEntries, ompLastUpdate.fromVersion, ompLastUpdate.toVersion)
@@ -128,10 +201,15 @@ export function AboutSection() {
 	let latestHint: React.ReactNode;
 	let latestControl: React.ReactNode = null;
 	if (updating) {
-		latestHint = <Chip tone="accent" icon={Loader2}>{t("settingsSections.about.updating")}</Chip>;
+		const stageText = updateStage ? t(updateStageLabelKey(updateStage.stage)) : t("settingsSections.about.updating");
+		latestHint = (
+			<Chip tone={updateStage?.stage === "rolling_back" ? "danger" : "accent"} icon={Loader2}>
+				{stageText}
+			</Chip>
+		);
 		latestControl = (
 			<Button variant="primary" loading disabled>
-				{t("settingsSections.about.updating")}
+				{stageText}
 			</Button>
 		);
 	} else if (checking) {
@@ -420,35 +498,406 @@ export function AboutSection() {
 								{t("settingsSections.about.installOmp")}
 							</Button>
 						) : (
-							<div className="flex items-center gap-3">
+							<div className="flex flex-wrap items-center justify-end gap-2">
 								{latestHint}
 								{latestControl}
+								<Button
+									size="sm"
+									variant="secondary"
+									icon={ShieldCheck}
+									loading={selfTestRunning}
+									disabled={updating || selfTestRunning || !info?.found}
+									title={!info?.found ? t("settingsSections.about.ompNotFound") : undefined}
+									onClick={() => void runSelfTest()}
+								>
+									{selfTestRunning ? t("settingsSections.about.selfTestRunning") : t("settingsSections.about.runSelfTest")}
+								</Button>
 							</div>
 						)
 					}
 				>
-					{status?.updateAvailable && ompUpdateNotes ? (
-						<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
-							<div className="mb-1 font-semibold text-[var(--text-normal)]">
-								{t("settingsSections.about.appReleaseNotes")}{status.current && status.latest ? ` (v${status.current} → v${status.latest})` : ""}
+					<div className="space-y-2.5">
+						{updating ? (
+							<div className="rounded-lg hairline bg-[var(--well-bg)] p-3 text-xs space-y-2">
+								<div className="flex flex-wrap items-center gap-2">
+									<Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+									<span className="font-medium text-[var(--text)]">
+										{updateStage ? t(updateStageLabelKey(updateStage.stage)) : t("settingsSections.about.updating")}
+									</span>
+								</div>
+								{updateStage?.detail ? (
+									<p className="whitespace-pre-wrap break-words text-[11px] text-[var(--text-muted)]">
+										{updateStage.detail}
+									</p>
+								) : null}
+								<div className="flex flex-wrap items-center gap-1.5">
+									{UPDATE_STAGE_ORDER.map((step, idx) => {
+										const activeIdx = updateStage ? UPDATE_STAGE_ORDER.indexOf(updateStage.stage as (typeof UPDATE_STAGE_ORDER)[number]) : -1;
+										const isCurrent = updateStage?.stage === step;
+										const isDone = activeIdx > idx || updateStage?.stage === "done";
+										const labelKey =
+											step === "backing_up"
+												? "settingsSections.about.stageStepBackup"
+												: step === "updating"
+													? "settingsSections.about.stageStepUpdate"
+													: "settingsSections.about.stageStepVerify";
+										return (
+											<Chip
+												key={step}
+												tone={isCurrent ? "accent" : isDone ? "success" : "neutral"}
+												icon={isCurrent ? Loader2 : isDone ? CheckCircle2 : undefined}
+											>
+												{t(labelKey)}
+											</Chip>
+										);
+									})}
+									{updateStage?.stage === "rolling_back" ? (
+										<Chip tone="danger" icon={RotateCw}>
+											{t("settingsSections.about.stageStepRollback")}
+										</Chip>
+									) : null}
+								</div>
 							</div>
-							<Markdown text={ompUpdateNotes} remote />
-						</div>
-					) : null}
-					{error && !checking && !updating && detailsOpen ? (
-						<div className="relative mt-2">
-							<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--well-bg)] p-2 pr-16 font-mono text-[11px] text-[var(--text-muted)]">
-								{lastOutput ?? error}
-							</pre>
-							<IconButton
-								size="sm"
-								icon={Copy}
-								label={t("settingsSections.about.copyDetails")}
-								className="absolute right-2 top-2"
-								onClick={() => void copyOutput()}
-							/>
-						</div>
-					) : null}
+						) : null}
+
+						{rolledBack && !updating ? (
+							<div className="rounded-lg border border-[color-mix(in_srgb,var(--status-error)_40%,transparent)] bg-[color-mix(in_srgb,var(--status-error)_10%,var(--bg-panel))] p-3 text-xs space-y-2">
+								<div className="flex items-start gap-2">
+									<ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-error)]" />
+									<div className="min-w-0 flex-1 space-y-1">
+										<div className="font-medium text-[var(--status-error)]">
+											{t("settingsSections.about.rolledBackTitle")}
+										</div>
+										<p className="whitespace-pre-wrap break-words text-[var(--text-muted)]">
+											{t("settingsSections.about.rolledBackDesc")}
+										</p>
+									</div>
+								</div>
+								{forceConfirmOpen ? (
+									<div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[var(--well-bg)] px-2.5 py-2">
+										<span className="text-[11px] text-[var(--text)]">
+											{t("settingsSections.about.forceUpdateConfirmPrompt")}
+										</span>
+										<div className="flex shrink-0 items-center gap-2">
+											<Button
+												size="sm"
+												variant="danger"
+												onClick={() => {
+													setForceConfirmOpen(false);
+													void runUpdate(true);
+												}}
+											>
+												{t("settingsSections.about.forceUpdateConfirmAction")}
+											</Button>
+											<Button
+												size="sm"
+												variant="ghost"
+												onClick={() => setForceConfirmOpen(false)}
+											>
+												{t("settingsSections.about.forceUpdateCancel")}
+											</Button>
+										</div>
+									</div>
+								) : (
+									<div className="flex flex-wrap items-center gap-2">
+										<Button
+											size="sm"
+											variant="danger"
+											onClick={() => setForceConfirmOpen(true)}
+										>
+											{t("settingsSections.about.forceUpdateTrigger")}
+										</Button>
+									</div>
+								)}
+							</div>
+						) : null}
+
+						{status?.updateAvailable && !updating ? (
+							<div className="rounded-lg hairline bg-[var(--well-bg)] p-3 text-xs space-y-2">
+								{preflightLoading ? (
+									<div className="flex items-center gap-2 text-[var(--text-muted)]">
+										<Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+										<span>
+											{t("settingsSections.about.preflightChecking", {
+												current: status.current ?? ompVersion ?? "",
+												target: status.latest ?? "",
+											})}
+										</span>
+									</div>
+								) : preflight ? (
+									preflight.status === "safe" ? (
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<div className="flex flex-wrap items-center gap-2">
+												<Chip tone="success" icon={ShieldCheck}>
+													{t("settingsSections.about.preflightSafe")}
+												</Chip>
+												<span className="text-[var(--text-muted)]">
+													{t("settingsSections.about.preflightChangedFiles", { count: String(preflight.totalChangedFiles) })}
+												</span>
+											</div>
+											<div className="flex flex-wrap items-center gap-2">
+												{preflight.compareUrl ? (
+													<a
+														href={preflight.compareUrl}
+														target="_blank"
+														rel="noreferrer"
+														onClick={(e) => {
+															e.preventDefault();
+															void openUrl(preflight.compareUrl);
+														}}
+														className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--accent)] hover:underline"
+													>
+														<ExternalLink className="h-3 w-3 shrink-0" />
+														{t("settingsSections.about.preflightViewGithub")}
+													</a>
+												) : null}
+												<Button
+													size="sm"
+													variant="ghost"
+													icon={RefreshCw}
+													onClick={() => void runPreflight(status.current ?? ompVersion ?? undefined, status.latest ?? undefined)}
+												>
+													{t("settingsSections.about.recheck")}
+												</Button>
+											</div>
+										</div>
+									) : preflight.status === "review" ? (
+										(() => {
+											const totalTouchedFiles = preflight.touchedAreas.reduce((sum, area) => sum + area.files.length, 0);
+											return (
+												<div className="space-y-2">
+													<div className="flex flex-wrap items-center justify-between gap-2">
+														<div className="flex flex-wrap items-center gap-2">
+															<Chip tone="warning" icon={AlertTriangle}>
+																{t("settingsSections.about.preflightReview", { count: String(preflight.touchedAreas.length) })}
+															</Chip>
+															<span className="text-[var(--text-muted)]">
+																{t("settingsSections.about.preflightChangedFiles", { count: String(preflight.totalChangedFiles) })}
+															</span>
+														</div>
+														<div className="flex flex-wrap items-center gap-2">
+															{preflight.compareUrl ? (
+																<a
+																	href={preflight.compareUrl}
+																	target="_blank"
+																	rel="noreferrer"
+																	onClick={(e) => {
+																		e.preventDefault();
+																		void openUrl(preflight.compareUrl);
+																	}}
+																	className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--accent)] hover:underline"
+																>
+																	<ExternalLink className="h-3 w-3 shrink-0" />
+																	{t("settingsSections.about.preflightViewGithub")}
+																</a>
+															) : null}
+															<Button
+																size="sm"
+																variant="ghost"
+																icon={RefreshCw}
+																onClick={() => void runPreflight(status.current ?? ompVersion ?? undefined, status.latest ?? undefined)}
+															>
+																{t("settingsSections.about.recheck")}
+															</Button>
+														</div>
+													</div>
+													{preflight.touchedAreas.length > 0 ? (
+														<div className="flex flex-wrap items-center gap-1.5">
+															{preflight.touchedAreas.map((area) => (
+																<Chip key={area.area} tone="neutral">
+																	{area.label} ({area.files.length})
+																</Chip>
+															))}
+														</div>
+													) : null}
+													{totalTouchedFiles > 0 ? (
+														<div>
+															<Button
+																size="sm"
+																variant="ghost"
+																icon={preflightFilesOpen ? ChevronDown : ChevronRight}
+																aria-expanded={preflightFilesOpen}
+																onClick={() => setPreflightFilesOpen((v) => !v)}
+															>
+																{preflightFilesOpen
+																	? t("settingsSections.about.preflightCollapseFiles")
+																	: t("settingsSections.about.preflightExpandFiles", { count: String(totalTouchedFiles) })}
+															</Button>
+															{preflightFilesOpen ? (
+																<div className="mt-1.5 space-y-2 rounded-md bg-[var(--bg-panel)] p-2.5 hairline">
+																	{preflight.touchedAreas.map((area) => (
+																		<div key={area.area} className="space-y-1">
+																			<div className="text-[11px] font-medium text-[var(--text)]">
+																				{area.label}
+																			</div>
+																			<ul className="space-y-0.5 pl-2">
+																				{area.files.map((file) => (
+																					<li key={file} className="font-mono text-[11px] break-all text-[var(--text-muted)]">
+																						{file}
+																					</li>
+																				))}
+																			</ul>
+																		</div>
+																	))}
+																</div>
+															) : null}
+														</div>
+													) : null}
+													<p className="text-[11px] leading-4 text-[var(--text-muted)]">
+														{t("settingsSections.about.preflightReviewNote")}
+													</p>
+													{preflight.note ? (
+														<p className="whitespace-pre-wrap break-words text-[11px] leading-4 text-[var(--text-dim)]">
+															{preflight.note}
+														</p>
+													) : null}
+												</div>
+											);
+										})()
+									) : (
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<div className="flex min-w-0 flex-1 items-start gap-2 text-[var(--text-muted)]">
+												<AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
+												<span className="whitespace-pre-wrap break-words">
+													{preflight.note || t("settingsSections.about.preflightUnreachableFallback")}
+												</span>
+											</div>
+											<div className="flex shrink-0 flex-wrap items-center gap-2">
+												{preflight.compareUrl ? (
+													<a
+														href={preflight.compareUrl}
+														target="_blank"
+														rel="noreferrer"
+														onClick={(e) => {
+															e.preventDefault();
+															void openUrl(preflight.compareUrl);
+														}}
+														className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--accent)] hover:underline"
+													>
+														<ExternalLink className="h-3 w-3 shrink-0" />
+														{t("settingsSections.about.preflightViewGithub")}
+													</a>
+												) : null}
+												<Button
+													size="sm"
+													variant="ghost"
+													icon={RefreshCw}
+													onClick={() => void runPreflight(status.current ?? ompVersion ?? undefined, status.latest ?? undefined)}
+												>
+													{t("settingsSections.about.recheck")}
+												</Button>
+											</div>
+										</div>
+									)
+								) : (
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<span className="text-[var(--text-muted)]">
+											{t("settingsSections.about.preflightReviewNote")}
+										</span>
+										<Button
+											size="sm"
+											variant="ghost"
+											icon={RefreshCw}
+											onClick={() => void runPreflight(status.current ?? ompVersion ?? undefined, status.latest ?? undefined)}
+										>
+											{t("settingsSections.about.preflightCheckAction")}
+										</Button>
+									</div>
+								)}
+							</div>
+						) : null}
+
+						{selfTest && !updating ? (
+							<div className="rounded-lg hairline bg-[var(--well-bg)] p-3 text-xs space-y-2">
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div className="flex flex-wrap items-center gap-2">
+										<Chip
+											tone={selfTest.passed ? "success" : selfTest.criticalFailure ? "danger" : "warning"}
+											icon={selfTest.passed ? CheckCircle2 : selfTest.criticalFailure ? XCircle : AlertTriangle}
+										>
+											{selfTest.passed
+												? t("settingsSections.about.selfTestPassed")
+												: selfTest.criticalFailure
+													? t("settingsSections.about.selfTestFailed")
+													: t("settingsSections.about.selfTestWarnings")}
+										</Chip>
+										<span className="font-medium text-[var(--text)]">
+											{t("settingsSections.about.selfTestTitle")}
+										</span>
+										{selfTest.version ? (
+											<span className="font-mono text-[11px] text-[var(--text-muted)]">
+												{selfTest.version}
+											</span>
+										) : null}
+										<span className="font-mono text-[11px] text-[var(--text-dim)]">
+											{t("settingsSections.about.selfTestDuration", { ms: String(selfTest.durationMs) })}
+										</span>
+									</div>
+									<Button
+										size="sm"
+										variant="ghost"
+										icon={RefreshCw}
+										loading={selfTestRunning}
+										disabled={selfTestRunning}
+										onClick={() => void runSelfTest()}
+									>
+										{t("settingsSections.about.rerunSelfTest")}
+									</Button>
+								</div>
+								<ul className="divide-y divide-[var(--border-divider)] rounded-md bg-[var(--bg-panel)] hairline">
+									{selfTest.checks.map((item) => {
+										const outcome = selfTestCheckOutcome(item);
+										return (
+											<li key={item.id} className="px-2.5 py-2 space-y-1">
+												<div className="flex flex-wrap items-center gap-2">
+													<Chip tone={outcome.tone} icon={outcome.icon}>
+														{t(outcome.labelKey)}
+													</Chip>
+													<Chip tone={item.severity === "critical" ? "danger" : "warning"}>
+														{item.severity === "critical"
+															? t("settingsSections.about.selfTestSeverityCritical")
+															: t("settingsSections.about.selfTestSeverityWarning")}
+													</Chip>
+													<span className="min-w-0 flex-1 break-words text-[var(--text)]">
+														{item.label}
+													</span>
+												</div>
+												{item.detail ? (
+													<pre className="whitespace-pre-wrap break-all rounded bg-[var(--well-bg)] px-2 py-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+														{item.detail}
+													</pre>
+												) : null}
+											</li>
+										);
+									})}
+								</ul>
+							</div>
+						) : null}
+
+						{status?.updateAvailable && ompUpdateNotes ? (
+							<div className="max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
+								<div className="mb-1 font-semibold text-[var(--text-normal)]">
+									{t("settingsSections.about.appReleaseNotes")}{status.current && status.latest ? ` (v${status.current} → v${status.latest})` : ""}
+								</div>
+								<Markdown text={ompUpdateNotes} remote />
+							</div>
+						) : null}
+
+						{error && !checking && !updating && detailsOpen ? (
+							<div className="relative">
+								<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--well-bg)] p-2 pr-16 font-mono text-[11px] text-[var(--text-muted)]">
+									{lastOutput ?? error}
+								</pre>
+								<IconButton
+									size="sm"
+									icon={Copy}
+									label={t("settingsSections.about.copyDetails")}
+									className="absolute right-2 top-2"
+									onClick={() => void copyOutput()}
+								/>
+							</div>
+						) : null}
+					</div>
 				</SettingRow>
 				{pendingIds.length > 0 ? (
 					<SettingRow

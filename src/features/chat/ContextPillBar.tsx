@@ -271,7 +271,7 @@ export function CreateBranchDialog({
 			role="dialog"
 			aria-modal="true"
 			aria-label={t("chat.pill.createAndCheckoutBranch")}
-			className="apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-4"
+			className="apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-4"
 			onMouseDown={(e) => {
 				backdropPressedRef.current = e.target === e.currentTarget;
 			}}

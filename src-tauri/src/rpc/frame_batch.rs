@@ -7,89 +7,601 @@
 //! `(session_id, key)` within a short window while preserving strict barrier
 //! ordering.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::{json, Value};
 
+use crate::catalog::parse::content_text;
+use crate::catalog::transcript::{
+    count_diff_lines, count_tool_output_images, guard_surface_details, is_surface_tool,
+    slim_details, slim_details_legacy, slim_tool_args, tool_output_images,
+};
+use crate::contracts::ToolDetail;
 use crate::rpc::process::{OutEvent, OutSink};
 
 pub(crate) const DEFAULT_BATCH_WINDOW: Duration = Duration::from_millis(40);
+/// Total memory cap across all sessions for the active-run un-filtered tool cache.
+const LIVE_TOOL_DETAIL_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-enum DetailsPolicy {
-    KeepFull,
-    KeepDiffOnly,
-    FallbackByShape,
+struct CachedToolDetail {
+    detail: ToolDetail,
+    bytes: usize,
 }
 
-fn details_policy(tool_name: Option<&str>) -> DetailsPolicy {
-    match tool_name {
-        Some("task" | "agent" | "ask") => DetailsPolicy::KeepFull,
-        Some(_) => DetailsPolicy::KeepDiffOnly,
-        None => DetailsPolicy::FallbackByShape,
+/// Bounded in-memory cache of raw un-filtered tool args/output/details/images
+/// for currently active turns. Populated BEFORE outbound Layer 1+2 filtering
+/// and cleared per session on `agent_end` / `session_settled` / process exit.
+struct LiveToolDetailCache {
+    max_bytes: usize,
+    total_bytes: usize,
+    entries: HashMap<(String, String), CachedToolDetail>,
+    order: VecDeque<(String, String)>,
+}
+
+impl LiveToolDetailCache {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
     }
-}
 
-fn should_keep_details(policy: DetailsPolicy, details: &Value) -> bool {
-    match policy {
-        DetailsPolicy::KeepFull => true,
-        DetailsPolicy::KeepDiffOnly => false,
-        DetailsPolicy::FallbackByShape => {
-            details.get("progress").is_some()
-                || details.get("results").is_some()
-                || details.get("questions").is_some()
-                || details.get("answers").is_some()
+    fn estimate_json_bytes(v: &Value) -> usize {
+        match v {
+            Value::Null => 4,
+            Value::Bool(b) => {
+                if *b {
+                    4
+                } else {
+                    5
+                }
+            }
+            Value::Number(_) => 12,
+            Value::String(s) => s.len() + 2,
+            Value::Array(items) => {
+                2 + items
+                    .iter()
+                    .map(|item| Self::estimate_json_bytes(item) + 1)
+                    .sum::<usize>()
+            }
+            Value::Object(map) => {
+                2 + map
+                    .iter()
+                    .map(|(k, val)| k.len() + 4 + Self::estimate_json_bytes(val))
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    fn estimate_detail_bytes(d: &ToolDetail) -> usize {
+        let args_bytes = d.args.as_ref().map_or(0, Self::estimate_json_bytes);
+        let details_bytes = d.details.as_ref().map_or(0, Self::estimate_json_bytes);
+        let images_bytes: usize = d
+            .images
+            .iter()
+            .map(|img| {
+                img.mime_type.len()
+                    + img.path.as_deref().map_or(0, str::len)
+                    + img.data.as_deref().map_or(0, str::len)
+                    + 32
+            })
+            .sum();
+        d.tool_call_id.len()
+            + d.tool_name.len()
+            + d.text.len()
+            + args_bytes
+            + details_bytes
+            + images_bytes
+            + 64
+    }
+
+    fn upsert(
+        &mut self,
+        session_id: &str,
+        tool_call_id: &str,
+        update: impl FnOnce(&mut ToolDetail),
+    ) {
+        if session_id.is_empty() || tool_call_id.is_empty() {
+            return;
+        }
+        let key = (session_id.to_string(), tool_call_id.to_string());
+        let mut detail = if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
+            self.order.retain(|k| k != &key);
+            prev.detail
+        } else {
+            ToolDetail {
+                tool_call_id: tool_call_id.to_string(),
+                ..Default::default()
+            }
+        };
+        update(&mut detail);
+        let bytes = Self::estimate_detail_bytes(&detail);
+        if bytes > self.max_bytes {
+            // Single entry exceeds the whole cache cap; drop it so live memory stays bounded.
+            return;
+        }
+        while self.total_bytes.saturating_add(bytes) > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries
+            .insert(key.clone(), CachedToolDetail { detail, bytes });
+        self.order.push_back(key);
+    }
+
+    fn get(&self, session_id: &str, tool_call_id: &str) -> Option<ToolDetail> {
+        let key = (session_id.to_string(), tool_call_id.to_string());
+        self.entries.get(&key).map(|e| e.detail.clone())
+    }
+
+    fn clear_session(&mut self, session_id: &str) {
+        if session_id.is_empty() || self.entries.is_empty() {
+            return;
+        }
+        let mut removed_bytes = 0usize;
+        self.entries.retain(|(sid, _), entry| {
+            if sid == session_id {
+                removed_bytes = removed_bytes.saturating_add(entry.bytes);
+                false
+            } else {
+                true
+            }
+        });
+        self.order.retain(|(sid, _)| sid != session_id);
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    fn record_frame(&mut self, session_id: &str, frame: &Value) {
+        match frame.get("type").and_then(Value::as_str) {
+            Some("tool_execution_start") => {
+                let Some(call_id) = frame.get("toolCallId").and_then(Value::as_str) else {
+                    return;
+                };
+                let tool_name = frame.get("toolName").and_then(Value::as_str).unwrap_or("");
+                let args = frame.get("args").cloned();
+                self.upsert(session_id, call_id, |d| {
+                    if !tool_name.is_empty() {
+                        d.tool_name = tool_name.to_string();
+                    }
+                    if args.is_some() {
+                        d.args = args;
+                    }
+                });
+            }
+            Some("tool_execution_update") => {
+                let Some(call_id) = frame.get("toolCallId").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(partial) = frame.get("partialResult") else {
+                    return;
+                };
+                let tool_name = frame.get("toolName").and_then(Value::as_str).unwrap_or("");
+                let content = partial.get("content");
+                let text = content_text(content);
+                let details = partial.get("details").cloned();
+                let images = tool_output_images(content);
+                self.upsert(session_id, call_id, |d| {
+                    if !tool_name.is_empty() {
+                        d.tool_name = tool_name.to_string();
+                    }
+                    d.text = text;
+                    if details.is_some() {
+                        d.details = details;
+                    }
+                    if !images.is_empty() {
+                        d.images = images;
+                    }
+                });
+            }
+            Some("tool_execution_end") => {
+                let Some(call_id) = frame.get("toolCallId").and_then(Value::as_str) else {
+                    return;
+                };
+                let tool_name = frame.get("toolName").and_then(Value::as_str).unwrap_or("");
+                let is_error = frame
+                    .get("isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let result = frame.get("result");
+                let content = result.and_then(|r| r.get("content"));
+                let text = content_text(content);
+                let details = result.and_then(|r| r.get("details")).cloned();
+                let images = tool_output_images(content);
+                self.upsert(session_id, call_id, |d| {
+                    if !tool_name.is_empty() {
+                        d.tool_name = tool_name.to_string();
+                    }
+                    d.is_error = is_error;
+                    if !text.is_empty() || content.is_some() {
+                        d.text = text;
+                    }
+                    if details.is_some() {
+                        d.details = details;
+                    }
+                    if !images.is_empty() {
+                        d.images = images;
+                    }
+                });
+            }
+            Some("message_end") => {
+                let Some(msg) = frame.get("message") else {
+                    return;
+                };
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+                if role == "toolResult"
+                    || (role == "user"
+                        && (msg.get("toolCallId").is_some() || msg.get("toolName").is_some()))
+                {
+                    let Some(call_id) = msg.get("toolCallId").and_then(Value::as_str) else {
+                        return;
+                    };
+                    let tool_name = msg.get("toolName").and_then(Value::as_str).unwrap_or("");
+                    let is_error = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                    let content = msg.get("content");
+                    let text = content_text(content);
+                    let details = msg.get("details").cloned();
+                    let images = tool_output_images(content);
+                    self.upsert(session_id, call_id, |d| {
+                        if !tool_name.is_empty() {
+                            d.tool_name = tool_name.to_string();
+                        }
+                        d.is_error = is_error;
+                        d.text = text;
+                        if details.is_some() {
+                            d.details = details;
+                        }
+                        d.images = images;
+                    });
+                } else if role == "assistant" {
+                    for block in msg
+                        .get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                            continue;
+                        }
+                        let Some(call_id) = block.get("id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args = block.get("arguments").cloned();
+                        self.upsert(session_id, call_id, |d| {
+                            if d.tool_name.is_empty() && !tool_name.is_empty() {
+                                d.tool_name = tool_name.to_string();
+                            }
+                            if d.args.is_none() && args.is_some() {
+                                d.args = args;
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
 
-fn slim_details_in_place(container: &mut Value, policy: DetailsPolicy) {
+static LIVE_TOOL_DETAILS: LazyLock<Mutex<LiveToolDetailCache>> =
+    LazyLock::new(|| Mutex::new(LiveToolDetailCache::new(LIVE_TOOL_DETAIL_MAX_BYTES)));
+
+/// Record raw tool payload into the bounded active-run cache before Layer 1+2 filtering.
+pub(crate) fn record_live_tool_frame(session_id: &str, frame: &Value) {
+    if session_id.is_empty() {
+        return;
+    }
+    if matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some(
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" | "message_end"
+        )
+    ) {
+        LIVE_TOOL_DETAILS.lock().record_frame(session_id, frame);
+    }
+}
+
+/// Evict all cached live tool details for `session_id` (on `agent_end` or exit).
+pub(crate) fn clear_live_tool_details(session_id: &str) {
+    LIVE_TOOL_DETAILS.lock().clear_session(session_id);
+}
+
+/// Look up an active-run un-filtered tool payload for `get_tool_detail`.
+pub fn get_live_tool_detail(session_id: &str, tool_call_id: &str) -> Option<ToolDetail> {
+    LIVE_TOOL_DETAILS.lock().get(session_id, tool_call_id)
+}
+
+fn is_surface_shaped_details(details: &Value) -> bool {
+    details.get("progress").is_some()
+        || details.get("results").is_some()
+        || details.get("questions").is_some()
+        || details.get("answers").is_some()
+}
+
+fn slim_tool_result_container(container: &mut Value, tool_name: &str) {
     let Some(obj) = container.as_object_mut() else {
         return;
     };
-    let Some(details) = obj.get_mut("details") else {
-        return;
+    let full_text = content_text(obj.get("content"));
+    let text_chars = full_text.chars().count() as u64;
+    let (has_diff, diff_adds, diff_dels) = match obj
+        .get("details")
+        .and_then(|d| d.get("diff"))
+        .and_then(Value::as_str)
+    {
+        Some(diff) => {
+            let (adds, dels) = count_diff_lines(diff);
+            (true, adds, dels)
+        }
+        None => (false, None, None),
     };
-    if should_keep_details(policy, details) {
-        return;
-    }
-    if let Some(det) = details.as_object_mut() {
-        if det.len() == 1 && det.get("diff").is_some_and(Value::is_string) {
-            return;
+    let img_count = count_tool_output_images(obj.get("content"));
+
+    let fallback_surface =
+        tool_name.is_empty() && obj.get("details").is_some_and(is_surface_shaped_details);
+    let surface = is_surface_tool(tool_name) || fallback_surface;
+
+    let (kept_details, unknown_oversized) = if fallback_surface {
+        match obj.get("details") {
+            Some(d) => guard_surface_details("", d),
+            None => (None, false),
         }
-        if let Some(diff) = det.remove("diff").filter(Value::is_string) {
-            let mut kept = Map::with_capacity(1);
-            kept.insert("diff".to_string(), diff);
-            *details = Value::Object(kept);
-            return;
+    } else {
+        slim_details(tool_name, obj.get("details"))
+    };
+
+    match kept_details {
+        Some(det) => {
+            obj.insert("details".to_string(), det);
+        }
+        None => {
+            obj.remove("details");
         }
     }
-    obj.remove("details");
+
+    if surface {
+        if unknown_oversized {
+            obj.insert("bodyOmitted".to_string(), Value::Bool(true));
+        }
+        if text_chars > 0 {
+            obj.insert("textChars".to_string(), json!(text_chars));
+        }
+    } else {
+        let omitted = !full_text.is_empty() || has_diff || img_count > 0 || unknown_oversized;
+        if omitted {
+            obj.remove("content");
+            obj.insert("bodyOmitted".to_string(), Value::Bool(true));
+        }
+        obj.insert("textChars".to_string(), json!(text_chars));
+    }
+
+    if let Some(adds) = diff_adds {
+        obj.insert("diffAdds".to_string(), json!(adds));
+    }
+    if let Some(dels) = diff_dels {
+        obj.insert("diffDels".to_string(), json!(dels));
+    }
+    if img_count > 0 {
+        obj.insert("imageCount".to_string(), json!(img_count));
+    }
 }
 
-/// Strip oversized redundant `details` fields from tool-bearing RPC frames
-/// before they enter IPC or broadcast buffers.
-pub(crate) fn slim_rpc_frame(mut frame: Value) -> Value {
+fn slim_args_field(container: &mut Value, tool_name: &str, key: &str) {
+    let Some(args) = container.get(key) else {
+        return;
+    };
+    let (slimmed, omitted) = slim_tool_args(tool_name, args);
+    if let Some(obj) = container.as_object_mut() {
+        obj.insert(key.to_string(), slimmed);
+        if omitted {
+            obj.insert("argsOmitted".to_string(), Value::Bool(true));
+        }
+    }
+}
+
+fn slim_message_object(msg: &mut Value) {
+    let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+    if role == "toolResult"
+        || (role == "user" && (msg.get("toolCallId").is_some() || msg.get("toolName").is_some()))
+    {
+        let tool_name = msg
+            .get("toolName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        slim_tool_result_container(msg, &tool_name);
+    } else if role == "assistant" {
+        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let tool_name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                slim_args_field(block, &tool_name, "arguments");
+            }
+        }
+    }
+}
+
+fn slim_details_legacy_in_place(container: &mut Value, tool_name: &str) {
+    let Some(obj) = container.as_object_mut() else {
+        return;
+    };
+    let Some(details) = obj.get("details") else {
+        return;
+    };
+    if tool_name.is_empty() && is_surface_shaped_details(details) {
+        return;
+    }
+    match slim_details_legacy(tool_name, Some(details)) {
+        Some(kept) => {
+            obj.insert("details".to_string(), kept);
+        }
+        None => {
+            obj.remove("details");
+        }
+    }
+}
+
+/// Legacy details-only slimming for the internal bus (`AppEvent::RpcFrame` /
+/// mobile SSE): drops redundant `displayContent`/`oldText`/`newText` while
+/// preserving full `content`, `args`, and `details.diff`.
+pub(crate) fn slim_rpc_frame_legacy(mut frame: Value) -> Value {
     match frame.get("type").and_then(Value::as_str) {
         Some("tool_execution_update") => {
-            let policy = details_policy(frame.get("toolName").and_then(Value::as_str));
+            let tool_name = frame
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Some(partial) = frame.get_mut("partialResult") {
-                slim_details_in_place(partial, policy);
+                slim_details_legacy_in_place(partial, &tool_name);
             }
         }
         Some("tool_execution_end") => {
-            let policy = details_policy(frame.get("toolName").and_then(Value::as_str));
+            let tool_name = frame
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Some(result) = frame.get_mut("result") {
-                slim_details_in_place(result, policy);
+                slim_details_legacy_in_place(result, &tool_name);
             }
         }
         Some("message_end") => {
             if let Some(msg) = frame.get_mut("message") {
                 if msg.get("role").and_then(Value::as_str) == Some("toolResult") {
-                    let policy = details_policy(msg.get("toolName").and_then(Value::as_str));
-                    slim_details_in_place(msg, policy);
+                    let tool_name = msg
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    slim_details_legacy_in_place(msg, &tool_name);
+                }
+            }
+        }
+        Some("turn_end") => {
+            if let Some(results) = frame.get_mut("toolResults").and_then(Value::as_array_mut) {
+                for res in results {
+                    let tool_name = res
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    slim_details_legacy_in_place(res, &tool_name);
+                }
+            }
+        }
+        Some("agent_end") => {
+            if let Some(msgs) = frame.get_mut("messages").and_then(Value::as_array_mut) {
+                for msg in msgs {
+                    if msg.get("role").and_then(Value::as_str) == Some("toolResult") {
+                        let tool_name = msg
+                            .get("toolName")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        slim_details_legacy_in_place(msg, &tool_name);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    frame
+}
+
+/// True when `slim_rpc_frame` transforms `frame` for the desktop webview.
+/// Allows the production sink to avoid cloning high-frequency non-tool frames
+/// (e.g. `message_update`) when splitting desktop vs. bus delivery.
+pub(crate) fn needs_desktop_projection(frame: &Value) -> bool {
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some(
+            "tool_execution_start"
+                | "tool_execution_update"
+                | "tool_execution_end"
+                | "message_end"
+                | "turn_end"
+                | "agent_end"
+        )
+    )
+}
+
+/// Apply Layer 1 + Layer 2 filtering to outbound tool-bearing RPC frames for
+/// the desktop webview, while preserving collapsed badge stats
+/// (`bodyOmitted`, `textChars`, `diffAdds`, `diffDels`, `imageCount`, `argsOmitted`).
+pub(crate) fn slim_rpc_frame(mut frame: Value) -> Value {
+    match frame.get("type").and_then(Value::as_str) {
+        Some("tool_execution_start") => {
+            let tool_name = frame
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            slim_args_field(&mut frame, &tool_name, "args");
+        }
+        Some("tool_execution_update") => {
+            let tool_name = frame
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            slim_args_field(&mut frame, &tool_name, "args");
+            if let Some(partial) = frame.get_mut("partialResult") {
+                slim_tool_result_container(partial, &tool_name);
+            }
+        }
+        Some("tool_execution_end") => {
+            let tool_name = frame
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            slim_args_field(&mut frame, &tool_name, "args");
+            if let Some(result) = frame.get_mut("result") {
+                slim_tool_result_container(result, &tool_name);
+            }
+        }
+        Some("message_end") => {
+            if let Some(msg) = frame.get_mut("message") {
+                slim_message_object(msg);
+            }
+        }
+        Some("turn_end") => {
+            if let Some(msg) = frame.get_mut("message") {
+                slim_message_object(msg);
+            }
+            if let Some(results) = frame.get_mut("toolResults").and_then(Value::as_array_mut) {
+                for res in results {
+                    let tool_name = res
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    slim_tool_result_container(res, &tool_name);
+                }
+            }
+        }
+        Some("agent_end") => {
+            if let Some(msgs) = frame.get_mut("messages").and_then(Value::as_array_mut) {
+                for msg in msgs {
+                    slim_message_object(msg);
                 }
             }
         }
@@ -342,7 +854,16 @@ mod tests {
     }
 
     #[test]
-    fn slim_rpc_frame_strips_read_and_edit_details_while_preserving_diff_and_task_ask() {
+    fn slim_rpc_frame_filters_ordinary_tool_bodies_and_preserves_badges_and_surface_details() {
+        let start = slim_rpc_frame(json!({
+            "type": "tool_execution_start",
+            "toolCallId": "tc0",
+            "toolName": "write",
+            "args": { "path": "src/app.ts", "content": "x".repeat(5000) }
+        }));
+        assert_eq!(start["args"], json!({ "path": "src/app.ts" }));
+        assert_eq!(start["argsOmitted"], json!(true));
+
         let read_update = slim_rpc_frame(json!({
             "type": "tool_execution_update",
             "toolCallId": "tc1",
@@ -353,42 +874,54 @@ mod tests {
             }
         }));
         assert!(read_update["partialResult"].get("details").is_none());
+        assert!(read_update["partialResult"].get("content").is_none());
+        assert_eq!(read_update["partialResult"]["bodyOmitted"], json!(true));
+        assert_eq!(read_update["partialResult"]["textChars"], json!(5));
 
         let edit_end = slim_rpc_frame(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc2",
             "toolName": "edit",
             "result": {
+                "content": [
+                    {"type": "text", "text": "ok"},
+                    {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+                ],
                 "details": {
-                    "diff": "@@ -1 +1 @@\n-a\n+b",
+                    "diff": "@@ -1 +1 @@\n-a\n+b\n+c",
                     "oldText": "a",
                     "newText": "b",
                     "perFileResults": [{"path": "x"}]
                 }
             }
         }));
-        assert_eq!(
-            edit_end["result"]["details"],
-            json!({ "diff": "@@ -1 +1 @@\n-a\n+b" })
-        );
+        assert!(edit_end["result"].get("details").is_none());
+        assert!(edit_end["result"].get("content").is_none());
+        assert_eq!(edit_end["result"]["bodyOmitted"], json!(true));
+        assert_eq!(edit_end["result"]["textChars"], json!(2));
+        assert_eq!(edit_end["result"]["diffAdds"], json!(2));
+        assert_eq!(edit_end["result"]["diffDels"], json!(1));
+        assert_eq!(edit_end["result"]["imageCount"], json!(1));
 
         let tool_result_msg = slim_rpc_frame(json!({
             "type": "message_end",
             "message": {
                 "role": "toolResult",
                 "toolName": "edit",
+                "content": [{"type": "text", "text": "applied"}],
                 "details": {
-                    "diff": "@@ -1 +1 @@",
+                    "diff": "@@ -1 +1 @@\n-x\n+y",
                     "oldText": "x",
                     "newText": "y"
                 }
             }
         }));
-        assert_eq!(
-            tool_result_msg["message"]["details"],
-            json!({ "diff": "@@ -1 +1 @@" })
-        );
-
+        assert!(tool_result_msg["message"].get("details").is_none());
+        assert!(tool_result_msg["message"].get("content").is_none());
+        assert_eq!(tool_result_msg["message"]["bodyOmitted"], json!(true));
+        assert_eq!(tool_result_msg["message"]["textChars"], json!(7));
+        assert_eq!(tool_result_msg["message"]["diffAdds"], json!(1));
+        assert_eq!(tool_result_msg["message"]["diffDels"], json!(1));
         let task_end = slim_rpc_frame(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc3",
@@ -672,5 +1205,160 @@ mod tests {
             panic!("expected frame");
         };
         assert_eq!(frame["seq"], 2);
+    }
+
+    #[test]
+    fn live_tool_detail_cache_stores_raw_payload_enforces_cap_and_clears_session() {
+        let mut cache = LiveToolDetailCache::new(1024);
+        cache.record_frame(
+            "s1",
+            &json!({
+                "type": "tool_execution_start",
+                "toolCallId": "tc1",
+                "toolName": "edit",
+                "args": { "path": "a.rs", "content": "full raw content" }
+            }),
+        );
+        cache.record_frame(
+            "s1",
+            &json!({
+                "type": "tool_execution_end",
+                "toolCallId": "tc1",
+                "toolName": "edit",
+                "isError": false,
+                "result": {
+                    "content": [{ "type": "text", "text": "full output text" }],
+                    "details": { "diff": "-old\n+new" }
+                }
+            }),
+        );
+        let d1 = cache.get("s1", "tc1").unwrap();
+        assert_eq!(d1.tool_name, "edit");
+        assert_eq!(d1.args.unwrap()["content"], "full raw content");
+        assert_eq!(d1.text, "full output text");
+        assert_eq!(d1.details.unwrap()["diff"], "-old\n+new");
+
+        // Pushing another entry that overflows the 1024-byte budget evicts oldest (`tc1`).
+        cache.record_frame(
+            "s2",
+            &json!({
+                "type": "tool_execution_end",
+                "toolCallId": "tc2",
+                "toolName": "bash",
+                "result": { "content": [{ "type": "text", "text": "z".repeat(850) }] }
+            }),
+        );
+        assert!(cache.get("s1", "tc1").is_none());
+        assert!(cache.get("s2", "tc2").is_some());
+        assert!(cache.total_bytes <= 1024);
+        cache.clear_session("s2");
+        assert!(cache.get("s2", "tc2").is_none());
+        assert_eq!(cache.total_bytes, 0);
+    }
+
+    #[test]
+    fn slim_rpc_frame_layer2_guardrail_drops_oversized_unknown_detail_field() {
+        let huge = "q".repeat(5000);
+        let task_end = slim_rpc_frame(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-task",
+            "toolName": "task",
+            "result": {
+                "content": [{ "type": "text", "text": "summary" }],
+                "details": {
+                    "progress": [{ "step": 1 }],
+                    "unknownFutureDump": huge
+                }
+            }
+        }));
+        assert!(task_end["result"]["details"].get("progress").is_some());
+        assert!(task_end["result"]["details"]
+            .get("unknownFutureDump")
+            .is_none());
+        assert_eq!(task_end["result"]["bodyOmitted"], json!(true));
+    }
+
+    #[test]
+    fn slim_rpc_frame_closes_update_args_turn_end_and_agent_end_bypass_paths() {
+        let huge = "x".repeat(4096);
+        let upd = slim_rpc_frame(json!({
+            "type": "tool_execution_update",
+            "toolCallId": "tc1",
+            "toolName": "write",
+            "args": { "path": "a.rs", "content": huge },
+            "partialResult": { "content": [{ "type": "text", "text": "writing..." }] }
+        }));
+        assert_eq!(upd["args"], json!({ "path": "a.rs" }));
+        assert_eq!(upd["argsOmitted"], json!(true));
+        assert_eq!(upd["partialResult"]["bodyOmitted"], json!(true));
+
+        let turn = slim_rpc_frame(json!({
+            "type": "turn_end",
+            "toolResults": [{
+                "role": "toolResult",
+                "toolCallId": "tc1",
+                "toolName": "edit",
+                "content": [{ "type": "text", "text": "ok" }],
+                "details": { "diff": "-old\n+new" }
+            }]
+        }));
+        assert!(turn["toolResults"][0].get("content").is_none());
+        assert!(turn["toolResults"][0].get("details").is_none());
+        assert_eq!(turn["toolResults"][0]["bodyOmitted"], json!(true));
+        assert_eq!(turn["toolResults"][0]["diffAdds"], json!(1));
+
+        let agent = slim_rpc_frame(json!({
+            "type": "agent_end",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "stopReason": "error",
+                    "errorMessage": "boom",
+                    "usage": { "input": 10, "output": 5 },
+                    "content": [{
+                        "type": "toolCall",
+                        "id": "tc2",
+                        "name": "write",
+                        "arguments": { "path": "b.rs", "content": "y".repeat(5000) }
+                    }]
+                },
+                {
+                    "role": "toolResult",
+                    "toolCallId": "tc2",
+                    "toolName": "read",
+                    "content": [{ "type": "text", "text": "secret body" }]
+                }
+            ]
+        }));
+        assert_eq!(agent["messages"][0]["stopReason"], "error");
+        assert_eq!(agent["messages"][0]["errorMessage"], "boom");
+        assert_eq!(agent["messages"][0]["usage"]["input"], 10);
+        assert_eq!(
+            agent["messages"][0]["content"][0]["arguments"],
+            json!({ "path": "b.rs" })
+        );
+        assert_eq!(
+            agent["messages"][0]["content"][0]["argsOmitted"],
+            json!(true)
+        );
+        assert!(agent["messages"][1].get("content").is_none());
+        assert_eq!(agent["messages"][1]["bodyOmitted"], json!(true));
+        assert_eq!(agent["messages"][1]["textChars"], json!(11));
+    }
+
+    #[test]
+    fn slim_rpc_frame_legacy_keeps_non_omitted_content_and_diff_for_mobile_sse() {
+        let end = slim_rpc_frame_legacy(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc1",
+            "toolName": "edit",
+            "result": {
+                "content": [{ "type": "text", "text": "edited" }],
+                "details": { "diff": "-a\n+b", "oldText": "a", "newText": "b" }
+            }
+        }));
+        assert_eq!(end["result"]["content"][0]["text"], "edited");
+        assert_eq!(end["result"]["details"], json!({ "diff": "-a\n+b" }));
+        assert!(end["result"].get("bodyOmitted").is_none());
     }
 }

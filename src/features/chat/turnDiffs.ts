@@ -23,6 +23,7 @@ export interface TurnDiffFileEntry {
 	/** True when `adds` / `dels` come from parsed diff lines rather than an unparsed status-only entry. */
 	hasCounts: boolean;
 	binary: boolean;
+	toolCallIds?: string[];
 }
 
 export interface TurnDiffSummary {
@@ -153,7 +154,7 @@ export function collectTurnDiffSummary({
 }: {
 	steps: readonly StepShape[];
 	toolResultsByCallId?: ReadonlyMap<string, ToolResultInfo>;
-	liveTools?: Readonly<Record<string, { status?: string; details?: unknown }>>;
+	liveTools?: Readonly<Record<string, { status?: string; details?: unknown; diffAdds?: number; diffDels?: number }>>;
 	turnCheckpoint?: TurnCheckpoint;
 	cwd?: string;
 }): TurnDiffSummary {
@@ -174,6 +175,7 @@ export function collectTurnDiffSummary({
 		chunks: string[];
 		hasCounts: boolean;
 		writeFallbackContent: string | null;
+		toolCallIds: string[];
 	}
 
 	const byPath = new Map<string, MutableEntry>();
@@ -190,6 +192,7 @@ export function collectTurnDiffSummary({
 			chunks: [],
 			hasCounts: false,
 			writeFallbackContent: null,
+			toolCallIds: [],
 		};
 		byPath.set(path, created);
 		return created;
@@ -218,6 +221,7 @@ export function collectTurnDiffSummary({
 						? "A"
 						: "M";
 				const entry = ensure(sec.rawPath, initialStatus);
+				entry.toolCallIds.push(step.call.id);
 				covered.add(entry.path);
 				const counts = diffCounts(parseDiff(sec.diff));
 				entry.adds += counts.adds;
@@ -238,6 +242,20 @@ export function collectTurnDiffSummary({
 			continue;
 		}
 
+		if (EDIT_LIKE_TOOLS.has(toolName)) {
+			for (const path of rawPaths) {
+				if (!isLocalFilePath(path)) continue;
+				const entry = ensure(path, WRITE_TOOLS.has(toolName) ? "A" : "M");
+				entry.toolCallIds.push(step.call.id);
+				const adds = res?.diffAdds ?? live?.diffAdds;
+				const dels = res?.diffDels ?? live?.diffDels;
+				if (adds !== undefined || dels !== undefined) {
+					entry.adds += adds ?? 0;
+					entry.dels += dels ?? 0;
+					entry.hasCounts = true;
+				}
+			}
+		}
 		// `write` / `write_file` without `details.diff` (e.g. creating a brand-new file).
 		if (WRITE_TOOLS.has(toolName) && rawPaths.length > 0 && isLocalFilePath(rawPaths[0]) && (res !== undefined || live?.status === "done" || step.item !== undefined)) {
 			const content = asObj(step.call.args).content;
@@ -296,6 +314,7 @@ export function collectTurnDiffSummary({
 			diff,
 			hasCounts: entry.hasCounts,
 			binary: false,
+			toolCallIds: entry.toolCallIds,
 		});
 	}
 

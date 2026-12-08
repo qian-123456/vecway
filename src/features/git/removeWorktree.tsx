@@ -31,7 +31,7 @@ function RemoveWorktreeModal({ wt, onResolve }: ModalProps) {
 
 	return (
 		<div
-			className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-6"
+			className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-6"
 			onMouseDown={(e) => {
 				if (e.target === e.currentTarget) onResolve(null);
 			}}

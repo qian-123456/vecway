@@ -333,6 +333,10 @@ pub enum TranscriptKind {
     Unknown,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
@@ -340,6 +344,10 @@ pub struct ToolCall {
     pub name: String,
     pub args: serde_json::Value,
     pub intent: Option<String>,
+    /// True when heavy arg fields were omitted for the collapsed list view
+    /// and full args can be fetched on demand via `get_tool_detail`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub args_omitted: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -352,6 +360,22 @@ pub struct ToolResultInfo {
     pub details: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ToolOutputImage>,
+    /// True when output text, diff body, or inline images were omitted for the
+    /// collapsed row and full content can be fetched via `get_tool_detail`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub body_omitted: bool,
+    /// Original character length of the tool output text before filtering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_chars: Option<u64>,
+    /// Diff added-line count for collapsed header badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_adds: Option<u32>,
+    /// Diff deleted-line count for collapsed header badge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_dels: Option<u32>,
+    /// Image count for collapsed header badge when inline images are omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2412,6 +2436,134 @@ pub struct DiagnosticAck {
     pub dropped_events: u64,
     pub write_failures: u64,
     pub rejected_events: u64,
+}
+
+/// Full on-demand tool payload returned by `get_tool_detail`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDetail {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<serde_json::Value>,
+    pub text: String,
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolOutputImage>,
+}
+
+/// One match inside a single session (`session_find`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadFindMatch {
+    pub item_id: String,
+    pub occurrence: u32,
+}
+
+/// Compact per-tool-call stats for backend-computed heatmap distribution.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapToolCallStat {
+    pub id: String,
+    pub name: String,
+    pub args_chars: u64,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
+}
+
+/// Compact per-tool-result stats for backend-computed heatmap distribution.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatmapToolResultStat {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub text_chars: u64,
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
+}
+
+/// Compact per-transcript-item stats returned by `session_heatmap_index`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHeatmapEntry {
+    pub id: String,
+    pub kind: TranscriptKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub text_chars: u64,
+    pub thinking_chars: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<HeatmapToolCallStat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<HeatmapToolResultStat>,
+    pub hidden: bool,
+}
+
+/// One Vecway-critical OMP area touched between current and target versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmpTouchedArea {
+    pub area: String,
+    pub label: String,
+    pub files: Vec<String>,
+}
+
+/// Gate 1 pre-update GitHub source diff compatibility report (`omp_update_preflight`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmpPreflightReport {
+    /// `"safe"` | `"review"` | `"unreachable"`
+    pub status: String,
+    pub current_version: String,
+    pub target_version: String,
+    pub compare_url: String,
+    pub total_changed_files: u32,
+    pub touched_areas: Vec<OmpTouchedArea>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One individual check inside `OmpSelfTestReport`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmpSelfTestCheck {
+    pub id: String,
+    pub label: String,
+    /// `"critical"` | `"warning"`
+    pub severity: String,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Gate 2 offline zero-token OMP engine compatibility self-test report (`omp_engine_selftest`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmpSelfTestReport {
+    pub passed: bool,
+    pub critical_failure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub duration_ms: u64,
+    pub checks: Vec<OmpSelfTestCheck>,
+}
+
+/// User-visible progress stage emitted on `"omp:update-stage"` during `omp_update_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OmpUpdateStageEvent {
+    /// `"backing_up"` | `"updating"` | `"verifying"` | `"rolling_back"` | `"done"`
+    pub stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[cfg(test)]

@@ -328,7 +328,7 @@ export function WallpaperPicker() {
 								<button
 									type="button"
 									title={t("common.delete")}
-									className="absolute top-2 right-2 rounded-full bg-black/60 p-1 text-white/80 hover:bg-[var(--status-error)] hover:text-[var(--status-error-fg)] backdrop-blur-sm"
+									className="absolute top-2 right-2 rounded-full bg-black/75 p-1 text-white/80 hover:bg-[var(--status-error)] hover:text-[var(--status-error-fg)]"
 									onClick={(e) => {
 										e.stopPropagation();
 										removeCustomWallpaper(c.id);

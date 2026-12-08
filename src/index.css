@@ -214,10 +214,11 @@ input[type="number"] {
 	--palette-purple: #B191F8;
 	--selection-bg: color-mix(in oklab, var(--accent) 26%, transparent);
 
-	/* Dynamic vibrancy, hairline, overlay & shadow tokens (dark palette default) */
-	--chrome-glass: color-mix(in oklab, var(--bg-panel) 80%, transparent);
-	--popover-glass: color-mix(in oklab, var(--bg-hover) 88%, transparent);
-	--modal-glass: color-mix(in oklab, var(--bg-panel) 95%, transparent);
+	/* Solid surface, hairline, overlay & shadow tokens (dark palette default) */
+	--bg-elevated: color-mix(in oklab, var(--bg-panel) 50%, var(--bg-hover) 50%);
+	--chrome-glass: var(--bg-panel);
+	--popover-glass: var(--bg-elevated);
+	--modal-glass: var(--bg-panel);
 	--rim-light: rgba(255, 255, 255, 0.13);
 	--rim-light-subtle: rgba(255, 255, 255, 0.07);
 	--hairline: rgba(255, 255, 255, 0.08);
@@ -952,16 +953,17 @@ html[data-theme="everforest-light"] {
 }
 /*
  * Wallpaper theme: fully decoupled from dark/light presets.
- * Semantic surfaces adapt into a frosted-glass token system.
+ * Semantic surfaces use crisp high-contrast panels without backdrop blur.
  */
 /*
- * Wallpaper theme (Dark crystal appearance):
- * Consistent deep-glass workspace with razor-sharp white typography across dark wallpapers.
+ * Wallpaper theme (Dark appearance):
+ * Deep workspace panels with razor-sharp white typography across dark wallpapers.
  */
 html[data-theme="wallpaper"],
 html[data-theme="wallpaper"][data-wallpaper-appearance="dark"] {
 	--bg: #14171a;
-	--bg-panel: rgba(20, 24, 30, 0.72);
+	--bg-panel: rgba(20, 24, 30, 0.88);
+	--bg-elevated: #1c2128;
 	--bg-hover: rgba(255, 255, 255, 0.08);
 	--bg-selected: color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.12));
 	--bg-active-fill: rgba(255, 255, 255, 0.1);
@@ -972,8 +974,9 @@ html[data-theme="wallpaper"][data-wallpaper-appearance="dark"] {
 	--text: #f3f4f6;
 	--text-muted: #9ca3af;
 	--text-dim: #6b7280;
-	--chrome-glass: rgba(18, 22, 28, 0.52);
-	--popover-glass: rgba(18, 22, 28, 0.95);
+	--chrome-glass: rgba(18, 22, 28, 0.86);
+	--popover-glass: #1c2128;
+	--modal-glass: #161a20;
 	--status-error: #f43f5e;
 	--status-success: #10b981;
 	--status-warning: #f59e0b;
@@ -985,12 +988,13 @@ html[data-theme="wallpaper"][data-wallpaper-appearance="dark"] {
 }
 
 /*
- * Wallpaper theme (Light ice-crystal appearance):
- * Translucent ethereal white-frost glass with dark high-contrast slate typography.
+ * Wallpaper theme (Light appearance):
+ * High-contrast light panels with dark slate typography.
  */
 html[data-theme="wallpaper"][data-wallpaper-appearance="light"] {
 	--bg: #f8fafc;
-	--bg-panel: rgba(255, 255, 255, 0.72);
+	--bg-panel: rgba(255, 255, 255, 0.9);
+	--bg-elevated: #ffffff;
 	--bg-hover: rgba(0, 0, 0, 0.06);
 	--bg-selected: color-mix(in srgb, var(--accent) 20%, rgba(0, 0, 0, 0.06));
 	--bg-active-fill: rgba(0, 0, 0, 0.06);
@@ -1001,8 +1005,9 @@ html[data-theme="wallpaper"][data-wallpaper-appearance="light"] {
 	--text: #0f172a;
 	--text-muted: #475569;
 	--text-dim: #64748b;
-	--chrome-glass: rgba(255, 255, 255, 0.68);
-	--popover-glass: rgba(255, 255, 255, 0.96);
+	--chrome-glass: rgba(255, 255, 255, 0.88);
+	--popover-glass: #ffffff;
+	--modal-glass: #ffffff;
 	--status-error: #e11d48;
 	--status-success: #059669;
 	--status-warning: #d97706;
@@ -1033,9 +1038,10 @@ html[data-theme="everforest-light"],
 html[data-theme="sakura"],
 html[data-theme="glacier"],
 html[data-theme="lavender"] {
+	--bg-elevated: var(--bg-panel);
 	--chrome-glass: color-mix(in oklab, var(--bg) 90%, var(--bg-hover) 10%);
-	--popover-glass: color-mix(in oklab, var(--bg-panel) 92%, var(--bg) 8%);
-	--modal-glass: color-mix(in oklab, var(--bg-panel) 96%, var(--bg) 4%);
+	--popover-glass: var(--bg-elevated);
+	--modal-glass: var(--bg-panel);
 	--rim-light: rgba(255, 255, 255, 0.82);
 	--rim-light-subtle: rgba(255, 255, 255, 0.62);
 	--hairline: rgba(0, 0, 0, 0.08);
@@ -1431,21 +1437,15 @@ html[data-ui-scale="large"] {
 	box-shadow: var(--shadow-apple-modal);
 }
 
-/* Vibrancy surfaces */
+/* Solid chrome, popover & modal surfaces (default palette, no backdrop blur) */
 .vibrancy-chrome {
 	background-color: var(--chrome-glass);
-	backdrop-filter: blur(24px) saturate(190%);
-	-webkit-backdrop-filter: blur(24px) saturate(190%);
 }
 .vibrancy-popover {
 	background-color: var(--popover-glass);
-	backdrop-filter: blur(28px) saturate(195%);
-	-webkit-backdrop-filter: blur(28px) saturate(195%);
 }
 .apple-modal-surface {
 	background-color: var(--modal-glass);
-	backdrop-filter: blur(32px) saturate(185%);
-	-webkit-backdrop-filter: blur(32px) saturate(185%);
 }
 
 /* Optical Composer elevation: theme-tinted halo, subtle edge dispersion, and top specular rim */
@@ -1483,31 +1483,7 @@ html[data-ui-scale="large"] {
 	z-index: var(--z-local-raised);
 }
 
-/* Reduced transparency accessibility fallback and live window resize fast-path */
-html.is-window-resizing .vibrancy-chrome,
-html.is-window-resizing .vibrancy-popover,
-html.is-window-resizing .apple-modal-surface {
-	background-color: var(--bg-panel) !important;
-	backdrop-filter: none !important;
-	-webkit-backdrop-filter: none !important;
-}
-
 @media (prefers-reduced-transparency: reduce) {
-	.vibrancy-chrome {
-		background-color: var(--bg-panel) !important;
-		backdrop-filter: none !important;
-		-webkit-backdrop-filter: none !important;
-	}
-	.vibrancy-popover {
-		background-color: var(--bg-panel) !important;
-		backdrop-filter: none !important;
-		-webkit-backdrop-filter: none !important;
-	}
-	.apple-modal-surface {
-		background-color: var(--bg-panel) !important;
-		backdrop-filter: none !important;
-		-webkit-backdrop-filter: none !important;
-	}
 	.composer-optical-card {
 		background-color: var(--bg-panel);
 	}
@@ -1576,41 +1552,21 @@ html.is-window-resizing .apple-modal-surface {
 }
 
 /*
- * Liquid glass, tuned to Apple's: a mostly clear body (low tint, strong blur
- * and saturation so the content behind shows through as colour, not as a grey
- * slab), NO outline box. The edge is lit by directional rim light instead:
- * bright on the top-left and bottom-right edges, faint elsewhere, plus a soft
- * inner glow that brightens toward the rim (the cheap stand-in for lensing;
- * WKWebView cannot run SVG displacement filters inside backdrop-filter).
- * Shadow is one wide, diffuse lift. Body colour comes from --bg-panel so it
- * stays legible in every theme. Unlayered on purpose so it beats the Tailwind
- * utilities FloatingLayer applies (rounded-xl, border, shadow,
- * vibrancy-popover). Sheen lives in background-image (no pseudo-elements, no
- * z-index).
+ * Solid floating surface for subagent capsule, hover card, and detail sheet
+ * (default palette solid surface; no frosted or liquid glass). Unlayered so it
+ * overrides FloatingLayer defaults where needed.
  */
 .liquid-glass {
 	isolation: isolate;
-	background-color: color-mix(in oklab, var(--bg-panel) 36%, transparent);
-	background-image:
-		linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0, rgba(255, 255, 255, 0.03) 38%, transparent 62%, rgba(255, 255, 255, 0.05) 100%);
-	backdrop-filter: blur(10px) saturate(1.8) brightness(1.06);
-	-webkit-backdrop-filter: blur(10px) saturate(1.8) brightness(1.06);
-	border: 1px solid transparent;
+	background-color: var(--bg-elevated);
+	border: 1px solid var(--border);
 	border-radius: var(--glass-radius, 22px);
-	box-shadow:
-		inset 1.5px 1.5px 0 -0.5px rgba(255, 255, 255, 0.62),
-		inset -1.5px -1.5px 0 -0.5px rgba(255, 255, 255, 0.32),
-		inset 0 0 0 1px rgba(255, 255, 255, 0.1),
-		inset 0 0 22px -6px rgba(255, 255, 255, 0.2),
-		0 1px 3px rgba(0, 0, 0, 0.08),
-		0 12px 40px rgba(0, 0, 0, 0.2);
+	box-shadow: var(--shadow-apple-modal);
 }
 html[data-mode="light"] .liquid-glass {
-	background: color-mix(in oklab, var(--bg-panel) 86%, transparent);
-	border-color: rgba(0, 0, 0, 0.08);
-	box-shadow:
-		0 10px 28px rgba(0, 0, 0, 0.10),
-		inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
+	background-color: var(--bg-panel);
+	border-color: var(--border);
+	box-shadow: var(--shadow-apple-modal);
 }
 .apple-sheet-backdrop {
 	opacity: 1;
@@ -1679,26 +1635,18 @@ html[data-mode="light"] .liquid-glass {
 		transition: none;
 	}
 }
-/* Text-on-glass row states: a soft lighter fill, never an outlined box. */
+/* Subtle row hover/selection states inside floating panels */
 .glass-row {
 	border: 1px solid transparent;
 	transition: background-color 120ms var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
 	.glass-row:hover {
-		background-color: color-mix(in oklab, var(--text) 8%, transparent);
+		background-color: var(--ghost-hover);
 	}
 }
 .glass-row[data-selected="true"] {
-	background-color: color-mix(in oklab, var(--text) 13%, transparent);
-	box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.3);
-}
-@media (prefers-reduced-transparency: reduce) {
-	.liquid-glass {
-		background: var(--bg-panel);
-		backdrop-filter: none;
-		-webkit-backdrop-filter: none;
-	}
+	background-color: var(--ghost-active);
 }
 
 /* Background wallpaper (theme.ts sets data-wallpaper / --app-wallpaper-url) */
@@ -1745,25 +1693,19 @@ html[data-wallpaper="true"] #app-shell header,
 html[data-wallpaper="true"] #app-shell [data-tauri-drag-region] {
 	background-color: transparent !important;
 }
-/* Sidebar: horizontal gradient readability mask */
+/* Sidebar: horizontal gradient readability mask (no backdrop blur) */
 html[data-wallpaper="true"]:not([data-wallpaper-appearance="light"]) #app-shell .vibrancy-chrome {
-	background: linear-gradient(90deg, rgba(16, 18, 22, 0.68) 0%, rgba(16, 18, 22, 0.38) 100%) !important;
-	backdrop-filter: blur(20px);
-	-webkit-backdrop-filter: blur(20px);
+	background: linear-gradient(90deg, rgba(16, 18, 22, 0.88) 0%, rgba(16, 18, 22, 0.72) 100%) !important;
 }
 html[data-wallpaper="true"][data-wallpaper-appearance="light"] #app-shell .vibrancy-chrome {
-	background: linear-gradient(90deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.45) 100%) !important;
-	backdrop-filter: blur(20px);
-	-webkit-backdrop-filter: blur(20px);
-	border-color: rgba(255, 255, 255, 0.4) !important;
+	background: linear-gradient(90deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.78) 100%) !important;
+	border-color: rgba(0, 0, 0, 0.08) !important;
 }
 
 /* Prevent nested asides from double/triple stacking background opacity */
 html[data-wallpaper="true"] #app-shell .vibrancy-chrome aside,
 html[data-wallpaper="true"] #app-shell aside aside {
 	background-color: transparent !important;
-	backdrop-filter: none !important;
-	-webkit-backdrop-filter: none !important;
 }
 
 /* Main center conversation area: completely transparent to display continuous wallpaper */
@@ -1771,69 +1713,52 @@ html[data-wallpaper="true"] #app-shell main {
 	background-color: transparent !important;
 }
 
-
 /* Bottom status bar */
 html[data-wallpaper="true"] footer[data-app-bottombar] {
-	background-color: color-mix(in srgb, var(--bg-panel) 75%, transparent) !important;
-	backdrop-filter: blur(16px);
-	-webkit-backdrop-filter: blur(16px);
+	background-color: color-mix(in srgb, var(--bg-panel) 92%, transparent) !important;
 }
 
-/* Composer box: modern floating translucent capsule */
+/* Composer box: solid high-contrast panel over wallpaper */
 html[data-wallpaper="true"]:not([data-wallpaper-appearance="light"]) #app-shell .rounded-\[22px\].bg-\[var\(--bg-panel\)\] {
-	background-color: rgba(20, 24, 30, 0.72) !important;
-	backdrop-filter: blur(24px) !important;
-	-webkit-backdrop-filter: blur(24px) !important;
+	background-color: rgba(20, 24, 30, 0.92) !important;
 	box-shadow: 0 4px 24px -2px rgba(0, 0, 0, 0.45);
 	border: 1px solid rgba(255, 255, 255, 0.12) !important;
 }
 html[data-wallpaper="true"][data-wallpaper-appearance="light"] #app-shell .rounded-\[22px\].bg-\[var\(--bg-panel\)\] {
-	background-color: rgba(255, 255, 255, 0.8) !important;
-	backdrop-filter: blur(24px) !important;
-	-webkit-backdrop-filter: blur(24px) !important;
+	background-color: rgba(255, 255, 255, 0.94) !important;
 	box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.08);
-	border: 1px solid rgba(255, 255, 255, 0.8) !important;
+	border: 1px solid rgba(0, 0, 0, 0.09) !important;
 }
 
-/* User message bubble: harmonious frosted glass tint matching accent color */
+/* User message bubble: solid tinted surface matching accent color */
 html[data-wallpaper="true"]:not([data-wallpaper-appearance="light"]) {
-	--chat-user-bg: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.08));
+	--chat-user-bg: color-mix(in srgb, var(--accent) 22%, rgba(20, 24, 30, 0.88));
 }
 html[data-wallpaper="true"]:not([data-wallpaper-appearance="light"]) .rounded-\[22px\].bg-\[var\(--chat-user-bg\)\] {
-	backdrop-filter: blur(12px);
-	-webkit-backdrop-filter: blur(12px);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 }
 html[data-wallpaper="true"][data-wallpaper-appearance="light"] {
-	--chat-user-bg: color-mix(in srgb, var(--accent) 14%, rgba(255, 255, 255, 0.65));
+	--chat-user-bg: color-mix(in srgb, var(--accent) 14%, rgba(255, 255, 255, 0.92));
 }
 html[data-wallpaper="true"][data-wallpaper-appearance="light"] .rounded-\[22px\].bg-\[var\(--chat-user-bg\)\] {
-	backdrop-filter: blur(12px);
-	-webkit-backdrop-filter: blur(12px);
-	border: 1px solid rgba(255, 255, 255, 0.8);
+	border: 1px solid rgba(0, 0, 0, 0.08);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 /* Right panel tabs & sticky footer */
 html[data-wallpaper="true"] .vibrancy-chrome [role="tablist"],
 html[data-wallpaper="true"] .vibrancy-chrome .sticky.bottom-0 {
-	background-color: color-mix(in srgb, var(--bg-panel) 75%, transparent) !important;
-	backdrop-filter: blur(16px);
-	-webkit-backdrop-filter: blur(16px);
+	background-color: color-mix(in srgb, var(--bg-panel) 92%, transparent) !important;
 }
 
-/* Dialogs & overlays adapt to frosted glass while wallpaper is active */
+/* Dialogs & overlays use solid panels while wallpaper is active */
 html[data-wallpaper="true"]:not([data-wallpaper-appearance="light"]) [role="dialog"] {
-	background-color: rgba(20, 24, 30, 0.85) !important;
-	backdrop-filter: blur(30px) !important;
-	-webkit-backdrop-filter: blur(30px) !important;
+	background-color: #161a20 !important;
 	border: 1px solid rgba(255, 255, 255, 0.12) !important;
 }
 html[data-wallpaper="true"][data-wallpaper-appearance="light"] [role="dialog"] {
-	background-color: rgba(255, 255, 255, 0.88) !important;
-	backdrop-filter: blur(30px) !important;
-	-webkit-backdrop-filter: blur(30px) !important;
-	border: 1px solid rgba(255, 255, 255, 0.8) !important;
+	background-color: #ffffff !important;
+	border: 1px solid rgba(0, 0, 0, 0.1) !important;
 	box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.15) !important;
 }
 html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
@@ -1844,8 +1769,6 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 	html[data-wallpaper="true"] #app-shell main,
 	html[data-wallpaper="true"] #app-shell aside {
 		background-color: var(--bg-panel) !important;
-		backdrop-filter: none !important;
-		-webkit-backdrop-filter: none !important;
 	}
 }
 

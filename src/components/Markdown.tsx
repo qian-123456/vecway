@@ -38,6 +38,8 @@ import { MermaidBlock } from "../features/chat/MermaidBlock";
 import { healStreamingMarkdown, maskMathAmbiguousSpans, splitStableBlocks } from "../features/chat/streamingMarkdown";
 import { useRevealText } from "../features/chat/useRevealText";
 import { tNow, useT } from "../stores/language";
+import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
+import { ImagePreviewModal } from "./ImagePreviewModal";
 
 /** Per-render context for component overrides (kept stable per Markdown). */
 interface MarkdownContextValue {
@@ -498,6 +500,9 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 	const { t } = useT();
 	const [failedSrc, setFailedSrc] = useState<string | null>(null);
 	const [loadedRemote, setLoadedRemote] = useState<string | null>(null);
+	const [previewOpen, setPreviewOpen] = useState(false);
+	const localPath = typeof src === "string" && src.length > 0 && !/^(https?:|data:)/i.test(src) ? localImagePath(src, cwd, home) : undefined;
+	const thumbnail = useImageThumbnail(localPath, 640);
 	if (typeof src !== "string" || !src) return null;
 	const remote = /^https?:\/\//i.test(src);
 	const inlineData = /^data:/i.test(src);
@@ -514,7 +519,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 			</button>
 		);
 	}
-	if (failedSrc === src) {
+	if (failedSrc === src || (localPath && thumbnail === "")) {
 		// Unloadable (outside the asset scope, missing, offline): keep the path reachable.
 		const open = async () => {
 			try {
@@ -537,17 +542,20 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 			</button>
 		);
 	}
-	const resolved = remote || inlineData ? src : convertFileSrc(localImagePath(src, cwd, home));
-	return (
+	const resolved = remote || inlineData ? src : thumbnail;
+	return <>
 		<img
-			src={resolved}
+			src={resolved || undefined}
 			alt={alt ?? ""}
 			loading="lazy"
+			decoding="async"
 			referrerPolicy={remote ? "no-referrer" : undefined}
+			onClick={() => setPreviewOpen(true)}
 			onError={() => setFailedSrc(src)}
-			className="my-2 max-h-80 max-w-full rounded-xl border border-[var(--line)] object-contain"
+			className="my-2 max-h-80 max-w-full cursor-pointer rounded-xl border border-[var(--line)] object-contain"
 		/>
-	);
+		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? convertFileSrc(localPath) : src, path: localPath, name: alt || src }]} initialIndex={0} onClose={() => setPreviewOpen(false)} />}
+	</>;
 }
 
 /** Display formula in the same framed card as code blocks; copies the LaTeX source. */

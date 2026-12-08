@@ -15,6 +15,7 @@ mod model_templates;
 mod notify;
 mod omp_files;
 mod omp_install;
+mod omp_verify;
 mod paths;
 mod privacy;
 mod prompt_composition;
@@ -577,6 +578,9 @@ pub fn run() {
                 let _ = app
                     .asset_protocol_scope()
                     .allow_directory(paths::images_dir(), true);
+                let thumbs_dir = paths::data_dir().join("thumbnails");
+                let _ = std::fs::create_dir_all(&thumbs_dir);
+                let _ = app.asset_protocol_scope().allow_directory(thumbs_dir, true);
             }
             db::ensure_global_workspace(&conn)
                 .unwrap_or_else(|e| fatal_startup("无法初始化全局工作区", &e));
@@ -650,6 +654,9 @@ pub fn run() {
             catalog::commands::session_export_html,
             catalog::commands::session_share,
             catalog::commands::heatmap_diagnose,
+            catalog::commands::get_tool_detail,
+            catalog::commands::session_find,
+            catalog::commands::session_heatmap_index,
             storage::storage_overview,
             storage::storage_images_preview,
             storage::storage_images_clean,
@@ -736,6 +743,7 @@ pub fn run() {
             services::commands::validate_path,
             services::commands::save_clipboard_image,
             services::commands::import_image_file,
+            services::commands::get_image_thumbnail,
             services::clipboard::clipboard_file_paths,
             services::clipboard::clipboard_write_message,
             services::clipboard::clipboard_text_beside_files,
@@ -789,6 +797,8 @@ pub fn run() {
             settings::agy_info,
             settings::omp_update_check,
             settings::omp_update_run,
+            omp_verify::omp_update_preflight,
+            omp_verify::omp_engine_selftest,
             omp_install::omp_install_run,
             omp_install::omp_install_cancel,
             // providers (API provider manager)

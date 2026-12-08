@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as Events from "../../lib/events";
 import type * as Ipc from "../../lib/ipc";
@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof Ipc>()),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
+	getImageThumbnail: vi.fn(async (p: string) => p),
 }));
 vi.mock("../../lib/events", async (importOriginal) => ({
 	...(await importOriginal<typeof Events>()),
@@ -52,10 +53,10 @@ describe("expanded image read results", () => {
 	const image = { mimeType: "image/webp", path: "/cache/diagram.webp" };
 	const props = { sessionId: "s", name: "read", args: { path }, status: "done", output: metadata, expanded: true } as const;
 
-	it("replaces generated notes and a repeated path with the thumbnail, restoring details on load failure", () => {
+	it("replaces generated notes and a repeated path with the thumbnail, restoring details on load failure", async () => {
 		render(<ToolCard {...props} images={[image]} />);
 		const preview = screen.getByRole("button", { name: tNow("tools.images.preview", { index: 1 }) });
-		const img = within(preview).getByAltText("");
+		const img = await within(preview).findByAltText("");
 		expect(img.getAttribute("src")).toBe(image.path);
 		expect(screen.getAllByText(path)).toHaveLength(1);
 		expect(screen.queryByText(/Read image file|\[Image: original/)).toBeNull();
@@ -65,11 +66,13 @@ describe("expanded image read results", () => {
 		expect(screen.getByRole("button", { name: tNow("tools.file.open") })).toBeTruthy();
 	});
 
-	it("keeps prose and diagnostics mixed with image metadata", () => {
+	it("keeps prose and diagnostics mixed with image metadata", async () => {
 		const warning = "Read image file [image/tiff] failed: unsupported image format.";
 		render(<ToolCard {...props} output={`Inspect the label:\n${metadata}\n${warning}`} images={[image]} />);
-		const result = screen.getByText(/Inspect the label:/);
-		expect(result.textContent).toBe(`Inspect the label:\n${warning}`);
+		await waitFor(() => {
+			const result = screen.getByText(/Inspect the label:/);
+			expect(result.textContent).toBe(`Inspect the label:\n${warning}`);
+		});
 	});
 
 	it.each([

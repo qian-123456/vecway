@@ -53,12 +53,6 @@ const KEY = (sid: string) => `${KEY_PREFIX}${sid}`;
 
 /** Keep the newest snapshots of at most this many sessions. */
 const MAX_SNAPSHOT_SESSIONS = 20;
-/** Per-tool output cap (tool result texts can be enormous). */
-const MAX_TOOL_TEXT = 4000;
-const MAX_TOOL_DETAILS_JSON = 8192;
-const MAX_REQUESTS = 40;
-/** Whole-snapshot budget; beyond it only the in-flight message is kept. */
-const MAX_SNAPSHOT_JSON = 400_000;
 const MAX_SLIM_TEXT = 20_000;
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -109,47 +103,45 @@ export function toolIdsOf(msg: AgentMessage | null | undefined): string[] {
 	return out;
 }
 
-/** Shrink a tool entry so one huge tool result cannot blow the budget. */
-function slimTool(tool: LiveTool): LiveTool {
-	// Image bytes belong to OMP's persisted result, not localStorage.
-	const { images: _images, ...snapshot } = tool;
-	const text = tool.text.length > MAX_TOOL_TEXT ? tool.text.slice(0, MAX_TOOL_TEXT) : tool.text;
-	let details = tool.details;
-	if (details !== null && details !== undefined) {
-		try {
-			if (JSON.stringify(details).length > MAX_TOOL_DETAILS_JSON) details = null;
-		} catch {
-			details = null;
+/** Bound the recovery payload before serialization, without copying finished steps. */
+function cappedMessage(message: AgentMessage): AgentMessage {
+	const parts = (Array.isArray(message.content) ? message.content : []).map(asPart);
+	let remaining = MAX_SLIM_TEXT;
+	const text = new Map<Record<string, unknown>, string>();
+	for (const part of parts) {
+		if (part.type !== "text" && part.narration !== true) continue;
+		const value = str(part.type === "text" ? part.text : part.thinking ?? part.text).slice(0, remaining);
+		text.set(part, value);
+		remaining -= value.length;
+	}
+	const content: unknown[] = [];
+	for (const part of parts) {
+		if (part.type === "text" || part.type === "thinking" || part.type === "thought") {
+			const key = part.type === "text" ? "text" : "thinking";
+			const value = text.get(part) ?? str(part.thinking ?? part.text).slice(0, remaining);
+			if (!text.has(part)) remaining -= value.length;
+			if (value) content.push({ type: part.type, [key]: value, ...(part.narration === true ? { narration: true } : {}) });
+		} else if (part.type === "tool_use" || part.type === "toolCall") {
+			content.push({ type: part.type, id: part.id, name: part.name });
 		}
 	}
-	return { ...snapshot, text, details };
+	return { role: message.role, id: message.id, timestamp: message.timestamp, content };
 }
 
-/**
- * Snapshot worth persisting for a streaming session, or null when there is
- * nothing to lose (no in-flight message, no tool activity, no finished
- * requests).
- */
 export function snapshotFromLive(live: SessionLive, now: number): StreamSnapshot | null {
-	if (!live.streaming) return null;
-	const streamingMessage = live.streamingMessage;
-	const hasMessage = streamingMessage !== null;
-	const hasTools = Object.keys(live.tools).length > 0;
-	const hasRequests = live.liveRequests.length > 0;
-	if (!hasMessage && !hasTools && !hasRequests) return null;
-	const tools: Record<string, LiveTool> = {};
-	for (const [id, tool] of Object.entries(live.tools)) tools[id] = slimTool(tool);
+	if (!live.streaming || !live.streamingMessage) return null;
+	const streamingMessage = cappedMessage(live.streamingMessage);
 	return {
 		v: 1,
 		savedAt: now,
-		streamingMessage: hasMessage ? streamingMessage : null,
-		liveRequests: live.liveRequests.slice(-MAX_REQUESTS),
-		tools,
+		streamingMessage,
+		liveRequests: [],
+		tools: {},
 		thinkingStartedAt: live.thinkingStartedAt ?? null,
 		thinkingEndedAt: live.thinkingEndedAt ?? null,
 		turnStartedAt: live.turnStartedAt ?? null,
-		thinkingDurations: { ...(live.thinkingDurations ?? {}) },
-		answerText: answerTextOf(streamingMessage),
+		thinkingDurations: {},
+		answerText: answerTextOf(streamingMessage).slice(0, MAX_SLIM_TEXT),
 		toolIds: toolIdsOf(streamingMessage),
 	};
 }
@@ -254,20 +246,12 @@ export function saveSnapshot(sessionId: string, snapshot: StreamSnapshot): void 
 	try {
 		const storage = globalThis.localStorage;
 		if (!storage) return;
-		let json = JSON.stringify(snapshot);
-		if (json.length > MAX_SNAPSHOT_JSON) {
-			// One giant message: keep only the in-flight half sentence.
-			const slim: StreamSnapshot = {
-				...snapshot,
-				liveRequests: [],
-				tools: {},
-				thinkingDurations: {},
-				streamingMessage: snapshot.streamingMessage,
-				answerText: snapshot.answerText.slice(0, MAX_SLIM_TEXT),
-			};
-			json = JSON.stringify(slim);
-			if (json.length > MAX_SNAPSHOT_JSON) return;
-		}
+		const json = JSON.stringify({
+			...snapshot,
+			streamingMessage: snapshot.streamingMessage ? cappedMessage(snapshot.streamingMessage) : null,
+			answerText: snapshot.answerText.slice(0, MAX_SLIM_TEXT),
+			liveRequests: [], tools: {}, thinkingDurations: {},
+		});
 		const index = getSnapshotIndex(storage);
 		const payloadKey = json.replace(/"savedAt":\d+,/, "");
 		const prev = index.get(sessionId);
@@ -376,7 +360,7 @@ export function mergeSnapshotIntoLive(live: SessionLive, snap: StreamSnapshot): 
 	const tools = { ...snap.tools };
 	for (const [id, tool] of Object.entries(live.tools)) tools[id] = tool;
 	return {
-		liveRequests: requests.slice(-MAX_REQUESTS),
+		liveRequests: requests.slice(-40),
 		tools,
 		thinkingStartedAt: live.thinkingStartedAt ?? snap.thinkingStartedAt ?? null,
 		thinkingEndedAt: live.thinkingEndedAt ?? snap.thinkingEndedAt ?? null,

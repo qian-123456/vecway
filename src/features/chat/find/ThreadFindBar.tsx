@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { TranscriptItem } from "../../../lib/contracts";
 import { claimEscape } from "../../../lib/escapeClaim";
@@ -6,7 +6,9 @@ import { isComposing } from "../../../lib/hooks";
 import { useT } from "../../../stores/language";
 import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
-import { computeMatches, visibleFindItems } from "./findCore";
+import { inFlightMatches, type FindMatch } from "./findCore";
+import { sessionFind } from "../../../lib/ipc";
+import { isSideChatPrompt } from "../sideChatView";
 import { useThreadFind } from "./threadFindStore";
 
 const EMPTY: TranscriptItem[] = [];
@@ -31,10 +33,16 @@ function Bar({ sessionId }: { sessionId: string }) {
 	// The message list hides a side chat's inherited parent history; search must
 	// count the same visible items or it reports hits that can never be located.
 	const isSideChat = useSessions((s) => (s.sessions[sessionId]?.forkDepth ?? 0) > 0);
-	const items = useMemo(
-		() => visibleFindItems(rawItems, isSideChat, awaitingFirstPrompt),
-		[rawItems, isSideChat, awaitingFirstPrompt],
-	);
+	let sideChatBoundaryId: string | undefined;
+	if (isSideChat) {
+		for (let i = rawItems.length - 1; i >= 0; i--) {
+			if (rawItems[i].kind === "user" && isSideChatPrompt(rawItems[i].text)) {
+				sideChatBoundaryId = rawItems[i].id;
+				break;
+			}
+		}
+	}
+	const streamingMessage = useLive((s) => s.sessions[sessionId]?.streaming ? s.sessions[sessionId]?.streamingMessage : null);
 	const query = useThreadFind((s) => s.query);
 	const index = useThreadFind((s) => s.index);
 	const count = useThreadFind((s) => s.matches.length);
@@ -47,10 +55,23 @@ function Bar({ sessionId }: { sessionId: string }) {
 		inputRef.current?.select();
 	}, [focusNonce]);
 
-	const matches = useMemo(() => computeMatches(items, query), [items, query]);
+	const [committed, setCommitted] = useState<FindMatch[]>([]);
+	const request = useRef(0);
 	useEffect(() => {
-		useThreadFind.getState().setMatches(matches);
-	}, [matches]);
+		const id = ++request.current;
+		setCommitted([]);
+		if (!query || (isSideChat && (awaitingFirstPrompt || !sideChatBoundaryId))) return;
+		const timer = setTimeout(() => {
+			sessionFind(sessionId, query, sideChatBoundaryId).then((matches) => {
+				if (id === request.current) setCommitted(matches);
+			}).catch(() => { if (id === request.current) setCommitted([]); });
+		}, 120);
+		return () => { clearTimeout(timer); request.current++; };
+	}, [sessionId, query, rawItems, isSideChat, awaitingFirstPrompt, sideChatBoundaryId]);
+	useEffect(() => {
+		const live = inFlightMatches(streamingMessage, query);
+		useThreadFind.getState().setMatches([...committed, ...live.filter((match) => !committed.some((item) => item.itemId === match.itemId))]);
+	}, [committed, streamingMessage, query]);
 
 	const close = () => {
 		useThreadFind.getState().close();

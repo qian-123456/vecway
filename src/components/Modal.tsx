@@ -81,8 +81,6 @@ export interface ModalProps {
 	closeOnBackdrop?: boolean;
 	/** Escape closes the modal. Default true. */
 	closeOnEscape?: boolean;
-	/** Blur the background behind the dialog. Default true. */
-	backdropBlur?: boolean;
 	/** Extra classes for the backdrop overlay. */
 	backdropClassName?: string;
 	/** Skip entrance transition (e.g. keyboard-triggered search/command modals). */
@@ -107,7 +105,6 @@ export function Modal({
 	ariaLabel,
 	closeOnBackdrop = true,
 	closeOnEscape = true,
-	backdropBlur = true,
 	backdropClassName,
 	instant = false,
 	children,
@@ -213,7 +210,6 @@ export function Modal({
 			style={{ zIndex: Z_LAYER.modal }}
 			className={clsx(
 				"apple-modal-backdrop fixed inset-0 flex items-center justify-center p-4",
-				backdropBlur && "backdrop-blur-md",
 				backdropClassName ?? "bg-[var(--overlay)]",
 				exiting && "pointer-events-none",
 			)}

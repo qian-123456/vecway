@@ -18,7 +18,7 @@ import {
 	Terminal,
 	Wrench,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { ToolOutputImage } from "../../lib/contracts";
 import { useHomeDir } from "../../lib/hooks";
@@ -35,6 +35,8 @@ import { ActivityHeader } from "./ActivityHeader";
 import { isToolCardOpen, setToolCardOpen } from "./toolCardState";
 import { ToolOutputGallery } from "./ToolOutputGallery";
 import { useT, tNow } from "../../stores/language";
+import type { ToolDetail } from "../../lib/contracts";
+import { getToolDetail } from "../../lib/ipc";
 
 export type ToolStatus = "running" | "done" | "error" | "called";
 
@@ -397,12 +399,18 @@ export const ToolCard = memo(function ToolCard(
 function ToolCardBodyImpl({
 	sessionId,
 	name,
-	args,
+	args: initialArgs,
 	intent,
 	status,
-	output,
-	details,
-	images,
+	output: initialOutput,
+	details: initialDetails,
+	images: initialImages,
+	bodyOmitted,
+	argsOmitted,
+	textChars,
+	diffAdds,
+	diffDels,
+	imageCount,
 	expanded,
 	callId,
 	startedAt: _startedAt,
@@ -416,6 +424,12 @@ function ToolCardBodyImpl({
 	output?: string;
 	details?: unknown;
 	images?: ToolOutputImage[];
+	bodyOmitted?: boolean;
+	argsOmitted?: boolean;
+	textChars?: number;
+	diffAdds?: number;
+	diffDels?: number;
+	imageCount?: number;
 	expanded?: boolean;
 	/** Stable call id; keys the remembered open state. */
 	callId?: string;
@@ -429,6 +443,39 @@ function ToolCardBodyImpl({
 	const [open, setOpen] = useState(
 		expanded === true || (openKey !== undefined && isToolCardOpen(openKey)),
 	);
+	const [detail, setDetail] = useState<ToolDetail | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [detailError, setDetailError] = useState<string | null>(null);
+	const lastFetchAt = useRef(0);
+	useEffect(() => {
+		if (!open) {
+			setDetail(null);
+			setDetailError(null);
+			setLoading(false);
+			return;
+		}
+		if (!(bodyOmitted || argsOmitted) || !callId) return;
+		let cancelled = false;
+		const fetchDetail = () => {
+			lastFetchAt.current = Date.now();
+			setLoading(true);
+			getToolDetail(sessionId, callId).then((value) => {
+				if (!cancelled) { setDetail(value); setDetailError(null); }
+			}).catch((error) => {
+				if (!cancelled) setDetailError(errMsg(error));
+			}).finally(() => {
+				if (!cancelled) setLoading(false);
+			});
+		};
+		const delay = status === "running" ? Math.max(0, 400 - (Date.now() - lastFetchAt.current)) : 0;
+		const timer = setTimeout(fetchDetail, delay);
+		return () => { cancelled = true; clearTimeout(timer); };
+	}, [open, bodyOmitted, argsOmitted, sessionId, callId, textChars, imageCount, status]);
+	const args = detail?.args ?? initialArgs;
+	const output = detail ? detail.text : initialOutput;
+	const details = detail ? detail.details : initialDetails;
+	const images = detail ? detail.images : initialImages;
+	const count = imageCount ?? images?.length ?? 0;
 	const cwd = useSessions((s) => s.sessions[sessionId]?.cwd ?? null);
 	const home = useHomeDir();
 
@@ -458,7 +505,7 @@ function ToolCardBodyImpl({
 		intent ?? null,
 		status,
 	);
-	const stat = useMemo(() => diffStat(diff), [diff]);
+	const stat = useMemo(() => diff ? diffStat(diff) : diffAdds || diffDels ? { adds: diffAdds ?? 0, dels: diffDels ?? 0 } : null, [diff, diffAdds, diffDels]);
 	// Only the expanded body needs the split; skip it while collapsed.
 	const { restArgs, longFields } = useMemo(
 		() => (open ? splitArgs(args, readImages && files.length > 0) : EMPTY_SPLIT_ARGS),
@@ -472,6 +519,7 @@ function ToolCardBodyImpl({
 		!(typeof args === "object" && args !== null && Object.keys(args).length === 0);
 
 	const hasBody = Boolean(
+		bodyOmitted || argsOmitted || (textChars ?? 0) > 0 || count > 0 ||
 		command ||
 			file ||
 			diff ||
@@ -533,13 +581,13 @@ function ToolCardBodyImpl({
 				error={status === "error"}
 				expandable={hasBody}
 				open={open}
-				onToggle={() => setOpen(!open)}
+				onToggle={() => { if (open) setDetail(null); setOpen(!open); }}
 				accessory={
 					<>
-						{!!images?.length && (
+						{count > 0 && (
 							<span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-[var(--text-50)]">
 								<ImageIcon size={12} aria-hidden />
-								{t("tools.images.count", { count: images.length })}
+								{t("tools.images.count", { count })}
 							</span>
 						)}
 						{stat && status === "done" && (
@@ -554,12 +602,14 @@ function ToolCardBodyImpl({
 
 			{open && hasBody && (
 				<div className="flex flex-col gap-1.5 ps-6 pb-1 pt-0.5">
+					{loading && <div className="text-[11px] text-[var(--text-40)]">正在加载</div>}
+					{detailError && <div className="whitespace-pre-wrap break-words text-[var(--status-error)]">{detailError}</div>}
 					{command && (
 						<QuietMonoBlock
 							header={`$ ${command}`}
 							headerCopyText={command}
 							headerCopyLabel={t("tools.copy.command")}
-							body={output?.trim() ? output : status === "running" || images?.length ? "" : t("tools.copy.noOutput")}
+							body={output?.trim() ? output : loading || detailError || status === "running" || images?.length ? "" : t("tools.copy.noOutput")}
 							copyText={output}
 							copyLabel={t("tools.copy.output")}
 						/>

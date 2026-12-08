@@ -74,7 +74,7 @@ function SettingsOverlayInner({
 			data-exiting={exiting ? "true" : undefined}
 			aria-hidden={exiting || undefined}
 			inert={exiting}
-			className={`apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-3 md:p-6${exiting ? " pointer-events-none" : ""}`}
+			className={`apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-3 md:p-6${exiting ? " pointer-events-none" : ""}`}
 			onMouseDown={(e) => {
 				if (exiting) return;
 				if (e.target === e.currentTarget) closeSettings();

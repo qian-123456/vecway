@@ -1007,7 +1007,7 @@ async fn transcript<B: Backend>(
                 ..Default::default()
             });
         }
-        crate::catalog::transcript::read_page(&file, &sid, from, tail.as_deref())
+        crate::catalog::transcript::read_page_full(&file, &sid, from, tail.as_deref())
     })
     .await
     .map_err(|e| bad_gateway(e.to_string()))?
@@ -1459,6 +1459,7 @@ mod sse_limit_tests {
                 "noise": "drop-me"
             })),
             images: Vec::new(),
+            ..Default::default()
         };
         trim_mobile_tool_result(&mut info);
         assert_eq!(

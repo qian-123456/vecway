@@ -15,9 +15,9 @@ import { useEffect, useMemo, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { InfoTip } from "../../components/InfoTip";
 import { Segmented } from "../../components/Segmented";
-import type { SubagentSummary, TranscriptItem } from "../../lib/contracts";
+import type { SessionHeatmapEntry, SubagentSummary, TranscriptItem } from "../../lib/contracts";
 import { relativeTime } from "../../lib/format";
-import { subagentList } from "../../lib/ipc";
+import { sessionHeatmapIndex, subagentList } from "../../lib/ipc";
 import { useLive } from "../../stores/live";
 import { useLocate } from "../../stores/locate";
 import { useSessions } from "../../stores/sessions";
@@ -28,7 +28,7 @@ import { SystemicIssuesCard } from "./SystemicIssuesCard";
 import {
 	type AgentDistributionAnalysis,
 	type CategoryKey,
-	analyzeMainDistribution,
+	analyzeMainDistributionFromIndex,
 	analyzeSubagentDistribution,
 } from "./distribution";
 
@@ -60,6 +60,15 @@ export function HeatmapPanel() {
 	const items = useLive((s) =>
 		selectedId ? (s.sessions[selectedId]?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS,
 	);
+	const [index, setIndex] = useState<SessionHeatmapEntry[]>([]);
+	useEffect(() => {
+		let cancelled = false;
+		setIndex([]);
+		if (selectedId) sessionHeatmapIndex(selectedId).then((entries) => {
+			if (!cancelled) setIndex(entries);
+		}).catch(() => { if (!cancelled) setIndex([]); });
+		return () => { cancelled = true; };
+	}, [selectedId, items]);
 
 	// Tabs & Navigation state
 	const [mainTab, setMainTab] = useState<MainTab>("session");
@@ -100,8 +109,8 @@ export function HeatmapPanel() {
 
 	// Calculate main distribution
 	const mainAnalysis = useMemo(
-		() => analyzeMainDistribution(items, sessionMeta?.model ?? undefined),
-		[items, sessionMeta?.model, locale],
+		() => analyzeMainDistributionFromIndex(index, sessionMeta?.model ?? undefined),
+		[index, sessionMeta?.model, locale],
 	);
 
 	// Calculate subagent distributions map

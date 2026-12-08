@@ -83,6 +83,40 @@ const item = (id: string, text: string): TranscriptItem => ({
 const frame = (sessionId: string, f: Record<string, unknown>) =>
 	useLive.getState().reduceFrame({ sessionId, frame: f });
 
+describe("minimal in-flight snapshot", () => {
+	it("does not inspect completed tools or requests", () => {
+		const live = { ...empty(), streaming: true, streamingMessage: { role: "assistant", content: [{ type: "text", text: "unfinished" }] } };
+		Object.defineProperties(live, {
+			tools: { get() { throw new Error("tools must not be visited"); } },
+			liveRequests: { get() { throw new Error("requests must not be visited"); } },
+		});
+		expect(snapshotFromLive(live as SessionLive, NOW)).toMatchObject({ answerText: "unfinished", tools: {}, liveRequests: [], thinkingDurations: {} });
+	});
+	it("caps message content before saving and drops embedded image bytes and arguments", () => {
+		const snap = snapshotFromLive({ ...empty(), streaming: true, streamingMessage: { role: "assistant", content: [
+			{ type: "text", text: "x".repeat(50_000) },
+			{ type: "image", data: "large bytes" },
+			{ type: "toolCall", id: "call", name: "write", arguments: { content: "large arguments" } },
+		] } }, NOW)!;
+		expect(snap.answerText).toBe("x".repeat(20_000));
+		expect(snap.streamingMessage?.content).toEqual([{ type: "text", text: "x".repeat(20_000) }, { type: "toolCall", id: "call", name: "write" }]);
+		saveSnapshot("bounded", snap);
+		expect(loadSnapshot("bounded")?.answerText).toBe(snap.answerText);
+	});
+	it("has nothing to recover between model requests", () => {
+		expect(snapshotFromLive({ ...empty(), streaming: true, streamingMessage: null }, NOW)).toBeNull();
+	});
+	it("releases completed ordinary tool output and per-turn thinking timings", () => {
+		const SID = "lightweight-tool";
+		useLive.setState({ sessions: { [SID]: { ...empty(), streaming: true, thinkingDurations: { m: { startedAt: 1, endedAt: 2 } } } } });
+		frame(SID, { type: "tool_execution_start", toolCallId: "call", toolName: "edit", args: {} });
+		frame(SID, { type: "tool_execution_end", toolCallId: "call", result: { content: [{ type: "text", text: "output" }], details: { diff: "-before\n+after" } } });
+		expect(useLive.getState().sessions[SID].tools.call).toMatchObject({ bodyOmitted: true, text: "", textChars: 6, diffAdds: 1, diffDels: 1, imageCount: 0, details: {} });
+		frame(SID, { type: "agent_end", isTerminal: true });
+		expect(useLive.getState().sessions[SID].thinkingDurations).toEqual({});
+	});
+});
+
 describe("process exit during a turn", () => {
 	const proc = (sessionId: string, running: boolean) =>
 		useLive.getState().reduceProcess({ sessionId, running, exitCode: running ? null : 1 });

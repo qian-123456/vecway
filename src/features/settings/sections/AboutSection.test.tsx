@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useAppUpdate } from "../../../stores/appUpdate";
 import { useOmpUpdate } from "../../../stores/ompUpdate";
 import { useOmpInstall } from "../../../stores/ompInstall";
@@ -49,9 +50,17 @@ describe("AboutSection changelog & markdown notes", () => {
 			changelogEntries: [],
 			changelogLoading: false,
 			changelogError: null,
+			preflight: null,
+			preflightLoading: false,
+			updateStage: null,
+			selfTest: null,
+			selfTestRunning: false,
+			rolledBack: false,
 			loadChangelog: vi.fn().mockResolvedValue(undefined),
 			loadInfo: vi.fn().mockResolvedValue(undefined),
 			check: vi.fn().mockResolvedValue(undefined),
+			runPreflight: vi.fn().mockResolvedValue(undefined),
+			runSelfTest: vi.fn().mockResolvedValue(undefined),
 			runUpdate: vi.fn().mockResolvedValue(undefined),
 		});
 		useOmpInstall.setState({
@@ -185,5 +194,191 @@ describe("AboutSection changelog & markdown notes", () => {
 		fireEvent.click(toggles[toggles.length - 1]);
 		expect(screen.getByRole("heading", { name: "v19.4.2" })).toBeTruthy();
 		expect(screen.queryByRole("heading", { name: "v19.4.1" })).toBeNull();
+	});
+});
+
+describe("AboutSection two-gate OMP compatibility verification", () => {
+	beforeEach(() => {
+		useSessions.setState({ sessions: {} });
+		useOmpUpdate.setState({
+			appVersion: "0.3.1",
+			info: { found: true, resolvedPath: "/usr/local/bin/omp", version: "19.4.8", agentDir: "/tmp/.omp/agent", configPath: "/tmp/.omp/agent/config.yml", configExists: true },
+			status: { current: "19.4.8", latest: "19.4.9", updateAvailable: true, output: "" },
+			checking: false,
+			updating: false,
+			lastCheckedAt: null,
+			error: null,
+			lastOutput: null,
+			updateNotes: null,
+			lastUpdate: null,
+			changelogEntries: [],
+			changelogLoading: false,
+			changelogError: null,
+			preflight: null,
+			preflightLoading: false,
+			updateStage: null,
+			selfTest: null,
+			selfTestRunning: false,
+			rolledBack: false,
+			loadChangelog: vi.fn().mockResolvedValue(undefined),
+			loadInfo: vi.fn().mockResolvedValue(undefined),
+			check: vi.fn().mockResolvedValue(undefined),
+			runPreflight: vi.fn().mockResolvedValue(undefined),
+			runSelfTest: vi.fn().mockResolvedValue(undefined),
+			runUpdate: vi.fn().mockResolvedValue(undefined),
+		});
+		useOmpUpdateSessions.setState({ pendingSessionIds: [] });
+		useAppUpdate.setState({
+			appVersion: "0.3.1",
+			updateInfo: null,
+			lastUpdate: null,
+			checking: false,
+			downloading: false,
+			downloadProgress: null,
+			readyToRestart: false,
+			restarting: false,
+			lastCheckedAt: null,
+			error: null,
+			autoCheck: true,
+			checkIntervalHours: 24,
+			loadVersion: vi.fn().mockResolvedValue(undefined),
+			markUpdateSeen: vi.fn(),
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it("shows Gate 1 loading message while checking GitHub source changes", () => {
+		useOmpUpdate.setState({ preflightLoading: true });
+		render(<AboutSection />);
+		expect(screen.getByText("正在检查 GitHub 源码变更 v19.4.8 → v19.4.9")).toBeTruthy();
+	});
+
+	it("renders Gate 1 safe status with changed file count, GitHub compare link, and refresh", () => {
+		const runPreflight = vi.fn().mockResolvedValue(undefined);
+		useOmpUpdate.setState({
+			runPreflight,
+			preflight: {
+				status: "safe",
+				currentVersion: "19.4.8",
+				targetVersion: "19.4.9",
+				compareUrl: "https://github.com/can1357/oh-my-pi/compare/v19.4.8...v19.4.9",
+				totalChangedFiles: 12,
+				touchedAreas: [],
+			},
+		});
+		render(<AboutSection />);
+		expect(screen.getByText("未触及关键兼容模块")).toBeTruthy();
+		expect(screen.getByText("共变更 12 个文件")).toBeTruthy();
+		const link = screen.getByRole("link", { name: "查看 GitHub 对比" });
+		expect(link.getAttribute("href")).toBe("https://github.com/can1357/oh-my-pi/compare/v19.4.8...v19.4.9");
+		fireEvent.click(link);
+		expect(openUrl).toHaveBeenCalledWith("https://github.com/can1357/oh-my-pi/compare/v19.4.8...v19.4.9");
+		fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+		expect(runPreflight).toHaveBeenCalledWith("19.4.8", "19.4.9");
+	});
+
+	it("renders Gate 1 review status with touched areas and expandable full file paths", () => {
+		useOmpUpdate.setState({
+			preflight: {
+				status: "review",
+				currentVersion: "19.4.8",
+				targetVersion: "19.4.9",
+				compareUrl: "https://github.com/can1357/oh-my-pi/compare/v19.4.8...v19.4.9",
+				totalChangedFiles: 28,
+				touchedAreas: [
+					{ area: "rpc", label: "RPC 协议", files: ["packages/coding-agent/src/modes/rpc/rpc-mode.ts", "packages/coding-agent/src/modes/rpc/rpc-types.ts"] },
+					{ area: "session", label: "会话存储", files: ["packages/coding-agent/src/session/session-manager.ts"] },
+				],
+			},
+		});
+		render(<AboutSection />);
+		expect(screen.getByText("涉及 2 处关键模块改动")).toBeTruthy();
+		expect(screen.getByText("RPC 协议 (2)")).toBeTruthy();
+		expect(screen.getByText("会话存储 (1)")).toBeTruthy();
+		expect(screen.queryByText("packages/coding-agent/src/modes/rpc/rpc-mode.ts")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "展开全部 3 个文件" }));
+		expect(screen.getByText("packages/coding-agent/src/modes/rpc/rpc-mode.ts")).toBeTruthy();
+		expect(screen.getByText("packages/coding-agent/src/modes/rpc/rpc-types.ts")).toBeTruthy();
+		expect(screen.getByText("packages/coding-agent/src/session/session-manager.ts")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "收起文件列表" }));
+		expect(screen.queryByText("packages/coding-agent/src/modes/rpc/rpc-mode.ts")).toBeNull();
+	});
+
+	it("renders Gate 1 unreachable status with note clearly", () => {
+		useOmpUpdate.setState({
+			preflight: {
+				status: "unreachable",
+				currentVersion: "19.4.8",
+				targetVersion: "19.4.9",
+				compareUrl: "https://github.com/can1357/oh-my-pi/compare/v19.4.8...v19.4.9",
+				totalChangedFiles: 0,
+				touchedAreas: [],
+				note: "无法连接 GitHub 源码对比，更新后仍将通过本地兼容体检并支持自动回滚",
+			},
+		});
+		render(<AboutSection />);
+		expect(screen.getByText("无法连接 GitHub 源码对比，更新后仍将通过本地兼容体检并支持自动回滚")).toBeTruthy();
+	});
+
+	it("displays Gate 2 live update stages while updating", () => {
+		useOmpUpdate.setState({ updating: true, updateStage: { stage: "backing_up", detail: "Saving /usr/local/bin/omp" } });
+		render(<AboutSection />);
+		expect(screen.getAllByText("正在备份旧版 OMP").length).toBeGreaterThan(0);
+		expect(screen.getByText("Saving /usr/local/bin/omp")).toBeTruthy();
+		act(() => useOmpUpdate.setState({ updateStage: { stage: "updating" } }));
+		expect(screen.getAllByText("正在更新 OMP").length).toBeGreaterThan(0);
+		act(() => useOmpUpdate.setState({ updateStage: { stage: "verifying" } }));
+		expect(screen.getAllByText("正在运行本地兼容体检").length).toBeGreaterThan(0);
+		act(() => useOmpUpdate.setState({ updateStage: { stage: "rolling_back" } }));
+		expect(screen.getAllByText("检测到关键不兼容，正在自动回滚").length).toBeGreaterThan(0);
+	});
+
+	it("triggers manual self-test and displays full checklist details", () => {
+		const runSelfTest = vi.fn().mockResolvedValue(undefined);
+		useOmpUpdate.setState({
+			runSelfTest,
+			selfTest: {
+				passed: false,
+				criticalFailure: true,
+				version: "19.4.9",
+				durationMs: 412,
+				checks: [
+					{ id: "version", label: "OMP 版本握手", severity: "critical", passed: true },
+					{ id: "rpc", label: "RPC get_state 响应格式", severity: "critical", passed: false, detail: "missing field sessionId in response payload" },
+					{ id: "ext", label: "可选扩展探针", severity: "warning", passed: false, detail: "legacy hook deprecated" },
+				],
+			},
+		});
+		render(<AboutSection />);
+		fireEvent.click(screen.getByRole("button", { name: "运行兼容体检" }));
+		expect(runSelfTest).toHaveBeenCalledOnce();
+		expect(screen.getByText("检测到关键不兼容")).toBeTruthy();
+		expect(screen.getByText("412 ms")).toBeTruthy();
+		expect(screen.getByText("OMP 版本握手")).toBeTruthy();
+		expect(screen.getByText("RPC get_state 响应格式")).toBeTruthy();
+		expect(screen.getByText("missing field sessionId in response payload")).toBeTruthy();
+		expect(screen.getByText("legacy hook deprecated")).toBeTruthy();
+	});
+
+	it("shows rollback banner with two-step force update confirmation", () => {
+		const runUpdate = vi.fn().mockResolvedValue(undefined);
+		useOmpUpdate.setState({
+			rolledBack: true,
+			runUpdate,
+		});
+		render(<AboutSection />);
+		expect(screen.getByText("更新未通过兼容体检，已自动恢复旧版 OMP")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "仍要强制更新" }));
+		expect(runUpdate).not.toHaveBeenCalled();
+		expect(screen.getByText("强制更新将跳过关键兼容体检阻断并保留新版 OMP，确定继续？")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "取消" }));
+		expect(screen.queryByRole("button", { name: "确认强制更新" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "仍要强制更新" }));
+		fireEvent.click(screen.getByRole("button", { name: "确认强制更新" }));
+		expect(runUpdate).toHaveBeenCalledWith(true);
 	});
 });

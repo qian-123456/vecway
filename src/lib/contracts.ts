@@ -221,6 +221,7 @@ export interface ToolCall {
 	name: string;
 	args: unknown;
 	intent: string | null;
+	argsOmitted?: boolean;
 }
 
 /** An image returned by an execution step. Missing bytes and path mean unavailable. */
@@ -237,6 +238,60 @@ export interface ToolResultInfo {
 	isError: boolean;
 	details: unknown | null;
 	images?: ToolOutputImage[];
+	bodyOmitted?: boolean;
+	textChars?: number;
+	diffAdds?: number;
+	diffDels?: number;
+	imageCount?: number;
+}
+
+/** Full on-demand tool payload returned by `get_tool_detail`. */
+export interface ToolDetail {
+	toolCallId: string;
+	toolName: string;
+	args?: unknown;
+	text: string;
+	isError: boolean;
+	details?: unknown | null;
+	images?: ToolOutputImage[];
+}
+
+/** One match inside a single session (`session_find`). */
+export interface ThreadFindMatch {
+	itemId: string;
+	occurrence: number;
+}
+
+/** Compact per-tool-call stats for backend-computed heatmap distribution. */
+export interface HeatmapToolCallStat {
+	id: string;
+	name: string;
+	argsChars: number;
+	label: string;
+	skillName?: string;
+	groupKey?: string;
+}
+
+/** Compact per-tool-result stats for backend-computed heatmap distribution. */
+export interface HeatmapToolResultStat {
+	toolCallId: string;
+	toolName: string;
+	textChars: number;
+	isError: boolean;
+	skillName?: string;
+}
+
+/** Compact per-transcript-item stats returned by `session_heatmap_index`. */
+export interface SessionHeatmapEntry {
+	id: string;
+	kind: TranscriptKind;
+	model?: string | null;
+	textChars: number;
+	thinkingChars: number;
+	usage?: Usage | null;
+	toolCalls?: HeatmapToolCallStat[];
+	toolResult?: HeatmapToolResultStat | null;
+	hidden: boolean;
 }
 
 export interface Usage {
@@ -2093,12 +2148,56 @@ export interface OmpStaleness {
 	staleSessionIds: string[];
 }
 
+/** One Vecway-critical OMP area touched between current and target versions. */
+export interface OmpTouchedArea {
+	area: string;
+	label: string;
+	files: string[];
+}
+
+/** Gate 1 pre-update GitHub source diff compatibility report (`omp_update_preflight`). */
+export interface OmpPreflightReport {
+	status: "safe" | "review" | "unreachable";
+	currentVersion: string;
+	targetVersion: string;
+	compareUrl: string;
+	totalChangedFiles: number;
+	touchedAreas: OmpTouchedArea[];
+	note?: string | null;
+}
+
+/** One individual check inside `OmpSelfTestReport`. */
+export interface OmpSelfTestCheck {
+	id: string;
+	label: string;
+	severity: "critical" | "warning";
+	passed: boolean;
+	detail?: string | null;
+}
+
+/** Gate 2 offline zero-token OMP engine compatibility self-test report (`omp_engine_selftest`). */
+export interface OmpSelfTestReport {
+	passed: boolean;
+	criticalFailure: boolean;
+	version?: string | null;
+	durationMs: number;
+	checks: OmpSelfTestCheck[];
+}
+
+/** User-visible progress stage emitted on `"omp:update-stage"` during `omp_update_run`. */
+export interface OmpUpdateStageEvent {
+	stage: "backing_up" | "updating" | "verifying" | "rolling_back" | "done";
+	detail?: string | null;
+}
+
 /** Return value of `omp_update_run`. */
 export interface OmpUpdateResult {
 	success: boolean;
 	output: string;
 	/** First line of `omp --version` after the update. */
 	versionAfter: string | null;
+	rolledBack?: boolean;
+	selfTest?: OmpSelfTestReport | null;
 }
 
 /** Return value of `omp_install_run`: official installer run, `info` re-probed afterwards. */

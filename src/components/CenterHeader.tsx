@@ -40,6 +40,7 @@ import { confirmDialog, copyText, errMsg } from "../lib/dialogs";
 import { isComposing, useEscapeKey } from "../lib/hooks";
 import {
 	currentWorktreeIdentity,
+	getTranscript,
 	mobileCreatePairing,
 	sessionExportHtml,
 	sessionShare,
@@ -287,16 +288,13 @@ export const CenterHeader = React.memo(function CenterHeader({
 	const handleCopyMarkdown = async () => {
 		setShareOpen(false);
 		if (!activeSession) return;
-		const items = useLive.getState().sessions[activeSession.id]?.items ?? [];
-		if (items.length === 0) {
-			toast.info(t("shell.noMessagesInSession"));
-			return;
-		}
-		const md = formatSessionMarkdown(
-			items,
-			sessionDisplayName(activeSession),
-		);
 		try {
+			const page = await getTranscript(activeSession.id, 0, null, true);
+			if (page.items.length === 0) {
+				toast.info(t("shell.noMessagesInSession"));
+				return;
+			}
+			const md = formatSessionMarkdown(page.items, sessionDisplayName(activeSession));
 			await copyText(md, { label: t("shell.copiedSessionMarkdown") });
 		} catch (e) {
 			toast.error(t("shell.copyFailed", { error: errMsg(e) }));

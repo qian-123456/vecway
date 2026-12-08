@@ -650,14 +650,14 @@ function ApprovalDock({
 					type="button"
 					title={t("chatView.plan.pendingTitle")}
 					onClick={() => useComposer.getState().focusComposer(sessionId)}
-					className="pointer-events-auto inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent)]/15 px-3.5 text-[12.5px] text-[var(--accent)] backdrop-blur-md transition-colors hover:bg-[var(--accent)]/25"
+					className="pointer-events-auto inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border)] bg-[color-mix(in_oklab,var(--accent)_14%,var(--bg-panel))] px-3.5 text-[12.5px] text-[var(--accent)] shadow-apple-card transition-colors hover:bg-[color-mix(in_oklab,var(--accent)_22%,var(--bg-panel))]"
 				>
 					<span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden />
 					{t("chatView.plan.pendingAnnotations", { count: pending })}
 				</button>
 			)}
 			<span className="flex-1" />
-			<div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-divider)] bg-[var(--bg-panel)]/85 p-1 shadow-lg backdrop-blur-lg">
+			<div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] p-1 shadow-apple-card">
 				<button
 					ref={optRef}
 					type="button"

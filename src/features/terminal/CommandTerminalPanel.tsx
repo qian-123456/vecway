@@ -452,7 +452,7 @@ export function CommandTerminalPanel() {
 
 					{/* Exited banner with reconnect */}
 					{activeTab?.status === "exited" && (
-						<div className="absolute bottom-0 left-0 right-0 z-10 flex items-center justify-between border-t border-[var(--border-divider)] bg-[var(--bg-panel)]/95 backdrop-blur-md px-3 py-2 text-xs">
+						<div className="absolute bottom-0 left-0 right-0 z-10 flex items-center justify-between border-t border-[var(--border-divider)] bg-[var(--bg-panel)] px-3 py-2 text-xs">
 							<span className="text-neutral-400">
 								{t("terminal.processExited")}
 								{activeTab.exitCode !== null ? t("terminal.exitCode", { code: activeTab.exitCode }) : ""}
@@ -470,7 +470,7 @@ export function CommandTerminalPanel() {
 
 					{/* Spawn failure banner */}
 					{activeTab?.status === "error" && activeEntry?.error && (
-						<div className="absolute bottom-0 left-0 right-0 z-10 flex items-start justify-between gap-3 border-t border-rose-800/40 bg-rose-950/40 backdrop-blur-md px-3 py-2 text-xs">
+						<div className="absolute bottom-0 left-0 right-0 z-10 flex items-start justify-between gap-3 border-t border-rose-800/40 bg-rose-950 px-3 py-2 text-xs">
 							<span className="min-w-0 select-text whitespace-pre-wrap break-words text-rose-300">
 								{t("terminal.spawnFailed", { error: activeEntry.error })}
 							</span>

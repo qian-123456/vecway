@@ -518,7 +518,7 @@ export function DiffModal({
 		<div
 			style={{ zIndex: Z_LAYER.modal }}
 			className={clsx(
-				"apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-3",
+				"apple-modal-backdrop fixed inset-0 flex items-center justify-center bg-[var(--overlay)] p-3",
 				// Overlay title bar: keep the dialog below the macOS traffic lights.
 				isMac && "pt-10",
 			)}
@@ -532,7 +532,7 @@ export function DiffModal({
 				onMouseDown={(e) => e.stopPropagation()}
 			>
 				{/* Top Bar */}
-				<div className="flex items-center gap-2 hairline-b bg-[var(--bg-panel)]/90 backdrop-blur-md px-4 py-2.5 text-sm">
+				<div className="flex items-center gap-2 hairline-b bg-[var(--bg-panel)] px-4 py-2.5 text-sm">
 					{multiFile && (
 						<button
 							type="button"
@@ -726,7 +726,7 @@ export function DiffModal({
 
 				{/* Selection & Annotation Bar */}
 				{sel && (
-					<div className="flex flex-col gap-2.5 hairline-t bg-[var(--bg)]/90 backdrop-blur-md p-3">
+					<div className="flex flex-col gap-2.5 hairline-t bg-[var(--bg)] p-3">
 						{sessionId ? (
 							<>
 								<textarea

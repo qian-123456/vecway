@@ -198,15 +198,15 @@ describe("Modal", () => {
 		expect(document.activeElement).toBe(topFirst);
 	});
 
-	it("supports disabling backdrop blur and custom backdrop classes", () => {
+	it("omits backdrop blur and supports custom backdrop classes", () => {
 		render(
-			<Modal ariaLabel="无模糊" onClose={() => {}} backdropBlur={false} backdropClassName="bg-transparent">
+			<Modal ariaLabel="无模糊" onClose={() => {}} backdropClassName="bg-transparent">
 				<p>content</p>
 			</Modal>,
 		);
 		const dialog = screen.getByRole("dialog", { name: "无模糊" });
 		const backdrop = dialog.parentElement!;
-		expect(backdrop.className).not.toContain("backdrop-blur-md");
+		expect(backdrop.className).not.toContain("backdrop-blur");
 		expect(backdrop.className).toContain("bg-transparent");
 	});
 });

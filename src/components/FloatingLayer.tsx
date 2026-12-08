@@ -37,7 +37,7 @@ export const Z_LOCAL = {
  * `z-(--z-modal)` in className) instead of ad-hoc z-index. See docs/LAYERS.md.
  *
  * Floating surfaces are portaled to `document.body`, so they never get trapped
- * inside a `backdrop-filter` / `transform` ancestor (which turns `position:
+ * inside a `transform` / `contain` ancestor (which turns `position:
  * fixed` into "fixed relative to that ancestor" and creates a stacking context
  * that sibling columns paint over).
  */
@@ -475,7 +475,7 @@ export function FloatingLayer({
 			aria-hidden={exiting || undefined}
 			inert={exiting}
 			className={clsx(
-				"fixed rounded-xl border border-[var(--border-divider)] vibrancy-popover shadow-apple-modal backdrop-blur-2xl",
+				"fixed rounded-xl border border-[var(--border-divider)] vibrancy-popover shadow-apple-modal",
 				!/(?:^|\s)overflow-hidden(?:\s|$)/.test(className ?? "") && "overflow-y-auto",
 				!/(?:^|\s)!?max-w-/.test(className ?? "") && "max-w-[calc(100vw-16px)]",
 				surfaceMotion === "popover" && "apple-popover-surface",

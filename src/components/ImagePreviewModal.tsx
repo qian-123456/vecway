@@ -131,7 +131,7 @@ export function ImagePreviewModal({
 			{/* Top Bar: Counter & Close */}
 			<div className="absolute top-4 left-0 right-0 z-20 flex items-center justify-between px-6 pointer-events-none">
 				{/* Image indicator pill */}
-				<div className="flex items-center gap-2 rounded-full bg-black/75 px-3 py-1 text-xs font-mono font-medium text-white/90 backdrop-blur-md border border-white/10 shadow-sm pointer-events-auto">
+				<div className="flex items-center gap-2 rounded-full bg-black/85 px-3 py-1 text-xs font-mono font-medium text-white/90 border border-white/10 shadow-sm pointer-events-auto">
 					<span>🖼️</span>
 					<span>
 						{index + 1} / {count}
@@ -145,7 +145,7 @@ export function ImagePreviewModal({
 				<button
 					type="button"
 					onClick={onClose}
-					className="apple-hover-lift pointer-events-auto flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/75 text-white/80 shadow-sm backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black hover:text-white"
+					className="apple-hover-lift pointer-events-auto flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/85 text-white/80 shadow-sm transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black hover:text-white"
 					title={t("components.closeEsc")}
 					aria-label={t("components.closeEsc")}
 				>
@@ -161,7 +161,7 @@ export function ImagePreviewModal({
 						e.stopPropagation();
 						prev();
 					}}
-					className="apple-hover-lift group absolute left-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/60 text-white/80 shadow-lg backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/90 hover:text-white"
+					className="apple-hover-lift group absolute left-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/80 text-white/80 shadow-lg transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/95 hover:text-white"
 					title={t("components.prevImage")}
 					aria-label={t("components.prevImage")}
 				>
@@ -206,7 +206,7 @@ export function ImagePreviewModal({
 						e.stopPropagation();
 						next();
 					}}
-					className="apple-hover-lift group absolute right-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/60 text-white/80 shadow-lg backdrop-blur-md transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/90 hover:text-white"
+					className="apple-hover-lift group absolute right-6 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-black/80 text-white/80 shadow-lg transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-black/95 hover:text-white"
 					title={t("components.nextImage")}
 					aria-label={t("components.nextImage")}
 				>
@@ -221,7 +221,7 @@ export function ImagePreviewModal({
 			{/* Bottom Thumbnail Strip (if > 1 image) */}
 			{count > 1 && (
 				<div
-					className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex max-w-[calc(100%_-_2rem)] items-center gap-2 overflow-x-auto rounded-2xl bg-black/75 p-2 backdrop-blur-md border border-white/10 shadow-lg"
+					className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex max-w-[calc(100%_-_2rem)] items-center gap-2 overflow-x-auto rounded-2xl bg-black/85 p-2 border border-white/10 shadow-lg"
 					onClick={(e) => e.stopPropagation()}
 				>
 					{images.map((img, i) => {

@@ -1,9 +1,9 @@
 //! [A] Tauri commands (docs/ARCHITECTURE.md §7).
 
-use super::{store, transcript, usage};
+use super::{session_index, store, transcript, usage};
 use crate::contracts::{
-    Model, SessionGroup, SessionMeta, SessionMetaPatch, SessionSnapshot, SessionStatus, SpaceMode,
-    TranscriptPage, UsageSummary, Workspace,
+    Model, SessionGroup, SessionHeatmapEntry, SessionMeta, SessionMetaPatch, SessionSnapshot,
+    SessionStatus, SpaceMode, ThreadFindMatch, ToolDetail, TranscriptPage, UsageSummary, Workspace,
 };
 use crate::state::AppState;
 use tauri::Emitter as _;
@@ -19,10 +19,12 @@ pub async fn get_transcript(
     session_id: String,
     from_offset: Option<u64>,
     tail_id: Option<String>,
+    full: Option<bool>,
 ) -> Result<TranscriptPage, String> {
     let file = crate::catalog::file_of(&session_id)
         .ok_or_else(|| format!("session not found: {session_id}"))?;
     let sid = session_id.clone();
+    let want_full = full == Some(true);
     tokio::task::spawn_blocking(move || {
         // Live sessions flush the transcript on the first message; before that the
         // destined file doesn't exist. Mirror the zero-byte case: empty page.
@@ -32,11 +34,129 @@ pub async fn get_transcript(
                 ..Default::default()
             });
         }
-        transcript::read_page(&file, &sid, from_offset.unwrap_or(0), tail_id.as_deref())
-            .map_err(|e| format!("read transcript {sid}: {e}"))
+        let res = if want_full {
+            transcript::read_page_full(&file, &sid, from_offset.unwrap_or(0), tail_id.as_deref())
+        } else {
+            transcript::read_page(&file, &sid, from_offset.unwrap_or(0), tail_id.as_deref())
+        };
+        res.map_err(|e| format!("read transcript {sid}: {e}"))
     })
     .await
     .map_err(|e| format!("read transcript {session_id}: {e}"))?
+}
+
+/// Fetch full un-filtered args, output text, diff details, and images for one
+/// tool call. Checks the active-run live cache first, merges any evicted/missing
+/// fields from disk, and falls back to streaming the JSONL on disk.
+#[tauri::command]
+pub async fn get_tool_detail(
+    _state: tauri::State<'_, AppState>,
+    session_id: String,
+    tool_call_id: String,
+) -> Result<ToolDetail, String> {
+    let live = crate::rpc::frame_batch::get_live_tool_detail(&session_id, &tool_call_id);
+    let needs_disk = match &live {
+        None => true,
+        Some(d) => {
+            d.args.is_none() || (d.text.is_empty() && d.details.is_none() && d.images.is_empty())
+        }
+    };
+    if !needs_disk {
+        return Ok(live.unwrap());
+    }
+
+    let file = crate::catalog::file_of(&session_id);
+    let disk = if let Some(file) = file.clone() {
+        let sid = session_id.clone();
+        let call_id = tool_call_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if !file.exists() {
+                return Ok(None);
+            }
+            transcript::read_tool_detail(&file, &call_id)
+                .map_err(|e| format!("read tool detail {sid}/{call_id}: {e}"))
+        })
+        .await
+        .map_err(|e| format!("read tool detail {session_id}/{tool_call_id}: {e}"))??
+    } else {
+        None
+    };
+
+    match (live, disk) {
+        (Some(mut live_detail), Some(disk_detail)) => {
+            if live_detail.tool_name.is_empty() {
+                live_detail.tool_name = disk_detail.tool_name;
+            }
+            if live_detail.args.is_none() {
+                live_detail.args = disk_detail.args;
+            }
+            if live_detail.text.is_empty() && !disk_detail.text.is_empty() {
+                live_detail.text = disk_detail.text;
+            }
+            if live_detail.details.is_none() {
+                live_detail.details = disk_detail.details;
+            }
+            if live_detail.images.is_empty() && !disk_detail.images.is_empty() {
+                live_detail.images = disk_detail.images;
+            }
+            Ok(live_detail)
+        }
+        (Some(live_detail), None) => Ok(live_detail),
+        (None, Some(disk_detail)) => Ok(disk_detail),
+        (None, None) => {
+            if file.is_none() {
+                Err(format!("session not found: {session_id}"))
+            } else {
+                Err(format!("tool detail not found: {tool_call_id}"))
+            }
+        }
+    }
+}
+
+/// Case-insensitive in-thread prose search executed in Rust directly against the session file.
+#[tauri::command]
+pub async fn session_find(
+    _state: tauri::State<'_, AppState>,
+    session_id: String,
+    query: String,
+    side_chat_after_id: Option<String>,
+) -> Result<Vec<ThreadFindMatch>, String> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(file) = crate::catalog::file_of(&session_id) else {
+        return Ok(Vec::new());
+    };
+    let sid = session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        if !file.exists() {
+            return Ok(Vec::new());
+        }
+        session_index::find_in_session(&file, &query, side_chat_after_id.as_deref())
+            .map_err(|e| format!("find in session {sid}: {e}"))
+    })
+    .await
+    .map_err(|e| format!("find in session {session_id}: {e}"))?
+}
+
+/// Compact per-item token and tool stats computed directly from the session file.
+#[tauri::command]
+pub async fn session_heatmap_index(
+    _state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<SessionHeatmapEntry>, String> {
+    let Some(file) = crate::catalog::file_of(&session_id) else {
+        return Ok(Vec::new());
+    };
+    let sid = session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        if !file.exists() {
+            return Ok(Vec::new());
+        }
+        session_index::build_heatmap_index(&file).map_err(|e| format!("heatmap index {sid}: {e}"))
+    })
+    .await
+    .map_err(|e| format!("heatmap index {session_id}: {e}"))?
 }
 
 #[tauri::command]

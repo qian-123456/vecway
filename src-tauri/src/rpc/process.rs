@@ -18,7 +18,10 @@ use tracing::Instrument;
 use crate::contracts::{LiveSessionInfo, PendingUiRequest, Settings, StartOpts};
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::rpc::frame::{ChunkReassembler, MAX_REASSEMBLED_CEILING};
-use crate::rpc::frame_batch::{slim_rpc_frame, FrameBatcher, DEFAULT_BATCH_WINDOW};
+use crate::rpc::frame_batch::{
+    clear_live_tool_details, needs_desktop_projection, record_live_tool_frame, slim_rpc_frame,
+    slim_rpc_frame_legacy, FrameBatcher, DEFAULT_BATCH_WINDOW,
+};
 use crate::state::{AppEvent, AppState};
 use crate::{paths, rpc};
 
@@ -664,12 +667,20 @@ pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
                 Ordering::SeqCst,
             );
             handle.refresh_settled();
+            let sid = handle.session_id.read().clone();
+            if !sid.is_empty() {
+                clear_live_tool_details(&sid);
+            }
         }
         "session_settled" => {
             handle.pending_ui.lock().clear();
             handle.streaming.store(false, Ordering::SeqCst);
             handle.awaiting_async_work.store(false, Ordering::SeqCst);
             handle.settled.store(true, Ordering::SeqCst);
+            let sid = handle.session_id.read().clone();
+            if !sid.is_empty() {
+                clear_live_tool_details(&sid);
+            }
         }
         "subagent_lifecycle" => {
             let payload = frame.get("payload").unwrap_or(frame);
@@ -716,15 +727,28 @@ pub(crate) fn sink_from_state(state: &AppState) -> OutSink {
                 session_id: &'a str,
                 frame: &'a Value,
             }
-            let frame = Arc::new(frame);
-            let _ = state.app.emit(
-                "rpc:frame",
-                RpcFrameOut {
-                    session_id: &session_id,
-                    frame: &frame,
-                },
-            );
-            state.emit(AppEvent::RpcFrame { session_id, frame });
+            if needs_desktop_projection(&frame) {
+                let desktop_frame = slim_rpc_frame(frame.clone());
+                let _ = state.app.emit(
+                    "rpc:frame",
+                    RpcFrameOut {
+                        session_id: &session_id,
+                        frame: &desktop_frame,
+                    },
+                );
+            } else {
+                let _ = state.app.emit(
+                    "rpc:frame",
+                    RpcFrameOut {
+                        session_id: &session_id,
+                        frame: &frame,
+                    },
+                );
+            }
+            state.emit(AppEvent::RpcFrame {
+                session_id,
+                frame: Arc::new(frame),
+            });
         }
         OutEvent::Process {
             session_id,
@@ -746,16 +770,55 @@ pub(crate) fn sink_from_state(state: &AppState) -> OutSink {
     Arc::new(move |ev| batcher.push_slimmed(ev))
 }
 
-/// Emit a frame to the frontend (`rpc:frame`) and the bus (`AppEvent::RpcFrame`).
-/// Takes ownership of `frame` and strips redundant tool `details` once in place
-/// before buffering or delivery, avoiding deep `Value::clone()` on the hot path.
+/// Correlated `response` commands that the frontend `rpc:frame` reducer
+/// actually consumes (`src/stores/live.ts`). Unhandled responses (e.g. giant
+/// `get_messages` / `get_tree` dumps) still resolve `handle.pending` in
+/// `apply_frame`, but are never broadcast to the webview.
+pub(crate) fn should_emit_response_command(command: &str) -> bool {
+    matches!(
+        command,
+        "get_state"
+            | "get_available_commands"
+            | "get_subagents"
+            | "prompt"
+            | "set_model"
+            | "set_fast_mode"
+            | "set_thinking_level"
+            | "cycle_model"
+            | "cycle_thinking_level"
+            | "compact"
+            | "handoff"
+            | "set_auto_compaction"
+            | "abort"
+            | "steer"
+            | "follow_up"
+            | "get_session_stats"
+            | "extension_ui_response"
+    )
+}
+
+/// Emit a raw incoming frame to the frontend (`rpc:frame`) and the bus
+/// (`AppEvent::RpcFrame`). Captures raw active-run tool payloads in
+/// `LiveToolDetailCache` once, then applies legacy details-only slimming for
+/// the bus/mobile SSE; desktop compact projection runs in `sink_from_state`.
 fn emit_frame(sink: &OutSink, handle: &SessionHandle, frame: Value) {
-    let frame = slim_rpc_frame(frame);
+    if frame.get("type").and_then(Value::as_str) == Some("response")
+        && !frame
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(should_emit_response_command)
+    {
+        return;
+    }
     let output_closed = handle.output_closed.lock();
     if *output_closed {
         return;
     }
     let session_id = handle.session_id.read().clone();
+    if !session_id.is_empty() {
+        record_live_tool_frame(&session_id, &frame);
+    }
+    let frame = slim_rpc_frame_legacy(frame);
     if session_id.is_empty() {
         let mut guard = handle.pending_frames.lock();
         let session_id = handle.session_id.read().clone();
@@ -786,8 +849,19 @@ fn emit_identified_frame(sink: &OutSink, handle: &SessionHandle, session_id: Str
 
 fn drain_pending_frames(sink: &OutSink, handle: &SessionHandle) {
     let frames = handle.pending_frames.lock().take();
+    if frames.is_empty() {
+        return;
+    }
+    let output_closed = handle.output_closed.lock();
+    if *output_closed {
+        return;
+    }
+    let session_id = handle.session_id.read().clone();
+    if session_id.is_empty() {
+        return;
+    }
     for frame in frames {
-        emit_frame(sink, handle, frame);
+        emit_identified_frame(sink, handle, session_id.clone(), frame);
     }
 }
 
@@ -2163,6 +2237,7 @@ fn publish_exit(sink: &OutSink, handle: &Arc<SessionHandle>, code: Option<i32>) 
             rpc::clear_stopping_handle(&session_id, handle);
             return; // A replacement process already owns this session.
         }
+        clear_live_tool_details(&session_id);
         reg.remove(&session_id);
         sink(OutEvent::Process {
             session_id: session_id.clone(),
@@ -3303,5 +3378,37 @@ mod tests {
         let frames = emitted.lock();
         assert_eq!(frames.len(), 1);
         assert!(frames[0]["result"].get("details").is_none());
+    }
+
+    #[test]
+    fn emit_frame_drops_unhandled_response_commands_and_keeps_handled_ones() {
+        let h = test_handle();
+        *h.session_id.write() = format!("resp-filter-{}", uuid::Uuid::new_v4());
+        let emitted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let emitted_clone = emitted.clone();
+        let sink: OutSink = Arc::new(move |ev| {
+            if let OutEvent::Frame { frame, .. } = ev {
+                emitted_clone.lock().push(frame);
+            }
+        });
+        emit_frame(
+            &sink,
+            &h,
+            json!({ "type": "response", "command": "get_messages", "success": true, "data": { "blob": "x".repeat(4096) } }),
+        );
+        emit_frame(
+            &sink,
+            &h,
+            json!({ "type": "response", "command": "get_state", "success": true, "data": { "isStreaming": false } }),
+        );
+        emit_frame(
+            &sink,
+            &h,
+            json!({ "type": "response", "command": "set_fast_mode", "success": true, "data": { "enabled": true } }),
+        );
+        let frames = emitted.lock();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["command"], "get_state");
+        assert_eq!(frames[1]["command"], "set_fast_mode");
     }
 }

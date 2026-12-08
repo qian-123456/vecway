@@ -1,9 +1,12 @@
 //! Text file IO for the markdown editor (size-capped, atomic writes).
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::UNIX_EPOCH;
+
+use sha2::{Digest, Sha256};
 
 pub(crate) fn write_lock(path: &Path) -> Arc<parking_lot::Mutex<()>> {
     // Crate MSRV is 1.77; LazyLock is only available since Rust 1.80.
@@ -172,6 +175,148 @@ fn write_text_unlocked_impl(
     std::fs::rename(&tmp.0, path).map_err(|e| format!("写入失败：{e}"))
 }
 
+const DEFAULT_THUMBNAIL_MAX_DIM: u32 = 320;
+const MIN_THUMBNAIL_MAX_DIM: u32 = 64;
+const MAX_THUMBNAIL_MAX_DIM: u32 = 1024;
+const MAX_THUMBNAIL_CACHE_FILES: usize = 200;
+
+/// Resolve `path`, guard against protected secret dirs, and return either the
+/// original path (when already within `max_dim` or unsupported format) or a
+/// cached downsampled thumbnail path inside `thumbs_dir`.
+pub fn get_image_thumbnail_for_path(
+    path: &str,
+    thumbs_dir: &Path,
+    max_dim: Option<u32>,
+) -> Result<String, String> {
+    let resolved = resolve(path)?;
+    ensure_not_protected(&resolved)?;
+    get_image_thumbnail_in(&resolved, thumbs_dir, max_dim)
+}
+
+/// Downsample `src_path` into `thumbs_dir` when either dimension exceeds
+/// `max_dim` (clamped to `64..=1024`, default `320`). Returns `src_path`
+/// verbatim when the image already fits within `max_dim`.
+pub fn get_image_thumbnail_in(
+    src_path: &Path,
+    thumbs_dir: &Path,
+    max_dim: Option<u32>,
+) -> Result<String, String> {
+    let meta = std::fs::metadata(src_path)
+        .map_err(|e| format!("无法读取图片 {}：{e}", src_path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("不是文件：{}", src_path.display()));
+    }
+    let max_dim = max_dim
+        .unwrap_or(DEFAULT_THUMBNAIL_MAX_DIM)
+        .clamp(MIN_THUMBNAIL_MAX_DIM, MAX_THUMBNAIL_MAX_DIM);
+
+    let reader = match image::ImageReader::open(src_path)
+        .map_err(|e| format!("打开图片失败：{e}"))?
+        .with_guessed_format()
+    {
+        Ok(r) => r,
+        Err(_) => return Ok(src_path.to_string_lossy().into_owned()),
+    };
+    let Ok((width, height)) = reader.into_dimensions() else {
+        // Non-JPEG/PNG (e.g. WebP/GIF/SVG): fall back cleanly to original asset.
+        return Ok(src_path.to_string_lossy().into_owned());
+    };
+    if width <= max_dim && height <= max_dim {
+        return Ok(src_path.to_string_lossy().into_owned());
+    }
+
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    let mut hasher = Sha256::new();
+    hasher.update(src_path.to_string_lossy().as_bytes());
+    hasher.update(b"|");
+    hasher.update(mtime_nanos.to_le_bytes());
+    hasher.update(meta.len().to_le_bytes());
+    hasher.update(max_dim.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+
+    let cached_jpg = thumbs_dir.join(format!("{hex}.jpg"));
+    if cached_jpg.is_file() {
+        return Ok(cached_jpg.to_string_lossy().into_owned());
+    }
+    let cached_png = thumbs_dir.join(format!("{hex}.png"));
+    if cached_png.is_file() {
+        return Ok(cached_png.to_string_lossy().into_owned());
+    }
+
+    std::fs::create_dir_all(thumbs_dir).map_err(|e| format!("创建缩略图目录失败：{e}"))?;
+    let img = image::ImageReader::open(src_path)
+        .map_err(|e| format!("打开图片失败：{e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("识别图片格式失败：{e}"))?
+        .decode()
+        .map_err(|e| format!("解码图片失败：{e}"))?;
+    let thumb = img.thumbnail(max_dim, max_dim);
+    let has_alpha = img.color().has_alpha();
+    let dest = if has_alpha { cached_png } else { cached_jpg };
+    let tmp_path = thumbs_dir.join(format!(".thumb-{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = PendingWrite(tmp_path.clone());
+    {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("写入缩略图失败：{e}"))?;
+        let mut writer = BufWriter::new(f);
+        if has_alpha {
+            thumb
+                .write_to(&mut writer, image::ImageFormat::Png)
+                .map_err(|e| format!("编码 PNG 缩略图失败：{e}"))?;
+        } else {
+            let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 82);
+            rgb.write_with_encoder(encoder)
+                .map_err(|e| format!("编码 JPEG 缩略图失败：{e}"))?;
+        }
+        writer.flush().map_err(|e| format!("刷新缩略图失败：{e}"))?;
+    }
+    std::fs::rename(&tmp.0, &dest).map_err(|e| format!("保存缩略图失败：{e}"))?;
+    prune_thumbnail_cache(thumbs_dir, MAX_THUMBNAIL_CACHE_FILES);
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+fn prune_thumbnail_cache(thumbs_dir: &Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(thumbs_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let path = e.path();
+            let name = e.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), path))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(mtime, _)| *mtime);
+    let excess = files.len() - max_files;
+    for (_, path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -334,5 +479,38 @@ mod tests {
         assert!(ensure_not_inside(&other.join("doc.md"), &env).is_ok());
         assert!(ensure_not_inside(&base.join("env2/x"), &env).is_ok());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn image_thumbnail_downsamples_large_png_and_keeps_small_png_verbatim() {
+        let base = std::env::temp_dir().join(format!("ompws-thumb-{}", uuid::Uuid::new_v4()));
+        let thumbs = base.join("thumbnails");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let small_path = base.join("small.png");
+        let small_img = image::RgbImage::from_pixel(120, 90, image::Rgb([10, 20, 30]));
+        small_img.save(&small_path).unwrap();
+        let small_out = get_image_thumbnail_in(&small_path, &thumbs, Some(320)).unwrap();
+        assert_eq!(small_out, small_path.to_string_lossy());
+        assert!(
+            !thumbs.exists(),
+            "small image should not allocate a cache dir"
+        );
+
+        let large_path = base.join("large.png");
+        let large_img = image::RgbImage::from_pixel(1280, 640, image::Rgb([40, 120, 200]));
+        large_img.save(&large_path).unwrap();
+        let thumb_out = get_image_thumbnail_in(&large_path, &thumbs, Some(320)).unwrap();
+        assert_ne!(thumb_out, large_path.to_string_lossy());
+        assert!(Path::new(&thumb_out).is_file());
+        let (tw, th) = image::image_dimensions(&thumb_out).unwrap();
+        assert!(tw <= 320 && th <= 320, "expected <= 320, got {tw}x{th}");
+        assert_eq!((tw, th), (320, 160));
+
+        // Second call hits cache and returns the same path.
+        let cached = get_image_thumbnail_in(&large_path, &thumbs, Some(320)).unwrap();
+        assert_eq!(cached, thumb_out);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

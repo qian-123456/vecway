@@ -304,6 +304,26 @@ pub async fn save_share_image(base64_png: String, path: String) -> Result<(), St
         .await
         .map_err(|e| e.to_string())?
 }
+
+/// Return a cached downsampled thumbnail path (or the original path if already
+/// within `max_dim` or an unsupported image format).
+#[tauri::command]
+pub async fn get_image_thumbnail(
+    app: tauri::AppHandle,
+    path: String,
+    max_dim: Option<u32>,
+) -> Result<String, String> {
+    let thumbs_dir = crate::paths::data_dir().join("thumbnails");
+    let _ = std::fs::create_dir_all(&thumbs_dir);
+    let _ = app
+        .asset_protocol_scope()
+        .allow_directory(&thumbs_dir, true);
+    tokio::task::spawn_blocking(move || {
+        files::get_image_thumbnail_for_path(&path, &thumbs_dir, max_dim)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 #[cfg(target_os = "macos")]
 mod macos_mem {
     use super::{MemSnapshot, PerfMember};

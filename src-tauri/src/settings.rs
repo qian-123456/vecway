@@ -2316,13 +2316,17 @@ pub struct OmpUpdateStatus {
 }
 
 /// Return value of `omp_update_run`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OmpUpdateResult {
     pub success: bool,
     pub output: String,
     /// First line of `omp --version` after the update.
     pub version_after: Option<String>,
+    #[serde(default)]
+    pub rolled_back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_test: Option<crate::contracts::OmpSelfTestReport>,
 }
 
 fn value_after<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
@@ -2420,26 +2424,324 @@ pub async fn omp_update_check(
     Ok(parse_update_check(&output))
 }
 
-/// `omp_update_run` (§7): runs `omp update`, then re-probes `omp --version`.
-#[tauri::command]
-pub async fn omp_update_run(state: tauri::State<'_, AppState>) -> Result<OmpUpdateResult, String> {
-    let (success, output) = run_omp_capture(&state, &["update"], OMP_UPDATE_RUN_TIMEOUT).await?;
-    let version_after = match run_omp_capture(&state, &["--version"], OMP_CONFIG_TIMEOUT).await {
+fn emit_omp_update_stage(state: &AppState, stage: &str, detail: Option<String>) {
+    use tauri::Emitter as _;
+    let _ = state.app.emit(
+        "omp:update-stage",
+        crate::contracts::OmpUpdateStageEvent {
+            stage: stage.to_string(),
+            detail,
+        },
+    );
+}
+
+async fn probe_omp_version(state: &AppState) -> Option<String> {
+    match run_omp_capture(state, &["--version"], OMP_CONFIG_TIMEOUT).await {
         Ok((true, v)) => v
             .lines()
             .map(str::trim)
             .find(|l| !l.is_empty())
             .map(str::to_string),
         _ => None,
+    }
+}
+
+fn format_critical_failure_output(
+    rollback_note: &str,
+    report: &crate::contracts::OmpSelfTestReport,
+    update_output: &str,
+) -> String {
+    let mut lines = vec![rollback_note.to_string()];
+    for check in report
+        .checks
+        .iter()
+        .filter(|c| !c.passed && c.severity == "critical")
+    {
+        match check.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+            Some(detail) => lines.push(format!("- {}：{}", check.label, detail.trim())),
+            None => lines.push(format!("- {}：未通过", check.label)),
+        }
+    }
+    let trimmed_update = update_output.trim();
+    if !trimmed_update.is_empty() {
+        lines.push(String::new());
+        lines.push(trimmed_update.to_string());
+    }
+    lines.join("\n")
+}
+
+/// Attempts to restore a standalone backup and verifies via `omp --version` that the configured
+/// launcher actually recovered. Keeps the backup file on disk whenever restore fails or recovery
+/// cannot be verified, returning `(rolled_back, version_after, note)`.
+async fn attempt_verified_rollback(
+    state: &AppState,
+    backup_outcome: &crate::omp_verify::OmpBackupOutcome,
+    version_before: Option<&str>,
+    broken_version: Option<&str>,
+    reason_prefix: &str,
+) -> (bool, Option<String>, String) {
+    use crate::omp_verify::OmpBackupOutcome;
+
+    match backup_outcome {
+        OmpBackupOutcome::BackedUp {
+            target_path,
+            backup_path,
+            ..
+        } => {
+            emit_omp_update_stage(
+                state,
+                "rolling_back",
+                Some("正在从备份恢复先前的 OMP 版本并验证".to_string()),
+            );
+            let target_owned = target_path.clone();
+            let bak_owned = backup_path.clone();
+            let restore_res = tokio::task::spawn_blocking(move || {
+                crate::omp_verify::restore_omp_backup(&target_owned, &bak_owned)
+            })
+            .await;
+
+            match restore_res {
+                Ok(Ok(())) => {
+                    let version_after = probe_omp_version(state).await;
+                    if crate::omp_verify::is_rollback_verified(
+                        version_before,
+                        broken_version,
+                        version_after.as_deref(),
+                    ) {
+                        crate::omp_verify::cleanup_omp_backup(backup_path);
+                        let note = format!(
+                            "{reason_prefix}，已自动回滚并验证恢复至 OMP {}。",
+                            version_after.as_deref().unwrap_or("原版本")
+                        );
+                        (true, version_after, note)
+                    } else {
+                        let note = format!(
+                            "{reason_prefix}；已尝试恢复二进制文件，但回滚后版本校验未确认恢复（更新前：{}，当前：{}）。已保留备份文件供手动恢复：{}",
+                            version_before.unwrap_or("未知"),
+                            version_after.as_deref().unwrap_or("无法执行"),
+                            backup_path.display()
+                        );
+                        (false, version_after, note)
+                    }
+                }
+                Ok(Err(err)) => {
+                    let version_after = probe_omp_version(state).await;
+                    (
+                        false,
+                        version_after,
+                        format!(
+                            "{reason_prefix}，且自动回滚失败：{err}。已保留备份文件供手动恢复：{}",
+                            backup_path.display()
+                        ),
+                    )
+                }
+                Err(err) => {
+                    let version_after = probe_omp_version(state).await;
+                    (
+                        false,
+                        version_after,
+                        format!(
+                            "{reason_prefix}，且回滚任务异常：{err}。已保留备份文件供手动恢复：{}",
+                            backup_path.display()
+                        ),
+                    )
+                }
+            }
+        }
+        OmpBackupOutcome::ManagedInstall { reason, .. } => {
+            let version_after = probe_omp_version(state).await;
+            (
+                false,
+                version_after,
+                format!("{reason_prefix}，无法自动回滚：{reason}"),
+            )
+        }
+        OmpBackupOutcome::Unavailable { reason } => {
+            let version_after = probe_omp_version(state).await;
+            (
+                false,
+                version_after,
+                format!("{reason_prefix}，无法自动回滚（{reason}）。"),
+            )
+        }
+    }
+}
+
+/// `omp_update_run` (§7): backs up standalone binary, runs `omp update`, verifies with offline
+/// zero-token self-test, and automatically rolls back (with version verification) on failure
+/// unless `force` is true.
+#[tauri::command]
+pub async fn omp_update_run(
+    state: tauri::State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<OmpUpdateResult, String> {
+    use crate::omp_verify::OmpBackupOutcome;
+
+    let force = force.unwrap_or(false);
+
+    emit_omp_update_stage(
+        &state,
+        "backing_up",
+        Some("正在检查并备份当前 OMP 二进制文件".to_string()),
+    );
+    let (exe, _) = omp_exe(&state);
+    let version_before = probe_omp_version(&state).await;
+    let backup_outcome = {
+        let exe_for_backup = exe.clone();
+        tokio::task::spawn_blocking(move || crate::omp_verify::prepare_omp_backup(&exe_for_backup))
+            .await
+            .unwrap_or_else(|err| OmpBackupOutcome::Unavailable {
+                reason: format!("备份任务异常：{err}"),
+            })
     };
+
+    emit_omp_update_stage(
+        &state,
+        "updating",
+        Some("正在下载并安装新版 OMP".to_string()),
+    );
+    let update_res = run_omp_capture(&state, &["update"], OMP_UPDATE_RUN_TIMEOUT).await;
+
+    let output = match update_res {
+        Ok((true, out)) => out,
+        Ok((false, out)) => {
+            let err_msg = update_error(&out);
+            let version_after_fail = probe_omp_version(&state).await;
+            match &backup_outcome {
+                OmpBackupOutcome::BackedUp {
+                    target_path,
+                    backup_path,
+                    before_fingerprint,
+                } => {
+                    if crate::omp_verify::is_binary_still_working(
+                        before_fingerprint.as_ref(),
+                        target_path,
+                        version_before.as_deref(),
+                        version_after_fail.as_deref(),
+                    ) {
+                        crate::omp_verify::cleanup_omp_backup(backup_path);
+                        emit_omp_update_stage(&state, "done", None);
+                        return Ok(OmpUpdateResult {
+                            success: false,
+                            output: err_msg,
+                            version_after: version_after_fail,
+                            rolled_back: false,
+                            self_test: None,
+                        });
+                    }
+                    let (rolled_back, version_after, note) = attempt_verified_rollback(
+                        &state,
+                        &backup_outcome,
+                        version_before.as_deref(),
+                        version_after_fail.as_deref(),
+                        "omp update 失败且检测到二进制状态异常",
+                    )
+                    .await;
+                    emit_omp_update_stage(&state, "done", Some(note.clone()));
+                    return Ok(OmpUpdateResult {
+                        success: false,
+                        output: format!("{note}\n\n{err_msg}"),
+                        version_after,
+                        rolled_back,
+                        self_test: None,
+                    });
+                }
+                _ => {
+                    emit_omp_update_stage(&state, "done", None);
+                    return Ok(OmpUpdateResult {
+                        success: false,
+                        output: err_msg,
+                        version_after: version_after_fail,
+                        rolled_back: false,
+                        self_test: None,
+                    });
+                }
+            }
+        }
+        Err(err) => {
+            let version_after_fail = probe_omp_version(&state).await;
+            match &backup_outcome {
+                OmpBackupOutcome::BackedUp {
+                    target_path,
+                    backup_path,
+                    before_fingerprint,
+                } => {
+                    if crate::omp_verify::is_binary_still_working(
+                        before_fingerprint.as_ref(),
+                        target_path,
+                        version_before.as_deref(),
+                        version_after_fail.as_deref(),
+                    ) {
+                        crate::omp_verify::cleanup_omp_backup(backup_path);
+                        emit_omp_update_stage(&state, "done", Some(err.clone()));
+                        return Err(err);
+                    }
+                    let (rolled_back, version_after, note) = attempt_verified_rollback(
+                        &state,
+                        &backup_outcome,
+                        version_before.as_deref(),
+                        version_after_fail.as_deref(),
+                        &format!("omp update 异常中断（{err}）"),
+                    )
+                    .await;
+                    emit_omp_update_stage(&state, "done", Some(note.clone()));
+                    return Ok(OmpUpdateResult {
+                        success: false,
+                        output: note,
+                        version_after,
+                        rolled_back,
+                        self_test: None,
+                    });
+                }
+                _ => {
+                    emit_omp_update_stage(&state, "done", Some(err.clone()));
+                    return Err(err);
+                }
+            }
+        }
+    };
+
+    emit_omp_update_stage(
+        &state,
+        "verifying",
+        Some("正在执行离线零 Token 引擎自检".to_string()),
+    );
+    let report = crate::omp_verify::run_engine_selftest(&state).await;
+
+    if report.critical_failure && !force {
+        let (rolled_back, version_after, rollback_note) = attempt_verified_rollback(
+            &state,
+            &backup_outcome,
+            version_before.as_deref(),
+            report.version.as_deref(),
+            "新版本引擎关键自检未通过",
+        )
+        .await;
+        let failure_output = format_critical_failure_output(&rollback_note, &report, &output);
+        emit_omp_update_stage(&state, "done", Some(rollback_note));
+        return Ok(OmpUpdateResult {
+            success: false,
+            output: failure_output,
+            version_after,
+            rolled_back,
+            self_test: Some(report),
+        });
+    }
+
+    if let OmpBackupOutcome::BackedUp { backup_path, .. } = &backup_outcome {
+        crate::omp_verify::cleanup_omp_backup(backup_path);
+    }
+    let version_after = match report.version.clone() {
+        Some(v) => Some(v),
+        None => probe_omp_version(&state).await,
+    };
+    emit_omp_update_stage(&state, "done", None);
     Ok(OmpUpdateResult {
-        success,
-        output: if success {
-            output.trim().to_string()
-        } else {
-            update_error(&output)
-        },
+        success: true,
+        output: output.trim().to_string(),
         version_after,
+        rolled_back: false,
+        self_test: Some(report),
     })
 }
 

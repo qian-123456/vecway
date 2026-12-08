@@ -64,7 +64,7 @@ describe("snapshotFromLive", () => {
 		expect(snapshotFromLive(idle as SessionLive, NOW)).toBeNull();
 	});
 
-	it("captures the in-flight message, tools, requests and timing", () => {
+	it("captures only the in-flight message and timing", () => {
 		const live = {
 			...liveBase(),
 			streamingMessage: textMsg("正在写一半的回答"),
@@ -98,32 +98,24 @@ describe("snapshotFromLive", () => {
 		expect(snap?.answerText).toBe("正在写一半的回答");
 		expect(snap?.toolIds).toEqual([]);
 		expect(snap?.turnStartedAt).toBe(NOW - 100);
-		expect(snap?.liveRequests).toHaveLength(1);
-		expect(snap?.tools.c1.toolName).toBe("bash");
+		expect(snap?.liveRequests).toEqual([]);
+		expect(snap?.tools).toEqual({});
 	});
 
-	it("truncates huge tool output and excludes bulky details and tool images", () => {
-		const live = {
-			...liveBase(),
-			streamingMessage: null,
-			tools: {
-				c1: {
-					toolCallId: "c1",
-					toolName: "read",
-					args: {},
-					intent: null,
-					status: "done",
-					text: "x".repeat(9000),
-					details: { blob: "y".repeat(20000) },
-					images: [{ mimeType: "image/png", data: "cG5n" }],
-					startedAt: NOW,
-				},
-			},
-		} as SessionLive;
-		const snap = snapshotFromLive(live, NOW);
-		expect(snap?.tools.c1.text.length).toBeLessThan(9000);
-		expect(snap?.tools.c1.details).toBeNull();
-		expect(snap?.tools.c1.images).toBeUndefined();
+	it("reserves answer and narration space before thinking", () => {
+		const message = { role: "assistant", content: [
+			{ type: "thinking", thinking: "x".repeat(30_000) },
+			{ type: "text", text: "First, inspect", narration: true },
+			{ type: "text", text: "unfinished answer" },
+		] };
+		const snap = snapshotFromLive({ ...liveBase(), streamingMessage: message }, NOW)!;
+		expect(snap.answerText).toBe("First, inspect\n\nunfinished answer");
+		expect(snap.streamingMessage?.content).toEqual([
+			{ type: "thinking", thinking: "x".repeat(20_000 - "First, inspect".length - "unfinished answer".length) },
+			{ type: "text", text: "First, inspect", narration: true },
+			{ type: "text", text: "unfinished answer" },
+		]);
+		expect(snapshotContinues(snap, message)).toBe(true);
 	});
 
 	it("carries the in-flight message's tool call ids for dedup", () => {

@@ -1695,7 +1695,7 @@ export function SketchPad(props: SketchPadProps): ReactElement {
 	return createPortal(
 		<div
 			data-sketch-overlay=""
-			className="absolute inset-0 z-(--z-modal) bg-[var(--overlay)] backdrop-blur-md"
+			className="absolute inset-0 z-(--z-modal) bg-[var(--overlay)]"
 			onPointerDown={(e) => {
 				if (e.target === e.currentTarget) requestClose();
 			}}

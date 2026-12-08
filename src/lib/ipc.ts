@@ -50,6 +50,13 @@ import type {
 	OmpConfigListResult,
 	OmpInstallResult,
 	OmpProjectConfigFile,
+	OmpInfo,
+	AgyInfo,
+	OmpUpdateStatus,
+	OmpPreflightReport,
+	OmpSelfTestReport,
+	OmpUpdateResult,
+	OmpStaleness,
 	PromptComposition,
 	ModelRoleSnapshot,
 	ModelSwitchRuleInput,
@@ -103,6 +110,9 @@ import type {
 	Todo,
 	TodoCounts,
 	TranscriptPage,
+	ToolDetail,
+	ThreadFindMatch,
+	SessionHeatmapEntry,
 	TurnCheckpoint,
 	TurnUndoResult,
 	SessionSnapshot,
@@ -146,12 +156,34 @@ export const allowedToolsList = () => invoke<string[]>("allowed_tools_list");
 
 export const listSessions = () => invoke<SessionMeta[]>("list_sessions");
 
-export const getTranscript = (sessionId: string, fromOffset?: number, tailId?: string | null) =>
+export const getTranscript = (
+	sessionId: string,
+	fromOffset?: number,
+	tailId?: string | null,
+	full?: boolean,
+) =>
 	invoke<TranscriptPage>("get_transcript", {
 		sessionId,
 		fromOffset: fromOffset ?? null,
 		tailId: tailId ?? null,
+		full: full ?? null,
 	});
+
+/** Fetch full args, output text, diff details, and images for one expanded tool call. */
+export const getToolDetail = (sessionId: string, toolCallId: string) =>
+	invoke<ToolDetail>("get_tool_detail", { sessionId, toolCallId });
+
+/** Case-insensitive in-thread prose search executed in Rust directly against the session file. */
+export const sessionFind = (sessionId: string, query: string, sideChatAfterId?: string | null) =>
+	invoke<ThreadFindMatch[]>("session_find", {
+		sessionId,
+		query,
+		sideChatAfterId: sideChatAfterId ?? null,
+	});
+
+/** Lightweight per-item token/tool stats computed in Rust directly from the session file. */
+export const sessionHeatmapIndex = (sessionId: string) =>
+	invoke<SessionHeatmapEntry[]>("session_heatmap_index", { sessionId });
 
 export const updateSessionMeta = (
 	sessionId: string,
@@ -558,6 +590,10 @@ export const saveClipboardImage = (base64Png: string) =>
 export const importImageFile = (path: string) =>
 	invoke<string>("import_image_file", { path });
 
+
+/** Return a cached downsampled thumbnail file path (max_dim px) for a local image; returns original if already small. */
+export const getImageThumbnail = (path: string, maxDim = 320) =>
+	invoke<string>("get_image_thumbnail", { path, maxDim });
 /** Real filesystem paths of files on the macOS pasteboard (Finder copy).
  * Empty when the clipboard holds no file URLs or reading is unsupported. */
 export const clipboardFilePaths = () =>
@@ -1127,21 +1163,31 @@ export const extensionEnableFile = (path: string, cwd?: string | null) =>
 	invoke<void>("extension_enable_file", { cwd: cwd ?? null, path });
 
 /** Resolve the configured omp binary, probe `omp --version`, and report agent-dir paths. */
-export const ompInfo = () => invoke<import("./contracts").OmpInfo>("omp_info");
+export const ompInfo = () => invoke<OmpInfo>("omp_info");
 /** Probe `PI_AGY_PATH`, local `agy`, and OMP's managed `agy` copy. */
-export const agyInfo = () => invoke<import("./contracts").AgyInfo>("agy_info");
+export const agyInfo = () => invoke<AgyInfo>("agy_info");
 /** Run `omp update --check` (30s timeout) and parse current/latest versions. */
 export const ompUpdateCheck = () =>
-	invoke<import("./contracts").OmpUpdateStatus>("omp_update_check");
-/** Run `omp update` (300s timeout) and re-probe `omp --version`. */
-export const ompUpdateRun = () => invoke<import("./contracts").OmpUpdateResult>("omp_update_run");
+	invoke<OmpUpdateStatus>("omp_update_check");
+/** Gate 1 pre-update GitHub source diff check between current and target OMP versions. */
+export const ompUpdatePreflight = (currentVersion: string, targetVersion: string) =>
+	invoke<OmpPreflightReport>("omp_update_preflight", {
+		currentVersion,
+		targetVersion,
+	});
+/** Gate 2 reusable offline zero-token OMP engine compatibility self-test. */
+export const ompEngineSelftest = () =>
+	invoke<OmpSelfTestReport>("omp_engine_selftest");
+/** Run `omp update` with backup + post-update self-test + auto-rollback unless `force` is true. */
+export const ompUpdateRun = (force = false) =>
+	invoke<OmpUpdateResult>("omp_update_run", { force });
 /** Run the official installer; runId correlates cancellation even before backend registration. */
 export const ompInstallRun = (runId: string) =>
 	invoke<OmpInstallResult>("omp_install_run", { runId });
 /** Cancel only this installation attempt, including before backend registration. */
 export const ompInstallCancel = (runId: string) => invoke<void>("omp_install_cancel", { runId });
 /** Stat-only check: current omp binary fingerprint and live sessions spawned from an older one. */
-export const rpcOmpStaleness = () => invoke<import("./contracts").OmpStaleness>("rpc_omp_staleness");
+export const rpcOmpStaleness = () => invoke<OmpStaleness>("rpc_omp_staleness");
 
 // --- [P] privacy placeholders ---
 export const privacyList = () => invoke<PrivacySnapshot>("privacy_list");

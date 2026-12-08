@@ -188,7 +188,7 @@ class OverlayErrorBoundary extends React.Component<
 				<div
 					role="alertdialog"
 					aria-modal="true"
-					className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] backdrop-blur-md p-6"
+					className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-6"
 					onMouseDown={(e) => {
 						if (e.target === e.currentTarget) {
 							this.setState({ error: null });
@@ -345,13 +345,7 @@ export default function App() {
 
 	useEffect(() => {
 		let raf = 0;
-		let settleTimer = 0;
 		const onResize = () => {
-			document.documentElement.classList.add("is-window-resizing");
-			window.clearTimeout(settleTimer);
-			settleTimer = window.setTimeout(() => {
-				document.documentElement.classList.remove("is-window-resizing");
-			}, 140);
 			if (raf !== 0) return;
 			raf = window.requestAnimationFrame(() => {
 				raf = 0;
@@ -362,8 +356,6 @@ export default function App() {
 		return () => {
 			window.removeEventListener("resize", onResize);
 			window.cancelAnimationFrame(raf);
-			window.clearTimeout(settleTimer);
-			document.documentElement.classList.remove("is-window-resizing");
 		};
 	}, []);
 

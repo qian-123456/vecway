@@ -131,11 +131,11 @@ export function TmRunCard({
 
 			{log.length > 0 && (
 				<div className="relative mt-1">
-					<div className="absolute right-1 top-1 z-10 flex items-center gap-1 rounded bg-neutral-900/80 px-1 py-0.5 text-[10px] text-neutral-400 backdrop-blur">
+					<div className="absolute right-1 top-1 z-10 flex items-center gap-1 rounded border border-[var(--border-divider)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
 						<button
 							type="button"
 							onClick={copyAllLogs}
-							className="hover:text-neutral-200"
+							className="hover:text-[var(--text)]"
 							title={t("worktree.tm.copyAllLogs")}
 							aria-label={t("worktree.tm.copyAllLogs")}
 						>
@@ -144,7 +144,7 @@ export function TmRunCard({
 						<button
 							type="button"
 							onClick={() => setLogExpanded(!logExpanded)}
-							className="hover:text-neutral-200"
+							className="hover:text-[var(--text)]"
 							title={logExpanded ? t("worktree.tm.collapseLogHeight") : t("worktree.tm.expandLogHeight")}
 							aria-label={logExpanded ? t("worktree.tm.collapseLogHeight") : t("worktree.tm.expandLogHeight")}
 						>

@@ -558,7 +558,7 @@ describe("live reducer — subagents + commands + tools", () => {
 			result: { content: [{ type: "text", text: "hi\n" }], details: {} },
 		});
 		expect(live().tools.t1.status).toBe("done");
-		expect(live().tools.t1.text).toBe("hi\n");
+		expect(live().tools.t1).toMatchObject({ bodyOmitted: true, textChars: 3, imageCount: 0, text: "", images: undefined });
 		expect(live().tools.t1.startedAt).toBeDefined();
 		expect(live().tools.t1.endedAt).toBeDefined();
 		expect(live().tools.t1.endedAt!).toBeGreaterThanOrEqual(
@@ -585,8 +585,17 @@ describe("live reducer — subagents + commands + tools", () => {
 			toolCallId: "t1",
 			result: { content: [{ type: "text", text: "Complete" }] },
 		});
-		expect(live().tools.t1.images).toEqual([image]);
-		expect(live().tools.t1.text).toBe("Complete");
+		expect(live().tools.t1).toMatchObject({ bodyOmitted: true, textChars: 8, imageCount: 1, text: "", images: undefined });
+	});
+	it("keeps empty ordinary results non-expandable and consumes filtered progress metadata", () => {
+		frame({ type: "tool_execution_start", toolCallId: "empty", toolName: "bash" });
+		frame({ type: "tool_execution_end", toolCallId: "empty", result: { content: [] } });
+		expect(live().tools.empty.bodyOmitted).toBe(false);
+		frame({ type: "tool_execution_start", toolCallId: "filtered", toolName: "read" });
+		frame({ type: "tool_execution_update", toolCallId: "filtered", partialResult: { bodyOmitted: true, argsOmitted: true, textChars: 200, imageCount: 2, diffAdds: 3, diffDels: 1 } });
+		expect(live().tools.filtered).toMatchObject({ bodyOmitted: true, argsOmitted: true, textChars: 200, imageCount: 2, diffAdds: 3, diffDels: 1 });
+		frame({ type: "tool_execution_end", toolCallId: "filtered", result: { bodyOmitted: true, textChars: 300, imageCount: 3, diffAdds: 4, diffDels: 2 } });
+		expect(live().tools.filtered).toMatchObject({ bodyOmitted: true, textChars: 300, imageCount: 3, diffAdds: 4, diffDels: 2, text: "", images: undefined });
 	});
 	it("get_state response fills state", () => {
 		frame({
