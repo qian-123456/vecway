@@ -4,7 +4,7 @@
  * response sequence (see askDriver.ts). */
 
 import { Check, ChevronDown, Loader2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PendingUiRequest } from "../../../lib/contracts";
 import { errMsg } from "../../../lib/dialogs";
 import { isComposing } from "../../../lib/hooks";
@@ -13,7 +13,6 @@ import { toast } from "../../../lib/toast";
 import { tNow, useT } from "../../../stores/language";
 import { useLive } from "../../../stores/live";
 import { useUi } from "../../../stores/ui";
-import { useComposer } from "../../../stores/composer";
 import {
 	type AskAnswer,
 	type AskDriverState,
@@ -356,6 +355,78 @@ const TEXT_INPUT_TYPES: Record<string, "text" | "number" | "email" | "url" | "da
 	date: "date",
 };
 
+const MAX_AUTO_GROW_PX = 120;
+
+function syncTextareaHeight(el: HTMLTextAreaElement | null) {
+	if (!el) return;
+	el.style.height = "auto";
+	if (el.scrollHeight > 0) {
+		el.style.height = `${Math.min(el.scrollHeight, MAX_AUTO_GROW_PX)}px`;
+	}
+}
+
+function AutoGrowTextarea({
+	ref,
+	value,
+	onChange,
+	className,
+	...props
+}: React.ComponentProps<"textarea">) {
+	const innerRef = useRef<HTMLTextAreaElement | null>(null);
+	const setRef = useCallback(
+		(el: HTMLTextAreaElement | null) => {
+			innerRef.current = el;
+			if (typeof ref === "function") ref(el);
+			else if (ref) ref.current = el;
+		},
+		[ref],
+	);
+	useLayoutEffect(() => {
+		syncTextareaHeight(innerRef.current);
+	}, [value]);
+	useEffect(() => {
+		const el = innerRef.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		let lastWidth = el.clientWidth;
+		const ro = new ResizeObserver(() => {
+			if (el.clientWidth !== lastWidth) {
+				lastWidth = el.clientWidth;
+				syncTextareaHeight(el);
+			}
+		});
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, []);
+	return (
+		<textarea
+			{...props}
+			ref={setRef}
+			rows={1}
+			value={value}
+			onChange={(e) => {
+				syncTextareaHeight(e.currentTarget);
+				onChange?.(e);
+			}}
+			className={`max-h-[120px] resize-none overflow-y-auto whitespace-pre-wrap break-words ${className ?? ""}`}
+		/>
+	);
+}
+
+function summarizeAnswer(q: AskQuestion, a: AskAnswer, locale: string): string {
+	const sep = locale === "zh-CN" ? "、" : ", ";
+	if (q.kind === "text") {
+		return (a.text ?? "").trim().replace(/\s+/g, " ");
+	}
+	const parts: string[] = [];
+	for (const label of a.selected) {
+		const note = a.notes?.[label]?.trim();
+		parts.push(note ? `${label} (${note.replace(/\s+/g, " ")})` : label);
+	}
+	const custom = a.custom.trim().replace(/\s+/g, " ");
+	if (custom) parts.push(custom);
+	return parts.join(sep);
+}
+
 /** Compact side chats always retain their own bottom dock. */
 export function useCanDockAskAside(compact = false): boolean {
 	const [wide, setWide] = useState(() => window.innerWidth >= 860);
@@ -399,10 +470,6 @@ function SessionAskPanel({ sessionId }: { sessionId: string }) {
 	const { t } = useT();
 	const pendingUi = useLive((s) => s.sessions[sessionId]?.pendingUi ?? EMPTY_PENDING_UI);
 	const ask = useAskRouting(sessionId, pendingUi);
-	const hasComposerDraft = useComposer((s) =>
-		(s.drafts[sessionId] ?? "").trim().length > 0 ||
-		(s.images[sessionId]?.length ?? 0) > 0 || (s.files[sessionId]?.length ?? 0) > 0,
-	);
 	if (ask.route) return (
 		<AskPanel
 			key={ask.route.spec.toolCallId}
@@ -411,7 +478,6 @@ function SessionAskPanel({ sessionId }: { sessionId: string }) {
 			spec={ask.route.spec}
 			startIndex={ask.route.match.qIndex}
 			busy={ask.route.resolution.kind === "auto" || ask.route.resolution.kind === "autoForm"}
-			hasComposerDraft={hasComposerDraft}
 			onSubmit={ask.submit}
 			onCancel={ask.cancel}
 		/>
@@ -482,11 +548,12 @@ export function AskPanel({
 	const resizeDock = (height: number) => setUiState((s) => ({
 		...s, dockHeight: Math.min(Math.max(180, height), Math.max(180, window.innerHeight * 0.85)),
 	}));
-	const otherInputRef = useRef<HTMLInputElement>(null);
+	const bodyRef = useRef<HTMLDivElement>(null);
+	const [bodyOverflows, setBodyOverflows] = useState(false);
+	const otherInputRef = useRef<HTMLTextAreaElement>(null);
 	const textInputRef = useRef<HTMLInputElement>(null);
 	const textAreaRef = useRef<HTMLTextAreaElement>(null);
-	const noteInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-
+	const noteInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 	const question = spec.questions[current];
 	const isText = question.kind === "text";
 	const { options, multi } = question;
@@ -516,6 +583,37 @@ export function AskPanel({
 		noteInputRefs.current[focusNoteLabel]?.focus();
 		setFocusNoteLabel(null);
 	}, [focusNoteLabel]);
+
+	const answeredItems = total > 1
+		? spec.questions
+				.map((q, i) => {
+					if (i === current) return null;
+					const a = answers[i];
+					const done = i < startIndex || (a !== undefined && isAnswerSubmittable(q, a));
+					if (!done) return null;
+					const summary = a ? summarizeAnswer(q, a, locale) : "";
+					if (!summary && i >= startIndex) return null;
+					return { index: i, question: q, summary, disabled: busy || i < startIndex };
+				})
+				.filter((x): x is NonNullable<typeof x> => x !== null)
+		: [];
+
+	useEffect(() => {
+		if (variant !== "aside") {
+			setBodyOverflows(false);
+			return;
+		}
+		const el = bodyRef.current;
+		if (!el) return;
+		const check = () => {
+			setBodyOverflows(el.scrollHeight > el.clientHeight + 1);
+		};
+		check();
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(check);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [variant, current, question.question, question.context, isText, draft.text, answeredItems.length]);
 
 	const update = (patch: Partial<Draft>) =>
 		setDrafts((ds) => {
@@ -627,13 +725,22 @@ export function AskPanel({
 			if (inTextEntry) {
 				target?.blur();
 				panelRef.current?.focus();
-			} else {
+			} else if (variant === "dock") {
 				setCollapsed(true);
 			}
 			return;
 		}
 		if (e.key === "Enter") {
 			if (inTextarea) {
+				const submitOnEnter = target?.getAttribute("data-ask-enter") === "submit";
+				if (submitOnEnter) {
+					if (!e.shiftKey) {
+						e.preventDefault();
+						if (isLast) submitAll();
+						else goTo(current + 1);
+					}
+					return;
+				}
 				if (e.metaKey || e.ctrlKey) {
 					e.preventDefault();
 					if (isLast) submitAll();
@@ -693,9 +800,9 @@ export function AskPanel({
 			: `${t("ask.hintText")}${total > 1 ? t("ask.hintSwitch") : ""}${t("ask.hintEnter", { action: enterAction })}${t("ask.hintEsc")}`
 		: `${multi ? t("ask.hintMulti") : t("ask.hintSingle")}${total > 1 ? t("ask.hintSwitch") : ""}${t("ask.hintEnter", { action: enterAction })}${t("ask.hintEsc")}`;
 
-	if (collapsed) {
+	if (collapsed && variant === "dock") {
 		return (
-			<div className={variant === "aside" ? "m-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]" : "my-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]"}>
+			<div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] px-3 py-2 text-[var(--text)]">
 				<div className="min-w-0 flex-1">
 					<div className="truncate text-xs font-medium">{question.question}</div>
 					<div className="text-[11px] text-[var(--text-40)]">
@@ -714,69 +821,93 @@ export function AskPanel({
 		);
 	}
 
-	const header = (
+	const progressDots = total > 1 && (
+		<span className="flex items-center gap-1">
+			{spec.questions.map((q, i) => {
+				const a = answers[i];
+				const done = i < startIndex || (a !== undefined && isAnswerSubmittable(q, a));
+				return (
+					<button
+						key={`${q.id}-${i}`}
+						type="button"
+						disabled={busy || i < startIndex}
+						aria-label={t("ask.questionAria", { index: i + 1 })}
+						title={t("ask.questionAria", { index: i + 1 })}
+						onClick={() => goTo(i)}
+						className="flex h-3 w-4 shrink-0 items-center justify-center"
+					>
+						<span
+							style={{ transform: i === current ? "scaleX(1)" : "scaleX(0.375)" }}
+							className={`block h-1.5 w-4 origin-center rounded-full transition-[transform,opacity,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
+								i === current
+									? "bg-[var(--text)] opacity-100"
+									: done
+										? "bg-[var(--text-60)] opacity-85"
+										: "bg-[var(--line)] opacity-60"
+							}`}
+						/>
+					</button>
+				);
+			})}
+		</span>
+	);
+	const hasDistinctHeader = Boolean(question.header && question.header !== question.question);
+	const hasAsideMeta = hasDistinctHeader || total > 1 || (!isText && multi) || Boolean(question.required);
+	const dockHeader = (
 		<div data-ask-region="header" className="shrink-0 border-b border-[var(--border-divider)] px-3.5 py-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-40)]">
-				{question.header && question.header !== question.question && (
-					<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
-						{question.header}
-					</span>
-				)}
+			{hasDistinctHeader && (
+				<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
+					{question.header}
+				</span>
+			)}
+			<span className="whitespace-nowrap tabular-nums">
+				{t("ask.questionProgress", { current: current + 1, total })}
+			</span>
+			{!isText && multi && <span className="whitespace-nowrap">{t("ask.multiSelect")}</span>}
+			{question.required && (
+				<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
+					{t("ask.required")}
+				</span>
+			)}
+			<div className="ml-auto flex items-center gap-1">
+				{progressDots}
+				<button
+					type="button"
+					onClick={() => setCollapsed(true)}
+					aria-label={t("chat.ask.collapse")}
+					title={t("chat.ask.collapse")}
+					className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+				>
+					<ChevronDown size={14} />
+				</button>
+			</div>
+		</div>
+	);
+	const asideHeader = hasAsideMeta && (
+		<div data-ask-region="header" className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-40)]">
+			{hasDistinctHeader && (
+				<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
+					{question.header}
+				</span>
+			)}
+			{total > 1 && (
 				<span className="whitespace-nowrap tabular-nums">
 					{t("ask.questionProgress", { current: current + 1, total })}
 				</span>
-				{!isText && multi && <span className="whitespace-nowrap">{t("ask.multiSelect")}</span>}
-				{question.required && (
-					<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
-						{t("ask.required")}
-					</span>
-				)}
-				<div className="ml-auto flex items-center gap-1">
-					{total > 1 && (
-						<span className="flex items-center gap-1">
-							{spec.questions.map((q, i) => {
-								const a = answers[i];
-								const done = i < startIndex || (a !== undefined && isAnswerSubmittable(q, a));
-								return (
-									<button
-										key={`${q.id}-${i}`}
-										type="button"
-										disabled={busy || i < startIndex}
-										aria-label={t("ask.questionAria", { index: i + 1 })}
-										title={t("ask.questionAria", { index: i + 1 })}
-										onClick={() => goTo(i)}
-										className="flex h-3 w-4 shrink-0 items-center justify-center"
-									>
-										<span
-											style={{ transform: i === current ? "scaleX(1)" : "scaleX(0.375)" }}
-											className={`block h-1.5 w-4 origin-center rounded-full transition-[transform,opacity,background-color] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none ${
-												i === current
-													? "bg-[var(--text)] opacity-100"
-													: done
-														? "bg-[var(--text-60)] opacity-85"
-														: "bg-[var(--line)] opacity-60"
-											}`}
-										/>
-									</button>
-								);
-							})}
-						</span>
-					)}
-					<button
-						type="button"
-						onClick={() => setCollapsed(true)}
-						aria-label={t("chat.ask.collapse")}
-						title={t("chat.ask.collapse")}
-						className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
-					>
-						<ChevronDown size={14} />
-					</button>
-				</div>
-			</div>
+			)}
+			{!isText && multi && <span className="whitespace-nowrap">{t("ask.multiSelect")}</span>}
+			{question.required && (
+				<span className="whitespace-nowrap rounded border border-[var(--line)] px-1.5 py-px text-[var(--text-60)]">
+					{t("ask.required")}
+				</span>
+			)}
+			{total > 1 && <div className="ml-auto flex items-center">{progressDots}</div>}
+		</div>
 	);
 	const longContext = Boolean(question.context && (question.context.length > 180 || question.context.split("\n").length > 3));
 	const questionBody = (
 		<>
-			<div className="mt-1.5 whitespace-pre-wrap text-[13px] font-medium">
+			<div className={`${variant === "aside" ? "" : "mt-1.5 "}whitespace-pre-wrap text-[13px] font-medium`}>
 				{question.question}
 			</div>
 			{question.context && (
@@ -815,7 +946,7 @@ export function AskPanel({
 		</>
 	);
 	const optionsBody = (!isText || hasComposerDraft) && (
-		<div data-ask-region="options" className={variant === "aside" ? "shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5 max-h-[55%] overflow-y-auto" : "mt-2"}>
+		<div data-ask-region="options" className={variant === "aside" ? "shrink-0 max-h-[55%] overflow-y-auto px-3.5 pt-1 pb-2.5" : "mt-2"}>
 			{!isText && (
 				<div className={variant === "aside" ? "flex flex-col gap-1" : "mt-2 flex flex-col gap-1"}>
 					{options.map((o, i) => {
@@ -892,18 +1023,18 @@ export function AskPanel({
 								</div>
 								{showNoteInput && (
 									<div className="px-2 pb-2 pl-9">
-										<input
+										<AutoGrowTextarea
 											ref={(el) => {
 												noteInputRefs.current[o.label] = el;
 											}}
-											type="text"
+											data-ask-enter="submit"
 											value={noteVal}
 											disabled={busy}
 											aria-label={t("ask.optionNoteAria", { option: o.label })}
 											placeholder={t("ask.optionNotePlaceholder")}
 											onFocus={() => selectOptionForNote(o.label, i)}
 											onChange={(e) => updateOptionNote(o.label, i, e.target.value)}
-											className="w-full rounded-md border border-[var(--line)] bg-[var(--bg)] px-2 py-1 text-[12px] text-[var(--text)] outline-none transition-colors focus:border-[var(--text-40)] placeholder:text-[var(--text-40)]"
+											className="block w-full rounded-md border border-[var(--line)] bg-[var(--bg)] px-2 py-1 text-[12px] leading-snug text-[var(--text)] outline-none transition-colors focus:border-[var(--text-40)] placeholder:text-[var(--text-40)]"
 										/>
 									</div>
 								)}
@@ -912,7 +1043,7 @@ export function AskPanel({
 					})}
 					{showOther && (
 						<div
-							className={`flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
+							className={`flex w-full items-start gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
 								draft.custom.trim()
 									? "border-[var(--text-40)] bg-[var(--ghost-hover)]"
 									: draft.cursor === otherIdx
@@ -922,7 +1053,7 @@ export function AskPanel({
 							onMouseEnter={() => update({ cursor: otherIdx })}
 						>
 							<span
-								className={`flex h-5 w-5 shrink-0 items-center justify-center whitespace-nowrap rounded-md border text-[11px] font-medium tabular-nums transition-colors ${
+								className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center whitespace-nowrap rounded-md border text-[11px] font-medium tabular-nums transition-colors ${
 									draft.custom.trim()
 										? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
 										: "border-[var(--line)] bg-[var(--bg)] text-[var(--text-60)]"
@@ -930,14 +1061,15 @@ export function AskPanel({
 							>
 								{otherIdx + 1}
 							</span>
-							<input
+							<AutoGrowTextarea
 								ref={otherInputRef}
+								data-ask-enter="submit"
 								value={draft.custom}
 								disabled={busy}
 								onFocus={() => update({ cursor: otherIdx })}
 								onChange={(e) => update({ custom: e.target.value })}
 								placeholder={multi ? t("ask.notesOptional") : t("ask.otherLabel")}
-								className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--text-40)]"
+								className="block min-w-0 flex-1 bg-transparent pt-0.5 text-[13px] leading-snug outline-none placeholder:text-[var(--text-40)]"
 							/>
 						</div>
 					)}
@@ -950,46 +1082,92 @@ export function AskPanel({
 			)}
 		</div>
 	);
-	const footer = (
-		<div data-ask-region="footer" className="shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5 flex flex-wrap items-center gap-2">
-				<span className="min-w-0 flex-1 text-[11px] text-[var(--text-40)]">
-					{isLast && missing.length > 0
-						? t("ask.unanswered", {
-								questions: missing
-									.map((i) => t("ask.questionAria", { index: i + 1 }))
-									.join(locale === "zh-CN" ? "、" : ", "),
-							})
-						: hintLine}
-				</span>
-				<button type="button" disabled={busy} onClick={cancel} className={ghostBtn}>
+	const unansweredText = isLast && missing.length > 0
+		? t("ask.unanswered", {
+				questions: missing
+					.map((i) => t("ask.questionAria", { index: i + 1 }))
+					.join(locale === "zh-CN" ? "、" : ", "),
+			})
+		: null;
+	const footer = variant === "aside" ? (
+		<div data-ask-region="footer" className="shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5">
+			{unansweredText && (
+				<div className="mb-1.5 truncate text-[11px] text-[var(--text-40)]">
+					{unansweredText}
+				</div>
+			)}
+			<div className="flex items-center gap-2">
+				<button
+					type="button"
+					disabled={busy}
+					onClick={cancel}
+					className="inline-flex shrink-0 items-center whitespace-nowrap rounded px-1.5 py-1 text-xs text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:opacity-50"
+				>
 					{t("ask.skip")}
 				</button>
-				{total > 1 && (
-					<button
-						type="button"
-						disabled={busy || current <= startIndex}
-						onClick={() => goTo(current - 1)}
-						className={ghostBtn}
-					>
-						{t("ask.prevQuestion")}
-					</button>
-				)}
-				{isLast ? (
-					<button
-						type="button"
-						disabled={busy || missing.length > 0}
-						onClick={submitAll}
-						className={primaryBtn}
-					>
-						{busy && <Loader2 size={12} className="animate-spin" />}
-						{t("ask.submit")}
-					</button>
-				) : (
-					<button type="button" disabled={busy} onClick={() => goTo(current + 1)} className={primaryBtn}>
-						{t("ask.nextQuestion")}
-					</button>
-				)}
+				<div className="ml-auto flex shrink-0 items-center gap-1.5">
+					{total > 1 && (
+						<button
+							type="button"
+							disabled={busy || current <= startIndex}
+							onClick={() => goTo(current - 1)}
+							className={ghostBtn}
+						>
+							{t("ask.prevQuestion")}
+						</button>
+					)}
+					{isLast ? (
+						<button
+							type="button"
+							disabled={busy || missing.length > 0}
+							onClick={submitAll}
+							className={primaryBtn}
+						>
+							{busy && <Loader2 size={12} className="animate-spin" />}
+							{t("ask.submit")}
+						</button>
+					) : (
+						<button type="button" disabled={busy} onClick={() => goTo(current + 1)} className={primaryBtn}>
+							{t("ask.nextQuestion")}
+						</button>
+					)}
+				</div>
 			</div>
+		</div>
+	) : (
+		<div data-ask-region="footer" className="shrink-0 border-t border-[var(--border-divider)] px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+			<span className="min-w-0 flex-1 text-[11px] text-[var(--text-40)]">
+				{unansweredText ?? hintLine}
+			</span>
+			<button type="button" disabled={busy} onClick={cancel} className={ghostBtn}>
+				{t("ask.skip")}
+			</button>
+			{total > 1 && (
+				<button
+					type="button"
+					disabled={busy || current <= startIndex}
+					onClick={() => goTo(current - 1)}
+					className={ghostBtn}
+				>
+					{t("ask.prevQuestion")}
+				</button>
+			)}
+			{isLast ? (
+				<button
+					type="button"
+					disabled={busy || missing.length > 0}
+					onClick={submitAll}
+					className={primaryBtn}
+				>
+					{busy && <Loader2 size={12} className="animate-spin" />}
+					{t("ask.submit")}
+				</button>
+			) : (
+				<button type="button" disabled={busy} onClick={() => goTo(current + 1)} className={primaryBtn}>
+					{t("ask.nextQuestion")}
+				</button>
+			)}
+		</div>
 	);
 	return (
 		<div
@@ -1036,12 +1214,58 @@ export function AskPanel({
 					<span className="h-1 w-9 rounded-full bg-[var(--text-20)]" />
 				</div>
 			)}
-			{header}
-			<div data-ask-region="body" className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-				{questionBody}
-				{variant === "dock" && optionsBody}
-			</div>
-			{variant === "aside" && optionsBody}
+			{variant === "aside" ? (
+				<div data-ask-region="flow" className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+					{answeredItems.length > 0 && (
+						<div
+							data-ask-region="answered"
+							className="max-h-[24%] shrink-0 space-y-1 overflow-y-auto px-3.5 pt-2 pb-1.5"
+						>
+							{answeredItems.map((item) => (
+								<button
+									key={`${item.question.id}-${item.index}`}
+									type="button"
+									disabled={item.disabled}
+									onClick={() => goTo(item.index)}
+									title={`${item.question.question}${item.summary ? ` — ${item.summary}` : ""}`}
+									className="flex w-full items-center gap-1.5 rounded-lg bg-[var(--ghost-hover)]/60 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-[var(--ghost-hover)] disabled:opacity-60"
+								>
+									<span className="shrink-0 tabular-nums text-[var(--text-40)]">
+										{item.index + 1}.
+									</span>
+									<span className="min-w-0 flex-1 truncate text-[var(--text-60)]">
+										{item.question.header || item.question.question}
+									</span>
+									{item.summary && (
+										<span className="max-w-[55%] shrink-0 truncate font-medium text-[var(--text)]">
+											{item.summary}
+										</span>
+									)}
+								</button>
+							))}
+						</div>
+					)}
+					<div
+						ref={bodyRef}
+						data-ask-region="body"
+						className={`min-h-0 shrink overflow-y-auto px-3.5 pt-2.5 ${optionsBody ? "pb-1.5" : "pb-2.5"} ${
+							bodyOverflows && optionsBody ? "border-b border-[var(--border-divider)]" : ""
+						}`}
+					>
+						{asideHeader}
+						{questionBody}
+					</div>
+					{optionsBody}
+				</div>
+			) : (
+				<>
+					{dockHeader}
+					<div data-ask-region="body" className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+						{questionBody}
+						{optionsBody}
+					</div>
+				</>
+			)}
 			{footer}
 		</div>
 	);

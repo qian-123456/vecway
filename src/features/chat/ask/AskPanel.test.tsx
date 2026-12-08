@@ -466,24 +466,99 @@ describe("AskPanel", () => {
 		expect(screen.getByRole("textbox")).toBeTruthy();
 	});
 
-	it("keeps aside options and footer pinned outside the question/context scroll region", () => {
+	it("anchors aside flow at bottom without flex-1 gap, permanent options border, collapse button, or cramped footer hint", () => {
 		const context = "Full context. ".repeat(30);
 		const spec = parseAskArgs("aside-structure", { html: `<form><fieldset><legend>Choose storage</legend><p>${context}</p><label><input type="radio" name="db" value="sqlite">SQLite</label><label><input type="radio" name="db" value="pg">Postgres</label></fieldset></form>` })!;
 		render(<AskPanel variant="aside" spec={spec} startIndex={0} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />);
-		const panel = screen.getByText("Choose storage").closest('[data-ask-variant="aside"]')!;
+		const panel = screen.getByText("Choose storage").closest('[data-ask-variant="aside"]') as HTMLElement;
+		const flow = panel.querySelector('[data-ask-region="flow"]')!;
 		const body = panel.querySelector('[data-ask-region="body"]')!;
 		const options = panel.querySelector('[data-ask-region="options"]')!;
 		const footer = panel.querySelector('[data-ask-region="footer"]')!;
+		expect(flow.className).toContain("flex-1");
+		expect(flow.className).toContain("justify-end");
+		expect(body.parentElement).toBe(flow);
+		expect(body.className).toContain("shrink");
+		expect(body.className).not.toContain("flex-1");
+		expect(body.className).not.toContain("border-b");
 		expect(body.contains(screen.getByText(context.trim()))).toBe(true);
 		expect(screen.getByText(context.trim()).className).not.toContain("line-clamp");
 		expect(body.contains(options)).toBe(false);
+		expect(options.parentElement).toBe(flow);
 		expect(options.contains(screen.getByText("SQLite"))).toBe(true);
-		expect(options.parentElement).toBe(panel);
 		expect(options.className).toContain("max-h-[55%]");
+		expect(options.className).not.toContain("border-t");
 		expect(footer.parentElement).toBe(panel);
 		expect(footer.contains(screen.getByRole("button", { name: "提交" }))).toBe(true);
-		expect(panel.querySelector('[data-ask-region="header"]')?.className).toContain("shrink-0");
+		expect(footer.textContent).not.toContain(tNow("ask.hintSingle"));
+		expect(footer.textContent).not.toContain(tNow("ask.hintEsc"));
+		expect(screen.queryByRole("button", { name: tNow("chat.ask.collapse") })).toBeNull();
 		expect(screen.queryByRole("separator")).toBeNull();
+
+		// Pressing Escape on the aside panel itself does not collapse it into a pill.
+		panel.focus();
+		fireEvent.keyDown(panel, { key: "Escape" });
+		expect(screen.queryByRole("button", { name: tNow("ask.expandToAnswer") })).toBeNull();
+		expect(screen.getByText("Choose storage")).toBeTruthy();
+	});
+
+	it("shows clickable answered summary chips in multi-question aside and jumps back on click", () => {
+		const spec = parseAskArgs("aside-answered", { html: multiFormHtml })!;
+		render(<AskPanel variant="aside" spec={spec} startIndex={0} busy={false} onSubmit={vi.fn()} onCancel={vi.fn()} />);
+		const panel = screen.getByText("Database").closest('[data-ask-variant="aside"]')!;
+		expect(panel.querySelector('[data-ask-region="answered"]')).toBeNull();
+		expect(screen.queryByRole("button", { name: tNow("chat.ask.collapse") })).toBeNull();
+
+		fireEvent.click(screen.getByText("SQLite"));
+		fireEvent.change(screen.getByLabelText("SQLite 补充说明"), { target: { value: "WAL" } });
+		fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+
+		expect(screen.getByText("Features")).toBeTruthy();
+		const answered = panel.querySelector('[data-ask-region="answered"]')!;
+		expect(answered).toBeTruthy();
+		const chip = answered.querySelector("button")!;
+		expect(chip.textContent).toContain("1.");
+		expect(chip.textContent).toContain("Database");
+		expect(chip.textContent).toContain("SQLite (WAL)");
+
+		fireEvent.click(chip);
+		expect(screen.getByText("Database")).toBeTruthy();
+		expect((screen.getByLabelText("SQLite 补充说明") as HTMLTextAreaElement).value).toBe("WAL");
+	});
+
+	it("renders auto-growing scrollable textareas for custom Other and option notes where Enter submits/advances and Shift+Enter does not", () => {
+		const spec = parseAskArgs("textarea-enter", {
+			questions: [
+				{ id: "db", question: "Storage", options: [{ label: "SQLite" }] },
+				{ id: "region", question: "Region", options: [{ label: "US" }] },
+			],
+		})!;
+		const onSubmit = vi.fn();
+		render(<AskPanel variant="aside" spec={spec} startIndex={0} busy={false} onSubmit={onSubmit} onCancel={vi.fn()} />);
+
+		const other = screen.getByPlaceholderText(tNow("ask.otherLabel")) as HTMLTextAreaElement;
+		expect(other.tagName).toBe("TEXTAREA");
+		expect(other.className).toContain("overflow-y-auto");
+		expect(other.className).toContain("max-h-[120px]");
+		fireEvent.change(other, { target: { value: "Custom engine" } });
+		fireEvent.keyDown(other, { key: "Enter", shiftKey: true });
+		expect(screen.getByText("Storage")).toBeTruthy();
+		fireEvent.keyDown(other, { key: "Enter" });
+		expect(screen.getByText("Region")).toBeTruthy();
+
+		fireEvent.click(screen.getByText("US"));
+		const note = screen.getByLabelText("US 补充说明") as HTMLTextAreaElement;
+		expect(note.tagName).toBe("TEXTAREA");
+		expect(note.className).toContain("overflow-y-auto");
+		expect(note.className).toContain("max-h-[120px]");
+		fireEvent.change(note, { target: { value: "us-west-2" } });
+		fireEvent.keyDown(note, { key: "Enter", shiftKey: true });
+		expect(onSubmit).not.toHaveBeenCalled();
+		fireEvent.keyDown(note, { key: "Enter" });
+		expect(onSubmit).toHaveBeenCalledWith([
+			{ selected: [], custom: "Custom engine" },
+			{ selected: ["US"], custom: "", notes: { US: "us-west-2" } },
+		]);
 	});
 
 	it("keeps dock content unified with fixed actions, a quiet resize handle, and expandable context", () => {
@@ -540,9 +615,11 @@ describe("AskPanel", () => {
 		expect(screen.getByRole("separator").parentElement?.style.height).toBe("344px");
 		fireEvent.click(screen.getByRole("button", { name: tNow("chat.ask.collapse") }));
 		view.unmount();
-		render(<AskPanel {...props} variant="aside" />);
+		view = render(<AskPanel {...props} variant="dock" />);
 		expect(screen.getByRole("button", { name: "展开继续回答" })).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "展开继续回答" }));
+		view.unmount();
+		render(<AskPanel {...props} variant="aside" />);
+		expect(screen.queryByRole("button", { name: "展开继续回答" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "下一步" }));
 		fireEvent.click(screen.getByRole("button", { name: "提交" }));
 		expect(props.onSubmit).toHaveBeenCalledWith([

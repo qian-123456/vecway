@@ -384,6 +384,8 @@ export default defineMessages({
 			viewAllVersions: "全部版本",
 			viewLastUpdateOnly: "只看上次更新",
 			changelogEmpty: "暂无该版本区间的更新记录",
+			changelogLoading: "正在加载更新日志",
+			changelogLoadFailed: "更新日志加载失败，请重试",
 		},
 		advanced: {
 			title: "高级",
@@ -846,6 +848,8 @@ export default defineMessages({
 			viewAllVersions: "All Versions",
 			viewLastUpdateOnly: "Last Update Only",
 			changelogEmpty: "No changelog entries recorded for this version range",
+			changelogLoading: "Loading changelog",
+			changelogLoadFailed: "Could not load the changelog. Please retry.",
 		},
 		advanced: {
 			title: "Advanced",

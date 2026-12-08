@@ -52,7 +52,7 @@ export interface IdeaRowProps {
 	onOpenSession: (sessionId: string) => void;
 }
 
-/** One idea: content with a single quiet overflow trigger, then metadata and primary actions. */
+/** One idea: content with quiet hover edit and overflow controls, then metadata and primary actions. */
 export function IdeaRow(p: IdeaRowProps) {
 	const { t } = useT();
 	const { item, phase, linked } = p;
@@ -128,26 +128,28 @@ export function IdeaRow(p: IdeaRowProps) {
 							</div>
 							{phase !== "trash" && (
 								<span
-									className={`flex w-6 shrink-0 items-center justify-end transition-opacity ${
+									className={`flex shrink-0 items-center justify-end gap-1 transition-opacity ${
+										p.selecting ? "w-6" : "w-11"
+									} ${
 										menuOpen
 											? "opacity-100"
 											: "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
 									}`}
 								>
-									{p.selecting ? (
-										<button
-											type="button"
-											onClick={(e) => {
-												e.stopPropagation();
-												p.onStartEdit();
-											}}
-											className={ICON_BTN}
-											title={t("common.edit")}
-											aria-label={t("common.edit")}
-										>
-											<Pencil className="h-3.5 w-3.5" />
-										</button>
-									) : (
+									<button
+										type="button"
+										onClick={(e) => {
+											e.stopPropagation();
+											setMenuOpen(false);
+											p.onStartEdit();
+										}}
+										className={ICON_BTN}
+										title={t("common.edit")}
+										aria-label={t("common.edit")}
+									>
+										<Pencil className="h-3.5 w-3.5" />
+									</button>
+									{!p.selecting && (
 										<button
 											ref={moreBtnRef}
 											type="button"
@@ -182,18 +184,6 @@ export function IdeaRow(p: IdeaRowProps) {
 								className="min-w-[164px] rounded-xl p-1 shadow-apple-modal hairline"
 							>
 								<div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-0.5">
-									<button
-										type="button"
-										role="menuitem"
-										onClick={() => {
-											setMenuOpen(false);
-											p.onStartEdit();
-										}}
-										className={MENU_ITEM_BTN}
-									>
-										<Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
-										{t("common.edit")}
-									</button>
 									<button
 										type="button"
 										role="menuitem"

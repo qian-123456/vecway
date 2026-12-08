@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
 	info: vi.fn(),
 	refresh: vi.fn(),
 	sync: vi.fn(),
+	range: vi.fn(),
+	entries: vi.fn(),
 	autoUpdate: false,
 	error: vi.fn(),
 	success: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock("../features/settings/store", () => ({
 }));
 vi.mock("./modelCatalog", () => ({ useModelCatalog: { getState: () => ({ refresh: h.refresh }) } }));
 vi.mock("./ompUpdateSessions", () => ({ setExternalUpdateHandler: vi.fn(), syncStaleness: h.sync }));
+vi.mock("../lib/ompChangelog", () => ({ fetchOmpChangelogRange: h.range, fetchOmpChangelogEntries: h.entries }));
 
 import { useOmpUpdate } from "./ompUpdate";
 
@@ -46,8 +49,11 @@ beforeEach(() => {
 	h.run.mockReset().mockResolvedValue({ success: true, output: "updated", versionAfter: "2.0.0" });
 	h.info.mockResolvedValue(INFO);
 	h.sync.mockResolvedValue(undefined);
+	h.range.mockReset().mockResolvedValue(null);
+	h.entries.mockReset().mockResolvedValue([]);
 	localStorage.clear();
-	useOmpUpdate.setState({ appVersion: null, info: null, status: null, checking: false, updating: false, lastCheckedAt: null, error: null, lastOutput: null });
+	useOmpUpdate.setState({ appVersion: null, info: null, status: null, checking: false, updating: false, lastCheckedAt: null, error: null, lastOutput: null,
+		updateNotes: null, lastUpdate: null, changelogEntries: [], changelogLoading: false, changelogError: null });
 });
 
 describe("OMP update check ownership", () => {
@@ -105,5 +111,52 @@ describe("OMP update check ownership", () => {
 		old.resolve(OLD);
 		await pending;
 		expect(useOmpUpdate.getState()).toMatchObject({ status: OLD, checking: false });
+	});
+
+	it("loads pending update notes and clears them when already current", async () => {
+		h.check.mockResolvedValueOnce(OLD).mockResolvedValueOnce(FRESH);
+		h.range.mockResolvedValue({ entries: [{ version: "2.0.0", body: "New feature" }], markdown: "## v2.0.0\n\nNew feature" });
+		h.entries.mockResolvedValue([{ version: "2.0.0", body: "New feature" }]);
+		await useOmpUpdate.getState().check();
+		await vi.waitFor(() => expect(useOmpUpdate.getState().updateNotes).toContain("New feature"));
+		await useOmpUpdate.getState().check();
+		expect(useOmpUpdate.getState().updateNotes).toBeNull();
+	});
+
+	it("records an installed version transition and hydrates persisted notes", async () => {
+		localStorage.setItem("ompws:omp-update-running-version", "1.0.0");
+		h.range.mockResolvedValue({ entries: [], markdown: "External update notes" });
+		await useOmpUpdate.getState().loadInfo();
+		await vi.waitFor(() => expect(useOmpUpdate.getState().lastUpdate?.notes).toBe("External update notes"));
+		expect(useOmpUpdate.getState().lastUpdate).toMatchObject({ fromVersion: "1.0.0", toVersion: "2.0.0" });
+		expect(JSON.parse(localStorage.getItem("ompws:omp-update-last-change")!)).toMatchObject({ notes: "External update notes" });
+		expect(localStorage.getItem("ompws:omp-update-running-version")).toBe("2.0.0");
+	});
+
+	it("preserves pending notes after a successful in-app update", async () => {
+		useOmpUpdate.setState({ status: OLD, updateNotes: "Pending notes" });
+		h.check.mockResolvedValue(FRESH);
+		await useOmpUpdate.getState().runUpdate();
+		expect(useOmpUpdate.getState().lastUpdate).toMatchObject({ fromVersion: "1.0.0", toVersion: "2.0.0", notes: "Pending notes" });
+	});
+
+	it("ignores notes from a superseded version check", async () => {
+		const notes = deferred<{ entries: []; markdown: string }>();
+		h.range.mockReturnValue(notes.promise);
+		h.check.mockResolvedValueOnce(OLD).mockResolvedValueOnce(FRESH);
+		await useOmpUpdate.getState().check();
+		await useOmpUpdate.getState().check();
+		notes.resolve({ entries: [], markdown: "Obsolete" });
+		await notes.promise;
+		expect(useOmpUpdate.getState().updateNotes).toBeNull();
+	});
+
+	it("reports changelog errors without failing updates and supports force retry", async () => {
+		h.entries.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([{ version: "2.0.0", body: "Recovered" }]);
+		await useOmpUpdate.getState().loadChangelog();
+		expect(useOmpUpdate.getState()).toMatchObject({ changelogLoading: false, changelogError: "Error: offline" });
+		await useOmpUpdate.getState().loadChangelog(true);
+		expect(h.entries).toHaveBeenLastCalledWith({ force: true });
+		expect(useOmpUpdate.getState()).toMatchObject({ changelogError: null, changelogEntries: [{ version: "2.0.0", body: "Recovered" }] });
 	});
 });

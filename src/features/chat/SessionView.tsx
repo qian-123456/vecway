@@ -98,14 +98,14 @@ export function SessionView({
 	const rightOpen = useUi((s) => s.rightOpen);
 	const rightTab = useUi((s) => s.rightTab);
 	const askReq = ask.route?.req;
-	const hasAskDraft = useComposer((s) => Boolean(askReq) && (
+	const hasAskDraft = useComposer((s) => Boolean(askReq && !canUseAside) && (
 		(s.drafts[sessionId] ?? "").trim().length > 0 ||
 		(s.images[sessionId]?.length ?? 0) > 0 ||
 		(s.files[sessionId]?.length ?? 0) > 0
 	));
 	const otherPendingUi = askReq ? pendingUi.filter((r) => r !== askReq) : pendingUi;
 	const askActive = Boolean(ask.route) || ask.awaiting;
-	const hideComposer = askActive || otherPendingUi.length > 0;
+	const hideComposer = (askActive && !canUseAside) || otherPendingUi.length > 0;
 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	useGutterSelection(scrollRef);

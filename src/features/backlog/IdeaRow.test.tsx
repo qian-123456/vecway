@@ -82,12 +82,22 @@ describe("IdeaRow overflow menu and multi-selecting", () => {
 		expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
 	});
 
-	it("when nothing is selected, tucks edit, export, mark-done, and delete inside the overflow menu", () => {
+	it("when nothing is selected, renders edit to the left of overflow and omits duplicate edit inside the menu", () => {
 		const p = props({ selecting: false, checked: false });
 		render(<IdeaRow {...p} />);
+		const editBtn = screen.getByRole("button", { name: "编辑" });
 		const moreBtn = screen.getByRole("button", { name: "更多操作" });
-		fireEvent.click(moreBtn);
+		expect(editBtn.parentElement).toBe(moreBtn.parentElement);
+		expect(editBtn.nextElementSibling).toBe(moreBtn);
 
+		fireEvent.click(editBtn);
+		expect(p.onStartEdit).toHaveBeenCalledTimes(1);
+		expect(p.onToggle).not.toHaveBeenCalled();
+		expect(screen.queryByRole("menu")).toBeNull();
+		expect(moreBtn.getAttribute("aria-expanded")).toBe("false");
+
+		fireEvent.click(moreBtn);
+		expect(screen.queryByRole("menuitem", { name: "编辑" })).toBeNull();
 		fireEvent.click(screen.getByRole("menuitem", { name: "导出为 Markdown" }));
 		expect(p.onExport).toHaveBeenCalledTimes(1);
 		expect(p.onToggle).not.toHaveBeenCalled();

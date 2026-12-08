@@ -1,6 +1,6 @@
 /** Settings ▸ 版本与更新 (`about`): app version, omp version, `omp update` and stale-session switching. */
 import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronRight, Copy, Download, Loader2, RefreshCw, RotateCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "../../../components/Markdown";
 import { useT } from "../../../stores/language";
 import { confirmDialog, copyText } from "../../../lib/dialogs";
@@ -37,8 +37,10 @@ import { SectionJumpBar } from "../SectionJumpBar";
 
 export function AboutSection() {
 	const { t, locale } = useT();
-	const { appVersion, info, status, checking, updating, lastCheckedAt, error, lastOutput, loadInfo, check, runUpdate } =
-		useOmpUpdate();
+	const ompUpdate = useOmpUpdate();
+	const { appVersion, info, status, checking, updating, lastCheckedAt, error, lastOutput, loadInfo, check, runUpdate } = ompUpdate;
+	const { updateNotes: ompUpdateNotes, lastUpdate: ompLastUpdate, changelogEntries: ompChangelogEntries,
+		changelogLoading: ompChangelogLoading, changelogError: ompChangelogError, loadChangelog: loadOmpChangelog } = ompUpdate;
 	const {
 		appVersion: desktopAppVersion,
 		updateInfo: appUpdateInfo,
@@ -64,6 +66,19 @@ export function AboutSection() {
 	const [lastChangelogOpen, setLastChangelogOpen] = useState(true);
 	const [allChangelogOpen, setAllChangelogOpen] = useState(false);
 	const [switching, setSwitching] = useState(false);
+	const [ompChangelogExpanded, setOmpChangelogExpanded] = useState<boolean | null>(null);
+	const [ompShowAll, setOmpShowAll] = useState(false);
+	const ompChangelogOpen = ompChangelogExpanded ?? !!ompLastUpdate;
+	const ompRangeEntries = useMemo(() => ompLastUpdate
+		? selectChangelogRange(ompChangelogEntries, ompLastUpdate.fromVersion, ompLastUpdate.toVersion)
+		: [], [ompChangelogEntries, ompLastUpdate]);
+	const ompActiveMarkdown = useMemo(() => !ompLastUpdate || ompShowAll
+		? formatChangelogEntries(ompChangelogEntries.slice(0, 30))
+		: ompRangeEntries.length ? formatChangelogEntries(ompRangeEntries) : ompLastUpdate.notes ?? "",
+	[ompLastUpdate, ompShowAll, ompChangelogEntries, ompRangeEntries]);
+	useEffect(() => {
+		if (ompChangelogOpen && ompChangelogEntries.length === 0 && !ompChangelogLoading && !ompChangelogError) void loadOmpChangelog();
+	}, [ompChangelogOpen, ompChangelogEntries.length, ompChangelogLoading, ompChangelogError, loadOmpChangelog]);
 	const { settings, save } = useAppSettings();
 	const pendingIds = useOmpUpdateSessions((s) => s.pendingSessionIds);
 	const ompSave = useSaveStatus();
@@ -412,6 +427,14 @@ export function AboutSection() {
 						)
 					}
 				>
+					{status?.updateAvailable && ompUpdateNotes ? (
+						<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
+							<div className="mb-1 font-semibold text-[var(--text-normal)]">
+								{t("settingsSections.about.appReleaseNotes")}{status.current && status.latest ? ` (v${status.current} → v${status.latest})` : ""}
+							</div>
+							<Markdown text={ompUpdateNotes} remote />
+						</div>
+					) : null}
 					{error && !checking && !updating && detailsOpen ? (
 						<div className="relative mt-2">
 							<pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--well-bg)] p-2 pr-16 font-mono text-[11px] text-[var(--text-muted)]">
@@ -469,6 +492,40 @@ export function AboutSection() {
 						</div>
 					}
 				/>
+				<SettingRow
+					label={t(ompLastUpdate ? "settingsSections.about.lastUpdateChanges" : "settingsSections.about.allChangelog")}
+					description={ompLastUpdate ? (
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-dim)]">
+							<span className="font-mono">{t("settingsSections.about.lastUpdateRange", { from: ompLastUpdate.fromVersion, to: ompLastUpdate.toVersion })}</span>
+							{ompRangeEntries.length > 1 ? <span>{t("settingsSections.about.lastUpdateVersions", { count: String(ompRangeEntries.length) })}</span> : null}
+							<span>{timeAgo(ompLastUpdate.updatedAt)}</span>
+						</div>
+					) : t("settingsSections.about.allChangelogDesc")}
+					control={
+						<div className="flex items-center gap-2">
+							{ompLastUpdate ? <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={() => {
+								setOmpChangelogExpanded(true);
+								setOmpShowAll((v) => !v);
+							}}>{t(ompShowAll ? "settingsSections.about.viewLastUpdateOnly" : "settingsSections.about.viewAllVersions")}</Button> : null}
+							<Button size="sm" variant="ghost" className="whitespace-nowrap" icon={ompChangelogOpen ? ChevronDown : ChevronRight}
+								aria-expanded={ompChangelogOpen} onClick={() => setOmpChangelogExpanded(!ompChangelogOpen)}>
+								{t(ompChangelogOpen ? "settingsSections.about.hideChangelog" : "settingsSections.about.showChangelog")}
+							</Button>
+						</div>
+					}
+				>
+					{ompChangelogOpen ? (
+						<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
+							{ompActiveMarkdown ? <Markdown text={ompActiveMarkdown} remote /> : ompChangelogLoading ? (
+								<span className="inline-flex items-center gap-2"><Loader2 size={12} className="animate-spin" />{t("settingsSections.about.changelogLoading")}</span>
+							) : ompChangelogError ? (
+								<div className="flex flex-wrap items-center gap-2"><span>{t("settingsSections.about.changelogLoadFailed")}</span>
+									<Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={() => void loadOmpChangelog(true)}>{t("settingsSections.about.retry")}</Button>
+								</div>
+							) : <span>{t("settingsSections.about.changelogEmpty")}</span>}
+						</div>
+					) : null}
+				</SettingRow>
 			</SettingsCard>
 
 			<OmpSections page="about" />

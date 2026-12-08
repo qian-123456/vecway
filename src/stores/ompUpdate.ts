@@ -10,11 +10,36 @@ import { useSettings } from "../features/settings/store";
 import { useModelCatalog } from "./modelCatalog";
 import { setExternalUpdateHandler, syncStaleness } from "./ompUpdateSessions";
 import { isCheckDue } from "./ompUpdateSchedule";
+import { compareSemver, type ChangelogEntry } from "../lib/changelog";
+import { fetchOmpChangelogEntries, fetchOmpChangelogRange } from "../lib/ompChangelog";
 
 const LAST_CHECK_KEY = "ompws:omp-update-last-check";
 const STALENESS_POLL_MS = 60 * 1000;
 const UPDATE_CHECK_TICK_MS = 60 * 1000;
 const DEFAULT_CHECK_INTERVAL_HOURS = 24;
+const RUNNING_VERSION_KEY = "ompws:omp-update-running-version";
+const LAST_CHANGE_KEY = "ompws:omp-update-last-change";
+
+export interface OmpLastUpdate {
+	fromVersion: string;
+	toVersion: string;
+	updatedAt: number;
+	notes?: string;
+}
+
+function storedLastUpdate(): OmpLastUpdate | null {
+	try {
+		const value = JSON.parse(localStorage.getItem(LAST_CHANGE_KEY) ?? "null");
+		if (value && typeof value.fromVersion === "string" && typeof value.toVersion === "string" &&
+			typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) &&
+			(value.notes === undefined || typeof value.notes === "string")) return value;
+	} catch { /* Ignore malformed persisted records. */ }
+	return null;
+}
+
+function persistLastUpdate(value: OmpLastUpdate): void {
+	localStorage.setItem(LAST_CHANGE_KEY, JSON.stringify(value));
+}
 
 interface OmpUpdateState {
 	appVersion: string | null;
@@ -27,6 +52,12 @@ interface OmpUpdateState {
 	error: string | null;
 	/** Output of the last check or update run. */
 	lastOutput: string | null;
+	updateNotes: string | null;
+	lastUpdate: OmpLastUpdate | null;
+	changelogEntries: readonly ChangelogEntry[];
+	changelogLoading: boolean;
+	changelogError: string | null;
+	loadChangelog: (force?: boolean) => Promise<void>;
 	loadInfo: () => Promise<void>;
 	/** Manual check; toasts on failure when `silent` is false. */
 	check: (silent?: boolean) => Promise<void>;
@@ -42,7 +73,7 @@ function storedLastCheck(): number | null {
 
 /** Bare version from `omp --version` output like "omp/18.4.4" or "18.4.4". */
 export function ompVersionLabel(info: OmpInfo | null, status: OmpUpdateStatus | null): string | null {
-	return status?.current ?? info?.version?.replace(/^omp[/\s]+v?/i, "") ?? null;
+	return (status?.current ?? info?.version)?.trim().replace(/^omp[/\s]+/i, "").replace(/^v/i, "") || null;
 }
 
 let startupDone = false;
@@ -57,6 +88,22 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 	lastCheckedAt: storedLastCheck(),
 	error: null,
 	lastOutput: null,
+	updateNotes: null,
+	lastUpdate: storedLastUpdate(),
+	changelogEntries: [],
+	changelogLoading: false,
+	changelogError: null,
+	loadChangelog: async (force = false) => {
+		if (get().changelogLoading) return;
+		set({ changelogLoading: true, changelogError: null });
+		try {
+			set({ changelogEntries: await fetchOmpChangelogEntries({ force }) });
+		} catch (e) {
+			set({ changelogError: errMsg(e) });
+		} finally {
+			set({ changelogLoading: false });
+		}
+	},
 
 	loadInfo: async () => {
 		const [app, info] = await Promise.allSettled([getVersion(), ompInfo()]);
@@ -64,6 +111,22 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 			appVersion: app.status === "fulfilled" ? app.value : get().appVersion,
 			info: info.status === "fulfilled" ? info.value : get().info,
 		});
+		// Prefer the freshly observed binary over a possibly stale check result.
+		const current = ompVersionLabel(info.status === "fulfilled" ? info.value : get().info, null);
+		if (!current) return;
+		const previous = localStorage.getItem(RUNNING_VERSION_KEY);
+		localStorage.setItem(RUNNING_VERSION_KEY, current);
+		if (previous && compareSemver(current, previous) > 0) {
+			const recorded: OmpLastUpdate = { fromVersion: previous, toVersion: current, updatedAt: Date.now() };
+			persistLastUpdate(recorded);
+			set({ lastUpdate: recorded });
+			void fetchOmpChangelogRange(previous, current).then((range) => {
+				if (!range || get().lastUpdate !== recorded) return;
+				const hydrated = { ...recorded, notes: range.markdown };
+				persistLastUpdate(hydrated);
+				set({ lastUpdate: hydrated });
+			});
+		} else if (!get().lastUpdate) set({ lastUpdate: storedLastUpdate() });
 	},
 
 	check: async (silent = false) => {
@@ -73,7 +136,18 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 		try {
 			const status = await ompUpdateCheck();
 			if (generation !== checkGeneration) return;
-			set({ status, lastOutput: status.output });
+			set({ status, lastOutput: status.output, updateNotes: null });
+			if (status.updateAvailable && status.latest) {
+				void fetchOmpChangelogRange(status.current, status.latest).then(async (range) => {
+					if (generation !== checkGeneration || get().status?.latest !== status.latest || !get().status?.updateAvailable) return;
+					if (!range) return;
+					set({ updateNotes: range.markdown });
+					try {
+						const entries = await fetchOmpChangelogEntries();
+						if (generation === checkGeneration && get().status?.latest === status.latest) set({ changelogEntries: entries });
+					} catch { /* The range notes remain useful when the full history is unavailable. */ }
+				});
+			}
 			if (status.updateAvailable && useSettings.getState().settings?.ompAutoUpdate === true && !get().updating) {
 				void get().runUpdate();
 			}
@@ -103,6 +177,8 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 
 	runUpdate: async () => {
 		if (get().updating) return;
+		const fromVersion = ompVersionLabel(get().info, get().status);
+		const pendingNotes = get().updateNotes;
 		set({ updating: true, error: null });
 		try {
 			const res = await ompUpdateRun();
@@ -114,11 +190,23 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 			}
 			// An in-flight pre-update check no longer describes the installed binary.
 			++checkGeneration;
-			set({ checking: false, status: null, error: null });
+			set({ checking: false, status: null, error: null, updateNotes: null });
 			await get().loadInfo();
 			await get().check(true);
 			void useModelCatalog.getState().refresh();
 			const ver = ompVersionLabel(get().info, get().status) ?? res.versionAfter ?? tNow("shell.latestVersion");
+			if (fromVersion && compareSemver(ver, fromVersion) > 0 && ver !== tNow("shell.latestVersion")) {
+				const recorded: OmpLastUpdate = { fromVersion, toVersion: ver, updatedAt: Date.now(), ...(pendingNotes ? { notes: pendingNotes } : {}) };
+				localStorage.setItem(RUNNING_VERSION_KEY, ver);
+				persistLastUpdate(recorded);
+				set({ lastUpdate: recorded });
+				if (!pendingNotes) void fetchOmpChangelogRange(fromVersion, ver, { force: true }).then((range) => {
+					if (!range || get().lastUpdate !== recorded) return;
+					const hydrated = { ...recorded, notes: range.markdown };
+					persistLastUpdate(hydrated);
+					set({ lastUpdate: hydrated });
+				});
+			}
 			toast.success(tNow("shell.ompUpdatedSuccess", { version: ver }));
 			void syncStaleness({ selfUpdate: true, version: ver }).catch(() => {});
 		} catch (e) {
