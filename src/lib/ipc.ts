@@ -670,7 +670,11 @@ export const backlogExportMarkdown = (
 
 // ---- D — notify ----
 
+export type NotifyAuthStatus = "authorized" | "denied" | "notDetermined" | "unbundled" | "unsupported";
+
 export const notifyTest = () => invoke<void>("notify_test");
+export const notifyAuthorizationStatus = () => invoke<NotifyAuthStatus>("notify_authorization_status");
+export const notifyOpenSystemSettings = () => invoke<void>("notify_open_system_settings");
 export const notifySetViewedSession = (sessionId: string | null) =>
 	invoke<void>("notify_set_viewed_session", { sessionId });
 

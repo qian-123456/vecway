@@ -16,6 +16,17 @@ pub enum NotifyTestError {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyAuthStatus {
+    Authorized,
+    Denied,
+    NotDetermined,
+    Unbundled,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Unsupported,
+}
+
 #[tauri::command]
 pub async fn notify_test(state: tauri::State<'_, AppState>) -> Result<(), NotifyTestError> {
     let sound = state.settings.read().notify_sound;
@@ -24,6 +35,24 @@ pub async fn notify_test(state: tauri::State<'_, AppState>) -> Result<(), Notify
 
     #[cfg(not(target_os = "macos"))]
     super::show_with_plugin(&state, "Vecway", "测试通知：通知功能正常", sound)
+}
+
+#[tauri::command]
+pub async fn notify_authorization_status() -> Result<NotifyAuthStatus, String> {
+    #[cfg(target_os = "macos")]
+    return super::macos::authorization_status().await;
+
+    #[cfg(not(target_os = "macos"))]
+    Ok(NotifyAuthStatus::Unsupported)
+}
+
+#[tauri::command]
+pub fn notify_open_system_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return super::macos::open_system_settings();
+
+    #[cfg(not(target_os = "macos"))]
+    Err("macOS notification settings are only available on macOS".to_string())
 }
 
 #[tauri::command]

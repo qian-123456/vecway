@@ -766,6 +766,8 @@ pub fn run() {
             backlog::commands::backlog_export_markdown,
             // D — notify
             notify::commands::notify_test,
+            notify::commands::notify_authorization_status,
+            notify::commands::notify_open_system_settings,
             notify::commands::notify_set_viewed_session,
             // D — settings (OMP config bridge)
             settings::omp_config_list,

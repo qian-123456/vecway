@@ -1,11 +1,12 @@
 /** Settings ▸ 通知 (`notifications`): when to notify, how, and quiet hours. */
 import clsx from "clsx";
-import { Bell } from "lucide-react";
+import { Bell, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errMsg } from "../../../lib/dialogs";
 import { claimEscape } from "../../../lib/escapeClaim";
 import { isComposing } from "../../../lib/hooks";
-import { notifyTest } from "../../../lib/ipc";
+import { notifyAuthorizationStatus, notifyOpenSystemSettings, notifyTest, type NotifyAuthStatus } from "../../../lib/ipc";
+import { toast } from "../../../lib/toast";
 import { tNow, useT } from "../../../stores/language";
 import { saveAppSettings, useAppSettings } from "../useAppSettings";
 import { Notice } from "../../../components/Notice";
@@ -18,30 +19,74 @@ import {
 	ToggleRow,
 	useSaveStatus,
 } from "../ui";
-type TestResult = { ok: true; at: string } | { ok: false; error: string } | null;
+type TestResult = { ok: true; at: string } | { ok: false; error: string; denied?: boolean } | null;
 
 export function NotificationsSection() {
 	const { t, locale } = useT();
 	const { settings, save } = useAppSettings();
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<TestResult>(null);
+	const [authStatus, setAuthStatus] = useState<NotifyAuthStatus | null>(null);
+	const [openingSettings, setOpeningSettings] = useState(false);
+
+	useEffect(() => {
+		let active = true;
+		let seq = 0;
+		const refreshAuthStatus = () => {
+			const id = ++seq;
+			void notifyAuthorizationStatus()
+				.then((status) => {
+					if (!active || id !== seq) return;
+					setAuthStatus(status);
+					if (status === "authorized") {
+						setTestResult((prev) => (prev && !prev.ok && prev.denied ? null : prev));
+					}
+				})
+				.catch(() => undefined);
+		};
+		refreshAuthStatus();
+		window.addEventListener("focus", refreshAuthStatus);
+		return () => {
+			active = false;
+			window.removeEventListener("focus", refreshAuthStatus);
+		};
+	}, []);
 
 	const handleNotifyTest = async () => {
 		setTesting(true);
 		setTestResult(null);
 		try {
 			await notifyTest();
+			setAuthStatus("authorized");
 			setTestResult({ ok: true, at: new Date().toLocaleTimeString(locale, { hour12: false }) });
 		} catch (err) {
 			let error = errMsg(err);
+			let denied = false;
 			if (typeof err === "object" && err !== null && "kind" in err) {
-				if (err.kind === "denied") error = t("notifications.testDenied");
-				else if (err.kind === "unbundled") error = t("notifications.testUnbundled");
-				else if (err.kind === "system" && "detail" in err && typeof err.detail === "string") error = err.detail;
+				if (err.kind === "denied") {
+					error = t("notifications.testDenied");
+					denied = true;
+					setAuthStatus("denied");
+				} else if (err.kind === "unbundled") {
+					error = t("notifications.testUnbundled");
+				} else if (err.kind === "system" && "detail" in err && typeof err.detail === "string") {
+					error = err.detail;
+				}
 			}
-			setTestResult({ ok: false, error });
+			setTestResult({ ok: false, error, denied });
 		} finally {
 			setTesting(false);
+		}
+	};
+
+	const handleOpenSystemSettings = async () => {
+		setOpeningSettings(true);
+		try {
+			await notifyOpenSystemSettings();
+		} catch (err) {
+			toast.error(errMsg(err));
+		} finally {
+			setOpeningSettings(false);
 		}
 	};
 
@@ -103,7 +148,30 @@ export function NotificationsSection() {
 							{t("notifications.testSentHelp")}
 						</Notice>
 					)}
-					{testResult && !testResult.ok && <Notice tone="danger" title={t("notifications.testFailedTitle", { error: testResult.error })} />}
+					{testResult && !testResult.ok && (
+						<Notice
+							tone="danger"
+							title={t("notifications.testFailedTitle", { error: testResult.error })}
+							action={
+								testResult.denied ? (
+									<Button size="sm" icon={ExternalLink} loading={openingSettings} onClick={handleOpenSystemSettings}>
+										{t("notifications.openSystemSettings")}
+									</Button>
+								) : undefined
+							}
+						/>
+					)}
+					{!testResult && authStatus === "denied" && (
+						<Notice
+							tone="warning"
+							title={t("notifications.permissionDeniedBanner")}
+							action={
+								<Button size="sm" icon={ExternalLink} loading={openingSettings} onClick={handleOpenSystemSettings}>
+									{t("notifications.openSystemSettings")}
+								</Button>
+							}
+						/>
+					)}
 				</SettingRow>
 			</SettingsCard>
 

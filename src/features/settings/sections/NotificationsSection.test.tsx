@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as ipc from "../../../lib/ipc";
 import { NotificationsSection } from "./NotificationsSection";
 
@@ -29,4 +29,30 @@ it.each([
 	fireEvent.click(screen.getByRole("button", { name: "发送测试通知" }));
 	expect((await screen.findByRole("alert")).textContent).toContain(message);
 	expect(screen.queryByText(/已在 .* 提交测试通知/)).toBeNull();
+});
+
+it("offers an Open System Settings action when the test notification is denied", async () => {
+	vi.spyOn(ipc, "notifyAuthorizationStatus").mockResolvedValue("notDetermined");
+	vi.spyOn(ipc, "notifyTest").mockRejectedValue({ kind: "denied" });
+	const openSpy = vi.spyOn(ipc, "notifyOpenSystemSettings").mockResolvedValue(undefined);
+	render(<NotificationsSection />);
+	fireEvent.click(screen.getByRole("button", { name: "发送测试通知" }));
+	const openBtn = await screen.findByRole("button", { name: "打开系统设置" });
+	fireEvent.click(openBtn);
+	await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+});
+
+it("shows a permission warning on mount when denied and clears it after regaining focus as authorized", async () => {
+	const statusSpy = vi
+		.spyOn(ipc, "notifyAuthorizationStatus")
+		.mockResolvedValueOnce("denied")
+		.mockResolvedValueOnce("authorized");
+	render(<NotificationsSection />);
+	expect((await screen.findByRole("alert")).textContent).toContain("macOS 当前未允许 Vecway 发送通知");
+	expect(screen.getByRole("button", { name: "打开系统设置" })).toBeDefined();
+
+	fireEvent(window, new Event("focus"));
+	await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	expect(screen.queryByRole("button", { name: "打开系统设置" })).toBeNull();
 });

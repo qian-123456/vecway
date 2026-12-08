@@ -16,7 +16,7 @@ use objc2_user_notifications::{
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
 
-use super::commands::NotifyTestError;
+use super::commands::{NotifyAuthStatus, NotifyTestError};
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(120);
 const SUBMISSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,20 +84,66 @@ pub(crate) async fn deliver_if_authorized(
     body: &str,
     sound: bool,
 ) -> Result<(), NotifyTestError> {
-    let authorization = autoreleasepool(|_| check_authorization())?;
-    wait_for(authorization, SUBMISSION_TIMEOUT, "authorization check").await?;
+    let authorization = autoreleasepool(|_| query_authorization_status())?;
+    let status = wait_for(authorization, SUBMISSION_TIMEOUT, "authorization check").await?;
+    if !is_authorized_status(status) {
+        return Err(NotifyTestError::Denied);
+    }
 
     let submission = autoreleasepool(|_| submit(title, body, sound))?;
     wait_for(submission, SUBMISSION_TIMEOUT, "submission").await
 }
 
-fn is_authorized_status(status: UNAuthorizationStatus) -> bool {
-    matches!(
-        status,
+pub(crate) async fn authorization_status() -> Result<NotifyAuthStatus, String> {
+    let rx = match autoreleasepool(|_| query_authorization_status()) {
+        Ok(rx) => rx,
+        Err(NotifyTestError::Unbundled) => return Ok(NotifyAuthStatus::Unbundled),
+        Err(NotifyTestError::Denied) => return Ok(NotifyAuthStatus::Denied),
+        Err(NotifyTestError::System { detail }) => return Err(detail),
+    };
+    match wait_for(rx, SUBMISSION_TIMEOUT, "authorization check").await {
+        Ok(status) => Ok(map_authorization_status(status)),
+        Err(NotifyTestError::Unbundled) => Ok(NotifyAuthStatus::Unbundled),
+        Err(NotifyTestError::Denied) => Ok(NotifyAuthStatus::Denied),
+        Err(NotifyTestError::System { detail }) => Err(detail),
+    }
+}
+
+pub(crate) fn system_settings_url() -> String {
+    const BASE: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+    autoreleasepool(|_| {
+        let bundle = NSBundle::mainBundle();
+        match bundle.bundleIdentifier() {
+            Some(id) if !id.is_empty() => format!("{BASE}?id={id}"),
+            _ => BASE.to_string(),
+        }
+    })
+}
+
+pub(crate) fn open_system_settings() -> Result<(), String> {
+    let url = system_settings_url();
+    let status = std::process::Command::new("open")
+        .arg(&url)
+        .status()
+        .map_err(|e| format!("Failed to launch System Settings: {e}"))?;
+    if !status.success() {
+        return Err(format!("open exited with status {status}"));
+    }
+    Ok(())
+}
+
+fn map_authorization_status(status: UNAuthorizationStatus) -> NotifyAuthStatus {
+    match status {
         UNAuthorizationStatus::Authorized
-            | UNAuthorizationStatus::Provisional
-            | UNAuthorizationStatus::Ephemeral
-    )
+        | UNAuthorizationStatus::Provisional
+        | UNAuthorizationStatus::Ephemeral => NotifyAuthStatus::Authorized,
+        UNAuthorizationStatus::NotDetermined => NotifyAuthStatus::NotDetermined,
+        _ => NotifyAuthStatus::Denied,
+    }
+}
+
+fn is_authorized_status(status: UNAuthorizationStatus) -> bool {
+    map_authorization_status(status) == NotifyAuthStatus::Authorized
 }
 
 fn center() -> Result<Retained<UNUserNotificationCenter>, NotifyTestError> {
@@ -114,7 +160,8 @@ fn center() -> Result<Retained<UNUserNotificationCenter>, NotifyTestError> {
 
 type NotificationResult = Result<(), NotifyTestError>;
 
-fn check_authorization() -> Result<oneshot::Receiver<NotificationResult>, NotifyTestError> {
+fn query_authorization_status(
+) -> Result<oneshot::Receiver<Result<UNAuthorizationStatus, NotifyTestError>>, NotifyTestError> {
     let center = center()?;
     let (tx, rx) = oneshot::channel();
     let tx = Mutex::new(Some(tx));
@@ -122,12 +169,7 @@ fn check_authorization() -> Result<oneshot::Receiver<NotificationResult>, Notify
         if let Some(tx) = tx.lock().take() {
             // SAFETY: `settings` is a valid non-null system object for the duration of this callback.
             let status = unsafe { settings.as_ref().authorizationStatus() };
-            let result = if is_authorized_status(status) {
-                Ok(())
-            } else {
-                Err(NotifyTestError::Denied)
-            };
-            let _ = tx.send(result);
+            let _ = tx.send(Ok(status));
         }
     });
     center.getNotificationSettingsWithCompletionHandler(&completion);
@@ -204,11 +246,11 @@ fn map_error(error: &NSError) -> NotifyTestError {
     }
 }
 
-async fn wait_for(
-    rx: oneshot::Receiver<NotificationResult>,
+async fn wait_for<T>(
+    rx: oneshot::Receiver<Result<T, NotifyTestError>>,
     timeout: Duration,
     operation: &str,
-) -> NotificationResult {
+) -> Result<T, NotifyTestError> {
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(NotifyTestError::System {
@@ -231,5 +273,29 @@ mod tests {
         assert!(is_authorized_status(UNAuthorizationStatus::Ephemeral));
         assert!(!is_authorized_status(UNAuthorizationStatus::NotDetermined));
         assert!(!is_authorized_status(UNAuthorizationStatus::Denied));
+    }
+
+    #[test]
+    fn map_authorization_status_covers_all_variants() {
+        assert_eq!(
+            map_authorization_status(UNAuthorizationStatus::Authorized),
+            NotifyAuthStatus::Authorized
+        );
+        assert_eq!(
+            map_authorization_status(UNAuthorizationStatus::Provisional),
+            NotifyAuthStatus::Authorized
+        );
+        assert_eq!(
+            map_authorization_status(UNAuthorizationStatus::Ephemeral),
+            NotifyAuthStatus::Authorized
+        );
+        assert_eq!(
+            map_authorization_status(UNAuthorizationStatus::NotDetermined),
+            NotifyAuthStatus::NotDetermined
+        );
+        assert_eq!(
+            map_authorization_status(UNAuthorizationStatus::Denied),
+            NotifyAuthStatus::Denied
+        );
     }
 }
