@@ -10,6 +10,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof Ipc>()),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 	getImageThumbnail: vi.fn(async (p: string) => p),
+	getToolDetail: vi.fn(),
 }));
 vi.mock("../../lib/events", async (importOriginal) => ({
 	...(await importOriginal<typeof Events>()),
@@ -18,9 +19,23 @@ vi.mock("../../lib/events", async (importOriginal) => ({
 
 import { ToolCard, toolActivityLabel } from "./ToolCard";
 import { tNow } from "../../stores/language";
+import { getToolDetail } from "../../lib/ipc";
 
 afterEach(cleanup);
 
+describe("on-demand running detail", () => {
+	it("refreshes an expanded tool on a details-only revision", async () => {
+		vi.mocked(getToolDetail).mockResolvedValue({ toolCallId: "revision-call", toolName: "bash", isError: false, args: {}, text: "same", details: null, images: [] });
+		const props = { sessionId: "revision-session", callId: "revision-call", name: "bash", status: "running", expanded: true, bodyOmitted: true, textChars: 4, imageCount: 0 } as const;
+		const view = render(<ToolCard {...props} detailRevision={1} />);
+		await waitFor(() => expect(getToolDetail).toHaveBeenCalledTimes(1));
+		vi.mocked(getToolDetail).mockResolvedValue({ toolCallId: "revision-call", toolName: "bash", isError: false, args: {}, text: "next", details: null, images: [] });
+		view.rerender(<ToolCard {...props} detailRevision={2} />);
+		await waitFor(() => expect(getToolDetail).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(screen.getByText("next")).toBeTruthy());
+		vi.mocked(getToolDetail).mockClear();
+	});
+});
 describe("wait tool", () => {
 	it("reads as 等待 + its description, not a generic tool call", () => {
 		expect(toolActivityLabel("wait", {}, "Wait for scout result", "running")).toEqual({

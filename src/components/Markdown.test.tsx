@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: vi.fn(() => false) }));
 vi.mock("../features/chat/mermaidRender", () => ({
 	currentMermaidMode: () => "dark",
 	renderMermaidSvg: vi.fn(async () => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><text>A to B</text></svg>'),
@@ -16,8 +16,15 @@ import { Markdown, splitHeadBlocks } from "./Markdown";
 import { pendingMarkdownAssets } from "../features/chat/markdownAssets";
 import { suppressWebViewContextMenu } from "../lib/webviewContextMenu";
 import { tNow } from "../stores/language";
+import { isTauri } from "@tauri-apps/api/core";
+import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
+vi.mock("../features/chat/ToolOutputGallery", () => ({ useImageThumbnail: vi.fn((): string | undefined => undefined) }));
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.mocked(isTauri).mockReturnValue(false);
+	vi.mocked(useImageThumbnail).mockReturnValue(undefined);
+});
 
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
 
@@ -307,6 +314,23 @@ describe("Markdown images", () => {
 		const out = html("![p](/Users/me/pic.png)");
 		expect(out).toContain('src="/Users/me/pic.png"');
 		expect(out).not.toContain("<button");
+	});
+
+	it("waits for an interactive Tauri thumbnail before rendering an image", () => {
+		vi.mocked(isTauri).mockReturnValue(true);
+		const view = render(<Markdown text="![p](/Users/me/pic.png)" />);
+		expect(view.queryByRole("img")).toBeNull();
+		expect(useImageThumbnail).toHaveBeenLastCalledWith("/Users/me/pic.png", 640);
+		vi.mocked(useImageThumbnail).mockReturnValue("/cache/thumb.webp");
+		view.rerender(<Markdown text="![p](/Users/me/pic.png)" streaming />);
+		expect(view.getByRole("img").getAttribute("src")).toBe("/cache/thumb.webp");
+	});
+
+	it("renders export images synchronously even inside Tauri", () => {
+		vi.mocked(isTauri).mockReturnValue(true);
+		const out = renderToStaticMarkup(<Markdown text="![p](/Users/me/pic.png)" exportMode />);
+		expect(out).toContain('src="/Users/me/pic.png"');
+		expect(useImageThumbnail).toHaveBeenLastCalledWith(undefined, 640);
 	});
 
 	it("still renders a data: image", () => {

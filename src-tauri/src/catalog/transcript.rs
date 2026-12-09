@@ -416,6 +416,81 @@ pub(crate) fn slim_tool_args(tool_name: &str, args: &Value) -> (Value, bool) {
 
     for (k, v) in map {
         let key = k.as_str();
+        if key == "input" {
+            if let Some(input) = v.as_str() {
+                static HEADER: LazyLock<regex::Regex> = LazyLock::new(|| {
+                    regex::Regex::new(r"^\[(.+)#[0-9A-Za-z]{2,8}\][ \t]*$").unwrap()
+                });
+                let mut paths = Vec::new();
+                for line in input.lines() {
+                    if let Some(header) = HEADER.captures(line) {
+                        let path = &header[1];
+                        if !paths.iter().any(|p: &Value| p.as_str() == Some(path)) {
+                            paths.push(Value::String(path.to_owned()));
+                            if paths.len() == 64 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !paths.is_empty() && !out.contains_key("paths") {
+                    out.insert("paths".into(), Value::Array(paths));
+                }
+            }
+            omitted = true;
+            continue;
+        }
+
+        if matches!(lower.as_str(), "task" | "agent") && key == "tasks" {
+            if let Value::Array(items) = v {
+                let mut tasks = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(fields) = item.as_object() else {
+                        omitted = true;
+                        continue;
+                    };
+                    let mut task = serde_json::Map::new();
+                    for (field, value) in fields {
+                        let preview_chars = match field.as_str() {
+                            "task" => TASK_PREVIEW_MAX_CHARS,
+                            "id" | "name" | "agent" | "description" | "solutionSpace" => {
+                                LONG_LABEL_ARG_PREVIEW_CHARS
+                            }
+                            _ => {
+                                omitted = true;
+                                if !is_known_heavy_arg_key(field) {
+                                    if let Some(bytes) =
+                                        json_exceeds_bytes(value, UNKNOWN_FIELD_MAX_BYTES)
+                                    {
+                                        warn_oversized_unknown_field(tool_name, field, bytes);
+                                    }
+                                }
+                                continue;
+                            }
+                        };
+                        let too_large = json_exceeds_bytes(value, ARG_VALUE_MAX_BYTES).is_some();
+                        if let Some(text) = value.as_str() {
+                            if field == "task" || too_large {
+                                if let Some(preview) = truncate_chars(text, preview_chars) {
+                                    task.insert(field.clone(), Value::String(preview));
+                                    omitted = true;
+                                    continue;
+                                }
+                            }
+                        }
+                        if too_large {
+                            omitted = true;
+                        } else {
+                            task.insert(field.clone(), value.clone());
+                        }
+                    }
+                    tasks.push(Value::Object(task));
+                }
+                out.insert(k.clone(), Value::Array(tasks));
+                continue;
+            }
+        }
+
         if key == "task" {
             if let Some(s) = v.as_str() {
                 if let Some(short) = truncate_chars(s, TASK_PREVIEW_MAX_CHARS) {
@@ -452,6 +527,7 @@ pub(crate) fn slim_tool_args(tool_name: &str, args: &Value) -> (Value, bool) {
                 | "file"
                 | "filePath"
                 | "target_file"
+                | "paths"
                 | "command"
                 | "cmd"
                 | "pattern"
@@ -1863,6 +1939,56 @@ mod tests {
                 "spaceId": "custom-writing"
             }))
         );
+    }
+
+    #[test]
+    fn compact_hashline_edit_preserves_target_paths() {
+        let (args, omitted) = slim_tool_args(
+            "edit",
+            &serde_json::json!({
+                "input": "[src/a.ts#1A2B]\nPUT 1.=1:\n+hi\n[src/b.ts#3C4D]\nPUT 2.=2:\n+yo\n"
+            }),
+        );
+        assert!(omitted);
+        assert_eq!(
+            args,
+            serde_json::json!({ "paths": ["src/a.ts", "src/b.ts"] })
+        );
+    }
+
+    #[test]
+    fn compact_task_batch_preserves_lightweight_identities() {
+        for tool in ["task", "agent"] {
+            let (args, omitted) = slim_tool_args(
+                tool,
+                &serde_json::json!({
+                    "context": "shared context",
+                    "assignment": "heavy assignment",
+                    "tasks": [{
+                        "id": "worker-1",
+                        "name": "Parser",
+                        "agent": "task",
+                        "description": "Parse input",
+                        "solutionSpace": "backend",
+                        "task": "x".repeat(200),
+                        "assignment": "full assignment",
+                        "extra": "y".repeat(5000)
+                    }]
+                }),
+            );
+            assert!(omitted);
+            assert_eq!(
+                args,
+                serde_json::json!({ "tasks": [{
+                "id": "worker-1",
+                "name": "Parser",
+                "agent": "task",
+                "description": "Parse input",
+                "solutionSpace": "backend",
+                "task": "x".repeat(160)
+            }] })
+            );
+        }
     }
 
     #[test]

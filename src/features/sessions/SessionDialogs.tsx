@@ -662,7 +662,7 @@ function TakeoverModal({
 /**
  * Root session dialogs component:
  * Rendered once in SessionSidebar, portaled to document.body at Z_LAYER.modal.
- * Eliminates inline modals inside the backdrop-filtered sidebar column (R2).
+ * Eliminates inline modals inside the sidebar column (R2).
  */
 export function SessionDialogs() {
 	const archiveTarget = useSessionActions((s) => s.archiveWorktreeTarget);

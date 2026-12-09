@@ -8,6 +8,7 @@ import clsx from "clsx";
 import { Bot, Check, Clock, Loader2, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SubagentSummary } from "../../../lib/contracts";
+import { getToolDetail } from "../../../lib/ipc";
 import { type DiskSubscription, subscribeDiskSubagents } from "./diskPoller";
 import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
@@ -32,6 +33,7 @@ export interface TaskToolBlockProps {
 	toolCallId: string;
 	/** task tool args (batch {context,tasks[]} or flat). */
 	args: unknown;
+	argsOmitted?: boolean;
 	status: "running" | "done" | "error" | "called";
 	/** TaskToolDetails from tool result / live tool (may be null). */
 	details: unknown | null;
@@ -211,6 +213,7 @@ export function TaskToolBlock({
 	sessionId,
 	toolCallId,
 	args,
+	argsOmitted,
 	status,
 	details,
 	resultText,
@@ -232,6 +235,18 @@ export function TaskToolBlock({
 	const [expandedAll, setExpandedAll] = useState(false);
 	const [sheetId, setSheetId] = useState<string | null>(null);
 	const [fileList, setFileList] = useState<SubagentSummary[] | null>(null);
+	const [hydratedArgs, setHydratedArgs] = useState<unknown>(null);
+	useEffect(() => {
+		setHydratedArgs(null);
+		if (sheetId === null || !argsOmitted) return;
+		let cancelled = false;
+		getToolDetail(sessionId, toolCallId).then((detail) => {
+			if (!cancelled) setHydratedArgs(detail.args);
+		}).catch(() => {
+			// Keep the compact summary available if full arguments cannot be loaded.
+		});
+		return () => { cancelled = true; };
+	}, [sheetId, argsOmitted, sessionId, toolCallId]);
 
 	const liveSubagents = useLive((s) => s.sessions[sessionId]?.subagents);
 	const liveSessionFile = useLive((s) => {
@@ -272,7 +287,7 @@ export function TaskToolBlock({
 	const { context, rows } = useMemo(
 		() =>
 			mergeAgents({
-				args,
+				args: hydratedArgs ?? args,
 				details: taskDetails,
 				fileList,
 				liveSubagents,
@@ -280,7 +295,7 @@ export function TaskToolBlock({
 				callStatus: status,
 				resultText,
 			}),
-		[args, taskDetails, fileList, liveSubagents, toolCallId, status, resultText],
+		[args, hydratedArgs, taskDetails, fileList, liveSubagents, toolCallId, status, resultText],
 	);
 
 	const counts = countStatuses(rows.map((r) => r.status));

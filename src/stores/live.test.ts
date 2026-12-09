@@ -15,6 +15,15 @@ beforeEach(() => {
 });
 
 describe("live reducer — streaming lifecycle", () => {
+	it("revises tool details for every update and completion even with equal output sizes", () => {
+		frame({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash", args: {} });
+		frame({ type: "tool_execution_update", toolCallId: "c1", partialResult: { bodyOmitted: true, textChars: 4, imageCount: 0, details: { phase: "one" } } });
+		expect(live().tools.c1.detailRevision).toBe(1);
+		frame({ type: "tool_execution_update", toolCallId: "c1", partialResult: { bodyOmitted: true, textChars: 4, imageCount: 0, details: { phase: "two" } } });
+		expect(live().tools.c1.detailRevision).toBe(2);
+		frame({ type: "tool_execution_end", toolCallId: "c1", result: { bodyOmitted: true, textChars: 4, imageCount: 0 } });
+		expect(live().tools.c1.detailRevision).toBe(3);
+	});
 	it.each([
 		{ type: "agent_end", isTerminal: true },
 		{ type: "agent_end", isTerminal: false, awaitingAsyncWork: true },

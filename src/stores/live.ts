@@ -130,6 +130,7 @@ export interface LiveTool {
 	diffAdds?: number;
 	diffDels?: number;
 	imageCount?: number;
+	detailRevision?: number;
 	/** Start time epoch ms */
 	startedAt?: number;
 	/** End time epoch ms */
@@ -1158,6 +1159,7 @@ function reduce(
 					...live.tools,
 					[id]: {
 						...tool,
+						detailRevision: (tool.detailRevision ?? 0) + 1,
 						text: resultText(partial),
 						// TaskToolDetails arrive here (progress/results), keep them.
 						details: partial.details ?? tool.details,
@@ -1181,6 +1183,7 @@ function reduce(
 				typeof frame.timestamp === "number" ? frame.timestamp : Date.now();
 			const completed: LiveTool = {
 				...tool,
+				detailRevision: (tool.detailRevision ?? 0) + 1,
 				status: frame.isError === true ? "error" : "done",
 				text: resultText(result) || tool.text,
 				details: result.details ?? null,

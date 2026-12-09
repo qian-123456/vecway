@@ -411,6 +411,7 @@ function ToolCardBodyImpl({
 	diffAdds,
 	diffDels,
 	imageCount,
+	detailRevision,
 	expanded,
 	callId,
 	startedAt: _startedAt,
@@ -430,6 +431,7 @@ function ToolCardBodyImpl({
 	diffAdds?: number;
 	diffDels?: number;
 	imageCount?: number;
+	detailRevision?: number;
 	expanded?: boolean;
 	/** Stable call id; keys the remembered open state. */
 	callId?: string;
@@ -470,7 +472,7 @@ function ToolCardBodyImpl({
 		const delay = status === "running" ? Math.max(0, 400 - (Date.now() - lastFetchAt.current)) : 0;
 		const timer = setTimeout(fetchDetail, delay);
 		return () => { cancelled = true; clearTimeout(timer); };
-	}, [open, bodyOmitted, argsOmitted, sessionId, callId, textChars, imageCount, status]);
+	}, [open, bodyOmitted, argsOmitted, sessionId, callId, textChars, imageCount, detailRevision, status]);
 	const args = detail?.args ?? initialArgs;
 	const output = detail ? detail.text : initialOutput;
 	const details = detail ? detail.details : initialDetails;

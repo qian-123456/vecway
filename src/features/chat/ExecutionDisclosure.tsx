@@ -574,6 +574,7 @@ export function TurnSteps({
 						sessionId={sessionId}
 						toolCallId={call.id}
 						args={call.args}
+						argsOmitted={call.argsOmitted ?? live?.argsOmitted}
 						status={status}
 						details={res?.details ?? live?.details ?? null}
 						resultText={res?.text}
@@ -597,6 +598,7 @@ export function TurnSteps({
 						diffAdds={res?.diffAdds ?? live?.diffAdds}
 						diffDels={res?.diffDels ?? live?.diffDels}
 						imageCount={res?.imageCount ?? live?.imageCount}
+						detailRevision={live?.detailRevision}
 						expanded={forceFor(step) ?? undefined}
 						callId={call.id}
 						startedAt={live?.startedAt}

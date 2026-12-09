@@ -859,7 +859,9 @@ export function AboutSection() {
 															: t("settingsSections.about.selfTestSeverityWarning")}
 													</Chip>
 													<span className="min-w-0 flex-1 break-words text-[var(--text)]">
-														{item.label}
+														{["version", "rpc_handshake", "extension_probe", "transcript_contract"].includes(item.id)
+															? t(`settingsSections.about.selfTestChecks.${item.id as "version" | "rpc_handshake" | "extension_probe" | "transcript_contract"}`)
+															: item.label}
 													</span>
 												</div>
 												{item.detail ? (

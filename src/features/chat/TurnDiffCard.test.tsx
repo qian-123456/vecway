@@ -17,6 +17,7 @@ vi.mock("../../stores/filePreview", () => ({
 import { gitDiff, gitDiffStats } from "../../lib/ipc";
 import { clearTurnDiffStatsCacheForTest, TurnDiffCard } from "./TurnDiffCard";
 import { collectTurnDiffSummary, hasTurnEditedFiles, isLocalFilePath } from "./turnDiffs";
+import { toolFilePaths } from "./turnGrouping";
 
 afterEach(() => {
 	cleanup();
@@ -37,6 +38,12 @@ const makeToolStep = (
 });
 
 describe("TurnDiffCard & collectTurnDiffSummary", () => {
+	it("discovers compacted hashline target paths", () => {
+		const args = { paths: ["src/a.ts", "src/b.ts", "src/a.ts", "", " "] };
+		expect(toolFilePaths(args)).toEqual(["src/a.ts", "src/b.ts"]);
+		const summary = collectTurnDiffSummary({ steps: [makeToolStep("compact", "edit", args)] });
+		expect(summary.files.map((file) => file.path)).toEqual(["src/a.ts", "src/b.ts"]);
+	});
 	it("renders nothing when a turn only ran read/search tools without file changes", () => {
 		const steps: StepShape[] = [
 			makeToolStep("c1", "read", { path: "src/app.tsx" }, {

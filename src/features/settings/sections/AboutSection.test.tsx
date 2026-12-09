@@ -34,6 +34,19 @@ vi.mock("../useAppSettings", () => ({
 }));
 
 describe("AboutSection changelog & markdown notes", () => {
+	it("localizes known engine checks while preserving unknown labels", () => {
+		useOmpUpdate.setState({ selfTest: {
+			passed: true, criticalFailure: false, durationMs: 1,
+			checks: ["version", "rpc_handshake", "extension_probe", "transcript_contract", "custom"].map((id) => ({
+				id, label: `Raw ${id}`, severity: "critical" as const, passed: true,
+			})),
+		} });
+		render(<AboutSection />);
+		for (const title of ["OMP 版本", "RPC 握手", "扩展探测", "会话记录协议", "Raw custom"]) {
+			expect(screen.getByText(title)).toBeTruthy();
+		}
+		expect(screen.queryByText("Raw version")).toBeNull();
+	});
 	beforeEach(() => {
 		useSessions.setState({ sessions: {} });
 		useOmpUpdate.setState({
@@ -358,7 +371,7 @@ describe("AboutSection two-gate OMP compatibility verification", () => {
 		expect(runSelfTest).toHaveBeenCalledOnce();
 		expect(screen.getByText("检测到关键不兼容")).toBeTruthy();
 		expect(screen.getByText("412 ms")).toBeTruthy();
-		expect(screen.getByText("OMP 版本握手")).toBeTruthy();
+		expect(screen.getByText("OMP 版本")).toBeTruthy();
 		expect(screen.getByText("RPC get_state 响应格式")).toBeTruthy();
 		expect(screen.getByText("missing field sessionId in response payload")).toBeTruthy();
 		expect(screen.getByText("legacy hook deprecated")).toBeTruthy();

@@ -4,7 +4,7 @@
  * --link. hljs token colors are scoped per theme in index.css. */
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import clsx from "clsx";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import React, { Suspense, use, useMemo, useState } from "react";
@@ -497,12 +497,14 @@ function localImagePath(src: string, cwd: string | null, home: string | null): s
  */
 function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) {
 	const { cwd, home, sessionId } = useLinkBase();
+	const { exportMode } = React.useContext(MarkdownContext);
 	const { t } = useT();
 	const [failedSrc, setFailedSrc] = useState<string | null>(null);
 	const [loadedRemote, setLoadedRemote] = useState<string | null>(null);
 	const [previewOpen, setPreviewOpen] = useState(false);
 	const localPath = typeof src === "string" && src.length > 0 && !/^(https?:|data:)/i.test(src) ? localImagePath(src, cwd, home) : undefined;
-	const thumbnail = useImageThumbnail(localPath, 640);
+	const useThumbnail = isTauri() && !exportMode;
+	const thumbnail = useImageThumbnail(useThumbnail ? localPath : undefined, 640);
 	if (typeof src !== "string" || !src) return null;
 	const remote = /^https?:\/\//i.test(src);
 	const inlineData = /^data:/i.test(src);
@@ -542,7 +544,8 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 			</button>
 		);
 	}
-	const resolved = remote || inlineData ? src : thumbnail;
+	if (localPath && useThumbnail && thumbnail === undefined) return null;
+	const resolved = remote || inlineData ? src : localPath && !useThumbnail ? convertFileSrc(localPath) : thumbnail;
 	return <>
 		<img
 			src={resolved || undefined}

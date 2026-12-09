@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::UNIX_EPOCH;
 
+use image::ImageDecoder;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn write_lock(path: &Path) -> Arc<parking_lot::Mutex<()>> {
@@ -236,6 +237,7 @@ pub fn get_image_thumbnail_in(
     hasher.update(mtime_nanos.to_le_bytes());
     hasher.update(meta.len().to_le_bytes());
     hasher.update(max_dim.to_le_bytes());
+    hasher.update(b"|v2");
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
     for b in digest {
@@ -253,12 +255,18 @@ pub fn get_image_thumbnail_in(
     }
 
     std::fs::create_dir_all(thumbs_dir).map_err(|e| format!("创建缩略图目录失败：{e}"))?;
-    let img = image::ImageReader::open(src_path)
+    let mut decoder = image::ImageReader::open(src_path)
         .map_err(|e| format!("打开图片失败：{e}"))?
         .with_guessed_format()
         .map_err(|e| format!("识别图片格式失败：{e}"))?
-        .decode()
+        .into_decoder()
         .map_err(|e| format!("解码图片失败：{e}"))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img =
+        image::DynamicImage::from_decoder(decoder).map_err(|e| format!("解码图片失败：{e}"))?;
+    img.apply_orientation(orientation);
     let thumb = img.thumbnail(max_dim, max_dim);
     let has_alpha = img.color().has_alpha();
     let dest = if has_alpha { cached_png } else { cached_jpg };
@@ -512,5 +520,33 @@ mod tests {
         assert_eq!(cached, thumb_out);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_thumbnail_applies_exif_orientation() {
+        let base = std::env::temp_dir().join(format!("ompws-thumb-{}", uuid::Uuid::new_v4()));
+        let thumbs = base.join("thumbnails");
+        std::fs::create_dir_all(&base).unwrap();
+        let source = base.join("rotated.jpg");
+        image::RgbImage::from_pixel(400, 200, image::Rgb([10, 20, 30]))
+            .save(&source)
+            .unwrap();
+        let jpeg = std::fs::read(&source).unwrap();
+        // APP1 contains a little-endian TIFF IFD with Orientation = 6 (90° clockwise).
+        let exif = [
+            0xff, 0xe1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0, 0, b'I', b'I', 0x2a, 0, 8, 0, 0, 0,
+            1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut oriented = Vec::with_capacity(jpeg.len() + exif.len());
+        oriented.extend_from_slice(&jpeg[..2]);
+        oriented.extend_from_slice(&exif);
+        oriented.extend_from_slice(&jpeg[2..]);
+        std::fs::write(&source, oriented).unwrap();
+
+        let output = get_image_thumbnail_in(&source, &thumbs, Some(100)).unwrap();
+        assert_ne!(output, source.to_string_lossy());
+        let thumbnail = image::open(output).unwrap();
+        assert_eq!((thumbnail.width(), thumbnail.height()), (50, 100));
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

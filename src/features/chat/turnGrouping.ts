@@ -879,6 +879,10 @@ export function toolFilePaths(args: unknown): string[] {
 		const v = o[k];
 		if (typeof v === "string" && v) return [v];
 	}
+	if (Array.isArray(o.paths)) {
+		const paths = [...new Set(o.paths.filter((path): path is string => typeof path === "string" && path.trim().length > 0))];
+		if (paths.length > 0) return paths;
+	}
 	if (typeof o.input !== "string") return [];
 	const out: string[] = [];
 	for (const line of o.input.split("\n")) {
