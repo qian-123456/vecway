@@ -38,6 +38,58 @@ const API_FAST_MODELS: Record<string, true> = {
 
 export type FastModeChannel = "api" | "codex";
 
+export type SpeedTier = "slow" | "standard" | "fast" | "ultrafast";
+
+function hasLiveModelMatch(snapshot: unknown, modelKey: string): Record<string, unknown> | null {
+	if (!snapshot || typeof snapshot !== "object") return null;
+	const state = snapshot as Record<string, unknown>;
+	if (!state.model || typeof state.model !== "object") return null;
+	const model = state.model as Record<string, unknown>;
+	if (typeof model.id !== "string" || typeof model.provider !== "string") return null;
+	return `${model.provider}/${model.id}` === modelKey ? state : null;
+}
+
+/**
+ * Resolve all selectable speed tiers for the current session/model in ascending order.
+ * Returns an empty list when only standard speed is available.
+ * - `slow` appears when the live OMP session reports `slowModeSupported === true`.
+ * - `fast` appears when a verified first-party fast channel is available (live or offline).
+ * - `ultrafast` is ready to appear automatically once OMP RPC exposes `ultrafastModeSupported === true`.
+ */
+export function resolveAvailableSpeedTiers(
+	snapshot: unknown,
+	modelKey: string,
+	channel: FastModeChannel | null,
+): SpeedTier[] {
+	const state = hasLiveModelMatch(snapshot, modelKey);
+	const tiers: SpeedTier[] = [];
+	if (state?.slowModeSupported === true) tiers.push("slow");
+	tiers.push("standard");
+	if (channel !== null) tiers.push("fast");
+	if (state?.ultrafastModeSupported === true) tiers.push("ultrafast");
+	return tiers.length > 1 ? tiers : [];
+}
+
+/** Resolve the currently active speed tier from live state or local draft state. */
+export function resolveActiveSpeedTier(
+	snapshot: unknown,
+	availableTiers: readonly SpeedTier[],
+	isDraft: boolean,
+	draftFastMode: boolean | null,
+): SpeedTier {
+	if (isDraft) {
+		return draftFastMode === true && availableTiers.includes("fast") ? "fast" : "standard";
+	}
+	if (!snapshot || typeof snapshot !== "object") return "standard";
+	const state = snapshot as Record<string, unknown>;
+	if (state.ultrafastModeActive === true && availableTiers.includes("ultrafast")) return "ultrafast";
+	if (state.fastModeActive === true && availableTiers.includes("fast")) return "fast";
+	if (state.slowModeEnabled === true && state.slowModeSupported === true && availableTiers.includes("slow")) {
+		return "slow";
+	}
+	return "standard";
+}
+
 function normalizeEndpoint(baseUrl: string): string {
 	return baseUrl.replace(/\/+$/, "");
 }

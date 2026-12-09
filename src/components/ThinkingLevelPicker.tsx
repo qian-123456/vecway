@@ -46,6 +46,8 @@ export function ThinkingLevelPicker({
 	onSelect,
 	accessory,
 	fastMode = false,
+	closeListSignal,
+	onListOpenChange,
 	onConfigure = () => openSettingsTarget("providers"),
 	tight = false,
 	variant = "ghost",
@@ -66,6 +68,10 @@ export function ThinkingLevelPicker({
 	accessory?: ReactNode;
 	/** Fast mode active: animates the effort slider track with warp-speed particles. */
 	fastMode?: boolean;
+	/** Incrementing token to close the internal thinking-level dropdown menu when a sibling menu opens. */
+	closeListSignal?: number;
+	/** Notifies the host when the internal thinking-level dropdown menu opens or closes. */
+	onListOpenChange?: (open: boolean) => void;
 	/** Opens model settings from the 「未配置思考等级」 chip; defaults to Settings ▸ API 供应商. */
 	onConfigure?: () => void;
 	/** Tighter horizontal padding for a crowded toolbar. */
@@ -172,7 +178,15 @@ export function ThinkingLevelPicker({
 					onDismiss={() => onOpenChange(false)}
 					className="w-[280px] max-w-[calc(100vw-16px)] rounded-[20px] border border-[var(--line,var(--border-divider))] !bg-[var(--bg-panel)] shadow-apple-modal"
 				>
-					<ThinkingLevelControl levels={levels} value={value} onSelect={onSelect} accessory={accessory} fastMode={fastMode} />
+					<ThinkingLevelControl
+						levels={levels}
+						value={value}
+						onSelect={onSelect}
+						accessory={accessory}
+						fastMode={fastMode}
+						closeListSignal={closeListSignal}
+						onListOpenChange={onListOpenChange}
+					/>
 				</FloatingLayer>
 			)}
 		</div>
@@ -209,19 +223,37 @@ function ThinkingLevelControl({
 	onSelect,
 	accessory,
 	fastMode = false,
+	closeListSignal,
+	onListOpenChange,
 }: {
 	levels: string[];
 	value: string;
 	onSelect: (level: string) => void;
 	accessory?: ReactNode;
 	fastMode?: boolean;
+	closeListSignal?: number;
+	onListOpenChange?: (open: boolean) => void;
 }) {
 	const { t } = useT();
 	// Level the slider shows ahead of `value`: while dragging, and after a commit
 	// until the caller reports the new value.
 	const [preview, setPreview] = useState<string | null>(null);
 	useEffect(() => setPreview(null), [value]);
-	const [listOpen, setListOpen] = useState(false);
+	const [listOpen, setListOpenState] = useState(false);
+	const setListOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+		setListOpenState((prev) => {
+			const resolved = typeof next === "function" ? next(prev) : next;
+			if (resolved !== prev) onListOpenChange?.(resolved);
+			return resolved;
+		});
+	};
+	const lastCloseSignal = useRef(closeListSignal);
+	useEffect(() => {
+		if (closeListSignal !== undefined && closeListSignal !== lastCloseSignal.current) {
+			lastCloseSignal.current = closeListSignal;
+			setListOpenState(false);
+		}
+	}, [closeListSignal]);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const listId = useId();

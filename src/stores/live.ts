@@ -1688,6 +1688,18 @@ function reduce(
 						},
 					};
 				}
+				case "set_slow_mode": {
+					const prev = live.state ?? {};
+					const slowModeEnabled = typeof data.enabled === "boolean" ? data.enabled : prev.slowModeEnabled;
+					if (slowModeEnabled === prev.slowModeEnabled) return live;
+					return {
+						...live,
+						state: {
+							...prev,
+							...(slowModeEnabled !== undefined ? { slowModeEnabled } : {}),
+						},
+					};
+				}
 				case "get_subagents": {
 					// Only running agents are listed; finished ones stay client-side.
 					if (!Array.isArray(data.subagents)) return live;

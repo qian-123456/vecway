@@ -371,4 +371,104 @@ describe("ComposerFastMode", () => {
 		renderInThinkingPicker("openai/gpt-5.4", draftId);
 		expect(screen.queryByRole("button", { name: /响应速度|Response speed/ })).toBeNull();
 	});
+
+	it("opens a speed dropdown menu on the bolt when multiple speed tiers are supported and switches cleanly between Slow, Standard, and Fast", async () => {
+		useLive.setState({
+			sessions: {
+				[SID]: {
+					...emptySessionLive(),
+					alive: true,
+					state: codexState({ slowModeSupported: true, slowModeEnabled: false }),
+				},
+			},
+		});
+		h.rpcSend.mockImplementation(async (_sid, cmd) => {
+			const c = cmd as { type: string; enabled?: boolean };
+			if (c.type === "set_fast_mode") {
+				const next = Boolean(c.enabled);
+				useLive.getState().reduceFrame({
+					sessionId: SID,
+					frame: {
+						type: "response",
+						command: "set_fast_mode",
+						success: true,
+						data: { enabled: next, active: next },
+					},
+				});
+				return { data: { enabled: next, active: next } };
+			}
+			if (c.type === "set_slow_mode") {
+				const next = Boolean(c.enabled);
+				useLive.getState().reduceFrame({
+					sessionId: SID,
+					frame: {
+						type: "response",
+						command: "set_slow_mode",
+						success: true,
+						data: { enabled: next },
+					},
+				});
+				return { data: { enabled: next } };
+			}
+			return {};
+		});
+
+		renderInThinkingPicker("openai-codex/gpt-6.2-sol");
+
+		const boltBtn = screen.getByRole("button", { name: /响应速度：标准|Response speed: Standard/ });
+		expect(boltBtn.getAttribute("aria-haspopup")).toBe("menu");
+		expect(boltBtn.getAttribute("aria-expanded")).toBe("false");
+
+		fireEvent.click(boltBtn);
+		expect(boltBtn.getAttribute("aria-expanded")).toBe("true");
+		const menu = screen.getByRole("menu", { name: /响应速度|Response speed/ });
+		expect(menu).toBeTruthy();
+
+		// Switch to Slow
+		fireEvent.click(screen.getByRole("menuitemradio", { name: /Slow/ }));
+		await waitFor(() =>
+			expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "set_slow_mode", enabled: true }),
+		);
+		expect(screen.queryByRole("menu", { name: /响应速度|Response speed/ })).toBeNull();
+		// Outer thinking popover stays open
+		expect(screen.getByRole("slider")).toBeTruthy();
+
+		// Switch from Slow to Fast: disables slow then enables fast
+		const slowBolt = await screen.findByRole("button", { name: /响应速度：慢速|Response speed: Slow/ });
+		fireEvent.click(slowBolt);
+		fireEvent.click(screen.getByRole("menuitemradio", { name: /Fast/ }));
+		await waitFor(() =>
+			expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "set_slow_mode", enabled: false }),
+		);
+		await waitFor(() =>
+			expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "set_fast_mode", enabled: true }),
+		);
+		expect(screen.getByRole("slider").getAttribute("data-fast-mode")).toBe("true");
+	});
+
+	it("opens speed menu via callback when clicking the outside toolbar indicator in multi-tier mode", () => {
+		useLive.setState({
+			sessions: {
+				[SID]: {
+					...emptySessionLive(),
+					alive: true,
+					state: codexState({ slowModeSupported: true, slowModeEnabled: true }),
+				},
+			},
+		});
+		const onOpenSpeedMenu = vi.fn();
+		render(
+			<ComposerFastModeIndicator
+				sessionId={SID}
+				modelKey="openai-codex/gpt-6.2-sol"
+				onOpenSpeedMenu={onOpenSpeedMenu}
+			/>,
+		);
+
+		const badge = screen.getByRole("button", { name: /响应速度：慢速|Response speed: Slow/ });
+		expect(badge.className).toContain("text-emerald-600");
+		fireEvent.click(badge);
+		expect(onOpenSpeedMenu).toHaveBeenCalledTimes(1);
+		expect(h.rpcSend).not.toHaveBeenCalled();
+	});
 });

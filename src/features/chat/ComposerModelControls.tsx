@@ -28,6 +28,8 @@ export function ComposerModelControls({
 	fastModeIndicator,
 	thinkingAccessory,
 	fastMode,
+	closeThinkingListSignal,
+	onThinkingListOpenChange,
 	onThinkingOpenChange,
 	onEnsureModels,
 	onSelectModel,
@@ -53,6 +55,8 @@ export function ComposerModelControls({
 	fastModeIndicator?: ReactNode;
 	thinkingAccessory?: ReactNode;
 	fastMode?: boolean;
+	closeThinkingListSignal?: number;
+	onThinkingListOpenChange?: (open: boolean) => void;
 	onEnsureModels?: () => void;
 	onSelectModel: (key: string) => void | Promise<void>;
 	onSelectThinking: (level: string) => void | Promise<void>;
@@ -121,6 +125,8 @@ export function ComposerModelControls({
 					onOpenChange={onThinkingOpenChange}
 					accessory={thinkingAccessory}
 					fastMode={fastMode}
+					closeListSignal={closeThinkingListSignal}
+					onListOpenChange={onThinkingListOpenChange}
 					onSelect={(level) => void onSelectThinking(level)}
 					tight={toolbarTier >= TIER_TIGHT}
 				/>

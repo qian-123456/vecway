@@ -288,6 +288,8 @@ export function Composer({
 	const [modelOpen, setModelOpen] = useState(false);
 
 	const [thinkingOpen, setThinkingOpen] = useState(false);
+	const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+	const [closeThinkingListSignal, setCloseThinkingListSignal] = useState(0);
 
 
 	/** Hint line shown after picking an arg-taking command (`/name <arg>`). */
@@ -3438,12 +3440,37 @@ export function Composer({
 							modelOpen={modelOpen}
 							onModelOpenChange={setModelOpen}
 							thinkingOpen={thinkingOpen}
-							onThinkingOpenChange={setThinkingOpen}
+							onThinkingOpenChange={(next) => {
+								setThinkingOpen(next);
+								if (!next) setSpeedMenuOpen(false);
+							}}
+							closeThinkingListSignal={closeThinkingListSignal}
+							onThinkingListOpenChange={(listIsOpen) => {
+								if (listIsOpen) setSpeedMenuOpen(false);
+							}}
 							fastModeIndicator={(!planPreview || planMode) && current.value ? (
-								<ComposerFastModeIndicator key={`${sessionId}:${current.value}`} sessionId={sessionId} modelKey={current.value} />
+								<ComposerFastModeIndicator
+									key={`${sessionId}:${current.value}`}
+									sessionId={sessionId}
+									modelKey={current.value}
+									onOpenSpeedMenu={() => {
+										setCloseThinkingListSignal((n) => n + 1);
+										setThinkingOpen(true);
+										setSpeedMenuOpen(true);
+									}}
+								/>
 							) : undefined}
 							thinkingAccessory={(!planPreview || planMode) && current.value ? (
-								<ComposerFastMode key={`${sessionId}:${current.value}`} sessionId={sessionId} modelKey={current.value} />
+								<ComposerFastMode
+									key={`${sessionId}:${current.value}`}
+									sessionId={sessionId}
+									modelKey={current.value}
+									menuOpen={speedMenuOpen}
+									onMenuOpenChange={(next) => {
+										setSpeedMenuOpen(next);
+										if (next) setCloseThinkingListSignal((n) => n + 1);
+									}}
+								/>
 							) : undefined}
 							fastMode={(!planPreview || planMode) && current.value ? fastModeActive : false}
 							onEnsureModels={() => void loadModels()}

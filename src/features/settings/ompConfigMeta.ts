@@ -2620,8 +2620,8 @@ export const OMP_CONFIG_META: Record<string, OmpConfigMeta> = {
 		condition: "advisorEnabled",
 		description: "Service Tier for the advisor model. None = standard processing; Inherit = match the main agent's live per-family tiers; pick a value to apply it to the advisor model's family.",
 		type: "enum",
-		values: ["inherit", "none", "auto", "default", "flex", "scale", "priority"],
-		options: [{ value: "inherit", label: "Inherit", description: "Match the main agent's live per-family tiers" }, { value: "none", label: "None", description: "Standard processing" }, { value: "auto", label: "Auto", description: "Provider default tier selection (OpenAI family)" }, { value: "default", label: "Default", description: "Standard priority processing (OpenAI family)" }, { value: "flex", label: "Flex", description: "Flexible capacity tier (OpenAI/Google families)" }, { value: "scale", label: "Scale", description: "Scale Tier credits (OpenAI family)" }, { value: "priority", label: "Priority", description: "Priority on every supported family of the spawned model" }]
+		values: ["inherit", "none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+		options: [{ value: "inherit", label: "Inherit", description: "Match the main agent's live per-family tiers" }, { value: "none", label: "None", description: "Standard processing" }, { value: "auto", label: "Auto", description: "Provider default tier selection (OpenAI family)" }, { value: "default", label: "Default", description: "Standard priority processing (OpenAI family)" }, { value: "flex", label: "Flex", description: "Flexible capacity tier (OpenAI/Google families)" }, { value: "scale", label: "Scale", description: "Scale Tier credits (OpenAI family)" }, { value: "priority", label: "Priority", description: "Priority on every supported family of the spawned model" }, { value: "ultrafast", label: "Ultrafast", description: "Highest-speed tier when available (OpenAI family)" }]
 	},
 	"tier.anthropic": {
 		label: "Service Tier \\u2014 Anthropic",
@@ -2646,8 +2646,8 @@ export const OMP_CONFIG_META: Record<string, OmpConfigMeta> = {
 		tab: "model",
 		description: "Processing tier for OpenAI / OpenAI-Codex requests, and OpenAI-family models routed via OpenRouter (none = omit). Sent as `service_tier`.",
 		type: "enum",
-		values: ["none", "auto", "default", "flex", "scale", "priority"],
-		options: [{ value: "none", label: "None", description: "Omit service_tier (standard processing)" }, { value: "auto", label: "Auto", description: "Provider default tier selection" }, { value: "default", label: "Default", description: "Standard priority processing" }, { value: "flex", label: "Flex", description: "Lower cost, higher latency when available" }, { value: "scale", label: "Scale", description: "Scale Tier credits when available" }, { value: "priority", label: "Priority", description: "Faster, higher cost (premium request)" }]
+		values: ["none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+		options: [{ value: "none", label: "None", description: "Omit service_tier (standard processing)" }, { value: "auto", label: "Auto", description: "Provider default tier selection" }, { value: "default", label: "Default", description: "Standard priority processing" }, { value: "flex", label: "Flex", description: "Lower cost, higher latency when available" }, { value: "scale", label: "Scale", description: "Scale Tier credits when available" }, { value: "priority", label: "Priority", description: "Faster, higher cost (premium request)" }, { value: "ultrafast", label: "Ultrafast", description: "Highest-speed tier when available (higher usage rate)" }]
 	},
 	"tier.subagent": {
 		label: "Service Tier \\u2014 Subagent",
@@ -2655,8 +2655,8 @@ export const OMP_CONFIG_META: Record<string, OmpConfigMeta> = {
 		tab: "model",
 		description: "Service Tier for spawned task/eval subagents. Inherit = match the main agent's live per-family tiers (tracks /fast); pick a value to apply it to whichever family the subagent's model belongs to.",
 		type: "enum",
-		values: ["inherit", "none", "auto", "default", "flex", "scale", "priority"],
-		options: [{ value: "inherit", label: "Inherit", description: "Match the main agent's live per-family tiers" }, { value: "none", label: "None", description: "Standard processing" }, { value: "auto", label: "Auto", description: "Provider default tier selection (OpenAI family)" }, { value: "default", label: "Default", description: "Standard priority processing (OpenAI family)" }, { value: "flex", label: "Flex", description: "Flexible capacity tier (OpenAI/Google families)" }, { value: "scale", label: "Scale", description: "Scale Tier credits (OpenAI family)" }, { value: "priority", label: "Priority", description: "Priority on every supported family of the spawned model" }]
+		values: ["inherit", "none", "auto", "default", "flex", "scale", "priority", "ultrafast"],
+		options: [{ value: "inherit", label: "Inherit", description: "Match the main agent's live per-family tiers" }, { value: "none", label: "None", description: "Standard processing" }, { value: "auto", label: "Auto", description: "Provider default tier selection (OpenAI family)" }, { value: "default", label: "Default", description: "Standard priority processing (OpenAI family)" }, { value: "flex", label: "Flex", description: "Flexible capacity tier (OpenAI/Google families)" }, { value: "scale", label: "Scale", description: "Scale Tier credits (OpenAI family)" }, { value: "priority", label: "Priority", description: "Priority on every supported family of the spawned model" }, { value: "ultrafast", label: "Ultrafast", description: "Highest-speed tier when available (OpenAI family)" }]
 	},
 	"title.generator": {
 		label: "Title Generator",
