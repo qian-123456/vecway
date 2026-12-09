@@ -432,6 +432,7 @@ export function SessionSidebar() {
 	const summary = useSessions((s) => s.summary);
 	const hasMoreSessions = useSessions((s) => s.hasMore);
 	const loadingScopes = useSessions((s) => s.loadingScopes);
+	const scopeCursors = useSessions((s) => s.scopeCursors);
 	const hasLoaded = useSessions((s) => s.hasLoaded);
 	const loadSessions = useSessions((s) => s.load);
 	const storeLoadError = useSessions((s) => s.loadError);
@@ -2147,22 +2148,24 @@ export function SessionSidebar() {
 																			sessions={grpSessions}
 																			scopeKey={grpKey}
 																			totalCount={
-																				useSummaryCounts
+																				useSummaryCounts && !scopeCursors[grpKey]?.exhausted
 																					? summary?.byGroup[`${activeMode}|grp:${g.id}`]
 																					: undefined
 																			}
 																			loadingMore={Boolean(loadingScopes[grpKey])}
 																			onExpandMore={
-																				useSummaryCounts
-																					? (targetCount) =>
+																				useSummaryCounts && !scopeCursors[grpKey]?.exhausted
+																					? (targetCount) => {
+																							const cursorOffset =
+																								useSessions.getState().scopeCursors[grpKey]?.nextOffset ?? 0;
 																							void useSessions.getState().loadMoreForScope(grpKey, {
 																								mode: activeMode,
 																								workspaceId: "global",
 																								groupId: g.id,
 																								excludePinned: true,
-																								offset: grpSessions.length,
-																								limit: Math.max(EXPAND_PAGE_MIN, targetCount - grpSessions.length + 10),
-																							})
+																								limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
+																							});
+																						}
 																					: undefined
 																			}
 																			onSetCount={setSectionCount}
@@ -2291,12 +2294,13 @@ export function SessionSidebar() {
 													);
 												})}
 												{(() => {
-													const ungroupedTotal = useSummaryCounts
-														? (summary?.byGroup[`${activeMode}|__ungrouped`] ?? 0)
-														: 0;
+													const scopeKey = `${activeMode}|__ungrouped`;
+													const ungroupedTotal =
+														useSummaryCounts && !scopeCursors[scopeKey]?.exhausted
+															? (summary?.byGroup[scopeKey] ?? 0)
+															: 0;
 													const remainingUngrouped = Math.max(0, ungroupedTotal - noProjectSplit.ungrouped.length);
 													if (remainingUngrouped <= 0) return null;
-													const scopeKey = `${activeMode}|__ungrouped`;
 													return (
 														<div className="flex items-center py-1.5 px-3 text-[11px] font-medium select-none">
 															<span className="h-px flex-1 bg-[var(--border-divider)] opacity-40" />
@@ -2309,7 +2313,6 @@ export function SessionSidebar() {
 																		workspaceId: "global",
 																		groupId: "__ungrouped",
 																		excludePinned: true,
-																		offset: noProjectSplit.ungrouped.length,
 																		limit: EXPAND_PAGE_MIN,
 																	})
 																}
@@ -2458,8 +2461,9 @@ export function SessionSidebar() {
 															(liveSubs[0] && liveSubs[0].kind !== "default" && !liveSubs[0].isMain) ? (
 																liveSubs.map((sub) => {
 																	const subScopeKey = `${wg.workspace.id}|${sub.key}`;
+																	const subExhausted = Boolean(scopeCursors[subScopeKey]?.exhausted);
 																	const subTotalCount =
-																		useSummaryCounts && sub.path
+																		useSummaryCounts && !subExhausted && sub.path
 																			? summary?.byCwd[`${activeMode}|${wg.workspace.id}|${normalizeCwdForSummary(sub.path)}`]
 																			: undefined;
 																	return (
@@ -2470,16 +2474,18 @@ export function SessionSidebar() {
 																		totalCount={subTotalCount}
 																		loadingMore={Boolean(loadingScopes[subScopeKey])}
 																		onExpandMore={
-																			useSummaryCounts && sub.path
-																				? (targetCount) =>
+																			useSummaryCounts && !subExhausted && sub.path
+																				? (targetCount) => {
+																						const cursorOffset =
+																							useSessions.getState().scopeCursors[subScopeKey]?.nextOffset ?? 0;
 																						void useSessions.getState().loadMoreForScope(subScopeKey, {
 																							mode: activeMode,
 																							workspaceId: wg.workspace.id,
 																							cwdPrefix: sub.path,
 																							excludePinned: true,
-																							offset: sub.sessions.length,
-																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - sub.sessions.length + 10),
-																						})
+																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
+																						});
+																					}
 																				: undefined
 																		}
 																		onSetCount={setSectionCount}
@@ -2500,27 +2506,34 @@ export function SessionSidebar() {
 																	/>
 																	);
 																})
-															) : (
+															) : (() => {
+																const defaultScopeKey = `${wg.workspace.id}|default`;
+																const defaultExhausted = Boolean(scopeCursors[defaultScopeKey]?.exhausted);
+																const singleSubPath = wg.deletedSubgroups.length > 0 ? liveSubs[0]?.path : undefined;
+																const defaultTotalCount =
+																	useSummaryCounts && !defaultExhausted
+																		? singleSubPath
+																			? summary?.byCwd[`${activeMode}|${wg.workspace.id}|${normalizeCwdForSummary(singleSubPath)}`]
+																			: summary?.byWorkspace[`${activeMode}|${wg.workspace.id}`]
+																		: undefined;
+																return (
 																<div className="ml-[18px] my-0.5">
 																	<SessionList
 																		sessions={liveSubs[0]?.sessions ?? []}
-																		scopeKey={`${wg.workspace.id}|default`}
-																		totalCount={
-																			useSummaryCounts
-																				? summary?.byWorkspace[`${activeMode}|${wg.workspace.id}`]
-																				: undefined
-																		}
-																		loadingMore={Boolean(loadingScopes[`${wg.workspace.id}|default`])}
+																		scopeKey={defaultScopeKey}
+																		totalCount={defaultTotalCount}
+																		loadingMore={Boolean(loadingScopes[defaultScopeKey])}
 																		onExpandMore={
-																			useSummaryCounts
+																			useSummaryCounts && !defaultExhausted
 																				? (targetCount) => {
-																						const loaded = liveSubs[0]?.sessions.length ?? 0;
-																						void useSessions.getState().loadMoreForScope(`${wg.workspace.id}|default`, {
+																						const cursorOffset =
+																							useSessions.getState().scopeCursors[defaultScopeKey]?.nextOffset ?? 0;
+																						void useSessions.getState().loadMoreForScope(defaultScopeKey, {
 																							mode: activeMode,
 																							workspaceId: wg.workspace.id,
+																							...(singleSubPath ? { cwdPrefix: singleSubPath } : {}),
 																							excludePinned: true,
-																							offset: loaded,
-																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - loaded + 10),
+																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
 																						});
 																					}
 																				: undefined
@@ -2534,7 +2547,8 @@ export function SessionSidebar() {
 																		recentLimit={NO_WORKTREE_RECENT_LIMIT}
 																	/>
 																</div>
-															)}
+																);
+															})()}
 															<EmptyWorktreesFolder
 																folderKey={`${wg.workspace.id}|__empty`}
 																ws={wg.workspace}

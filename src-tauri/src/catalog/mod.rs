@@ -295,7 +295,7 @@ pub(crate) fn build_bootstrap_page(
         chrono::DateTime::parse_from_rfc3339(&m.updated_at).is_ok_and(|t| t >= cutoff)
     };
     let limit = per_workspace_limit.clamp(1, MAX_BOOTSTRAP_PER_WORKSPACE);
-    let per_cwd_limit = limit.min(4).max(3);
+    let per_cwd_limit = limit.clamp(3, 4);
     let max_per_workspace_total = limit.max(24);
 
     let summary = compute_summary(metas, now, clamped_window);

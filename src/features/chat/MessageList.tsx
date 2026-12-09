@@ -2366,6 +2366,13 @@ export function MessageList({
 		anchorTurnId: string | null;
 		anchorTopOffset: number | null;
 	} | null>(null);
+	/** Detached scroll anchor saved when leaving a session, applied on revisit and preview -> full swap. */
+	const pendingRestoreAnchorRef = useRef<{
+		sessionId: string;
+		distFromBottom: number;
+		anchorTurnId: string | null;
+		anchorTopOffset: number | null;
+	} | null>(null);
 	const capturePreviewViewport = useCallback(() => {
 		const el = scrollRef.current;
 		if (!el || !usingTailPreviewRef.current) return;
@@ -2968,13 +2975,33 @@ export function MessageList({
 	// Declared after useVirtualizer so it runs after its layout effects.
 	useLayoutEffect(() => {
 		const now = Date.now();
-		followRef.current = initialFollowScroll(now);
-		recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
-		suppressInvoluntaryScrollUntilRef.current = 0;
+		const savedAnchor = useLive.getState().sessions[sessionId]?.tailScrollAnchor ?? null;
 		liveViewportRef.current = null;
-		previewViewportRef.current = null;
 		setLiveAnswerFolded(false);
-		emitScrollState({ nearBottom: true, hasNewMessages: false });
+		if (savedAnchor && !savedAnchor.atBottom) {
+			const seeded = {
+				sessionId,
+				distFromBottom: savedAnchor.distanceFromBottom,
+				anchorTurnId: savedAnchor.anchorItemId ?? null,
+				anchorTopOffset: 0,
+			};
+			followRef.current = detach(initialFollowScroll(now));
+			recentTailFollowUntilRef.current = 0;
+			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+			previewViewportRef.current = seeded;
+			pendingRestoreAnchorRef.current = seeded;
+			emitScrollState({
+				nearBottom: savedAnchor.distanceFromBottom < NEAR_BOTTOM_PX,
+				hasNewMessages: false,
+			});
+		} else {
+			followRef.current = initialFollowScroll(now);
+			recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+			suppressInvoluntaryScrollUntilRef.current = 0;
+			previewViewportRef.current = null;
+			pendingRestoreAnchorRef.current = null;
+			emitScrollState({ nearBottom: true, hasNewMessages: false });
+		}
 		return () => {
 			const el = scrollRef.current;
 			if (!el || rowsLenRef.current === 0) return;
@@ -3061,6 +3088,19 @@ export function MessageList({
 			tailChanged ||
 			now < recentTailFollowUntilRef.current;
 
+		const restoreSnap =
+			!shouldFollow(followRef.current) && rows.length > 0
+				? isPreviewSwap
+					? (previewViewportRef.current?.sessionId === sessionId
+							? previewViewportRef.current
+							: pendingRestoreAnchorRef.current?.sessionId === sessionId
+								? pendingRestoreAnchorRef.current
+								: null)
+					: pendingRestoreAnchorRef.current?.sessionId === sessionId
+						? pendingRestoreAnchorRef.current
+						: null
+				: null;
+
 		if (el && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
 			if (tailChanged || liveVisible || isPreviewSwap) {
 				recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
@@ -3070,28 +3110,25 @@ export function MessageList({
 			}
 			el.scrollTop = el.scrollHeight;
 			followRef.current = onWroteBottom(followRef.current, now);
-		} else if (el && isPreviewSwap) {
-			const snap =
-				previewViewportRef.current?.sessionId === sessionId
-					? previewViewportRef.current
-					: null;
-			if (snap) {
-				let targetTop = Math.max(0, el.scrollHeight - el.clientHeight - snap.distFromBottom);
-				if (snap.anchorTurnId && snap.anchorTopOffset !== null) {
-					const matched = containerRef.current?.querySelector<HTMLElement>(
-						`[data-turn-id="${CSS.escape(snap.anchorTurnId)}"]`,
-					);
-					const rect = matched?.getBoundingClientRect();
-					if (matched && rect && rect.height > 0) {
-						const contentTop = el.getBoundingClientRect().top - el.scrollTop;
-						targetTop = Math.max(0, rect.top - contentTop - snap.anchorTopOffset);
-					}
+		} else if (el && restoreSnap) {
+			let targetTop = Math.max(0, el.scrollHeight - el.clientHeight - restoreSnap.distFromBottom);
+			if (restoreSnap.anchorTurnId && restoreSnap.anchorTopOffset !== null) {
+				const matched = containerRef.current?.querySelector<HTMLElement>(
+					`[data-turn-id="${CSS.escape(restoreSnap.anchorTurnId)}"]`,
+				);
+				const rect = matched?.getBoundingClientRect();
+				if (matched && rect && rect.height > 0) {
+					const contentTop = el.getBoundingClientRect().top - el.scrollTop;
+					targetTop = Math.max(0, rect.top - contentTop - restoreSnap.anchorTopOffset);
 				}
-				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
-				el.scrollTop = targetTop;
-				virtualizer.scrollOffset = targetTop;
-				const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-				emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+			}
+			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+			el.scrollTop = targetTop;
+			virtualizer.scrollOffset = targetTop;
+			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+			emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+			if (!usingTailPreview) {
+				pendingRestoreAnchorRef.current = null;
 			}
 		} else if (el && isHandoffCommit) {
 			const snap =

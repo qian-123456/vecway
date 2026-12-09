@@ -27,6 +27,11 @@ import { useUi } from "./ui";
 
 const BOOTSTRAP_PER_WORKSPACE_LIMIT = 12;
 
+export interface ScopeCursor {
+	nextOffset: number;
+	exhausted: boolean;
+}
+
 export interface SessionsState {
 	sessions: Record<string, SessionMeta>;
 	workspaces: Workspace[];
@@ -38,6 +43,8 @@ export interface SessionsState {
 	summaryWindowHours: number | null;
 	/** Active per-scope page fetches (keyed by sidebar scopeKey). */
 	loadingScopes: Record<string, boolean>;
+	/** Per-scope contiguous pagination cursors (reset on `load()`/`loadAll()`). */
+	scopeCursors: Record<string, ScopeCursor>;
 	/** True once the first `load()` settled — used to render skeleton rows
 	 * instead of flashing the empty state on cold start. */
 	hasLoaded: boolean;
@@ -391,6 +398,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
 	hasMore: false,
 	summaryWindowHours: null,
 	loadingScopes: {},
+	scopeCursors: {},
 	hasLoaded: false,
 	loadError: null,
 	load: async () => {
@@ -484,6 +492,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
 					summary: initial.summary,
 					hasMore: initial.hasMore,
 					summaryWindowHours: initial.windowHours,
+					scopeCursors: {},
 				};
 			});
 			set({ loadError: null });
@@ -531,7 +540,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
 							nextSessions[id] = currentSessions[id];
 						}
 					}
-					return { sessions: nextSessions, hasMore: false };
+					return { sessions: nextSessions, hasMore: false, scopeCursors: {} };
 				});
 			} catch {
 				// non-fatal: keep currently loaded sessions
@@ -544,16 +553,30 @@ export const useSessions = create<SessionsState>((set, get) => ({
 	},
 	loadMoreForScope: async (scopeKey, query) => {
 		if (typeof listSessionsPage !== "function") return null;
+		if (get().scopeCursors[scopeKey]?.exhausted && query.offset === undefined) {
+			return null;
+		}
 		const existingFlight = inFlightScopeLoads.get(scopeKey);
 		if (existingFlight) return existingFlight;
+		const offset = query.offset ?? get().scopeCursors[scopeKey]?.nextOffset ?? 0;
+		const limit = query.limit ?? 25;
 		set((s) => ({ loadingScopes: { ...s.loadingScopes, [scopeKey]: true } }));
 		const flight = (async (): Promise<SessionPage | null> => {
 			try {
-				const page = await listSessionsPage(query);
+				const page = await listSessionsPage({ ...query, offset, limit });
 				if (!page || !Array.isArray(page.sessions)) return null;
 				if (page.sessions.length > 0) {
 					get().upsert(page.sessions);
 				}
+				set((s) => ({
+					scopeCursors: {
+						...s.scopeCursors,
+						[scopeKey]: {
+							nextOffset: offset + page.sessions.length,
+							exhausted: !page.hasMore,
+						},
+					},
+				}));
 				return page;
 			} catch {
 				return null;
