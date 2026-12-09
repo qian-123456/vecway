@@ -1335,6 +1335,33 @@ mod tests {
     }
 
     #[test]
+    fn idle_suspend_minutes_defaults_to_5_and_preserves_persisted_values() {
+        assert_eq!(Settings::default().idle_suspend_minutes, 5);
+
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["idleSuspendMinutes"], 5);
+        value.as_object_mut().unwrap().remove("idleSuspendMinutes");
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.idle_suspend_minutes, 5);
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        // Empty DB uses the new default of 5 minutes.
+        assert_eq!(db::load_settings(&conn).idle_suspend_minutes, 5);
+
+        // Persisted user choices (including legacy 10, custom 15, or disabled 0) are never overwritten.
+        for preserved in [0u32, 10, 15] {
+            let settings = Settings {
+                idle_suspend_minutes: preserved,
+                ..Settings::default()
+            };
+            db::save_settings(&conn, &settings).unwrap();
+            assert_eq!(db::load_settings(&conn).idle_suspend_minutes, preserved);
+        }
+    }
+
+    #[test]
     fn test_validate_approval_modes() {
         let mut settings = Settings::default();
 

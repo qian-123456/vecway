@@ -4,11 +4,11 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,31 +51,11 @@ struct PersistedCacheRef<'a> {
 }
 
 static FILE_CACHE: OnceLock<Mutex<FileCache>> = OnceLock::new();
-static WARMED_UP_DAYS: AtomicU32 = AtomicU32::new(0);
 
-/// Delay before running startup cache warm-up so it does not contend with
-/// initial catalog load and window startup.
-const WARM_UP_DELAY: Duration = Duration::from_secs(5);
+/// Cap retained capacity of the reusable per-worker line buffer between lines.
+const REUSABLE_BUF_CAP: usize = 64 * 1024;
+const REUSABLE_BUF_SHRINK_TO: usize = 16 * 1024;
 
-#[cfg(target_os = "macos")]
-fn set_background_priority() {
-    // PRIO_DARWIN_THREAD (3) / PRIO_DARWIN_BG (0x1000): background QoS for this thread only.
-    // SAFETY: plain syscall without pointer arguments.
-    unsafe {
-        libc::setpriority(3, 0, 0x1000);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn set_background_priority() {
-    // SAFETY: plain syscall without pointer arguments; on Linux `who = 0` is the calling thread.
-    unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-    }
-}
-
-#[cfg(not(unix))]
-fn set_background_priority() {}
 fn cache_path() -> PathBuf {
     crate::paths::data_dir().join("skills-usage-cache.json")
 }
@@ -283,9 +263,9 @@ pub(crate) fn classify_line(line: &str, fallback_ms: i64) -> Option<(Vec<String>
     }
 }
 
-enum LineRead {
+enum LineRead<'a> {
     Line {
-        text: String,
+        text: Cow<'a, str>,
         bytes: u64,
         /// Ended with `\n` (false only for a trailing partial line).
         complete: bool,
@@ -297,13 +277,24 @@ enum LineRead {
     Eof,
 }
 
-/// Reads one line, bounded at MAX_LINE_BYTES; overlong lines are drained.
-fn next_line(reader: &mut BufReader<File>) -> LineRead {
-    let mut buf = Vec::new();
+fn trim_reusable_buf(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > REUSABLE_BUF_CAP {
+        buf.shrink_to(REUSABLE_BUF_SHRINK_TO);
+    }
+}
+
+/// Reads one line into reusable `buf`, bounded at MAX_LINE_BYTES; overlong lines are drained.
+fn next_line<'a>(
+    reader: &mut BufReader<File>,
+    buf: &'a mut Vec<u8>,
+    sink: &mut Vec<u8>,
+) -> LineRead<'a> {
+    trim_reusable_buf(buf);
     let n = match reader
         .by_ref()
         .take(MAX_LINE_BYTES as u64 + 1)
-        .read_until(b'\n', &mut buf)
+        .read_until(b'\n', buf)
     {
         Ok(n) => n,
         Err(_) => return LineRead::Eof,
@@ -313,18 +304,15 @@ fn next_line(reader: &mut BufReader<File>) -> LineRead {
     }
     if !buf.ends_with(b"\n") && buf.len() > MAX_LINE_BYTES {
         // Overlong line: consume the rest so we resync on the next newline.
-        let mut sink = Vec::new();
-        let _ = reader.read_until(b'\n', &mut sink);
-        return LineRead::TooLong {
-            bytes: (buf.len() + sink.len()) as u64,
-        };
+        trim_reusable_buf(sink);
+        let drained = reader.read_until(b'\n', sink).unwrap_or(0);
+        let total = (buf.len() + drained) as u64;
+        trim_reusable_buf(sink);
+        return LineRead::TooLong { bytes: total };
     }
     let bytes = buf.len() as u64;
     let complete = buf.ends_with(b"\n");
-    let text = match String::from_utf8(buf) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    };
+    let text = String::from_utf8_lossy(buf);
     LineRead::Line {
         text,
         bytes,
@@ -340,7 +328,13 @@ fn next_line(reader: &mut BufReader<File>) -> LineRead {
 /// `None` = the file could not be opened or seeked. The caller must not treat
 /// that as "no triggers": caching the current size/mtime would then hide the
 /// file's real contents until it changes again.
-fn scan_file(path: &Path, start: u64, mtime_ms: i64) -> Option<(Triggers, u64)> {
+fn scan_file(
+    path: &Path,
+    start: u64,
+    mtime_ms: i64,
+    line_buf: &mut Vec<u8>,
+    sink_buf: &mut Vec<u8>,
+) -> Option<(Triggers, u64)> {
     let mut file = File::open(path).ok()?;
     if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
         return None;
@@ -349,7 +343,7 @@ fn scan_file(path: &Path, start: u64, mtime_ms: i64) -> Option<(Triggers, u64)> 
     let mut out = Vec::new();
     let mut offset = start;
     loop {
-        match next_line(&mut reader) {
+        match next_line(&mut reader, line_buf, sink_buf) {
             LineRead::Line {
                 text,
                 bytes,
@@ -411,7 +405,7 @@ fn scan_sessions_with_workers(
     collect_jsonl_files(base, 0, &mut files);
 
     // Stat candidates first; only files touched inside the window are read.
-    let mut fresh: Vec<(PathBuf, u64, i64)> = Vec::new();
+    let mut fresh: Vec<(PathBuf, u64, i64)> = Vec::with_capacity(files.len());
     for path in files {
         if let Ok(meta) = fs::metadata(&path) {
             if let Ok(mtime) = meta.modified() {
@@ -458,25 +452,32 @@ fn scan_sessions_with_workers(
             .min(max_workers.unwrap_or(usize::MAX).max(1))
             .min(misses.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let scanned: Mutex<Vec<(usize, Triggers, u64)>> = Mutex::new(Vec::new());
+        let scanned: Mutex<Vec<(usize, Triggers, u64)>> =
+            Mutex::new(Vec::with_capacity(misses.len()));
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&(i, start)) = misses.get(k) else {
-                        break;
-                    };
-                    let (path, _, mtime_ms) = &fresh[i];
-                    let Some((t, offset)) = scan_file(path, start, *mtime_ms) else {
-                        // Unreadable (permissions, IO error): leave the cache
-                        // entry alone so the next scan retries instead of
-                        // recording this size/mtime as already scanned.
-                        continue;
-                    };
-                    scanned
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push((i, t, offset));
+                scope.spawn(|| {
+                    let mut line_buf = Vec::with_capacity(REUSABLE_BUF_SHRINK_TO);
+                    let mut sink_buf = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(i, start)) = misses.get(k) else {
+                            break;
+                        };
+                        let (path, _, mtime_ms) = &fresh[i];
+                        let Some((t, offset)) =
+                            scan_file(path, start, *mtime_ms, &mut line_buf, &mut sink_buf)
+                        else {
+                            // Unreadable (permissions, IO error): leave the cache
+                            // entry alone so the next scan retries instead of
+                            // recording this size/mtime as already scanned.
+                            continue;
+                        };
+                        scanned
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((i, t, offset));
+                    }
                 });
             }
         });
@@ -528,33 +529,15 @@ fn scan_sessions_with_workers(
 }
 
 /// Runs a scan against the process-wide cache (loaded from / saved to disk).
-/// The lock is held for the whole scan so concurrent callers (startup warm-up
-/// and the page request) share one pass instead of duplicating it.
+/// The lock is held for the whole scan so concurrent callers share one pass
+/// instead of duplicating it. Cache is initialized lazily on first demand.
 fn scan_with_global_cache(base: &Path, days: u32, max_workers: Option<usize>) -> SkillUsageReport {
     let mut cache = lock_cache();
     let (report, changed) = scan_sessions_with_workers(base, days, &mut cache, max_workers);
     if changed {
         save_cache(&cache);
     }
-    WARMED_UP_DAYS.fetch_max(days, Ordering::Relaxed);
     report
-}
-
-/// Pre-fills the persistent cache in the background after a short startup
-/// deferral and at background priority so it does not contend with initial
-/// catalog load.
-pub fn warm_up(days: u32) {
-    let _ = std::thread::Builder::new()
-        .name("skills-usage-warmup".into())
-        .spawn(move || {
-            std::thread::sleep(WARM_UP_DELAY);
-            if WARMED_UP_DAYS.load(Ordering::Relaxed) >= days {
-                return;
-            }
-            set_background_priority();
-            let base = crate::paths::agent_dir().join("sessions");
-            let _ = scan_with_global_cache(&base, days, Some(2));
-        });
 }
 
 /// Tauri command `skills_usage`: per-skill trigger counts over `days` days.
@@ -562,9 +545,13 @@ pub fn warm_up(days: u32) {
 pub async fn skills_usage(days: u32) -> Result<SkillUsageReport, String> {
     let base = crate::paths::agent_dir().join("sessions");
 
-    let report = tokio::task::spawn_blocking(move || scan_with_global_cache(&base, days, None))
-        .await
-        .map_err(|e| format!("技能用量扫描失败：{e}"))?;
+    let report = tokio::task::spawn_blocking(move || {
+        let report = scan_with_global_cache(&base, days, None);
+        crate::allocator::purge_allocator_pages();
+        report
+    })
+    .await
+    .map_err(|e| format!("技能用量扫描失败：{e}"))?;
     Ok(report)
 }
 

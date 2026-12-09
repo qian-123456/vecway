@@ -459,7 +459,7 @@ async fn suspend_if_idle(handle: &Arc<SessionHandle>, version: u64) -> bool {
     maintenance_shutdown(handle, version, true, "idle_suspension").await
 }
 
-const MAX_IDLE_LIVE_SESSIONS: usize = 2;
+const MAX_IDLE_LIVE_SESSIONS: usize = 1;
 
 fn select_idle_evictions(mut candidates: Vec<(String, Duration)>, max_idle: usize) -> Vec<String> {
     let excess = candidates.len().saturating_sub(max_idle);
@@ -1793,22 +1793,26 @@ mod tests {
 
     #[test]
     fn select_idle_evictions_caps_and_orders_oldest_first() {
+        assert_eq!(MAX_IDLE_LIVE_SESSIONS, 1);
         assert!(select_idle_evictions(vec![], MAX_IDLE_LIVE_SESSIONS).is_empty());
         assert!(select_idle_evictions(
             vec![("s1".into(), Duration::from_secs(10))],
             MAX_IDLE_LIVE_SESSIONS,
         )
         .is_empty());
-        assert!(select_idle_evictions(
-            vec![
-                ("s1".into(), Duration::from_secs(10)),
-                ("s2".into(), Duration::from_secs(20)),
-            ],
-            MAX_IDLE_LIVE_SESSIONS,
-        )
-        .is_empty());
+        // 2 idle -> returns oldest 1.
+        assert_eq!(
+            select_idle_evictions(
+                vec![
+                    ("s1".into(), Duration::from_secs(10)),
+                    ("s2".into(), Duration::from_secs(20)),
+                ],
+                MAX_IDLE_LIVE_SESSIONS,
+            ),
+            vec!["s2"]
+        );
 
-        // 3 idle -> returns oldest 1.
+        // 3 idle -> returns oldest 2.
         assert_eq!(
             select_idle_evictions(
                 vec![
@@ -1818,10 +1822,10 @@ mod tests {
                 ],
                 MAX_IDLE_LIVE_SESSIONS,
             ),
-            vec!["s2"]
+            vec!["s2", "s3"]
         );
 
-        // 5 idle -> returns oldest 3 in oldest-first order.
+        // 5 idle -> returns oldest 4 in oldest-first order.
         assert_eq!(
             select_idle_evictions(
                 vec![
@@ -1833,7 +1837,7 @@ mod tests {
                 ],
                 MAX_IDLE_LIVE_SESSIONS,
             ),
-            vec!["s2", "s4", "s3"]
+            vec!["s2", "s4", "s3", "s5"]
         );
 
         // Equal elapsed times tie-break deterministically by session_id.
@@ -1847,7 +1851,7 @@ mod tests {
                 ],
                 MAX_IDLE_LIVE_SESSIONS,
             ),
-            vec!["s-a", "s-b"]
+            vec!["s-a", "s-b", "s-c"]
         );
     }
 }

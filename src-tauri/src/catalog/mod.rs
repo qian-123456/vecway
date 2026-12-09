@@ -32,7 +32,7 @@ use crate::paths;
 use crate::state::{AppEvent, AppState};
 use crate::storage::sessions;
 use crate::storage::sessions::Disposal;
-use scan::{FileMap, GitInfo, Scanned};
+use scan::{CachedMeta, FileMap, GitInfo, Scanned};
 use status::{DeriveInput, Phase, Runtime};
 use store::MetaRow;
 
@@ -48,7 +48,7 @@ struct Catalog {
     /// Session file path -> external omp pid.
     external: HashMap<String, u32>,
     git: HashMap<String, (Instant, GitInfo)>,
-    metas: HashMap<String, SessionMeta>,
+    metas: HashMap<String, CachedMeta>,
     ready: bool,
     /// Ids deleted through `catalog::delete` — guards the bus loop against a
     /// process-exit event that lands after we purged the session's state.
@@ -114,7 +114,12 @@ pub fn init(state: AppState) {
 
 pub async fn list(state: &AppState) -> Vec<SessionMeta> {
     ensure_ready(state).await;
-    let mut list: Vec<SessionMeta> = cat().lock().metas.values().cloned().collect();
+    let mut list: Vec<SessionMeta> = {
+        let c = cat().lock();
+        let mut out = Vec::with_capacity(c.metas.len());
+        out.extend(c.metas.values().map(CachedMeta::to_session_meta));
+        out
+    };
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     list
 }
@@ -135,16 +140,25 @@ pub(crate) fn set_quiet_turn(session_id: &str, quiet: bool) {
 pub(crate) async fn id_cwds(state: &AppState) -> Vec<(String, String)> {
     ensure_ready(state).await;
     let c = cat().lock();
-    let mut refs: Vec<&SessionMeta> = c.metas.values().filter(|m| !m.cwd.is_empty()).collect();
+    let mut refs: Vec<&CachedMeta> = Vec::with_capacity(c.metas.len());
+    refs.extend(c.metas.values().filter(|m| !m.cwd().is_empty()));
     refs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    refs.into_iter()
-        .map(|m| (m.id.clone(), m.cwd.clone()))
-        .collect()
+    let mut out = Vec::with_capacity(refs.len());
+    out.extend(
+        refs.into_iter()
+            .map(|m| (m.id().to_string(), m.cwd().to_string())),
+    );
+    out
 }
 
 pub async fn get(state: &AppState, session_id: &str) -> Option<SessionMeta> {
     ensure_ready(state).await;
-    if let Some(meta) = cat().lock().metas.get(session_id).cloned() {
+    if let Some(meta) = cat()
+        .lock()
+        .metas
+        .get(session_id)
+        .map(CachedMeta::to_session_meta)
+    {
         return Some(meta);
     }
     live_handle_meta(state, session_id).await
@@ -163,7 +177,12 @@ async fn live_handle_meta(state: &AppState, session_id: &str) -> Option<SessionM
     let info = handle.info();
     if !info.session_file.is_empty() && std::path::Path::new(&info.session_file).is_file() {
         recompute_async(state, Some(vec![session_id.to_string()])).await;
-        if let Some(meta) = cat().lock().metas.get(session_id).cloned() {
+        if let Some(meta) = cat()
+            .lock()
+            .metas
+            .get(session_id)
+            .map(CachedMeta::to_session_meta)
+        {
             return Some(meta);
         }
     }
@@ -396,19 +415,25 @@ fn rebuild_blocking(state: &AppState) {
     };
     store::fill_workspace_missing(&mut workspaces);
     let empty_row = MetaRow::default();
-    refresh_git(
-        map.values()
-            .map(|s| {
-                scan::effective_cwd_with_aliases(
-                    &s.head,
-                    overrides.get(&s.head.id).unwrap_or(&empty_row),
-                    &workspaces,
-                    &aliases,
-                )
-            })
-            .collect(),
-        false,
-    );
+    let global_dir = paths::global_dir().to_string_lossy().into_owned();
+    let mut unique_cwds: HashSet<String> = HashSet::new();
+    for s in map.values() {
+        let cwd = scan::effective_cwd_with_aliases_in(
+            &s.head,
+            overrides.get(&s.head.id).unwrap_or(&empty_row),
+            &workspaces,
+            &aliases,
+            &global_dir,
+        );
+        if !unique_cwds.contains(&cwd) {
+            unique_cwds.insert(cwd);
+        }
+    }
+    refresh_git(unique_cwds, false);
+    drop(overrides);
+    drop(workspaces);
+    drop(aliases);
+    let parsed_count = changed.len();
     if !changed.is_empty() {
         let db = state.db.lock();
         match db.unchecked_transaction() {
@@ -428,6 +453,8 @@ fn rebuild_blocking(state: &AppState) {
             }
         };
     }
+    drop(changed);
+    drop(prev);
     let by_id = index_by_id(&map);
     {
         let mut c = cat().lock();
@@ -436,10 +463,10 @@ fn rebuild_blocking(state: &AppState) {
     }
     recompute_inner(state, None, false);
     cat().lock().ready = true;
+    crate::allocator::purge_allocator_pages();
     let total = t0.elapsed();
     let msg = format!(
-        "catalog scan: {listed} files, {} parsed in {t_scan:?}, total {total:?}",
-        changed.len()
+        "catalog scan: {listed} files, {parsed_count} parsed in {t_scan:?}, total {total:?}"
     );
     if ready {
         tracing::debug!("{msg}");
@@ -572,11 +599,10 @@ fn git_needs_refresh(cached_at: Option<Instant>, force: bool) -> bool {
 }
 
 /// Refresh cached git facts for `cwds`; returns the cwds whose facts changed.
-fn refresh_git(cwds: Vec<String>, force: bool) -> Vec<String> {
+fn refresh_git(cwds: HashSet<String>, force: bool) -> Vec<String> {
     let todo: Vec<String> = {
         let c = cat().lock();
-        let uniq: HashSet<String> = cwds.into_iter().collect();
-        uniq.into_iter()
+        cwds.into_iter()
             .filter(|cwd| git_needs_refresh(c.git.get(cwd).map(|(at, _)| *at), force))
             .collect()
     };
@@ -589,27 +615,30 @@ fn refresh_git(cwds: Vec<String>, force: bool) -> Vec<String> {
             .chunks(chunk)
             .map(|part| {
                 scope.spawn(move || {
-                    part.iter()
-                        .map(|cwd| {
-                            let p = std::path::Path::new(cwd);
-                            let info = if !cwd.is_empty() && p.is_dir() {
-                                GitInfo {
-                                    badge: crate::git::badge(p),
-                                    repo_root: crate::git::repo_root(p),
-                                }
-                            } else {
-                                GitInfo::default()
-                            };
-                            (cwd.clone(), info)
-                        })
-                        .collect::<Vec<_>>()
+                    let mut local = Vec::with_capacity(part.len());
+                    for cwd in part {
+                        let p = std::path::Path::new(cwd);
+                        let info = if !cwd.is_empty() && p.is_dir() {
+                            GitInfo {
+                                badge: crate::git::badge(p).map(Arc::new),
+                                repo_root: crate::git::repo_root(p).map(Arc::from),
+                            }
+                        } else {
+                            GitInfo::default()
+                        };
+                        local.push((cwd.clone(), info));
+                    }
+                    local
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
+        let mut all = Vec::with_capacity(todo.len());
+        for h in handles {
+            if let Ok(part) = h.join() {
+                all.extend(part);
+            }
+        }
+        all
     });
     let mut c = cat().lock();
     let now = Instant::now();
@@ -664,27 +693,46 @@ fn recompute_blocking(state: &AppState, ids: Option<Vec<String>>) {
     recompute_inner(state, ids, true);
 }
 
+/// RAII guard that clears and shrinks the canonical-path memoization table
+/// when a catalog recompute finishes (so temporary build paths are freed).
+struct CanonCacheGuard;
+
+impl Drop for CanonCacheGuard {
+    fn drop(&mut self) {
+        scan::reset_canon_cache();
+    }
+}
+
 /// [`recompute_blocking`]; `refresh` = false skips the git-facts refresh when
 /// the caller just refreshed the same cwds.
 fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
     scan::reset_canon_cache();
+    let _canon_guard = CanonCacheGuard;
     let full = ids.is_none();
     // Collect live targets directly from the maintained `by_id` index without
     // rebuilding a full session map.
     let targets: Vec<Arc<Scanned>> = {
         let c = cat().lock();
         match &ids {
-            None => c
-                .by_id
-                .values()
-                .filter(|s| !c.deleted.contains(&s.head.id))
-                .cloned()
-                .collect(),
-            Some(ids) => ids
-                .iter()
-                .filter_map(|id| c.by_id.get(id).cloned())
-                .filter(|s| !c.deleted.contains(&s.head.id))
-                .collect(),
+            None => {
+                let mut out = Vec::with_capacity(c.by_id.len());
+                out.extend(
+                    c.by_id
+                        .values()
+                        .filter(|s| !c.deleted.contains(&s.head.id))
+                        .cloned(),
+                );
+                out
+            }
+            Some(ids) => {
+                let mut out = Vec::with_capacity(ids.len());
+                out.extend(
+                    ids.iter()
+                        .filter_map(|id| c.by_id.get(id).cloned())
+                        .filter(|s| !c.deleted.contains(&s.head.id)),
+                );
+                out
+            }
         }
     };
     let live: HashSet<String> = targets
@@ -698,10 +746,13 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
         let db = state.db.lock();
         let mut rows = match &ids {
             None => store::load_meta_rows(&db).unwrap_or_default(),
-            Some(ids) => ids
-                .iter()
-                .map(|id| (id.clone(), store::load_meta_row(&db, id)))
-                .collect(),
+            Some(ids) => {
+                let mut map = HashMap::with_capacity(ids.len());
+                for id in ids {
+                    map.insert(id.clone(), store::load_meta_row(&db, id));
+                }
+                map
+            }
         };
         let mut need_seq: Vec<(String, String)> = Vec::new();
         for s in &targets {
@@ -738,33 +789,41 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
     };
     store::fill_workspace_missing(&mut workspaces);
 
+    let global_dir = paths::global_dir().to_string_lossy().into_owned();
     // Refresh git facts for the effective cwd of each target (override- and alias-aware).
     // (Skipped right after a full rebuild, which already refreshed every cwd.)
     if refresh {
         let empty_row = MetaRow::default();
-        let cwds = targets
-            .iter()
-            .map(|s| {
-                scan::effective_cwd_with_aliases(
-                    &s.head,
-                    rows.get(&s.head.id).unwrap_or(&empty_row),
-                    &workspaces,
-                    &aliases,
-                )
-            })
-            .collect();
+        let mut cwds = HashSet::new();
+        for s in &targets {
+            let cwd = scan::effective_cwd_with_aliases_in(
+                &s.head,
+                rows.get(&s.head.id).unwrap_or(&empty_row),
+                &workspaces,
+                &aliases,
+                &global_dir,
+            );
+            if !cwds.contains(&cwd) {
+                cwds.insert(cwd);
+            }
+        }
         refresh_git(cwds, false);
     }
     // Persist a unique cross-space project owner before publishing session
     // metadata. Never overwrite a concurrent change to the stored assignment.
-    let global_dir = paths::global_dir().to_string_lossy().into_owned();
     let moves: Vec<_> = {
         let c = cat().lock();
         targets
             .iter()
             .filter_map(|s| {
                 let row = rows.get(&s.head.id)?;
-                let cwd = scan::effective_cwd_with_aliases(&s.head, row, &workspaces, &aliases);
+                let cwd = scan::effective_cwd_with_aliases_in(
+                    &s.head,
+                    row,
+                    &workspaces,
+                    &aliases,
+                    &global_dir,
+                );
                 let repo_root = c.git.get(&cwd).and_then(|g| g.1.repo_root.as_deref());
                 let mode =
                     scan::unassigned_code_owner(row, &workspaces, repo_root, &cwd, &global_dir)?;
@@ -785,13 +844,21 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
             }
         }
     }
-    // Compute phase (global dirs are derived per-mode inside build_meta).
+    // Compute phase (global dirs are derived per-mode inside build_cached_meta_with_aliases).
     let mut pending_writes = Vec::new();
     let mut changed = Vec::new();
     let mut status_changes = Vec::new();
     let mut removed = Vec::new();
+    let mut intern_pool: HashSet<Arc<str>> = HashSet::with_capacity(workspaces.len() + 16);
     {
         let mut c = cat().lock();
+        let needed = targets.len().saturating_sub(c.metas.len());
+        if needed > 0 {
+            c.metas.reserve(needed);
+        }
+        if full && c.metas.is_empty() {
+            changed.reserve(targets.len());
+        }
         for s in &targets {
             let id = &s.head.id;
             if c.deleted.contains(id) {
@@ -805,17 +872,33 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
                 }
                 c.files.get(&PathBuf::from(p)).map(|ps| ps.head.id.clone())
             });
-            let eff_cwd = scan::effective_cwd_with_aliases(&s.head, &row, &workspaces, &aliases);
+            let eff_cwd = scan::effective_cwd_with_aliases_in(
+                &s.head,
+                &row,
+                &workspaces,
+                &aliases,
+                &global_dir,
+            );
             let git = c.git.get(&eff_cwd).map(|g| g.1.clone()).unwrap_or_default();
-            let mut meta =
-                scan::build_meta_with_aliases(s, &row, &git, &workspaces, &aliases, parent_id);
+            let mut meta = scan::build_cached_meta_with_aliases(
+                s.clone(),
+                &row,
+                &git,
+                &workspaces,
+                &aliases,
+                parent_id,
+                &global_dir,
+                &mut intern_pool,
+            );
             let rt = c.runtime.get(id).cloned().unwrap_or_default();
             if let Some(act_ts) = rt.last_activity_at.as_deref().and_then(parse_ts) {
                 let act_utc = act_ts.with_timezone(&chrono::Utc);
                 if parse_ts(&meta.updated_at)
                     .is_none_or(|cur| act_utc > cur.with_timezone(&chrono::Utc))
                 {
-                    meta.updated_at = act_utc.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    meta.updated_at = act_utc
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                        .into_boxed_str();
                 }
             }
             let is_live = !rt.exited && (rt.live || live.contains(id));
@@ -859,14 +942,14 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
                 pending_writes.push((id.clone(), pending));
             }
             let old = c.metas.get(id);
-            let differs = old.is_none_or(|o| !same_meta(o, &meta));
+            let differs = old.is_none_or(|o| !o.same_meta(&meta));
             if let Some(o) = old {
                 if o.status != meta.status {
                     status_changes.push((id.clone(), o.status, meta.status));
                 }
             }
             if differs {
-                changed.push(meta.clone());
+                changed.push(meta.to_session_meta());
                 c.metas.insert(id.clone(), meta);
             }
         }
@@ -909,10 +992,6 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
     emit_changes(state, changed, removed, status_changes);
 }
 
-fn same_meta(a: &SessionMeta, b: &SessionMeta) -> bool {
-    a == b
-}
-
 fn emit_changes(
     state: &AppState,
     changed: Vec<SessionMeta>,
@@ -947,7 +1026,7 @@ fn emit_changes(
 pub(crate) fn file_of(session_id: &str) -> Option<PathBuf> {
     let c = cat().lock();
     if let Some(m) = c.metas.get(session_id) {
-        return Some(PathBuf::from(&m.file));
+        return Some(m.file_path().to_path_buf());
     }
     if let Some(s) = c.by_id.get(session_id) {
         return Some(s.path.clone());
@@ -1107,7 +1186,7 @@ pub(crate) async fn delete_with(
             .filter(|s| s.head.id == session_id)
             .map(|s| s.path.clone())
             .collect();
-        let meta_file = c.metas.get(session_id).map(|m| PathBuf::from(&m.file));
+        let meta_file = c.metas.get(session_id).map(|m| m.file_path().to_path_buf());
         (files, meta_file)
     };
     if paths.is_empty() && meta_file.is_none() && !was_live {

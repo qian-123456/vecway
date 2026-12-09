@@ -26,13 +26,13 @@ CREATE TABLE pairing_codes(code TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used
 ";
 
 /// Apply standard SQLite connection pragmas (WAL, NORMAL sync, memory temp store,
-/// 16 MiB page cache, foreign keys, 5s busy timeout).
+/// 4 MiB page cache, foreign keys, 5s busy timeout).
 pub(crate) fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "cache_size", -16000)?;
+    conn.pragma_update(None, "cache_size", -4000)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }
@@ -953,8 +953,15 @@ mod tests {
         )
         .unwrap();
         create_v9_schedule_fixture(&conn);
-        conn.execute_batch("ALTER TABLE schedules ADD COLUMN mode TEXT NOT NULL DEFAULT 'code';")
-            .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE schedules ADD COLUMN mode TEXT NOT NULL DEFAULT 'code';
+             CREATE TABLE backlog(
+                id TEXT PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,
+                refs TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
+                target_session_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
         conn.pragma_update(None, "user_version", 23).unwrap();
         migrate(&conn).unwrap();
 
@@ -2020,7 +2027,7 @@ mod backlog_v19_tests {
             assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
             assert_eq!(synchronous, 1, "NORMAL = 1");
             assert_eq!(temp_store, 2, "MEMORY = 2");
-            assert_eq!(cache_size, -16000);
+            assert_eq!(cache_size, -4000);
             assert_eq!(foreign_keys, 1);
             assert_eq!(busy_timeout, 5000);
         }

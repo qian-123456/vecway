@@ -160,48 +160,69 @@ pub fn plan(
     let mut hit: HashSet<String> = HashSet::new();
     for t in texts {
         for m in re.find_iter(t.as_bytes()) {
-            hit.insert(String::from_utf8_lossy(m.as_bytes()).to_string());
+            record_hit(&mut hit, m.as_bytes());
         }
     }
     let oldest = old.iter().map(|c| c.modified).min();
-    for (path, mtime) in transcripts {
-        if hit.len() == names.len() {
-            break;
+    if hit.len() < names.len() && !transcripts.is_empty() {
+        let mut buf: Vec<u8> = Vec::with_capacity(SCAN_CHUNK + SCAN_OVERLAP);
+        for (path, mtime) in transcripts {
+            if hit.len() == names.len() {
+                break;
+            }
+            if oldest.is_some_and(|o| *mtime < o) {
+                continue;
+            }
+            scan_file(path, &re, &mut hit, &mut buf);
         }
-        if oldest.is_some_and(|o| *mtime < o) {
-            continue;
-        }
-        scan_file(path, &re, &mut hit);
     }
+    drop(re);
     let before = old.len();
     old.retain(|c| !hit.contains(&c.name));
+    drop(hit);
+    drop(names);
+    crate::allocator::purge_allocator_pages();
     GcPlan {
         referenced: before - old.len(),
         unreferenced: old,
     }
 }
 
+/// Chunk size and overlap for streaming transcript scans; 1 MiB keeps peak heap
+/// bounded while reusing a single buffer across every transcript file.
+const SCAN_CHUNK: usize = 1024 * 1024;
+const SCAN_OVERLAP: usize = 512;
+
+fn record_hit(hit: &mut HashSet<String>, matched: &[u8]) {
+    if let Ok(s) = std::str::from_utf8(matched) {
+        if !hit.contains(s) {
+            hit.insert(s.to_owned());
+        }
+    } else {
+        hit.insert(String::from_utf8_lossy(matched).into_owned());
+    }
+}
+
 /// Chunked scan with overlap so a name straddling a chunk edge still matches.
-fn scan_file(path: &Path, re: &regex::bytes::Regex, hit: &mut HashSet<String>) {
-    const CHUNK: usize = 8 * 1024 * 1024;
-    const OVERLAP: usize = 512;
+/// Reuses `buf` across calls to avoid per-file multi-MB allocations.
+fn scan_file(path: &Path, re: &regex::bytes::Regex, hit: &mut HashSet<String>, buf: &mut Vec<u8>) {
     let Ok(mut f) = fs::File::open(path) else {
         return;
     };
-    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + OVERLAP);
+    buf.clear();
     loop {
-        let keep = buf.len().min(OVERLAP);
+        let keep = buf.len().min(SCAN_OVERLAP);
         if keep > 0 {
             let start = buf.len() - keep;
             buf.copy_within(start.., 0);
         }
         buf.truncate(keep);
-        let read = match (&mut f).take(CHUNK as u64).read_to_end(&mut buf) {
+        let read = match (&mut f).take(SCAN_CHUNK as u64).read_to_end(buf) {
             Ok(n) => n,
             Err(_) => return,
         };
-        for m in re.find_iter(&buf) {
-            hit.insert(String::from_utf8_lossy(m.as_bytes()).to_string());
+        for m in re.find_iter(buf) {
+            record_hit(hit, m.as_bytes());
         }
         if read == 0 {
             return;
@@ -220,6 +241,9 @@ pub fn apply(plan: &GcPlan, roots: &[PathBuf]) -> GcSummary {
             out.count += 1;
             out.bytes += c.bytes;
         }
+    }
+    if out.count > 0 {
+        crate::allocator::purge_allocator_pages();
     }
     out
 }

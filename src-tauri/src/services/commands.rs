@@ -163,6 +163,35 @@ pub fn validate_path_internal(path: &str) -> PathCheck {
     }
 }
 
+/// Decode a raw or `data:`-prefixed base64 image payload.
+/// Fast-paths clean ASCII payloads with zero intermediate allocation.
+fn decode_base64_image(raw: &str) -> Result<Vec<u8>, String> {
+    let payload = match raw.find(',') {
+        Some(idx) => &raw[idx + 1..],
+        None => raw,
+    };
+    let decoded = if payload.is_ascii() {
+        if !payload.as_bytes().iter().any(u8::is_ascii_whitespace) {
+            base64::engine::general_purpose::STANDARD.decode(payload.as_bytes())
+        } else {
+            let mut stripped = Vec::with_capacity(payload.len());
+            stripped.extend(
+                payload
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .filter(|b| !b.is_ascii_whitespace()),
+            );
+            base64::engine::general_purpose::STANDARD.decode(&stripped)
+        }
+    } else {
+        let mut stripped = String::with_capacity(payload.len());
+        stripped.extend(payload.chars().filter(|c| !c.is_whitespace()));
+        base64::engine::general_purpose::STANDARD.decode(stripped.as_bytes())
+    };
+    decoded.map_err(|e| format!("Base64 解码失败：{e}"))
+}
+
 /// Write a pasted image into `images_dir` (`paths::images_dir()`, durable).
 pub fn save_clipboard_image_internal(
     images_dir: &std::path::Path,
@@ -170,16 +199,7 @@ pub fn save_clipboard_image_internal(
 ) -> Result<String, String> {
     std::fs::create_dir_all(images_dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
 
-    let clean_b64 = if let Some(idx) = base64_png.find(',') {
-        &base64_png[idx + 1..]
-    } else {
-        base64_png
-    };
-    let clean_b64: String = clean_b64.chars().filter(|c| !c.is_whitespace()).collect();
-
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&clean_b64)
-        .map_err(|e| format!("Base64 解码失败：{e}"))?;
+    let bytes = decode_base64_image(base64_png)?;
 
     let file_path = images_dir.join(format!("{}.png", uuid::Uuid::new_v4()));
     let mut file = std::fs::OpenOptions::new()
@@ -259,16 +279,7 @@ pub fn save_share_image_internal(base64_png: &str, path: &str) -> Result<(), Str
         return Err(format!("仅支持 .png 文件：{path}"));
     }
 
-    let clean_b64 = if let Some(idx) = base64_png.find(',') {
-        &base64_png[idx + 1..]
-    } else {
-        base64_png
-    };
-    let clean_b64: String = clean_b64.chars().filter(|c| !c.is_whitespace()).collect();
-
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&clean_b64)
-        .map_err(|e| format!("Base64 解码失败：{e}"))?;
+    let bytes = decode_base64_image(base64_png)?;
     std::fs::write(file_path, bytes).map_err(|e| format!("保存图片失败：{e}"))?;
     Ok(())
 }
@@ -280,7 +291,10 @@ pub async fn validate_path(path: String) -> Result<PathCheck, String> {
 
 #[tauri::command]
 pub async fn save_clipboard_image(base64_png: String) -> Result<String, String> {
-    save_clipboard_image_internal(&crate::paths::images_dir(), &base64_png)
+    let images_dir = crate::paths::images_dir();
+    tokio::task::spawn_blocking(move || save_clipboard_image_internal(&images_dir, &base64_png))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -791,11 +805,18 @@ mod tests {
 
     #[test]
     fn test_save_clipboard_image() {
-        let temp_dir = std::env::temp_dir().join(format!("ompws-test-clip-{}", std::process::id()));
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ompws-test-clip-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
         let _ = std::fs::remove_dir_all(&temp_dir);
 
-        // Minimal base64 data URL
+        // Minimal 1x1 PNG base64 data URL (clean ASCII fast path)
         let raw_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let expected_bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .unwrap();
         let data_url = format!("data:image/png;base64,{raw_b64}");
 
         let path_str = save_clipboard_image_internal(&temp_dir, &data_url).unwrap();
@@ -804,7 +825,43 @@ mod tests {
         assert!(path.exists());
         assert!(path.is_file());
         assert!(path_str.ends_with(".png"));
+        assert_eq!(std::fs::read(path).unwrap(), expected_bytes);
 
+        // Whitespace-wrapped base64 (byte-filtering path)
+        let wrapped = format!(
+            "data:image/png;base64,\n  {}\r\n\t{} ",
+            &raw_b64[..32],
+            &raw_b64[32..]
+        );
+        let wrapped_path = save_clipboard_image_internal(&temp_dir, &wrapped).unwrap();
+        assert_eq!(std::fs::read(&wrapped_path).unwrap(), expected_bytes);
+
+        // Raw base64 without data URL prefix
+        let raw_path = save_clipboard_image_internal(&temp_dir, raw_b64).unwrap();
+        assert_eq!(std::fs::read(&raw_path).unwrap(), expected_bytes);
+
+        // Invalid base64 fails cleanly
+        assert!(save_clipboard_image_internal(&temp_dir, "!!!not-base64!!!").is_err());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_save_clipboard_image_blocking_offload() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ompws-test-clip-async-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let raw_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==".to_string();
+        let dir_for_task = temp_dir.clone();
+        let path = tokio::task::spawn_blocking(move || {
+            save_clipboard_image_internal(&dir_for_task, &raw_b64)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(std::path::Path::new(&path).is_file());
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 

@@ -1215,7 +1215,8 @@ pub struct Settings {
     pub system_detection: bool,
     /// Default false.
     pub smart_context_routing: bool,
-    /// Default 10; 0 = never.
+    /// Default 5; 0 = never.
+    #[serde(default = "default_idle_suspend_minutes")]
     pub idle_suspend_minutes: u32,
     /// Default "write".
     pub default_approval_mode: String,
@@ -1389,6 +1390,10 @@ fn default_ideas_dispatch_preset_id() -> String {
     "confirm".to_string()
 }
 
+fn default_idle_suspend_minutes() -> u32 {
+    5
+}
+
 fn default_true() -> bool {
     true
 }
@@ -1443,7 +1448,7 @@ impl Default for Settings {
             diagnostics_enabled: true,
             system_detection: true,
             smart_context_routing: false,
-            idle_suspend_minutes: 10,
+            idle_suspend_minutes: default_idle_suspend_minutes(),
             default_approval_mode: "yolo".to_string(),
             omp_binary: "omp".to_string(),
             use_local_agy: false,

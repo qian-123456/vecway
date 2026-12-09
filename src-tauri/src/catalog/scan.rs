@@ -1,7 +1,7 @@
 //! Directory listing + cached, parallel per-file parsing, and the pure
 //! `SessionMeta` builder (title / label / workspace membership).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -10,7 +10,10 @@ use regex::Regex;
 
 use super::parse::{self, HeadInfo, LastRole, TailInfo};
 use super::store::MetaRow;
-use crate::contracts::{GitBadge, SessionMeta, SpaceMode, Workspace, WorkspaceKind};
+use crate::contracts::{
+    Attention, GitBadge, PendingKind, SessionMeta, SessionStatus, SpaceMode, Workspace,
+    WorkspaceKind,
+};
 
 /// Cached parse result for one session file, keyed by (path, size, mtime).
 #[derive(Debug, Clone)]
@@ -32,13 +35,163 @@ impl Scanned {
         let last = self.tail.last_msg.as_ref()?;
         (last.role == LastRole::Assistant && !last.has_tool_calls).then_some(last.ts.as_str())
     }
+
+    /// Best title derived strictly from scanned transcript content (excluding DB `custom_name`).
+    pub fn default_title(&self) -> &str {
+        self.head
+            .slot_title
+            .as_deref()
+            .or(self.head.header_title.as_deref())
+            .or(self.tail.title_change.as_deref())
+            .or(self.first_user.as_deref())
+            .unwrap_or("未命名")
+    }
+}
+
+/// Compact catalog entry that borrows static transcript strings from `Arc<Scanned>`
+/// and shares repeated workspace/git strings via `Arc` instead of duplicating them
+/// in a resident `SessionMeta`.
+#[derive(Debug, Clone)]
+pub(super) struct CachedMeta {
+    pub(super) scanned: Arc<Scanned>,
+    /// Populated only when effective cwd differs from `scanned.head.cwd`.
+    pub(super) cwd_override: Option<Arc<str>>,
+    /// Populated only when DB `custom_name` overrides `scanned.default_title()`.
+    pub(super) custom_title: Option<Box<str>>,
+    pub(super) label: Box<str>,
+    pub(super) updated_at: Box<str>,
+    pub(super) parent_id: Option<Box<str>>,
+    pub(super) fork_depth: u8,
+    pub(super) kind: Option<Box<str>>,
+    pub(super) status: SessionStatus,
+    pub(super) unread: bool,
+    pub(super) pending: Option<PendingKind>,
+    pub(super) live: bool,
+    pub(super) external_pid: Option<u32>,
+    pub(super) pinned: bool,
+    pub(super) archived: bool,
+    pub(super) workspace_id: Option<Arc<str>>,
+    pub(super) repo_root: Option<Arc<str>>,
+    pub(super) git: Option<Arc<GitBadge>>,
+    pub(super) attention: Option<Attention>,
+    pub(super) mode: SpaceMode,
+    pub(super) group_id: Option<Arc<str>>,
+    pub(super) created_by_app: bool,
+}
+
+impl CachedMeta {
+    #[inline]
+    pub(super) fn id(&self) -> &str {
+        &self.scanned.head.id
+    }
+
+    #[inline]
+    pub(super) fn cwd(&self) -> &str {
+        self.cwd_override
+            .as_deref()
+            .unwrap_or(&self.scanned.head.cwd)
+    }
+
+    #[inline]
+    pub(super) fn title(&self) -> &str {
+        self.custom_title
+            .as_deref()
+            .unwrap_or_else(|| self.scanned.default_title())
+    }
+
+    #[inline]
+    pub(super) fn file_path(&self) -> &Path {
+        &self.scanned.path
+    }
+
+    /// Materialize the IPC contract `SessionMeta` on demand.
+    pub(super) fn to_session_meta(&self) -> SessionMeta {
+        SessionMeta {
+            id: self.scanned.head.id.clone(),
+            tool: "omp".to_string(),
+            file: self.scanned.path.to_string_lossy().into_owned(),
+            cwd: self.cwd().to_string(),
+            title: self.title().to_string(),
+            label: self.label.to_string(),
+            created_at: self.scanned.head.created_at.clone(),
+            updated_at: self.updated_at.to_string(),
+            parent_id: self.parent_id.as_deref().map(str::to_string),
+            fork_depth: self.fork_depth,
+            kind: self.kind.as_deref().map(str::to_string),
+            status: self.status,
+            unread: self.unread,
+            pending: self.pending,
+            live: self.live,
+            external_pid: self.external_pid,
+            pinned: self.pinned,
+            archived: self.archived,
+            workspace_id: self.workspace_id.as_deref().map(str::to_string),
+            repo_root: self.repo_root.as_deref().map(str::to_string),
+            git: self.git.as_deref().cloned(),
+            result: self.scanned.tail.result.clone(),
+            last_assistant: self.scanned.tail.last_assistant.clone(),
+            model: self.scanned.tail.model.clone(),
+            attention: self.attention,
+            mode: self.mode.clone(),
+            group_id: self.group_id.as_deref().map(str::to_string),
+            created_by_app: self.created_by_app,
+        }
+    }
+
+    /// Value-equivalent comparison matching `a.to_session_meta() == b.to_session_meta()`
+    /// without allocating transient `SessionMeta` strings.
+    pub(super) fn same_meta(&self, other: &Self) -> bool {
+        let same_derived = self.status == other.status
+            && self.unread == other.unread
+            && self.pending == other.pending
+            && self.live == other.live
+            && self.external_pid == other.external_pid
+            && self.pinned == other.pinned
+            && self.archived == other.archived
+            && self.fork_depth == other.fork_depth
+            && self.attention == other.attention
+            && self.created_by_app == other.created_by_app
+            && self.mode == other.mode
+            && self.updated_at == other.updated_at
+            && self.label == other.label
+            && self.parent_id == other.parent_id
+            && self.kind == other.kind
+            && self.workspace_id == other.workspace_id
+            && self.repo_root == other.repo_root
+            && self.git == other.git
+            && self.group_id == other.group_id
+            && self.cwd() == other.cwd()
+            && self.title() == other.title();
+        if !same_derived {
+            return false;
+        }
+        if Arc::ptr_eq(&self.scanned, &other.scanned) {
+            return true;
+        }
+        self.scanned.head.id == other.scanned.head.id
+            && self.scanned.path == other.scanned.path
+            && self.scanned.head.created_at == other.scanned.head.created_at
+            && self.scanned.tail.result == other.scanned.tail.result
+            && self.scanned.tail.last_assistant == other.scanned.tail.last_assistant
+            && self.scanned.tail.model == other.scanned.tail.model
+    }
+}
+
+pub(super) fn intern_arc(pool: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
+    if let Some(existing) = pool.get(value) {
+        existing.clone()
+    } else {
+        let arc: Arc<str> = Arc::from(value);
+        pool.insert(arc.clone());
+        arc
+    }
 }
 
 pub type FileMap = HashMap<PathBuf, Arc<Scanned>>;
 
 /// `<sessions>/<bucket>/*.jsonl` (depth 2 only; subagent dirs are skipped).
 pub fn list_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(256);
     let Ok(buckets) = std::fs::read_dir(dir) else {
         return out;
     };
@@ -80,7 +233,7 @@ pub fn scan_files(
     prev: &FileMap,
 ) -> (FileMap, Vec<PathBuf>) {
     let mut map = FileMap::with_capacity(files.len());
-    let mut todo = Vec::new();
+    let mut todo = Vec::with_capacity(if prev.is_empty() { files.len() } else { 0 });
     for (path, size, mtime) in files {
         match prev.get(&path) {
             Some(s) if s.size == size && s.mtime == mtime => {
@@ -88,6 +241,9 @@ pub fn scan_files(
             }
             p => todo.push((path, size, mtime, p.cloned())),
         }
+    }
+    if todo.is_empty() {
+        return (map, Vec::new());
     }
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -98,22 +254,29 @@ pub fn scan_files(
             .chunks(chunk)
             .map(|part| {
                 scope.spawn(move || {
-                    part.iter()
-                        .filter_map(|(path, size, mtime, prev)| {
-                            parse_file(path, *size, *mtime, prev.as_deref())
-                        })
-                        .collect::<Vec<_>>()
+                    let mut local = Vec::with_capacity(part.len());
+                    for (path, size, mtime, prev) in part {
+                        if let Some(s) = parse_file(path, *size, *mtime, prev.as_deref()) {
+                            local.push(s);
+                        }
+                    }
+                    local
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
+        let mut all = Vec::with_capacity(todo.len());
+        for h in handles {
+            if let Ok(part) = h.join() {
+                all.extend(part);
+            }
+        }
+        all
     });
-    let changed = parsed.iter().map(|s| s.path.clone()).collect();
+    let mut changed = Vec::with_capacity(parsed.len());
     for s in parsed {
-        map.insert(s.path.clone(), Arc::new(s));
+        let path = s.path.clone();
+        changed.push(path.clone());
+        map.insert(path, Arc::new(s));
     }
     (map, changed)
 }
@@ -162,14 +325,12 @@ pub fn parse_file(
 
 /// Title priority: custom_name > title slot > header title > latest
 /// title_change > first user text > "未命名".
+#[cfg(test)]
 pub fn resolve_title(s: &Scanned, row: &MetaRow) -> String {
     row.custom_name
-        .clone()
-        .or_else(|| s.head.slot_title.clone())
-        .or_else(|| s.head.header_title.clone())
-        .or_else(|| s.tail.title_change.clone())
-        .or_else(|| s.first_user.clone())
-        .unwrap_or_else(|| "未命名".to_string())
+        .as_deref()
+        .unwrap_or_else(|| s.default_title())
+        .to_string()
 }
 
 /// `#<n>` from the first title candidate starting with `#<digits>`.
@@ -223,10 +384,13 @@ fn canon_cache() -> &'static parking_lot::Mutex<HashMap<String, String>> {
     CANON_CACHE.get_or_init(Default::default)
 }
 
-/// Forget memoized canonical paths; called once at the start of each catalog
-/// build so symlink/dir changes are picked up by the next build.
+/// Forget memoized canonical paths and release table capacity; called around
+/// each catalog build so symlink/dir changes are picked up and temporary paths
+/// do not stay resident between scans.
 pub fn reset_canon_cache() {
-    canon_cache().lock().clear();
+    let mut cache = canon_cache().lock();
+    cache.clear();
+    cache.shrink_to_fit();
 }
 
 /// `canonicalize` (falling back to canonicalizing the deepest existing ancestor
@@ -399,6 +563,7 @@ pub fn build_meta(
     build_meta_with_aliases(s, row, git, workspaces, &[], parent_id)
 }
 
+#[cfg(test)]
 pub fn build_meta_with_aliases(
     s: &Scanned,
     row: &MetaRow,
@@ -407,19 +572,44 @@ pub fn build_meta_with_aliases(
     aliases: &[super::store::WorkspaceAlias],
     parent_id: Option<String>,
 ) -> SessionMeta {
+    let global_dir = crate::paths::global_dir().to_string_lossy().to_string();
+    let mut intern = HashSet::new();
+    let cached = build_cached_meta_with_aliases(
+        Arc::new(s.clone()),
+        row,
+        git,
+        workspaces,
+        aliases,
+        parent_id,
+        &global_dir,
+        &mut intern,
+    );
+    cached.to_session_meta()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_cached_meta_with_aliases(
+    scanned: Arc<Scanned>,
+    row: &MetaRow,
+    git: &GitInfo,
+    workspaces: &[Workspace],
+    aliases: &[super::store::WorkspaceAlias],
+    parent_id: Option<String>,
+    global_dir: &str,
+    intern: &mut HashSet<Arc<str>>,
+) -> CachedMeta {
     // Recency = last real conversation message, not file mtime: a terminal
     // `/exit` (or any housekeeping append) touches the file without activity.
-    let updated_at = s
+    let updated_at = scanned
         .tail
         .last_msg
         .as_ref()
         .and_then(|m| chrono::DateTime::parse_from_rfc3339(&m.ts).ok())
         .map(|t| t.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::from(s.mtime))
+        .unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::from(scanned.mtime))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let global_dir = crate::paths::global_dir().to_string_lossy().to_string();
-    let raw_cwd = effective_cwd(&s.head, row);
-    let mode = derived_mode(raw_cwd, row, &global_dir);
+    let raw_cwd = effective_cwd(&scanned.head, row);
+    let mode = derived_mode(raw_cwd, row, global_dir);
     let cwd = remap_cwd_with_aliases(raw_cwd, mode.clone(), workspaces, aliases);
     let workspace_id = resolve_workspace_with_aliases(
         row.workspace_id.as_deref(),
@@ -428,38 +618,40 @@ pub fn build_meta_with_aliases(
         aliases,
         git.repo_root.as_deref(),
         &cwd,
-        &global_dir,
-    );
+        global_dir,
+    )
+    .map(|id| intern_arc(intern, &id));
     // Groups only apply to global-workspace (通用对话) sessions.
     let group_id = row
         .group_id
-        .clone()
-        .filter(|_| workspace_id.as_deref() == Some(crate::contracts::GLOBAL_WORKSPACE_ID));
-    SessionMeta {
-        id: s.head.id.clone(),
-        tool: "omp".to_string(),
-        file: s.path.to_string_lossy().to_string(),
-        cwd,
-        title: resolve_title(s, row),
-        label: resolve_label(s, row),
-        created_at: s.head.created_at.clone(),
-        updated_at,
+        .as_deref()
+        .filter(|_| workspace_id.as_deref() == Some(crate::contracts::GLOBAL_WORKSPACE_ID))
+        .map(|g| intern_arc(intern, g));
+    let cwd_override = (cwd != scanned.head.cwd).then(|| intern_arc(intern, &cwd));
+    let label = resolve_label(&scanned, row).into_boxed_str();
+    CachedMeta {
+        scanned,
+        cwd_override,
+        custom_title: row.custom_name.as_deref().map(Box::from),
+        label,
+        updated_at: updated_at.into_boxed_str(),
+        parent_id: parent_id.map(String::into_boxed_str),
         fork_depth: row.fork_depth,
-        kind: row.kind.clone(),
-        parent_id,
+        kind: row.kind.as_deref().map(Box::from),
+        status: SessionStatus::default(),
+        unread: row.unread,
+        pending: None,
+        live: false,
+        external_pid: None,
         pinned: row.pinned,
         archived: row.archived,
-        unread: row.unread,
         workspace_id,
         repo_root: git.repo_root.clone(),
         git: git.badge.clone(),
-        result: s.tail.result.clone(),
-        last_assistant: s.tail.last_assistant.clone(),
-        model: s.tail.model.clone(),
+        attention: None,
         mode,
         group_id,
         created_by_app: row.created_by_app,
-        ..Default::default()
     }
 }
 
@@ -517,15 +709,30 @@ pub fn effective_cwd_with_aliases(
         return raw.to_string();
     }
     let global_dir = crate::paths::global_dir().to_string_lossy().to_string();
-    let mode = derived_mode(raw, row, &global_dir);
+    effective_cwd_with_aliases_in(head, row, workspaces, aliases, &global_dir)
+}
+
+pub(super) fn effective_cwd_with_aliases_in(
+    head: &HeadInfo,
+    row: &MetaRow,
+    workspaces: &[Workspace],
+    aliases: &[super::store::WorkspaceAlias],
+    global_dir: &str,
+) -> String {
+    let raw = effective_cwd(head, row);
+    if aliases.is_empty() {
+        return raw.to_string();
+    }
+    let mode = derived_mode(raw, row, global_dir);
     remap_cwd_with_aliases(raw, mode, workspaces, aliases)
 }
 
 /// Git facts per cwd (from `git::badge` / `git::repo_root`; may be None while stubbed).
+/// Uses `Arc` so every session in the same workspace shares one allocation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GitInfo {
-    pub badge: Option<GitBadge>,
-    pub repo_root: Option<String>,
+    pub badge: Option<Arc<GitBadge>>,
+    pub repo_root: Option<Arc<str>>,
 }
 
 /// The cwd the session effectively runs in: the persisted resume override
@@ -1162,5 +1369,67 @@ mod tests {
         // Debug builds parse JSON several times slower than release.
         let budget = if cfg!(debug_assertions) { 3_000 } else { 1_000 };
         assert!(cold.as_millis() < budget, "cold scan took {cold:?}");
+    }
+
+    #[test]
+    fn cached_meta_shares_strings_and_matches_session_meta_equality() {
+        let mut s = scanned(Some("#42 Demo"), None, None, None);
+        s.tail.last_assistant = Some("long assistant summary snippet".into());
+        s.tail.model = Some("provider/model-x".into());
+        let arc_s = Arc::new(s.clone());
+        let git = GitInfo {
+            badge: Some(Arc::new(GitBadge {
+                branch: Some("main".into()),
+                dirty: 2,
+                worktree: None,
+            })),
+            repo_root: Some(Arc::from("/repo")),
+        };
+        let row = MetaRow {
+            unread: true,
+            pinned: true,
+            ..Default::default()
+        };
+        let mut pool = HashSet::new();
+        let a = build_cached_meta_with_aliases(
+            arc_s.clone(),
+            &row,
+            &git,
+            &[],
+            &[],
+            None,
+            "/global",
+            &mut pool,
+        );
+        let b = build_cached_meta_with_aliases(
+            Arc::new(s),
+            &row,
+            &git,
+            &[],
+            &[],
+            None,
+            "/global",
+            &mut pool,
+        );
+        assert!(a.cwd_override.is_none());
+        assert!(a.custom_title.is_none());
+        assert!(a.same_meta(&b));
+        assert_eq!(a.to_session_meta(), b.to_session_meta());
+
+        // Changing a scanned-backed field on a fresh Arc must break equality.
+        let mut s2 = (*arc_s).clone();
+        s2.tail.last_assistant = Some("changed summary".into());
+        let c = build_cached_meta_with_aliases(
+            Arc::new(s2),
+            &row,
+            &git,
+            &[],
+            &[],
+            None,
+            "/global",
+            &mut pool,
+        );
+        assert!(!a.same_meta(&c));
+        assert_ne!(a.to_session_meta(), c.to_session_meta());
     }
 }

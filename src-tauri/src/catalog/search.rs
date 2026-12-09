@@ -57,6 +57,12 @@ const DEBOUNCE: Duration = Duration::from_millis(1000);
 /// Maximum wait from the first pending watcher event before flushing to FTS,
 /// preventing starvation during continuous streaming across sessions.
 const MAX_DEBOUNCE_WAIT: Duration = Duration::from_secs(5);
+/// Close the idle read-write connection after this quiet period so SQLite
+/// releases its WAL/FTS5 page caches; reopened lazily on the next file event.
+const IDLE_CONN_CLOSE_AFTER: Duration = Duration::from_secs(30);
+/// Cap retained capacity of reusable per-file line buffers between files.
+const SCRATCH_MAX_CAP: usize = 64 * 1024;
+const SCRATCH_SHRINK_TO: usize = 16 * 1024;
 
 const ROLE_USER: i64 = 0;
 const ROLE_ASSISTANT: i64 = 1;
@@ -165,9 +171,13 @@ fn set_background_priority() {
 #[cfg(not(unix))]
 fn set_background_priority() {}
 
+fn shrink_connection_memory(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA shrink_memory;");
+}
+
 fn run(db: &Path, dir: &Path, rx: mpsc::Receiver<Msg>, emit: &dyn Fn(&SearchIndexStatus)) {
     let mut conn = match open_rw(db) {
-        Ok(c) => c,
+        Ok(c) => Some(c),
         Err(e) => {
             warn!("search index unavailable: {e}");
             let mut s = status();
@@ -176,22 +186,58 @@ fn run(db: &Path, dir: &Path, rx: mpsc::Receiver<Msg>, emit: &dyn Fn(&SearchInde
             return;
         }
     };
-    if let Err(e) = sync_all(&mut conn, dir, emit) {
-        warn!("search index build: {e}");
+    if let Some(c) = conn.as_mut() {
+        if let Err(e) = sync_all(c, dir, emit) {
+            warn!("search index build: {e}");
+        }
+        shrink_connection_memory(c);
     }
     finish(emit);
+    crate::allocator::purge_allocator_pages();
     loop {
-        let Ok(first) = rx.recv() else { return };
-        let (rescan, pending) = collect_debounced_batch(&rx, first, DEBOUNCE, MAX_DEBOUNCE_WAIT);
-        let res = if rescan {
-            sync_all(&mut conn, dir, emit)
+        let first = if conn.is_some() {
+            match rx.recv_timeout(IDLE_CONN_CLOSE_AFTER) {
+                Ok(msg) => msg,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(c) = conn.take() {
+                        shrink_connection_memory(&c);
+                        drop(c);
+                        crate::allocator::purge_allocator_pages();
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         } else {
-            sync_paths(&mut conn, dir, &pending)
+            match rx.recv() {
+                Ok(msg) => msg,
+                Err(_) => return,
+            }
         };
-        if let Err(e) = res {
-            warn!("search index update: {e}");
+        let (rescan, pending) = collect_debounced_batch(&rx, first, DEBOUNCE, MAX_DEBOUNCE_WAIT);
+        if conn.is_none() {
+            match open_rw(db) {
+                Ok(c) => conn = Some(c),
+                Err(e) => {
+                    warn!("search index reopen failed: {e}");
+                    finish(emit);
+                    continue;
+                }
+            }
+        }
+        if let Some(c) = conn.as_mut() {
+            let res = if rescan {
+                sync_all(c, dir, emit)
+            } else {
+                sync_paths(c, dir, &pending)
+            };
+            if let Err(e) = res {
+                warn!("search index update: {e}");
+            }
+            shrink_connection_memory(c);
         }
         finish(emit);
+        crate::allocator::purge_allocator_pages();
     }
 }
 
@@ -263,7 +309,9 @@ fn remove_db_files(path: &Path) {
 fn try_open_rw(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(10))?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-2000;",
+    )?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != SCHEMA_VERSION {
         conn.execute_batch(
@@ -399,17 +447,21 @@ fn sync_all(
         emit(&s);
     }
     let mut last = Instant::now();
+    let mut scratch = ScanScratch::default();
     for (path, _, _) in todo {
-        if let Err(e) = index_file(conn, &path) {
+        if let Err(e) = index_file(conn, &path, &mut scratch) {
             warn!("search index {}: {e}", path.display());
         }
+        scratch.trim();
         bump_status(emit, &mut last);
     }
+    shrink_connection_memory(conn);
     Ok(())
 }
 
 /// Update only the given files (created/changed/removed).
 fn sync_paths(conn: &mut Connection, dir: &Path, paths: &HashSet<PathBuf>) -> Result<(), String> {
+    let mut scratch = ScanScratch::default();
     for path in paths {
         let key = path.to_string_lossy();
         match std::fs::metadata(path) {
@@ -419,9 +471,10 @@ fn sync_paths(conn: &mut Connection, dir: &Path, paths: &HashSet<PathBuf>) -> Re
                     .map_err(err)?
                     .is_some_and(|r| r.size == md.len() as i64 && r.mtime_ns == mtime);
                 if !same {
-                    if let Err(e) = index_file(conn, path) {
+                    if let Err(e) = index_file(conn, path, &mut scratch) {
                         warn!("search index {}: {e}", path.display());
                     }
+                    scratch.trim();
                 }
             }
             Ok(_) => {}
@@ -432,6 +485,7 @@ fn sync_paths(conn: &mut Connection, dir: &Path, paths: &HashSet<PathBuf>) -> Re
         .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
         .map_err(err)?;
     status().total = total as u32;
+    shrink_connection_memory(conn);
     Ok(())
 }
 
@@ -466,10 +520,29 @@ fn fnv1a(bytes: &[u8]) -> i64 {
     h as i64
 }
 
+/// Reusable scratch buffers shared across files during a search-index sync pass.
+#[derive(Default)]
+struct ScanScratch {
+    line: Vec<u8>,
+    last_line: Vec<u8>,
+    prefix_buf: Vec<u8>,
+}
+
+impl ScanScratch {
+    fn trim(&mut self) {
+        for buf in [&mut self.line, &mut self.last_line, &mut self.prefix_buf] {
+            buf.clear();
+            if buf.capacity() > SCRATCH_MAX_CAP {
+                buf.shrink_to(SCRATCH_SHRINK_TO);
+            }
+        }
+    }
+}
+
 /// Fingerprint the already-indexed prefix `[0..indexed_bytes)`: hashes the full
 /// prefix for files up to `PREFIX_FULL_CAP`, or three 4 KiB windows (start/header,
 /// 1/3, and 2/3) for larger files so in-place edits earlier in the file are detected.
-fn prefix_fingerprint(f: &mut File, indexed_bytes: u64) -> std::io::Result<i64> {
+fn prefix_fingerprint(f: &mut File, indexed_bytes: u64, buf: &mut Vec<u8>) -> std::io::Result<i64> {
     if indexed_bytes == 0 {
         return Ok(0);
     }
@@ -477,9 +550,9 @@ fn prefix_fingerprint(f: &mut File, indexed_bytes: u64) -> std::io::Result<i64> 
     fnv1a_update(&mut h, &indexed_bytes.to_le_bytes());
     if indexed_bytes <= PREFIX_FULL_CAP {
         f.seek(SeekFrom::Start(0))?;
-        let mut buf = vec![0u8; indexed_bytes as usize];
-        f.read_exact(&mut buf)?;
-        fnv1a_update(&mut h, &buf);
+        buf.resize(indexed_bytes as usize, 0);
+        f.read_exact(buf)?;
+        fnv1a_update(&mut h, buf);
     } else {
         let max_off = indexed_bytes - PREFIX_SAMPLE_LEN as u64;
         let offsets = [
@@ -487,11 +560,11 @@ fn prefix_fingerprint(f: &mut File, indexed_bytes: u64) -> std::io::Result<i64> 
             (indexed_bytes / 3).min(max_off),
             ((indexed_bytes / 3) * 2).min(max_off),
         ];
-        let mut buf = [0u8; PREFIX_SAMPLE_LEN];
+        let mut window = [0u8; PREFIX_SAMPLE_LEN];
         for off in offsets {
             f.seek(SeekFrom::Start(off))?;
-            f.read_exact(&mut buf)?;
-            fnv1a_update(&mut h, &buf);
+            f.read_exact(&mut window)?;
+            fnv1a_update(&mut h, &window);
         }
     }
     Ok(h as i64)
@@ -500,19 +573,19 @@ fn prefix_fingerprint(f: &mut File, indexed_bytes: u64) -> std::io::Result<i64> 
 /// True when both the last indexed line ending at `row.indexed_bytes` AND the
 /// header/prefix fingerprint match what was indexed (so appended bytes can be
 /// parsed in isolation without leaving stale hits from earlier edits).
-fn prefix_unchanged(f: &mut File, row: &FileRow) -> std::io::Result<bool> {
+fn prefix_unchanged(f: &mut File, row: &FileRow, buf: &mut Vec<u8>) -> std::io::Result<bool> {
     if row.indexed_bytes <= 0 || row.tail_len < 0 || row.tail_len + 1 > row.indexed_bytes {
         return Ok(false);
     }
     let len = row.tail_len as usize;
     let start = (row.indexed_bytes - row.tail_len - 1) as u64;
     f.seek(SeekFrom::Start(start))?;
-    let mut buf = vec![0u8; len + 1];
-    f.read_exact(&mut buf)?;
+    buf.resize(len + 1, 0);
+    f.read_exact(buf)?;
     if buf[len] != b'\n' || fnv1a(&buf[..len]) != row.tail_hash {
         return Ok(false);
     }
-    Ok(prefix_fingerprint(f, row.indexed_bytes as u64)? == row.prefix_hash)
+    Ok(prefix_fingerprint(f, row.indexed_bytes as u64, buf)? == row.prefix_hash)
 }
 
 struct Extracted {
@@ -564,7 +637,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// (Re)index one file: parse only appended bytes when the indexed prefix is intact.
-fn index_file(conn: &mut Connection, path: &Path) -> Result<(), String> {
+fn index_file(conn: &mut Connection, path: &Path, scratch: &mut ScanScratch) -> Result<(), String> {
     let key = path.to_string_lossy().into_owned();
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let md = f.metadata().map_err(|e| e.to_string())?;
@@ -575,7 +648,8 @@ fn index_file(conn: &mut Connection, path: &Path) -> Result<(), String> {
     let tx = conn.transaction().map_err(err)?;
     let (file_id, session_id, start) = match &prior {
         Some(row)
-            if size >= row.indexed_bytes && prefix_unchanged(&mut f, row).unwrap_or(false) =>
+            if size >= row.indexed_bytes
+                && prefix_unchanged(&mut f, row, &mut scratch.prefix_buf).unwrap_or(false) =>
         {
             let sid: String = tx
                 .query_row(
@@ -625,8 +699,8 @@ fn index_file(conn: &mut Connection, path: &Path) -> Result<(), String> {
             256 * 1024,
             (&mut f).take((size as u64).saturating_sub(start)),
         );
-        let mut line: Vec<u8> = Vec::new();
-        let mut last_line: Vec<u8> = Vec::new();
+        scratch.line.clear();
+        scratch.last_line.clear();
         let mut insert = tx
             .prepare_cached(
                 "INSERT INTO entries (file_id, session_id, entry_id, role, ts, text)
@@ -634,20 +708,20 @@ fn index_file(conn: &mut Connection, path: &Path) -> Result<(), String> {
             )
             .map_err(err)?;
         loop {
-            line.clear();
+            scratch.line.clear();
             let n = reader
-                .read_until(b'\n', &mut line)
+                .read_until(b'\n', &mut scratch.line)
                 .map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
-            if line.last() != Some(&b'\n') {
+            if scratch.line.last() != Some(&b'\n') {
                 break; // incomplete trailing line: left for the next pass
             }
             indexed_bytes += n as i64;
-            line.pop();
-            if line.len() <= MAX_LINE_BYTES {
-                if let Some(e) = extract(&line) {
+            scratch.line.pop();
+            if scratch.line.len() <= MAX_LINE_BYTES {
+                if let Some(e) = extract(&scratch.line) {
                     insert
                         .execute(params![
                             file_id, session_id, e.entry_id, e.role, e.ts, e.text
@@ -655,18 +729,18 @@ fn index_file(conn: &mut Connection, path: &Path) -> Result<(), String> {
                         .map_err(err)?;
                 }
             }
-            std::mem::swap(&mut line, &mut last_line);
+            std::mem::swap(&mut scratch.line, &mut scratch.last_line);
             have_last = true;
         }
         if have_last {
-            tail = (last_line.len() as i64, fnv1a(&last_line));
+            tail = (scratch.last_line.len() as i64, fnv1a(&scratch.last_line));
         }
     } else {
         indexed_bytes = 0;
     }
     if indexed_bytes > 0 && (have_last || start == 0) {
-        prefix_hash =
-            prefix_fingerprint(&mut f, indexed_bytes as u64).map_err(|e| e.to_string())?;
+        prefix_hash = prefix_fingerprint(&mut f, indexed_bytes as u64, &mut scratch.prefix_buf)
+            .map_err(|e| e.to_string())?;
     } else if indexed_bytes == 0 {
         prefix_hash = 0;
     }
@@ -703,10 +777,23 @@ fn fold_char(c: char) -> char {
 }
 
 fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    fold_into(s, &mut out);
+    out
+}
+
+fn fold_into(s: &str, out: &mut String) {
+    out.clear();
     if s.is_ascii() {
-        s.to_ascii_lowercase()
+        out.reserve(s.len());
+        for b in s.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
     } else {
-        s.chars().map(fold_char).collect()
+        out.reserve(s.len());
+        for c in s.chars() {
+            out.push(fold_char(c));
+        }
     }
 }
 
@@ -837,12 +924,13 @@ fn search_db_bounded(
     let mut rows = stmt.query(params_from_iter(args.iter())).map_err(err)?;
     let mut best: HashMap<String, Best> = HashMap::new();
     let mut matched_rows = 0usize;
+    let mut folded = String::new();
     while let Some(r) = rows.next().map_err(err)? {
         let text_ref = r.get_ref(4).map_err(err)?;
         let Ok(text) = text_ref.as_str() else {
             continue;
         };
-        let folded = fold(text);
+        fold_into(text, &mut folded);
         let Some(score) = relevance(&folded, &tokens, &phrase) else {
             continue;
         };
@@ -1376,5 +1464,32 @@ mod tests {
             "debounce starved for {elapsed:?}"
         );
         let _ = producer.join();
+    }
+
+    #[test]
+    fn shrink_and_reopen_preserves_incremental_search_index() {
+        let fx = Fx::new("shrink-reopen");
+        let base = header("sa") + &user("u1", "2026-01-01T00:00:01Z", "initial indexed line");
+        fx.write("a", &base);
+        {
+            let mut conn = open_rw(&fx.db).unwrap();
+            let cache_size: i64 = conn
+                .pragma_query_value(None, "cache_size", |r| r.get(0))
+                .unwrap();
+            assert_eq!(cache_size, -2000);
+            sync_all(&mut conn, &fx.dir, &|_| {}).unwrap();
+            shrink_connection_memory(&conn);
+            // Drop rw connection (simulates idle connection release).
+        }
+        assert_eq!(fx.q("initial indexed").len(), 1);
+
+        // Append after idle close and reopen lazily.
+        let extra = user("u2", "2026-01-01T00:00:02Z", "appended after reopen");
+        fx.write("a", &(base + &extra));
+        let mut conn = open_rw(&fx.db).unwrap();
+        let set: HashSet<PathBuf> = [fx.file("a")].into_iter().collect();
+        sync_paths(&mut conn, &fx.dir, &set).unwrap();
+        assert_eq!(fx.q("initial indexed").len(), 1);
+        assert_eq!(fx.q("appended after reopen").len(), 1);
     }
 }

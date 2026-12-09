@@ -1,6 +1,7 @@
 //! App wiring: state, plugins, invoke_handler list, background tasks. [LEAD]
 //! Contract: docs/ARCHITECTURE.md — do not change shared contracts silently.
 
+pub mod allocator;
 mod backlog;
 mod catalog;
 mod contracts;
@@ -605,7 +606,6 @@ pub fn run() {
             schedules::init(state.clone());
             model_templates::rules::init(state.clone());
             ime::watch(app.handle());
-            skills::usage::warm_up(45);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
