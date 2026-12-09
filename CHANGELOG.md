@@ -4,6 +4,19 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.2] - 2026-12-09
+
+### 新特性 / Features
+- **响应速度选择 / Response Speed Picker**：输入框的闪电指示器新增速度菜单，可按模型支持情况切换慢速、标准与快速模式，并与思考强度菜单互斥展开。 / Added a speed menu to the composer's lightning indicator for switching between slow, standard and fast modes where supported, with only one speed or thinking-level menu open at a time.
+- **统一图片与文件附件 / Unified Image & File Attachments**：灵感、对话与批注统一使用「+」添加图片和文件，编辑与发送后保留内联编号占位符，并同步更新灵感派发与 Markdown 导出中的附件引用。 / Unified image and file attachment entry through a plus button across ideas, chats and annotations, preserved inline numbered placeholders while editing and after sending, and aligned attachment references in idea dispatch and Markdown export.
+- **OMP 更新记录与兼容体检 / OMP Release Notes & Compatibility Checks**：设置中新增 OMP 更新说明与可折叠版本历史，更新前展示上游源码变更涉及的兼容领域，更新后执行离线、零 Token 引擎自检，并在关键检查失败时自动恢复旧版；也可手动运行体检。 / Added OMP release notes and collapsible version history in Settings, upstream compatibility-area previews before updating, offline zero-token engine checks after updating, automatic restoration of the previous version on critical failures, and manual self-tests.
+
+### 修复与性能 / Fixes & Performance
+- **长对话与工具详情瘦身 / Leaner Long Chats & Tool Details**：工具正文与完整参数改为展开时按需加载，长执行步骤列表支持分段展开，会话内搜索与热力图统计移至后端处理；保留文件改动路径和子代理任务摘要，并修复已展开工具详情的实时刷新。 / Loaded tool bodies and full arguments on demand, windowed long execution step lists, and moved in-thread search and heatmap indexing to the backend; preserved file-change paths and subagent summaries, and fixed live refresh of expanded tool details.
+- **图片预览与界面渲染 / Image Preview & Interface Rendering**：本地图片按需生成缩略图并支持打开原图预览，修复 JPEG 方向与 Markdown 导出中的本地图片显示；移除磨砂玻璃模糊，改用主题面板配色。 / Added on-demand local image thumbnails with full-image previews, corrected JPEG orientation and local-image rendering in Markdown exports, and replaced frosted-glass blur with theme-colored panels.
+- **对话视口与问答布局 / Chat Viewport & Ask Panel Layout**：修复折叠右侧面板后消息区空白，调整宽度变化时保持跟随底部或阅读位置；右侧问答面板新增已答摘要与自动增高的多行输入，并保持主对话输入框可见。 / Fixed blank message viewports after collapsing the right panel while preserving bottom following or reading position during width changes; added answered summaries and auto-growing multiline inputs to the docked ask panel while keeping the main composer visible.
+- **通知权限与灵感编辑 / Notification Permissions & Idea Editing**：macOS 通知被拒绝时可直接打开系统设置，返回应用后同步授权状态；恢复灵感条目的直接编辑按钮。 / Added a direct System Settings action for denied macOS notifications with permission status refreshed on return, and restored the inline idea edit button.
+
 ## [v0.4.1] - 2026-12-08
 
 ### 新特性 / Features
