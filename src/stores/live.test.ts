@@ -1094,33 +1094,65 @@ describe("live reducer — compaction / handoff dividers", () => {
 });
 
 describe("live retention", () => {
-	it("finished subagents shed running-only progress fields", () => {
+	it("finished subagents shed bulky task, assignment, output, recentTools and nested payloads while preserving DI-12 summary fields", () => {
 		const progress = {
 			index: 0,
 			id: "sa1",
 			agent: "explore",
 			status: "running",
-			task: "t",
+			task: "Inspect the entire repository in detail\n" + "x".repeat(4000),
+			assignment: "huge assignment body " + "y".repeat(4000),
 			recentTools: Array.from({ length: 20 }, (_, i) => ({ tool: `t${i}`, args: { big: "x" } })),
 			recentOutput: ["a", "b"],
 			toolCount: 20,
-			requests: 1,
-			tokens: 1,
-			cost: 0,
-			durationMs: 1,
+			requests: 3,
+			tokens: 1500,
+			cost: 0.04,
+			durationMs: 4200,
+			resolvedModel: "anthropic/claude-sonnet-4",
+			currentTool: "bash",
 			currentToolArgs: { big: "y" },
+			inflightTaskDetails: { projectAgentsDir: null, results: [], totalDurationMs: 10 },
+			output: "huge final output that should not stay in live store",
 		};
-		frame({ type: "subagent_progress", payload: { index: 0, agent: "explore", task: "t", progress } });
+		frame({
+			type: "subagent_progress",
+			payload: {
+				index: 0,
+				agent: "explore",
+				task: progress.task,
+				assignment: progress.assignment,
+				sessionFile: "/tmp/sub/sa1.jsonl",
+				parentToolCallId: "call_1",
+				progress,
+			},
+		});
 		expect(live().subagents.sa1.progress?.recentOutput).toEqual(["a", "b"]);
 		frame({
 			type: "subagent_lifecycle",
 			payload: { id: "sa1", agent: "explore", status: "completed", index: 0 },
 		});
-		const p = live().subagents.sa1.progress;
+		const sa = live().subagents.sa1;
+		const p = sa.progress;
+		expect(sa.status).toBe("completed");
+		expect(sa.label).toBe("Inspect the entire repository in detail");
+		expect(sa.sessionFile).toBe("/tmp/sub/sa1.jsonl");
+		expect(sa.parentToolCallId).toBe("call_1");
+		expect(sa.task).toBeUndefined();
+		expect(sa.assignment).toBeUndefined();
 		expect(p?.toolCount).toBe(20);
+		expect(p?.requests).toBe(3);
+		expect(p?.tokens).toBe(1500);
+		expect(p?.cost).toBe(0.04);
+		expect(p?.durationMs).toBe(4200);
+		expect(p?.resolvedModel).toBe("anthropic/claude-sonnet-4");
+		expect(p?.task).toBe("");
 		expect(p?.recentOutput).toEqual([]);
-		expect(p?.recentTools).toHaveLength(8);
+		expect(p?.recentTools).toEqual([]);
+		expect(p?.currentTool).toBeUndefined();
 		expect(p?.currentToolArgs).toBeUndefined();
+		expect(p?.inflightTaskDetails).toBeUndefined();
+		expect((p as unknown as Record<string, unknown>)?.output).toBeUndefined();
 	});
 
 	it("pruneRemovedSessions drops only the removed sessions", () => {

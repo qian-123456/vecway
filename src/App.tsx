@@ -776,13 +776,29 @@ export default function App() {
 			usePendingSession.getState().selectedId || useForkDraft.getState().draft) return;
 		const last = useUi.getState().lastSessionId;
 		if (!last) return;
+		const applyRestore = (target: { mode: string } | null | undefined) => {
+			const latestUi = useUi.getState();
+			if (restoreCancelledRef.current || latestUi.centerView !== "home" || latestUi.selectedSessionId ||
+				usePendingSession.getState().selectedId || useForkDraft.getState().draft) return;
+			// Modes are isolated: only restore a session that belongs to the active mode.
+			if (target && target.mode === useSidebarStore.getState().activeMode) {
+				latestUi.selectSession(last);
+			} else {
+				useUi.getState().leaveSession();
+			}
+		};
 		const exists = useSessions.getState().sessions[last];
-		// Modes are isolated: only restore a session that belongs to the active mode.
-		if (exists && exists.mode === useSidebarStore.getState().activeMode) {
-			ui.selectSession(last);
-		} else {
-			useUi.getState().leaveSession();
+		if (exists || !useSessions.getState().hasMore) {
+			applyRestore(exists);
+			return;
 		}
+		let cancelled = false;
+		void useSessions.getState().fetchSessionMeta(last).then((fetched) => {
+			if (!cancelled) applyRestore(fetched);
+		});
+		return () => {
+			cancelled = true;
+		};
 	}, [hasLoaded]);
 
 	return (

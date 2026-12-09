@@ -147,6 +147,12 @@ const RECENT_LIMIT = 3;
 const RECENT_STEP = 5;
 /** Projects without worktrees show more sessions up front. */
 const NO_WORKTREE_RECENT_LIMIT = 5;
+const EXPAND_PAGE_MIN = 25;
+
+function normalizeCwdForSummary(cwd: string): string {
+	const clean = cwd.replace(/[/\\]+$/, "") || (cwd ? "/" : "");
+	return clean.startsWith("/private/") ? clean.slice("/private".length) : clean;
+}
 
 interface ActiveComposerPresence {
 	activeIds: ReadonlySet<string>;
@@ -423,6 +429,10 @@ export function SessionSidebar() {
 	const isDark = useIsDark();
 	const sessions = useSessions((s) => s.sessions);
 	const workspaces = useSessions((s) => s.workspaces);
+	const summary = useSessions((s) => s.summary);
+	const hasMoreSessions = useSessions((s) => s.hasMore);
+	const loadingScopes = useSessions((s) => s.loadingScopes);
+	const scopeCursors = useSessions((s) => s.scopeCursors);
 	const hasLoaded = useSessions((s) => s.hasLoaded);
 	const loadSessions = useSessions((s) => s.load);
 	const storeLoadError = useSessions((s) => s.loadError);
@@ -743,6 +753,31 @@ export function SessionSidebar() {
 	const groupByWorktree = effectiveGroupBy === "worktree";
 	const hasSessionFilterCriteria =
 		filterQuery.trim() !== "" || statusFilter !== "all" || timeFilter !== "all" || archivedOnly;
+	// Hydrate the full session catalog on demand only when the user enables
+	// filters, archive views, or ungrouped flat view that require older rows.
+	useEffect(() => {
+		if (!hasMoreSessions) return;
+		if (showArchived || archivedOnly || hasSessionFilterCriteria || effectiveGroupBy === "none") {
+			void useSessions.getState().loadAll();
+		}
+	}, [hasMoreSessions, showArchived, archivedOnly, hasSessionFilterCriteria, effectiveGroupBy]);
+	const unassignedOpen = showUnassigned && isGroupOpen("__unassigned", false);
+	useEffect(() => {
+		if (!hasMoreSessions || !unassignedOpen) return;
+		void useSessions.getState().loadMoreForScope(`${activeMode}|__unassigned`, {
+			mode: activeMode,
+			workspaceId: "__unassigned",
+			excludePinned: true,
+			offset: 0,
+			limit: 200,
+		});
+	}, [hasMoreSessions, unassignedOpen, activeMode]);
+	const useSummaryCounts =
+		hasMoreSessions &&
+		summary !== null &&
+		!hasSessionFilterCriteria &&
+		!showArchived &&
+		!archivedOnly;
 	const visibleSessionsList = useMemo(() => {
 		if (!hasSessionFilterCriteria) return sessionsList;
 		return filterSidebarSessions(sessionsList, workspaces, {
@@ -913,6 +948,7 @@ export function SessionSidebar() {
 		const q = filterQuery.trim().toLowerCase();
 		return grouped.workspaceGroups.filter((wg) => {
 			if (wg.totalCount > 0) return true;
+			if (useSummaryCounts && (summary?.byWorkspace[`${activeMode}|${wg.workspace.id}`] ?? 0) > 0) return true;
 			if (wg.pinnedCount > 0 && !hasSessionFilterCriteria) return true;
 			if (hideEmptyProjects) return false;
 			if (statusFilter === "all" && timeFilter === "all" && q !== "") {
@@ -927,6 +963,9 @@ export function SessionSidebar() {
 		statusFilter,
 		timeFilter,
 		filterQuery,
+		useSummaryCounts,
+		summary,
+		activeMode,
 	]);
 
 	// 无项目 sessions of the active mode, split into per-group buckets.
@@ -2108,6 +2147,27 @@ export function SessionSidebar() {
 																		<SessionList
 																			sessions={grpSessions}
 																			scopeKey={grpKey}
+																			totalCount={
+																				useSummaryCounts && !scopeCursors[grpKey]?.exhausted
+																					? summary?.byGroup[`${activeMode}|grp:${g.id}`]
+																					: undefined
+																			}
+																			loadingMore={Boolean(loadingScopes[grpKey])}
+																			onExpandMore={
+																				useSummaryCounts && !scopeCursors[grpKey]?.exhausted
+																					? (targetCount) => {
+																							const cursorOffset =
+																								useSessions.getState().scopeCursors[grpKey]?.nextOffset ?? 0;
+																							void useSessions.getState().loadMoreForScope(grpKey, {
+																								mode: activeMode,
+																								workspaceId: "global",
+																								groupId: g.id,
+																								excludePinned: true,
+																								limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
+																							});
+																						}
+																					: undefined
+																			}
 																			onSetCount={setSectionCount}
 																			expanded={expandedSections}
 																			workspaces={workspaces}
@@ -2233,6 +2293,42 @@ export function SessionSidebar() {
 														</div>
 													);
 												})}
+												{(() => {
+													const scopeKey = `${activeMode}|__ungrouped`;
+													const ungroupedTotal =
+														useSummaryCounts && !scopeCursors[scopeKey]?.exhausted
+															? (summary?.byGroup[scopeKey] ?? 0)
+															: 0;
+													const remainingUngrouped = Math.max(0, ungroupedTotal - noProjectSplit.ungrouped.length);
+													if (remainingUngrouped <= 0) return null;
+													return (
+														<div className="flex items-center py-1.5 px-3 text-[11px] font-medium select-none">
+															<span className="h-px flex-1 bg-[var(--border-divider)] opacity-40" />
+															<button
+																type="button"
+																disabled={Boolean(loadingScopes[scopeKey])}
+																onClick={() =>
+																	void useSessions.getState().loadMoreForScope(scopeKey, {
+																		mode: activeMode,
+																		workspaceId: "global",
+																		groupId: "__ungrouped",
+																		excludePinned: true,
+																		limit: EXPAND_PAGE_MIN,
+																	})
+																}
+																className="flex items-center gap-1 rounded-md px-2 py-1 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
+															>
+																<Plus size={11} className="shrink-0" />
+																<span>
+																	{t("sidebar.expandCount", {
+																		count: Math.min(RECENT_STEP, remainingUngrouped),
+																	})}
+																</span>
+															</button>
+															<span className="h-px flex-1 bg-[var(--border-divider)] opacity-40" />
+														</div>
+													);
+												})()}
 											</div>
 										)}
 										{noProjectSplit.ungrouped.length === 0 && modeGroups.length === 0 && (
@@ -2363,11 +2459,35 @@ export function SessionSidebar() {
 														<>
 															{liveSubs.length > 1 ||
 															(liveSubs[0] && liveSubs[0].kind !== "default" && !liveSubs[0].isMain) ? (
-																liveSubs.map((sub) => (
+																liveSubs.map((sub) => {
+																	const subScopeKey = `${wg.workspace.id}|${sub.key}`;
+																	const subExhausted = Boolean(scopeCursors[subScopeKey]?.exhausted);
+																	const subTotalCount =
+																		useSummaryCounts && !subExhausted && sub.path
+																			? summary?.byCwd[`${activeMode}|${wg.workspace.id}|${normalizeCwdForSummary(sub.path)}`]
+																			: undefined;
+																	return (
 																	<CollapsibleSubgroup
 																		key={sub.key}
 																		sub={sub}
-																		scopeKey={`${wg.workspace.id}|${sub.key}`}
+																		scopeKey={subScopeKey}
+																		totalCount={subTotalCount}
+																		loadingMore={Boolean(loadingScopes[subScopeKey])}
+																		onExpandMore={
+																			useSummaryCounts && !subExhausted && sub.path
+																				? (targetCount) => {
+																						const cursorOffset =
+																							useSessions.getState().scopeCursors[subScopeKey]?.nextOffset ?? 0;
+																						void useSessions.getState().loadMoreForScope(subScopeKey, {
+																							mode: activeMode,
+																							workspaceId: wg.workspace.id,
+																							cwdPrefix: sub.path,
+																							excludePinned: true,
+																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
+																						});
+																					}
+																				: undefined
+																		}
 																		onSetCount={setSectionCount}
 																		expanded={expandedSections}
 																		onToggle={toggleSection}
@@ -2384,12 +2504,40 @@ export function SessionSidebar() {
 																		onCreateSession={startSessionAt}
 																		creatingKey={creatingKey}
 																	/>
-																))
-															) : (
+																	);
+																})
+															) : (() => {
+																const defaultScopeKey = `${wg.workspace.id}|default`;
+																const defaultExhausted = Boolean(scopeCursors[defaultScopeKey]?.exhausted);
+																const singleSubPath = wg.deletedSubgroups.length > 0 ? liveSubs[0]?.path : undefined;
+																const defaultTotalCount =
+																	useSummaryCounts && !defaultExhausted
+																		? singleSubPath
+																			? summary?.byCwd[`${activeMode}|${wg.workspace.id}|${normalizeCwdForSummary(singleSubPath)}`]
+																			: summary?.byWorkspace[`${activeMode}|${wg.workspace.id}`]
+																		: undefined;
+																return (
 																<div className="ml-[18px] my-0.5">
 																	<SessionList
 																		sessions={liveSubs[0]?.sessions ?? []}
-																		scopeKey={`${wg.workspace.id}|default`}
+																		scopeKey={defaultScopeKey}
+																		totalCount={defaultTotalCount}
+																		loadingMore={Boolean(loadingScopes[defaultScopeKey])}
+																		onExpandMore={
+																			useSummaryCounts && !defaultExhausted
+																				? (targetCount) => {
+																						const cursorOffset =
+																							useSessions.getState().scopeCursors[defaultScopeKey]?.nextOffset ?? 0;
+																						void useSessions.getState().loadMoreForScope(defaultScopeKey, {
+																							mode: activeMode,
+																							workspaceId: wg.workspace.id,
+																							...(singleSubPath ? { cwdPrefix: singleSubPath } : {}),
+																							excludePinned: true,
+																							limit: Math.max(EXPAND_PAGE_MIN, targetCount - cursorOffset + 10),
+																						});
+																					}
+																				: undefined
+																		}
 																		onSetCount={setSectionCount}
 																		expanded={expandedSections}
 																		workspaces={workspaces}
@@ -2399,7 +2547,8 @@ export function SessionSidebar() {
 																		recentLimit={NO_WORKTREE_RECENT_LIMIT}
 																	/>
 																</div>
-															)}
+																);
+															})()}
 															<EmptyWorktreesFolder
 																folderKey={`${wg.workspace.id}|__empty`}
 																ws={wg.workspace}
@@ -2431,12 +2580,20 @@ export function SessionSidebar() {
 																	`${wg.workspace.id}|__deleted`,
 																	false,
 																)}
-																onToggle={() =>
-																	toggleGroup(
-																		`${wg.workspace.id}|__deleted`,
-																		false,
-																	)
-																}
+																onToggle={() => {
+																	const key = `${wg.workspace.id}|__deleted`;
+																	const opening = !isGroupOpen(key, false);
+																	toggleGroup(key, false);
+																	if (opening && hasMoreSessions) {
+																		void useSessions.getState().loadMoreForScope(key, {
+																			mode: activeMode,
+																			workspaceId: wg.workspace.id,
+																			excludePinned: true,
+																			offset: 0,
+																			limit: 200,
+																		});
+																	}
+																}}
 																onBatchArchive={batchArchiveSessions}
 																expanded={expandedSections}
 																onToggleSection={toggleSection}
@@ -3012,6 +3169,11 @@ export function SessionSidebar() {
 interface SessionListProps {
 	sessions: SessionMeta[];
 	scopeKey: string;
+	/** Authoritative total count for this scope when backend holds unloaded older rows. */
+	totalCount?: number;
+	/** Called when user expands past the currently loaded rows in this scope. */
+	onExpandMore?: (targetCount: number) => void;
+	loadingMore?: boolean;
 	expanded: Record<string, number>;
 	onSetCount: (key: string, count: number) => void;
 	withSpine?: boolean;
@@ -3033,6 +3195,9 @@ function subgroupLabel(sub: BranchSubgroup): string {
 export function SessionList({
 	sessions,
 	scopeKey,
+	totalCount,
+	onExpandMore,
+	loadingMore = false,
 	withSpine = false,
 	large = false,
 	recentLimit = RECENT_LIMIT,
@@ -3049,18 +3214,23 @@ export function SessionList({
 	const step = RECENT_STEP;
 
 	const moreKey = `${scopeKey}|more`;
+	const effectiveTotal =
+		totalCount !== undefined ? Math.max(sessions.length, totalCount) : sessions.length;
 	const userCount = Math.min(
 		Math.max(expanded[moreKey] ?? limit, limit),
-		sessions.length,
+		effectiveTotal,
 	);
 
-	const visibleCount = visibleCut(sessions, userCount, selectedSessionId, needsAttention);
-	const hiddenCount = sessions.length - visibleCount;
+	const visibleCount = Math.min(
+		visibleCut(sessions, userCount, selectedSessionId, needsAttention),
+		sessions.length,
+	);
+	const hiddenCount = Math.max(0, effectiveTotal - visibleCount);
 	// A live/selected row below the user's count pushed the cut down.
 	const forced = visibleCount > userCount;
 
 	// C17: 展开 N 条 label = number of not-yet-rendered rows that the click will reveal
-	const nextVisibleCount = Math.min(visibleCount + step, sessions.length);
+	const nextVisibleCount = Math.min(visibleCount + step, effectiveTotal);
 	const expandable = nextVisibleCount - visibleCount;
 	const showExpand = hiddenCount > 0;
 	// Collapsing is pointless when a forced row keeps the cut past the user's count.
@@ -3095,8 +3265,15 @@ export function SessionList({
 					{showExpand && (
 						<button
 							type="button"
-							onClick={() => onSetCount(moreKey, visibleCount + step)}
-							className="flex items-center gap-1 rounded-md px-2 py-1 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
+							disabled={loadingMore}
+							onClick={() => {
+								const nextCount = visibleCount + step;
+								onSetCount(moreKey, nextCount);
+								if (nextCount > sessions.length && onExpandMore) {
+									onExpandMore(nextCount);
+								}
+							}}
+							className="flex items-center gap-1 rounded-md px-2 py-1 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
 						>
 							<Plus size={11} className="shrink-0" />
 							<span>{t("sidebar.expandCount", { count: expandable })}</span>
@@ -3125,6 +3302,9 @@ export function SessionList({
 interface CollapsibleSubgroupProps {
 	sub: BranchSubgroup;
 	scopeKey: string;
+	totalCount?: number;
+	onExpandMore?: (targetCount: number) => void;
+	loadingMore?: boolean;
 	expanded: Record<string, number>;
 	onToggle: (key: string, defaultOpen?: boolean) => void;
 	onSetCount: (key: string, count: number) => void;
@@ -3143,6 +3323,9 @@ interface CollapsibleSubgroupProps {
 function CollapsibleSubgroup({
 	sub,
 	scopeKey,
+	totalCount,
+	onExpandMore,
+	loadingMore,
 	expanded,
 	onSetCount,
 	onBatchArchive,
@@ -3312,6 +3495,9 @@ function CollapsibleSubgroup({
 					<SessionList
 						sessions={sub.sessions}
 						scopeKey={scopeKey}
+						totalCount={totalCount}
+						onExpandMore={onExpandMore}
+						loadingMore={loadingMore}
 						expanded={expanded}
 						onSetCount={onSetCount}
 						workspaces={workspaces}

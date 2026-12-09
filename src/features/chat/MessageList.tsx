@@ -50,7 +50,7 @@ import {
 import { formatTokens } from "./sessionStats";
 import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
-import { collectUserImages, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
+import { collectUserImages, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
 import { useTurnNav } from "../../stores/turnNav";
@@ -2207,6 +2207,7 @@ export function MessageList({
 	const { t } = useT();
 	// Narrow subscriptions — NOT subscribing to whole session object!
 	const rawItems = useLive((s) => s.sessions[sessionId]?.items ?? EMPTY_ITEMS);
+	const tailPreviewItems = useLive((s) => s.sessions[sessionId]?.tailPreviewItems ?? EMPTY_ITEMS);
 	const isStreamingActive = useLive(
 		(s) => Boolean(s.sessions[sessionId]?.streaming || s.sessions[sessionId]?.streamingMessage),
 	);
@@ -2243,12 +2244,25 @@ export function MessageList({
 	// replies never prematurely release `holding` and swallow the side-chat reply.
 	const isSideChat = useSessions((s) => (s.sessions[sessionId]?.forkDepth ?? 0) > 0);
 	const awaitingSideChatOrigin = useLive((s) => s.sessions[sessionId]?.sideChatInheritedIds !== undefined);
+	// D3 read-only tail preview: while full transcript hydration is in progress
+	// for an evicted session (`rawItems` empty), paint the cached bottom screen
+	// immediately (zero white flash) without ever passing partial items into
+	// `versionsByItem` or mutating `live.items`.
+	const usingTailPreview =
+		rawItems.length === 0 &&
+		tailPreviewItems.length > 0 &&
+		isLoadingTranscript &&
+		!transcriptError &&
+		!isStreamingActive &&
+		!(holdSessionId === sessionId && hold !== null);
 	const candidateItems = useMemo(
 		() =>
-			isSideChat && awaitingSideChatOrigin
-				? EMPTY_ITEMS
-				: trimSideChatItems(filterToLeafPath(rawItems, treeLeafId), isSideChat),
-		[rawItems, treeLeafId, isSideChat, awaitingSideChatOrigin],
+			usingTailPreview
+				? [...tailPreviewItems]
+				: isSideChat && awaitingSideChatOrigin
+					? EMPTY_ITEMS
+					: trimSideChatItems(filterToLeafPath(rawItems, treeLeafId), isSideChat),
+		[usingTailPreview, tailPreviewItems, rawItems, treeLeafId, isSideChat, awaitingSideChatOrigin],
 	);
 	// A new page alone is not completion evidence: a short read may carry only
 	// the beginning of the answer. Reuse snapshot coverage for every painted part.
@@ -2340,6 +2354,49 @@ export function MessageList({
 		sessionId,
 		liveVisible: false,
 	});
+	const usingTailPreviewRef = useRef(usingTailPreview);
+	usingTailPreviewRef.current = usingTailPreview;
+	const prevPreviewStateRef = useRef<{ sessionId: string; active: boolean }>({
+		sessionId,
+		active: false,
+	});
+	const previewViewportRef = useRef<{
+		sessionId: string;
+		distFromBottom: number;
+		anchorTurnId: string | null;
+		anchorTopOffset: number | null;
+	} | null>(null);
+	/** Detached scroll anchor saved when leaving a session, applied on revisit and preview -> full swap. */
+	const pendingRestoreAnchorRef = useRef<{
+		sessionId: string;
+		distFromBottom: number;
+		anchorTurnId: string | null;
+		anchorTopOffset: number | null;
+	} | null>(null);
+	const capturePreviewViewport = useCallback(() => {
+		const el = scrollRef.current;
+		if (!el || !usingTailPreviewRef.current) return;
+		const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+		let anchorTurnId: string | null = null;
+		let anchorTopOffset: number | null = null;
+		if (containerRef.current) {
+			const vpTop = el.getBoundingClientRect().top;
+			for (const node of containerRef.current.querySelectorAll<HTMLElement>("[data-turn-id]")) {
+				const rect = node.getBoundingClientRect();
+				if (rect.bottom > vpTop + 4) {
+					anchorTurnId = node.dataset.turnId ?? null;
+					anchorTopOffset = rect.top - vpTop;
+					break;
+				}
+			}
+		}
+		previewViewportRef.current = {
+			sessionId,
+			distFromBottom,
+			anchorTurnId,
+			anchorTopOffset,
+		};
+	}, [scrollRef, sessionId]);
 	const prevTailRef = useRef<{
 		sessionId: string;
 		rowsLen: number;
@@ -2752,6 +2809,7 @@ export function MessageList({
 			if (userActive) blankHealCountRef.current = 0;
 			if (!userActive && now < suppressInvoluntaryScrollUntilRef.current) {
 				captureLiveViewport();
+				capturePreviewViewport();
 				return;
 			}
 			const r = onScrollPosition(followRef.current, dist, now, movedUp, userActive);
@@ -2763,6 +2821,7 @@ export function MessageList({
 				});
 			}
 			captureLiveViewport();
+			capturePreviewViewport();
 		};
 		const gestureDetach = () => {
 			followRef.current = detach(followRef.current);
@@ -2837,7 +2896,7 @@ export function MessageList({
 			window.removeEventListener("pointerup", onPointerUp, true);
 			window.removeEventListener("pointercancel", onPointerUp, true);
 		};
-	}, [scrollRef, captureLiveViewport]);
+	}, [scrollRef, captureLiveViewport, capturePreviewViewport]);
 
 	// ResizeObserver for dynamic content expansion during streaming and initial settle.
 	// In an idle chat (after TAIL_SETTLE_FOLLOW_MS), expanding a diff card or
@@ -2916,13 +2975,52 @@ export function MessageList({
 	// Declared after useVirtualizer so it runs after its layout effects.
 	useLayoutEffect(() => {
 		const now = Date.now();
-		followRef.current = initialFollowScroll(now);
-		recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
-		suppressInvoluntaryScrollUntilRef.current = 0;
+		const savedAnchor = useLive.getState().sessions[sessionId]?.tailScrollAnchor ?? null;
 		liveViewportRef.current = null;
 		setLiveAnswerFolded(false);
-		emitScrollState({ nearBottom: true, hasNewMessages: false });
-	}, [sessionId]);
+		if (savedAnchor && !savedAnchor.atBottom) {
+			const seeded = {
+				sessionId,
+				distFromBottom: savedAnchor.distanceFromBottom,
+				anchorTurnId: savedAnchor.anchorItemId ?? null,
+				anchorTopOffset: 0,
+			};
+			followRef.current = detach(initialFollowScroll(now));
+			recentTailFollowUntilRef.current = 0;
+			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+			previewViewportRef.current = seeded;
+			pendingRestoreAnchorRef.current = seeded;
+			emitScrollState({
+				nearBottom: savedAnchor.distanceFromBottom < NEAR_BOTTOM_PX,
+				hasNewMessages: false,
+			});
+		} else {
+			followRef.current = initialFollowScroll(now);
+			recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+			suppressInvoluntaryScrollUntilRef.current = 0;
+			previewViewportRef.current = null;
+			pendingRestoreAnchorRef.current = null;
+			emitScrollState({ nearBottom: true, hasNewMessages: false });
+		}
+		return () => {
+			const el = scrollRef.current;
+			if (!el || rowsLenRef.current === 0) return;
+			const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+			const atBottom = shouldFollow(followRef.current) || dist < NEAR_BOTTOM_PX;
+			let anchorItemId: string | null = null;
+			if (!atBottom && containerRef.current) {
+				const vpTop = el.getBoundingClientRect().top;
+				for (const node of containerRef.current.querySelectorAll<HTMLElement>("[data-turn-id]")) {
+					const rect = node.getBoundingClientRect();
+					if (rect.bottom > vpTop + 4) {
+						anchorItemId = node.dataset.turnId ?? null;
+						break;
+					}
+				}
+			}
+			setTailScrollAnchor(sessionId, { atBottom, distanceFromBottom: dist, anchorItemId });
+		};
+	}, [sessionId, scrollRef]);
 
 	const liveVisible = isStreamingActive || holding;
 	if (liveVisible) liveSeenAtRef.current = Date.now();
@@ -2956,6 +3054,11 @@ export function MessageList({
 		prevLiveStateRef.current = { sessionId, liveVisible };
 		liveVisibleRef.current = liveVisible;
 
+		const prevPreview = prevPreviewStateRef.current;
+		const isPreviewSwap =
+			prevPreview.sessionId === sessionId && prevPreview.active && !usingTailPreview;
+		prevPreviewStateRef.current = { sessionId, active: usingTailPreview };
+
 		const el = scrollRef.current;
 		const measuredTotal = virtualizer.getTotalSize();
 		if (listBoxRef.current) {
@@ -2980,16 +3083,53 @@ export function MessageList({
 		};
 		const allowAutoPin =
 			liveVisible ||
+			isPreviewSwap ||
 			followRef.current.phase === "opening" ||
 			tailChanged ||
 			now < recentTailFollowUntilRef.current;
 
+		const restoreSnap =
+			!shouldFollow(followRef.current) && rows.length > 0
+				? isPreviewSwap
+					? (previewViewportRef.current?.sessionId === sessionId
+							? previewViewportRef.current
+							: pendingRestoreAnchorRef.current?.sessionId === sessionId
+								? pendingRestoreAnchorRef.current
+								: null)
+					: pendingRestoreAnchorRef.current?.sessionId === sessionId
+						? pendingRestoreAnchorRef.current
+						: null
+				: null;
+
 		if (el && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
-			if (tailChanged || liveVisible) {
+			if (tailChanged || liveVisible || isPreviewSwap) {
 				recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+			}
+			if (isPreviewSwap) {
+				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
 			}
 			el.scrollTop = el.scrollHeight;
 			followRef.current = onWroteBottom(followRef.current, now);
+		} else if (el && restoreSnap) {
+			let targetTop = Math.max(0, el.scrollHeight - el.clientHeight - restoreSnap.distFromBottom);
+			if (restoreSnap.anchorTurnId && restoreSnap.anchorTopOffset !== null) {
+				const matched = containerRef.current?.querySelector<HTMLElement>(
+					`[data-turn-id="${CSS.escape(restoreSnap.anchorTurnId)}"]`,
+				);
+				const rect = matched?.getBoundingClientRect();
+				if (matched && rect && rect.height > 0) {
+					const contentTop = el.getBoundingClientRect().top - el.scrollTop;
+					targetTop = Math.max(0, rect.top - contentTop - restoreSnap.anchorTopOffset);
+				}
+			}
+			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+			el.scrollTop = targetTop;
+			virtualizer.scrollOffset = targetTop;
+			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+			emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+			if (!usingTailPreview) {
+				pendingRestoreAnchorRef.current = null;
+			}
 		} else if (el && isHandoffCommit) {
 			const snap =
 				liveViewportRef.current?.sessionId === sessionId
@@ -3031,12 +3171,18 @@ export function MessageList({
 		} else if (isHandoffCommit) {
 			liveViewportRef.current = null;
 		}
+		if (usingTailPreview) {
+			capturePreviewViewport();
+		} else if (isPreviewSwap) {
+			previewViewportRef.current = null;
+		}
 		if (!isHandoffCommit) healBlankViewport();
 	}, [
 		sessionId,
 		rows.length,
 		pendingEchoes.length,
 		liveVisible,
+		usingTailPreview,
 		totalSize,
 		virtualRows.length,
 		firstVirtualStart,
@@ -3044,6 +3190,7 @@ export function MessageList({
 		virtualizer,
 		scrollRef,
 		captureLiveViewport,
+		capturePreviewViewport,
 	]);
 
 	// Sending a message re-arms follow-bottom even after the viewport was left

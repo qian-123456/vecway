@@ -5,14 +5,46 @@
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
-import type { SessionMeta, Workspace } from "../lib/contracts";
+import type {
+	SessionBootstrapPage,
+	SessionCatalogSummary,
+	SessionMeta,
+	SessionPage,
+	SessionPageQuery,
+	Workspace,
+} from "../lib/contracts";
 import { onSessionsRemoved, onSessionsUpdated } from "../lib/events";
-import { listSessions, listWorkspaces, markSeen } from "../lib/ipc";
+import {
+	getSessionMeta,
+	getSessionSummary,
+	listSessions,
+	listSessionsBootstrap,
+	listSessionsPage,
+	listWorkspaces,
+	markSeen,
+} from "../lib/ipc";
 import { useUi } from "./ui";
+
+const BOOTSTRAP_PER_WORKSPACE_LIMIT = 12;
+
+export interface ScopeCursor {
+	nextOffset: number;
+	exhausted: boolean;
+}
 
 export interface SessionsState {
 	sessions: Record<string, SessionMeta>;
 	workspaces: Workspace[];
+	/** Full-catalog per-bucket counts and cross-space badge summary (from Rust bootstrap/summary). */
+	summary: SessionCatalogSummary | null;
+	/** True when backend holds older sessions beyond the currently loaded subset. */
+	hasMore: boolean;
+	/** Window hours used to compute `summary` (for re-fetching when inboxWindowHours changes). */
+	summaryWindowHours: number | null;
+	/** Active per-scope page fetches (keyed by sidebar scopeKey). */
+	loadingScopes: Record<string, boolean>;
+	/** Per-scope contiguous pagination cursors (reset on `load()`/`loadAll()`). */
+	scopeCursors: Record<string, ScopeCursor>;
 	/** True once the first `load()` settled — used to render skeleton rows
 	 * instead of flashing the empty state on cold start. */
 	hasLoaded: boolean;
@@ -20,6 +52,14 @@ export interface SessionsState {
 	 * `hasLoaded` it drives `deriveLoadState` (skeleton vs. error + retry). */
 	loadError: string | null;
 	load(): Promise<void>;
+	/** Hydrate the complete session list on demand (e.g. archive/filter/flat views). */
+	loadAll(): Promise<void>;
+	/** Fetch an additional page of sessions for a workspace/group/worktree scope. */
+	loadMoreForScope(scopeKey: string, query: SessionPageQuery): Promise<SessionPage | null>;
+	/** Lookup and upsert a single session's metadata (e.g. startup `lastSessionId` restore). */
+	fetchSessionMeta(sessionId: string): Promise<SessionMeta | null>;
+	/** Recompute the full-catalog summary (counts + cross-space badges) from Rust. */
+	refreshSummary(windowHours?: number): Promise<void>;
 	/** Re-fetch just the workspace list (workspace adds/removes emit no event,
 	 *  so `sessions:updated` with an unknown workspaceId triggers this). */
 	refreshWorkspaces(): Promise<void>;
@@ -160,6 +200,25 @@ function queueSessionUpdates(sessions: SessionMeta[]): void {
 }
 
 let workspacesRefreshInFlight: Promise<void> | null = null;
+let loadAllInFlight: Promise<void> | null = null;
+const inFlightMetaFetches = new Map<string, Promise<SessionMeta | null>>();
+const inFlightScopeLoads = new Map<string, Promise<SessionPage | null>>();
+let summaryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const SUMMARY_REFRESH_DEBOUNCE_MS = 400;
+
+function scheduleSummaryRefresh(): void {
+	const state = useSessions.getState();
+	if (!state.hasMore || typeof getSessionSummary !== "function") return;
+	if (summaryRefreshTimer !== null) return;
+	summaryRefreshTimer = setTimeout(() => {
+		summaryRefreshTimer = null;
+		const cur = useSessions.getState();
+		if (cur.hasMore) {
+			void cur.refreshSummary(cur.summaryWindowHours ?? undefined);
+		}
+	}, SUMMARY_REFRESH_DEBOUNCE_MS);
+}
+
 let nextLoadId = 0;
 let latestAppliedLoadId = 0;
 const activeLoads = new Set<InFlightLoad>();
@@ -226,6 +285,34 @@ export async function markSessionSeen(sessionId: string): Promise<void> {
 				...(reviewPending ? { pending: null } : {}),
 			},
 		]);
+		// Keep cached cross-space summary aligned optimistically while `hasMore` is true.
+		if (
+			current.attention === "unread" &&
+			!current.archived &&
+			current.createdByApp !== false
+		) {
+			useSessions.setState((s) => {
+				if (!s.summary) return s;
+				const modeAct = s.summary.modeActivity[current.mode];
+				return {
+					summary: {
+						...s.summary,
+						inboxSessionBadge: Math.max(0, s.summary.inboxSessionBadge - 1),
+						...(modeAct
+							? {
+									modeActivity: {
+										...s.summary.modeActivity,
+										[current.mode]: {
+											...modeAct,
+											badge: Math.max(0, modeAct.badge - 1),
+										},
+									},
+								}
+							: {}),
+					},
+				};
+			});
+		}
 	}
 
 	try {
@@ -304,9 +391,14 @@ export function setupMarkSeenSubscription(): () => void {
 // Subscription is initialized after the `useSessions` store is created (see below).
 
 
-export const useSessions = create<SessionsState>((set) => ({
+export const useSessions = create<SessionsState>((set, get) => ({
 	sessions: {},
 	workspaces: [],
+	summary: null,
+	hasMore: false,
+	summaryWindowHours: null,
+	loadingScopes: {},
+	scopeCursors: {},
 	hasLoaded: false,
 	loadError: null,
 	load: async () => {
@@ -321,8 +413,36 @@ export const useSessions = create<SessionsState>((set) => ({
 		try {
 			await startSessionEvents();
 
-			const [sessions, workspaces] = await Promise.all([
-				listSessions(),
+			const fetchInitial = async (): Promise<{
+				sessions: SessionMeta[];
+				summary: SessionCatalogSummary | null;
+				hasMore: boolean;
+				windowHours: number | null;
+			}> => {
+				if (typeof listSessionsBootstrap === "function") {
+					const boot: SessionBootstrapPage | null | undefined =
+						await listSessionsBootstrap(BOOTSTRAP_PER_WORKSPACE_LIMIT);
+					if (boot && Array.isArray(boot.sessions)) {
+						return {
+							sessions: boot.sessions,
+							summary: boot.summary ?? null,
+							hasMore: Boolean(boot.hasMore),
+							windowHours:
+								typeof boot.windowHours === "number" ? boot.windowHours : null,
+						};
+					}
+				}
+				const all = await listSessions();
+				return {
+					sessions: all,
+					summary: null,
+					hasMore: false,
+					windowHours: null,
+				};
+			};
+
+			const [initial, workspaces] = await Promise.all([
+				fetchInitial(),
 				listWorkspaces(),
 			]);
 
@@ -338,7 +458,7 @@ export const useSessions = create<SessionsState>((set) => ({
 				const nextSessions: Record<string, SessionMeta> = {};
 
 				// Reconcile snapshot with events that occurred in-flight
-				for (const session of sessions) {
+				for (const session of initial.sessions) {
 					if (loadCtx.removedIds.has(session.id)) {
 						// Removed during fetch; do not resurrect
 						continue;
@@ -369,6 +489,10 @@ export const useSessions = create<SessionsState>((set) => ({
 				return {
 					sessions: nextSessions,
 					workspaces: nextWorkspaces,
+					summary: initial.summary,
+					hasMore: initial.hasMore,
+					summaryWindowHours: initial.windowHours,
+					scopeCursors: {},
 				};
 			});
 			set({ loadError: null });
@@ -381,6 +505,125 @@ export const useSessions = create<SessionsState>((set) => ({
 			activeLoads.delete(loadCtx);
 			// A failed first load stays "not loaded" so regions show an error, not an empty list.
 			if (!failed) set({ hasLoaded: true });
+		}
+	},
+	loadAll: async () => {
+		if (!get().hasMore) return;
+		if (loadAllInFlight) return loadAllInFlight;
+		const loadCtx: InFlightLoad = {
+			id: ++nextLoadId,
+			updatedIds: new Set(),
+			removedIds: new Set(),
+		};
+		activeLoads.add(loadCtx);
+		loadAllInFlight = (async () => {
+			try {
+				const all = await listSessions();
+				if (loadCtx.id < latestAppliedLoadId) return;
+				latestAppliedLoadId = loadCtx.id;
+				flushCoalescedSessionUpdates();
+				set((state) => {
+					const currentSessions = state.sessions;
+					const nextSessions: Record<string, SessionMeta> = {};
+					for (const session of all) {
+						if (loadCtx.removedIds.has(session.id)) continue;
+						if (loadCtx.updatedIds.has(session.id)) {
+							nextSessions[session.id] = currentSessions[session.id] ?? session;
+							continue;
+						}
+						const existing = currentSessions[session.id];
+						nextSessions[session.id] =
+							existing && isSessionMetaEqual(existing, session) ? existing : session;
+					}
+					for (const id of loadCtx.updatedIds) {
+						if (!loadCtx.removedIds.has(id) && currentSessions[id]) {
+							nextSessions[id] = currentSessions[id];
+						}
+					}
+					return { sessions: nextSessions, hasMore: false, scopeCursors: {} };
+				});
+			} catch {
+				// non-fatal: keep currently loaded sessions
+			} finally {
+				activeLoads.delete(loadCtx);
+				loadAllInFlight = null;
+			}
+		})();
+		return loadAllInFlight;
+	},
+	loadMoreForScope: async (scopeKey, query) => {
+		if (typeof listSessionsPage !== "function") return null;
+		if (get().scopeCursors[scopeKey]?.exhausted && query.offset === undefined) {
+			return null;
+		}
+		const existingFlight = inFlightScopeLoads.get(scopeKey);
+		if (existingFlight) return existingFlight;
+		const offset = query.offset ?? get().scopeCursors[scopeKey]?.nextOffset ?? 0;
+		const limit = query.limit ?? 25;
+		set((s) => ({ loadingScopes: { ...s.loadingScopes, [scopeKey]: true } }));
+		const flight = (async (): Promise<SessionPage | null> => {
+			try {
+				const page = await listSessionsPage({ ...query, offset, limit });
+				if (!page || !Array.isArray(page.sessions)) return null;
+				if (page.sessions.length > 0) {
+					get().upsert(page.sessions);
+				}
+				set((s) => ({
+					scopeCursors: {
+						...s.scopeCursors,
+						[scopeKey]: {
+							nextOffset: offset + page.sessions.length,
+							exhausted: !page.hasMore,
+						},
+					},
+				}));
+				return page;
+			} catch {
+				return null;
+			} finally {
+				inFlightScopeLoads.delete(scopeKey);
+				set((s) => {
+					if (!(scopeKey in s.loadingScopes)) return s;
+					const { [scopeKey]: _done, ...rest } = s.loadingScopes;
+					return { loadingScopes: rest };
+				});
+			}
+		})();
+		inFlightScopeLoads.set(scopeKey, flight);
+		return flight;
+	},
+	fetchSessionMeta: async (sessionId) => {
+		if (!sessionId) return null;
+		const existing = get().sessions[sessionId];
+		if (existing) return existing;
+		if (typeof getSessionMeta !== "function") return null;
+		const inflight = inFlightMetaFetches.get(sessionId);
+		if (inflight) return inflight;
+		const flight = (async () => {
+			try {
+				const meta = await getSessionMeta(sessionId);
+				if (meta) get().upsert([meta]);
+				return meta ?? null;
+			} catch {
+				return null;
+			} finally {
+				inFlightMetaFetches.delete(sessionId);
+			}
+		})();
+		inFlightMetaFetches.set(sessionId, flight);
+		return flight;
+	},
+	refreshSummary: async (windowHours) => {
+		if (typeof getSessionSummary !== "function") return;
+		try {
+			const summary = await getSessionSummary(windowHours);
+			if (!summary) return;
+			set({
+				summary,
+				...(windowHours !== undefined ? { summaryWindowHours: windowHours } : {}),
+			});
+		} catch {
+			// non-fatal: keep last known summary
 		}
 	},
 	refreshWorkspaces: async () => {
@@ -465,10 +708,16 @@ export const useSessions = create<SessionsState>((set) => ({
 setupMarkSeenSubscription();
 
 const suppressedRelocationToasts = new Map<string, number>();
+const MAX_SUPPRESSED_RELOCATIONS = 32;
 
 /** Suppress the auto-relocation toast briefly when the user triggered relocation manually. */
 export function suppressRelocationToast(workspaceId: string): void {
+	suppressedRelocationToasts.delete(workspaceId);
 	suppressedRelocationToasts.set(workspaceId, Date.now() + 5000);
+	if (suppressedRelocationToasts.size > MAX_SUPPRESSED_RELOCATIONS) {
+		const oldest = suppressedRelocationToasts.keys().next().value;
+		if (oldest !== undefined) suppressedRelocationToasts.delete(oldest);
+	}
 }
 
 export function isRelocationToastSuppressed(workspaceId: string): boolean {
@@ -498,9 +747,11 @@ export async function startSessionEvents(): Promise<void> {
 		const results = await Promise.allSettled([
 			onSessionsUpdated((sessions) => {
 				queueSessionUpdates(sessions);
+				scheduleSummaryRefresh();
 			}),
 			onSessionsRemoved((ids) => {
 				useSessions.getState().remove(ids);
+				scheduleSummaryRefresh();
 			}),
 		]);
 		const [r1, r2] = results;
@@ -555,7 +806,14 @@ export async function stopSessionEvents(): Promise<void> {
 		clearTimeout(coalesceTimer);
 		coalesceTimer = null;
 	}
+	if (summaryRefreshTimer !== null) {
+		clearTimeout(summaryRefreshTimer);
+		summaryRefreshTimer = null;
+	}
 	pendingMetaUpdates.clear();
+	inFlightMetaFetches.clear();
+	inFlightScopeLoads.clear();
+	loadAllInFlight = null;
 	lastFlushTime = 0;
 	if (activeUnlisteners) {
 		const fns = activeUnlisteners;

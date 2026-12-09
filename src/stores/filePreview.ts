@@ -46,11 +46,25 @@ interface FilePreviewState {
 
 type FilePreviewSnapshot = Pick<FilePreviewState, "tabs" | "activePath">;
 
+const MAX_FILE_PREVIEW_SESSIONS = 32;
 const filePreviewBySession = new Map<string, FilePreviewSnapshot>();
 
 function rememberFilePreview(key: string, snapshot: FilePreviewSnapshot): void {
-	if (snapshot.tabs.length === 0) filePreviewBySession.delete(key);
-	else filePreviewBySession.set(key, snapshot);
+	filePreviewBySession.delete(key);
+	if (snapshot.tabs.length === 0) return;
+	filePreviewBySession.set(key, snapshot);
+	if (filePreviewBySession.size > MAX_FILE_PREVIEW_SESSIONS) {
+		const oldest = filePreviewBySession.keys().next().value;
+		if (oldest !== undefined) filePreviewBySession.delete(oldest);
+	}
+}
+
+function readFilePreview(key: string): FilePreviewSnapshot | undefined {
+	const hit = filePreviewBySession.get(key);
+	if (!hit) return undefined;
+	filePreviewBySession.delete(key);
+	filePreviewBySession.set(key, hit);
+	return hit;
 }
 
 /** Collapse `//`, `/./` and a trailing slash so one file never gets two tabs. */
@@ -126,7 +140,7 @@ useUi.subscribe((s, prev) => {
 		filePreviewBySession.delete("");
 		return;
 	}
-	useFilePreview.setState(filePreviewBySession.get(nextKey) ?? { tabs: [], activePath: null });
+	useFilePreview.setState(readFilePreview(nextKey) ?? { tabs: [], activePath: null });
 });
 
 interface OpenFileLinkOptions {

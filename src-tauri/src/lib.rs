@@ -625,6 +625,10 @@ pub fn run() {
             diagnostics::diagnostics_record,
             // A — catalog
             catalog::commands::list_sessions,
+            catalog::commands::list_sessions_bootstrap,
+            catalog::commands::list_sessions_page,
+            catalog::commands::get_session_summary,
+            catalog::commands::get_session_meta,
             catalog::commands::get_transcript,
             catalog::commands::update_session_meta,
             catalog::commands::mark_seen,

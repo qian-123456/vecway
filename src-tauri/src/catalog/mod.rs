@@ -27,7 +27,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter as _;
 
-use crate::contracts::{PendingKind, SessionMeta, SessionStatus};
+use crate::contracts::{
+    Attention, PendingKind, SessionBootstrapPage, SessionCatalogSummary, SessionMeta, SessionPage,
+    SessionPageQuery, SessionStatus, GLOBAL_WORKSPACE_ID,
+};
 use crate::paths;
 use crate::state::{AppEvent, AppState};
 use crate::storage::sessions;
@@ -122,6 +125,416 @@ pub async fn list(state: &AppState) -> Vec<SessionMeta> {
     };
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     list
+}
+
+const DEFAULT_BOOTSTRAP_PER_WORKSPACE: usize = 12;
+const MAX_BOOTSTRAP_PER_WORKSPACE: usize = 200;
+const MAX_BOOTSTRAP_ATTENTION: usize = 250;
+const DEFAULT_PAGE_LIMIT: usize = 50;
+const MAX_PAGE_LIMIT: usize = 500;
+
+fn normalize_cwd_key(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    let clean = if trimmed.is_empty() && !cwd.is_empty() {
+        "/"
+    } else {
+        trimmed
+    };
+    clean
+        .strip_prefix("/private")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(clean)
+        .to_string()
+}
+
+fn path_matches_prefix(cwd: &str, prefix: &str) -> bool {
+    let norm_cwd = normalize_cwd_key(cwd);
+    let norm_prefix = normalize_cwd_key(prefix);
+    if norm_prefix.is_empty() {
+        return true;
+    }
+    if norm_cwd == norm_prefix {
+        return true;
+    }
+    if norm_prefix == "/" {
+        return norm_cwd.starts_with('/');
+    }
+    norm_cwd
+        .strip_prefix(&norm_prefix)
+        .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+}
+
+fn is_empty_side_chat(m: &SessionMeta) -> bool {
+    m.kind.as_deref() != Some("fork")
+        && m.parent_id.is_some()
+        && m.status == SessionStatus::Idle
+        && m.pending.is_none()
+        && !m.unread
+        && m.title.trim().is_empty()
+        && m.label.trim().is_empty()
+        && m.last_assistant.is_none()
+}
+
+fn is_archived_cascaded(m: &SessionMeta, by_id: &HashMap<&str, &SessionMeta>) -> bool {
+    if m.archived {
+        return true;
+    }
+    if m.live
+        || m.pinned
+        || m.pending.is_some()
+        || matches!(
+            m.status,
+            SessionStatus::Working
+                | SessionStatus::AwaitingApproval
+                | SessionStatus::AwaitingAnswer
+        )
+        || m.kind.as_deref() == Some("fork")
+    {
+        return false;
+    }
+    let mut curr = m;
+    let mut visited: HashSet<&str> = HashSet::new();
+    visited.insert(curr.id.as_str());
+    while let Some(pid) = curr.parent_id.as_deref() {
+        if !visited.insert(pid) {
+            break;
+        }
+        let Some(parent) = by_id.get(pid).copied() else {
+            break;
+        };
+        if parent.archived {
+            return true;
+        }
+        curr = parent;
+    }
+    false
+}
+
+/// Compute full-catalog bucket counts and cross-space inbox/mode badges.
+/// Badge counts intentionally match `crate::notify::inbox_badge_count`.
+pub(crate) fn compute_summary(
+    metas: &[SessionMeta],
+    now: chrono::DateTime<chrono::Utc>,
+    window_hours: u32,
+) -> SessionCatalogSummary {
+    let clamped_window = window_hours.clamp(1, 720);
+    let cutoff = now - chrono::Duration::hours(clamped_window as i64);
+    let in_window = |m: &SessionMeta| {
+        chrono::DateTime::parse_from_rfc3339(&m.updated_at).is_ok_and(|t| t >= cutoff)
+    };
+
+    let by_id: HashMap<&str, &SessionMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
+    let mut summary = SessionCatalogSummary::default();
+
+    for m in metas {
+        // Cross-space inbox & mode activity counters match `notify::inbox_badge_count`
+        // (checked against direct `!m.archived && m.created_by_app`).
+        if !m.archived && m.created_by_app {
+            let mode_key = m.mode.as_str().to_string();
+            match m.attention {
+                Some(Attention::Awaiting) => {
+                    summary.mode_activity.entry(mode_key).or_default().badge += 1;
+                    summary.inbox_session_badge += 1;
+                }
+                Some(Attention::Error | Attention::Unread) if in_window(m) => {
+                    summary.mode_activity.entry(mode_key).or_default().badge += 1;
+                    summary.inbox_session_badge += 1;
+                }
+                Some(Attention::Running) => {
+                    summary.mode_activity.entry(mode_key).or_default().running += 1;
+                }
+                _ => {}
+            }
+        }
+
+        if is_empty_side_chat(m) {
+            continue;
+        }
+        summary.total_sessions += 1;
+
+        if m.pinned || is_archived_cascaded(m, &by_id) {
+            continue;
+        }
+
+        let mode_str = m.mode.as_str();
+        let ws_key = match m.workspace_id.as_deref() {
+            Some(ws) => format!("{mode_str}|{ws}"),
+            None => format!("{mode_str}|__unassigned"),
+        };
+        *summary.by_workspace.entry(ws_key).or_insert(0) += 1;
+
+        if let Some(ws) = m.workspace_id.as_deref() {
+            if ws == GLOBAL_WORKSPACE_ID {
+                let grp_key = match m.group_id.as_deref() {
+                    Some(g) => format!("{mode_str}|grp:{g}"),
+                    None => format!("{mode_str}|__ungrouped"),
+                };
+                *summary.by_group.entry(grp_key).or_insert(0) += 1;
+            } else if !m.cwd.is_empty() {
+                let norm_cwd = normalize_cwd_key(&m.cwd);
+                let cwd_key = format!("{mode_str}|{ws}|{norm_cwd}");
+                *summary.by_cwd.entry(cwd_key).or_insert(0) += 1;
+            }
+        }
+    }
+
+    summary
+}
+
+/// Build the cold-start bootstrap slice: all pinned + active/attention sessions
+/// plus recent sessions per workspace/worktree/group, alongside full-catalog counts.
+pub(crate) fn build_bootstrap_page(
+    metas: &[SessionMeta],
+    now: chrono::DateTime<chrono::Utc>,
+    per_workspace_limit: usize,
+    window_hours: u32,
+) -> SessionBootstrapPage {
+    let clamped_window = window_hours.clamp(1, 720);
+    let cutoff = now - chrono::Duration::hours(clamped_window as i64);
+    let in_window = |m: &SessionMeta| {
+        chrono::DateTime::parse_from_rfc3339(&m.updated_at).is_ok_and(|t| t >= cutoff)
+    };
+    let limit = per_workspace_limit.clamp(1, MAX_BOOTSTRAP_PER_WORKSPACE);
+    let per_cwd_limit = limit.clamp(3, 4);
+    let max_per_workspace_total = limit.max(24);
+
+    let summary = compute_summary(metas, now, clamped_window);
+    let by_id: HashMap<&str, &SessionMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
+
+    let mut included: HashSet<&str> = HashSet::new();
+    let mut ws_counts: HashMap<String, usize> = HashMap::new();
+    let mut cwd_counts: HashMap<String, usize> = HashMap::new();
+    let mut grp_counts: HashMap<String, usize> = HashMap::new();
+    let mut attention_added: usize = 0;
+
+    // Pass 1: Pinned + active/attention sessions (never truncated away).
+    for m in metas {
+        if is_empty_side_chat(m) || is_archived_cascaded(m, &by_id) {
+            continue;
+        }
+        let active_status = matches!(
+            m.status,
+            SessionStatus::Working
+                | SessionStatus::AwaitingApproval
+                | SessionStatus::AwaitingAnswer
+                | SessionStatus::External
+        );
+        let always_attention =
+            matches!(m.attention, Some(Attention::Awaiting | Attention::Running));
+        let windowed_attention = m.created_by_app
+            && matches!(m.attention, Some(Attention::Error | Attention::Unread))
+            && in_window(m);
+
+        if m.pinned || active_status || always_attention {
+            included.insert(m.id.as_str());
+        } else if windowed_attention && attention_added < MAX_BOOTSTRAP_ATTENTION {
+            included.insert(m.id.as_str());
+            attention_added += 1;
+        }
+    }
+
+    // Pass 2: Recent non-archived, non-pinned sessions per workspace / worktree cwd / chat group.
+    for m in metas {
+        if is_empty_side_chat(m) || m.pinned || is_archived_cascaded(m, &by_id) {
+            continue;
+        }
+        let mode_str = m.mode.as_str();
+        let mut take = false;
+
+        match m.workspace_id.as_deref() {
+            Some(GLOBAL_WORKSPACE_ID) => {
+                let grp_key = match m.group_id.as_deref() {
+                    Some(g) => format!("{mode_str}|grp:{g}"),
+                    None => format!("{mode_str}|__ungrouped"),
+                };
+                let c = grp_counts.entry(grp_key).or_insert(0);
+                if *c < limit {
+                    *c += 1;
+                    take = true;
+                }
+            }
+            Some(ws) => {
+                let ws_key = format!("{mode_str}|{ws}");
+                let ws_c = ws_counts.entry(ws_key.clone()).or_insert(0);
+                if !m.cwd.is_empty() {
+                    let norm_cwd = normalize_cwd_key(&m.cwd);
+                    let cwd_key = format!("{ws_key}|{norm_cwd}");
+                    let cwd_c = cwd_counts.entry(cwd_key).or_insert(0);
+                    if *ws_c < limit || (*cwd_c < per_cwd_limit && *ws_c < max_per_workspace_total)
+                    {
+                        *ws_c += 1;
+                        *cwd_c += 1;
+                        take = true;
+                    }
+                } else if *ws_c < limit {
+                    *ws_c += 1;
+                    take = true;
+                }
+            }
+            None => {
+                let ws_key = format!("{mode_str}|__unassigned");
+                let ws_c = ws_counts.entry(ws_key).or_insert(0);
+                if *ws_c < limit {
+                    *ws_c += 1;
+                    take = true;
+                }
+            }
+        }
+
+        if take {
+            included.insert(m.id.as_str());
+        }
+    }
+
+    // Pass 3: Include non-archived side-chats whose parent was included (preserves tree nesting).
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for m in metas {
+            if included.contains(m.id.as_str())
+                || is_empty_side_chat(m)
+                || is_archived_cascaded(m, &by_id)
+            {
+                continue;
+            }
+            if m.kind.as_deref() == Some("side")
+                && m.parent_id
+                    .as_deref()
+                    .is_some_and(|pid| included.contains(pid))
+            {
+                included.insert(m.id.as_str());
+                changed = true;
+            }
+        }
+    }
+
+    let sessions: Vec<SessionMeta> = metas
+        .iter()
+        .filter(|m| included.contains(m.id.as_str()))
+        .cloned()
+        .collect();
+    let has_more = (sessions.len() as u32) < summary.total_sessions;
+
+    SessionBootstrapPage {
+        sessions,
+        summary,
+        has_more,
+        window_hours: clamped_window,
+    }
+}
+
+/// Filter and paginate sessions for on-demand sidebar group expansion (`list_sessions_page`).
+pub(crate) fn build_paged_sessions(metas: &[SessionMeta], query: &SessionPageQuery) -> SessionPage {
+    let by_id: HashMap<&str, &SessionMeta> = metas.iter().map(|m| (m.id.as_str(), m)).collect();
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+        .clamp(1, MAX_PAGE_LIMIT);
+
+    let matched: Vec<&SessionMeta> = metas
+        .iter()
+        .filter(|m| {
+            if is_empty_side_chat(m) {
+                return false;
+            }
+            let archived = is_archived_cascaded(m, &by_id);
+            if query.archived_only {
+                if !archived {
+                    return false;
+                }
+            } else if !query.include_archived && archived {
+                return false;
+            }
+            if query.exclude_pinned && m.pinned {
+                return false;
+            }
+            if let Some(ref mode) = query.mode {
+                if &m.mode != mode {
+                    return false;
+                }
+            }
+            if let Some(ref ws) = query.workspace_id {
+                if ws == "__unassigned" {
+                    if m.workspace_id.is_some() {
+                        return false;
+                    }
+                } else if m.workspace_id.as_deref() != Some(ws.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(ref grp) = query.group_id {
+                if grp == "__ungrouped" {
+                    if m.group_id.is_some() {
+                        return false;
+                    }
+                } else if m.group_id.as_deref() != Some(grp.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(ref prefix) = query.cwd_prefix {
+                if !path_matches_prefix(&m.cwd, prefix) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let total = matched.len() as u32;
+    let start = query.offset.min(matched.len());
+    let end = start.saturating_add(limit).min(matched.len());
+    let mut selected_ids: HashSet<&str> =
+        matched[start..end].iter().map(|m| m.id.as_str()).collect();
+
+    // Include any side-chat children of returned parents so nesting stays consistent.
+    for m in &matched {
+        if m.kind.as_deref() == Some("side")
+            && m.parent_id
+                .as_deref()
+                .is_some_and(|pid| selected_ids.contains(pid))
+        {
+            selected_ids.insert(m.id.as_str());
+        }
+    }
+
+    let sessions: Vec<SessionMeta> = matched
+        .iter()
+        .filter(|m| selected_ids.contains(m.id.as_str()))
+        .map(|m| (*m).clone())
+        .collect();
+    let has_more = end < matched.len();
+
+    SessionPage {
+        sessions,
+        total,
+        has_more,
+    }
+}
+
+pub async fn summary(state: &AppState, window_hours: Option<u32>) -> SessionCatalogSummary {
+    let metas = list(state).await;
+    let win = window_hours.unwrap_or_else(|| state.settings.read().inbox_window_hours);
+    compute_summary(&metas, chrono::Utc::now(), win)
+}
+
+pub async fn list_bootstrap(
+    state: &AppState,
+    per_workspace_limit: Option<usize>,
+    window_hours: Option<u32>,
+) -> SessionBootstrapPage {
+    let metas = list(state).await;
+    let win = window_hours.unwrap_or_else(|| state.settings.read().inbox_window_hours);
+    build_bootstrap_page(
+        &metas,
+        chrono::Utc::now(),
+        per_workspace_limit.unwrap_or(DEFAULT_BOOTSTRAP_PER_WORKSPACE),
+        win,
+    )
+}
+
+pub async fn list_page(state: &AppState, query: &SessionPageQuery) -> SessionPage {
+    let metas = list(state).await;
+    build_paged_sessions(&metas, query)
 }
 
 /// Arm (`true`) or disarm (`false`) the "quiet turn" flag of a session: while
@@ -1430,5 +1843,195 @@ mod refresh_tests {
         // Clock rollback on active file re-selects the newest remaining file.
         cat.upsert_file(mk("/sessions/a/new.jsonl", 1));
         assert_eq!(cat.by_id["s1"].path, PathBuf::from("/sessions/a/old.jsonl"));
+    }
+
+    #[test]
+    fn summary_badge_matches_notify_and_counts_buckets_accurately() {
+        use crate::contracts::{ModeBadgeSummary, SpaceMode};
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let recent = "2026-01-01T12:00:00Z";
+        let old = "2025-12-30T00:00:00Z";
+
+        let mk = |id: &str, mode: SpaceMode, ws: Option<&str>, cwd: &str| SessionMeta {
+            id: id.into(),
+            title: format!("Title {id}"),
+            mode,
+            workspace_id: ws.map(str::to_string),
+            cwd: cwd.into(),
+            updated_at: recent.into(),
+            created_by_app: true,
+            ..Default::default()
+        };
+
+        let metas = vec![
+            SessionMeta {
+                attention: Some(Attention::Awaiting),
+                updated_at: old.into(),
+                ..mk("awaiting-old", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                attention: Some(Attention::Unread),
+                ..mk("unread-recent", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                attention: Some(Attention::Unread),
+                updated_at: old.into(),
+                ..mk("unread-expired", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                attention: Some(Attention::Running),
+                status: SessionStatus::Working,
+                ..mk("running-work", SpaceMode::Work, Some("ws2"), "/work/b")
+            },
+            SessionMeta {
+                pinned: true,
+                ..mk("pinned-code", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                archived: true,
+                attention: Some(Attention::Awaiting),
+                ..mk("archived-awaiting", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                created_by_app: false,
+                attention: Some(Attention::Unread),
+                ..mk("cli-unread", SpaceMode::Code, Some("ws1"), "/repo/a")
+            },
+            SessionMeta {
+                group_id: Some("g1".into()),
+                ..mk(
+                    "chat-grouped",
+                    SpaceMode::Chat,
+                    Some(GLOBAL_WORKSPACE_ID),
+                    "/global",
+                )
+            },
+            mk(
+                "chat-ungrouped",
+                SpaceMode::Chat,
+                Some(GLOBAL_WORKSPACE_ID),
+                "/global",
+            ),
+            mk("unassigned-1", SpaceMode::Code, None, "/tmp/other"),
+        ];
+
+        let summary = compute_summary(&metas, now, 24);
+        let notify_badge = crate::notify::inbox_badge_count(&metas, now, 24);
+        assert_eq!(summary.inbox_session_badge, notify_badge);
+        assert_eq!(summary.inbox_session_badge, 2);
+        assert_eq!(
+            summary.mode_activity.get("code"),
+            Some(&ModeBadgeSummary {
+                badge: 2,
+                running: 0
+            })
+        );
+        assert_eq!(
+            summary.mode_activity.get("work"),
+            Some(&ModeBadgeSummary {
+                badge: 0,
+                running: 1
+            })
+        );
+        // ws1 non-archived non-pinned: awaiting-old, unread-recent, unread-expired, cli-unread = 4
+        assert_eq!(summary.by_workspace.get("code|ws1"), Some(&4));
+        assert_eq!(summary.by_cwd.get("code|ws1|/repo/a"), Some(&4));
+        assert_eq!(summary.by_workspace.get("code|__unassigned"), Some(&1));
+        assert_eq!(summary.by_group.get("chat|grp:g1"), Some(&1));
+        assert_eq!(summary.by_group.get("chat|__ungrouped"), Some(&1));
+    }
+
+    #[test]
+    fn bootstrap_caps_recent_per_workspace_and_keeps_pinned_attention_and_side_chats() {
+        use crate::contracts::SpaceMode;
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut metas = Vec::new();
+        // 20 recent sessions in ws1
+        for i in 0..20 {
+            metas.push(SessionMeta {
+                id: format!("s{i:02}"),
+                title: format!("Session {i}"),
+                mode: SpaceMode::Code,
+                workspace_id: Some("ws1".into()),
+                cwd: "/repo/a".into(),
+                updated_at: format!("2026-01-01T{:02}:00:00Z", 23 - i),
+                created_by_app: true,
+                ..Default::default()
+            });
+        }
+        // An old pinned session + an old awaiting session + a side chat on s00
+        metas.push(SessionMeta {
+            id: "old-pinned".into(),
+            title: "Pinned".into(),
+            mode: SpaceMode::Code,
+            workspace_id: Some("ws1".into()),
+            cwd: "/repo/a".into(),
+            pinned: true,
+            updated_at: "2025-01-01T00:00:00Z".into(),
+            created_by_app: true,
+            ..Default::default()
+        });
+        metas.push(SessionMeta {
+            id: "old-awaiting".into(),
+            title: "Awaiting".into(),
+            mode: SpaceMode::Work,
+            workspace_id: Some("ws2".into()),
+            cwd: "/work/b".into(),
+            attention: Some(Attention::Awaiting),
+            status: SessionStatus::AwaitingAnswer,
+            updated_at: "2025-01-01T00:00:00Z".into(),
+            created_by_app: true,
+            ..Default::default()
+        });
+        metas.push(SessionMeta {
+            id: "side-of-s00".into(),
+            title: "Side".into(),
+            mode: SpaceMode::Code,
+            workspace_id: Some("ws1".into()),
+            cwd: "/repo/a".into(),
+            parent_id: Some("s00".into()),
+            kind: Some("side".into()),
+            fork_depth: 1,
+            updated_at: "2025-06-01T00:00:00Z".into(),
+            created_by_app: true,
+            ..Default::default()
+        });
+        metas.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        let boot = build_bootstrap_page(&metas, now, 3, 24);
+        assert!(boot.has_more);
+        let ids: HashSet<&str> = boot.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert!(ids.contains("s00"));
+        assert!(ids.contains("s01"));
+        assert!(ids.contains("s02"));
+        assert!(!ids.contains("s19"));
+        assert!(ids.contains("old-pinned"));
+        assert!(ids.contains("old-awaiting"));
+        assert!(ids.contains("side-of-s00"));
+        // Exact full count still reports all 21 non-pinned ws1 sessions (20 + side-of-s00)
+        assert_eq!(boot.summary.by_workspace.get("code|ws1"), Some(&21));
+
+        // Paged expand fetches the next slice accurately.
+        let page = build_paged_sessions(
+            &metas,
+            &SessionPageQuery {
+                mode: Some(SpaceMode::Code),
+                workspace_id: Some("ws1".into()),
+                exclude_pinned: true,
+                offset: 3,
+                limit: Some(5),
+                ..Default::default()
+            },
+        );
+        assert_eq!(page.total, 21);
+        assert!(page.has_more);
+        assert_eq!(page.sessions.len(), 5);
+        assert_eq!(page.sessions[0].id, "s03");
     }
 }

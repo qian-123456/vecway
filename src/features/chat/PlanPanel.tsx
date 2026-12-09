@@ -84,15 +84,22 @@ const WIDE_WIDTH = 720;
 const EXEC_MODES: PlanExecMode[] = ["execute", "compact", "keep"];
 
 /** Last plan body seen per session plus the body it replaced, so a diff exists
- * even when the extension did not report `prevContent`. */
+ * even when the extension did not report `prevContent` (LRU-bounded). */
+const PLAN_HISTORY_CACHE_LIMIT = 24;
 const contentHistory = new Map<string, { content: string; prev: string | null }>();
 
 function trackPrevContent(sessionId: string, content: string, serverPrev: string | null): string | null {
 	const entry = contentHistory.get(sessionId);
 	if (!entry) {
 		contentHistory.set(sessionId, { content, prev: serverPrev });
+		if (contentHistory.size > PLAN_HISTORY_CACHE_LIMIT) {
+			const oldest = contentHistory.keys().next().value;
+			if (oldest !== undefined) contentHistory.delete(oldest);
+		}
 		return serverPrev;
 	}
+	contentHistory.delete(sessionId);
+	contentHistory.set(sessionId, entry);
 	if (entry.content !== content) {
 		entry.prev = serverPrev ?? entry.content;
 		entry.content = content;
@@ -100,8 +107,26 @@ function trackPrevContent(sessionId: string, content: string, serverPrev: string
 	return serverPrev ?? entry.prev;
 }
 
-/** Plan version the user has already looked at, per session (revision banner). */
+/** Plan version the user has already looked at, per session (revision banner, LRU-bounded). */
+const SEEN_VERSION_CACHE_LIMIT = 64;
 const seenVersion = new Map<string, number>();
+
+function recordSeenVersion(sessionId: string, version: number): void {
+	seenVersion.delete(sessionId);
+	seenVersion.set(sessionId, version);
+	if (seenVersion.size > SEEN_VERSION_CACHE_LIMIT) {
+		const oldest = seenVersion.keys().next().value;
+		if (oldest !== undefined) seenVersion.delete(oldest);
+	}
+}
+
+/** Release cached plan markdown bodies and seen-version entries for removed sessions. */
+export function prunePlanPanelCaches(ids: readonly string[]): void {
+	for (const id of ids) {
+		contentHistory.delete(id);
+		seenVersion.delete(id);
+	}
+}
 
 export function PlanPanel() {
 	const sessionId = useUi((s) => s.selectedSessionId);
@@ -221,7 +246,7 @@ function PlanReview({
 	const revising = streaming && !approved;
 
 	const markSeen = useCallback(() => {
-		seenVersion.set(sessionId, plan.version);
+		recordSeenVersion(sessionId, plan.version);
 		setSeen(plan.version);
 	}, [sessionId, plan.version]);
 	// The first version needs no "updated" banner.

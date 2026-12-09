@@ -77,6 +77,7 @@ import {
 	onRpcFrame,
 	onRpcProcess,
 	onSessionsRemoved,
+	onTreeNavigated,
 	type RpcFramePayload,
 	type RpcProcessPayload,
 } from "../lib/events";
@@ -267,6 +268,16 @@ export interface OmpQueue {
 
 export type OmpQueueLane = keyof OmpQueue;
 
+/** Scroll position captured when leaving a session so preview → full hydration avoids jump. */
+export interface TailPreviewScrollAnchor {
+	/** Viewport was pinned/following bottom when left. */
+	atBottom: boolean;
+	/** Distance from scroll bottom edge in px. */
+	distanceFromBottom: number;
+	/** Visible turn/item id near viewport top when detached. */
+	anchorItemId?: string | null;
+}
+
 export interface SessionLive {
 	/** A turn is in flight. */
 	streaming: boolean;
@@ -311,6 +322,11 @@ export interface SessionLive {
 	tools: Record<string, LiveTool>;
 	/** Transcript cache filled by SessionView; shared with HeatmapPanel. */
 	items: TranscriptItem[];
+	/** Read-only bottom ~15–20 human-visible items retained after `items` is evicted
+	 * so revisiting renders immediately without white flash. Never treated as full `items`. */
+	tailPreviewItems?: readonly TranscriptItem[];
+	/** Scroll anchor captured when leaving this session (for preview → full swap). */
+	tailScrollAnchor?: TailPreviewScrollAnchor | null;
 	/** Byte offset for incremental transcript reads. */
 	nextOffset: number;
 	/** `tailId` of the last page read: lets the backend detect that the file
@@ -386,6 +402,7 @@ export const emptySessionLive = (): SessionLive => ({
 export const hasLiveUserActivity = (live: SessionLive | undefined | null): boolean =>
 	live != null &&
 	(live.items.length > 0 ||
+		(live.tailPreviewItems?.length ?? 0) > 0 ||
 		live.pendingUserEchoes.length > 0 ||
 		live.streaming ||
 		live.streamingMessage !== null);
@@ -474,22 +491,51 @@ function subStatus(v: unknown, fallback: SubagentStatus): SubagentStatus {
 		: fallback;
 }
 
+const isTerminalSubagentStatus = (status: SubagentStatus): boolean =>
+	status === "completed" || status === "failed" || status === "aborted";
+
 /** Finished agents live as long as the session's state (omp's `get_subagents`
- * drops terminal entries), so they shed what only the running view reads:
- * `recentOutput`, the nested dispatch tree, raw tool args, old recent tools. */
+ * drops terminal entries), so once terminal they keep only the collapsed
+ * summary fields needed for DI-12 counts, duration/cost/token rollups, and
+ * opening `SubagentSheet` (which reads full details from disk). */
 function slimSubagent(info: SubagentInfo): SubagentInfo {
+	if (!isTerminalSubagentStatus(info.status)) return info;
 	const p = info.progress;
-	if (!p || info.status === "pending" || info.status === "running") return info;
+	const progress: AgentProgress | undefined = p
+		? {
+				index: p.index,
+				id: p.id,
+				agent: p.agent,
+				...(p.agentSource ? { agentSource: p.agentSource } : {}),
+				status: info.status,
+				task: "",
+				...(p.description ? { description: p.description } : {}),
+				recentTools: [],
+				recentOutput: [],
+				toolCount: p.toolCount,
+				requests: p.requests,
+				tokens: p.tokens,
+				...(p.contextTokens !== undefined ? { contextTokens: p.contextTokens } : {}),
+				...(p.contextWindow !== undefined ? { contextWindow: p.contextWindow } : {}),
+				cost: p.cost,
+				durationMs: p.durationMs,
+				...(p.modelRole ? { modelRole: p.modelRole } : {}),
+				...(p.resolvedModel ? { resolvedModel: p.resolvedModel } : {}),
+				...(p.resolvedModelIdentity ? { resolvedModelIdentity: p.resolvedModelIdentity } : {}),
+				...(p.resolvedThinkingLevel ? { resolvedThinkingLevel: p.resolvedThinkingLevel } : {}),
+			}
+		: undefined;
 	return {
-		...info,
-		progress: {
-			...p,
-			status: info.status,
-			recentOutput: [],
-			recentTools: Array.isArray(p.recentTools) ? p.recentTools.slice(-8) : [],
-			currentToolArgs: undefined,
-			inflightTaskDetails: undefined,
-		},
+		status: info.status,
+		label: info.label,
+		...(info.index !== undefined ? { index: info.index } : {}),
+		...(info.agent ? { agent: info.agent } : {}),
+		...(info.agentSource ? { agentSource: info.agentSource } : {}),
+		...(info.description ? { description: info.description } : {}),
+		...(info.sessionFile ? { sessionFile: info.sessionFile } : {}),
+		...(info.parentToolCallId ? { parentToolCallId: info.parentToolCallId } : {}),
+		...(progress ? { progress } : {}),
+		...(info.lastUpdate !== undefined ? { lastUpdate: info.lastUpdate } : {}),
 	};
 }
 
@@ -1507,7 +1553,10 @@ function reduce(
 						sessionFile: p.sessionFile ?? prev?.sessionFile,
 						parentToolCallId:
 							p.parentToolCallId ?? prev?.parentToolCallId,
-						label: subagentLabel(id, { ...prev, description: p.description ?? prev?.description, agent: p.agent ?? prev?.agent, task: prev?.task }),
+						label:
+							prev && isTerminalSubagentStatus(prev.status) && !p.description && prev.label
+								? prev.label
+								: subagentLabel(id, { ...prev, description: p.description ?? prev?.description, agent: p.agent ?? prev?.agent, task: prev?.task }),
 						lastUpdate: Date.now(),
 					}),
 				},
@@ -1547,11 +1596,14 @@ function reduce(
 						parentToolCallId:
 							p.parentToolCallId ?? prev?.parentToolCallId,
 						progress: prog,
-						label: subagentLabel(id, {
-							description: desc,
-							agent: p.agent ?? prog.agent ?? prev?.agent,
-							task: p.task ?? prog.task ?? prev?.task,
-						}),
+						label:
+							prev && isTerminalSubagentStatus(prev.status) && !desc && prev.label
+								? prev.label
+								: subagentLabel(id, {
+										description: desc,
+										agent: p.agent ?? prog.agent ?? prev?.agent,
+										task: p.task ?? prog.task ?? prev?.task,
+									}),
 						lastUpdate: Date.now(),
 					}),
 				},
@@ -1732,12 +1784,15 @@ function reduce(
 								str(sa.parentToolCallId) ||
 								prev?.parentToolCallId,
 							progress: prog ?? prev?.progress,
-							label: subagentLabel(id, {
-								description:
-									str(sa.description) || prev?.description,
-								agent: str(sa.agent) || prev?.agent,
-								task: str(sa.task) || prev?.task,
-							}),
+							label:
+								prev && isTerminalSubagentStatus(prev.status) && !str(sa.description) && prev.label
+									? prev.label
+									: subagentLabel(id, {
+											description:
+												str(sa.description) || prev?.description,
+											agent: str(sa.agent) || prev?.agent,
+											task: str(sa.task) || prev?.task,
+										}),
 							lastUpdate:
 								typeof sa.lastUpdate === "number"
 									? sa.lastUpdate
@@ -2087,6 +2142,7 @@ export const useLive = create<LiveState>((set) => ({
 			};
 		}),
 	setItems: (sessionId, items, nextOffset, tailId) => {
+		tailPreviewOrder = tailPreviewOrder.filter((id) => id !== sessionId);
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			const confirmation = echoConfirmationItems(sessionId, items, live.sideChatInheritedIds);
@@ -2096,6 +2152,7 @@ export const useLive = create<LiveState>((set) => ({
 					[sessionId]: {
 						...live,
 						items,
+						tailPreviewItems: undefined,
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
@@ -2403,6 +2460,10 @@ export const useLive = create<LiveState>((set) => ({
 	hydrateStreamSnapshot: (sessionId) => {
 		if (streamSnapshotsHydrated.has(sessionId)) return;
 		streamSnapshotsHydrated.add(sessionId);
+		if (streamSnapshotsHydrated.size > MAX_STREAM_SNAPSHOTS_HYDRATED) {
+			const oldest = streamSnapshotsHydrated.keys().next().value;
+			if (oldest !== undefined) streamSnapshotsHydrated.delete(oldest);
+		}
 		const snap = loadSnapshot(sessionId);
 		if (!snap) return;
 		const live = useLive.getState().sessions[sessionId];
@@ -2507,6 +2568,7 @@ useLive.subscribe((s, prev) => {
 
 /** Sessions whose snapshot was already restored this app run. */
 const streamSnapshotsHydrated = new Set<string>();
+const MAX_STREAM_SNAPSHOTS_HYDRATED = 200;
 const snapshotTimers = new Map<string, Parameters<typeof clearTimeout>[0]>();
 const SNAPSHOT_SAVE_THROTTLE_MS = 3_000;
 
@@ -2604,29 +2666,45 @@ useLive.subscribe((s, prev) => {
 			clearTimeout(snapshotTimers.get(sid));
 			snapshotTimers.delete(sid);
 			if (live.processExited && live.restoredUnfinished) saveSnapshot(sid, live.restoredUnfinished);
-			if (!live.processExited) clearSnapshot(sid);
+			if (!live.processExited) {
+				clearSnapshot(sid);
+				// A settled normal turn supersedes any prior tree-navigation pin.
+				treeNavigatedSessions.delete(sid);
+			}
 			evictLeftTranscripts();
 		}
 	}
 });
 
-// ---- Transcript retention ----
+// ---- Two-tier hidden transcript retention (D3) ----
 //
-// `items` holds a session's whole transcript (every tool result and its
-// details). Without a bound each session the user ever opened keeps it for
-// the lifetime of the app. SessionView always re-reads the transcript on
-// mount, so a session that is no longer shown can drop its items; the few
-// most recently left ones stay so switching back is instant.
+// Tier 1 (warm): keep at most 1 most-recently-left session with full `items`
+// for a 30s hot window (<= 4 MB estimated weight) so quick A/B comparison is
+// zero-cost.
+// Tier 2 (tail preview): older left sessions (or warm sessions past 30s / 4 MB)
+// drop full `items` (resetting `nextOffset`/`tailId`) and heavy transient state
+// (`tools`/`liveRequests`/terminal `subagents`, even when `alive === true` as
+// long as not streaming), while keeping only the bottom ~15–20 human-visible
+// items + scroll anchor in `tailPreviewItems` (max 8 sessions, total < 1 MB).
+// `live.items` is NEVER mutated or truncated in-place.
 
-const RETAINED_IDLE_TRANSCRIPTS = 3;
-const IDLE_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
-const transcriptWeights = new WeakMap<TranscriptItem[], number>();
+export const WARM_IDLE_TRANSCRIPTS = 1;
+export const WARM_IDLE_TRANSCRIPT_MS = 30_000;
+export const WARM_IDLE_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
+export const MAX_TAIL_PREVIEW_SESSIONS = 8;
+export const MAX_TAIL_PREVIEW_BYTES = 1024 * 1024;
+const MAX_SINGLE_TAIL_PREVIEW_BYTES = 128 * 1024;
+const MAX_TAIL_PREVIEW_ITEMS = 20;
+const TAIL_PREVIEW_TEXT_CAP = 12_000;
+const TAIL_PREVIEW_THINKING_CAP = 4_000;
+
+const transcriptWeights = new WeakMap<readonly TranscriptItem[], number>();
 
 // Estimate the normalized JSON held by WebKit without serializing/copying it.
 // Only measure hidden histories; stop at the limit and memoize immutable pages.
-function transcriptWeight(items: TranscriptItem[]): number {
+function transcriptWeight(items: readonly TranscriptItem[], cap = WARM_IDLE_TRANSCRIPT_BYTES): number {
 	const cached = transcriptWeights.get(items);
-	if (cached !== undefined) return cached;
+	if (cached !== undefined && cached <= cap) return cached;
 	let bytes = 0;
 	function count(value: unknown): void {
 		if (typeof value === "string") bytes += 16 + 2 * value.length;
@@ -2635,17 +2713,178 @@ function transcriptWeight(items: TranscriptItem[]): number {
 			for (const key in value) {
 				bytes += 8;
 				count((value as Record<string, unknown>)[key]);
-				if (bytes > IDLE_TRANSCRIPT_BYTES) break;
+				if (bytes > cap) break;
 			}
 		} else bytes += 8;
 	}
 	count(items);
-	transcriptWeights.set(items, bytes);
+	if (bytes <= cap) transcriptWeights.set(items, bytes);
 	return bytes;
 }
+
 const shownTranscripts = new Map<string, number>();
 /** Least recently left first. */
-let leftTranscripts: string[] = [];
+let leftTranscripts: Array<{ id: string; leftAt: number }> = [];
+/** LRU order of sessions retaining a Tier 2 `tailPreviewItems` snapshot (MRU last). */
+let tailPreviewOrder: string[] = [];
+let warmEvictTimer: ReturnType<typeof setTimeout> | null = null;
+/** Sessions in `tree:navigated` state or active tree edit-and-resend (skip compression). */
+const treeNavigatedSessions = new Set<string>();
+const treeResendSessions = new Set<string>();
+const MAX_TREE_NAVIGATED_SESSIONS = 64;
+
+/** Mark a session as tree-navigated so hidden eviction skips compressing it. */
+export function markTreeNavigated(sessionId: string): void {
+	treeNavigatedSessions.delete(sessionId);
+	treeNavigatedSessions.add(sessionId);
+	if (treeNavigatedSessions.size > MAX_TREE_NAVIGATED_SESSIONS) {
+		const oldest = treeNavigatedSessions.keys().next().value;
+		if (oldest !== undefined) treeNavigatedSessions.delete(oldest);
+	}
+}
+
+/** Clear the tree-navigated compression skip flag for a session. */
+export function clearTreeNavigated(sessionId: string): void {
+	treeNavigatedSessions.delete(sessionId);
+}
+
+/** Track active tree edit-and-resend state (called by `stores/tree.ts` without a cycle). */
+export function setTreeResendActive(sessionId: string, active: boolean): void {
+	if (active) treeResendSessions.add(sessionId);
+	else treeResendSessions.delete(sessionId);
+}
+
+/** Record the scroll anchor captured when leaving a session (used on preview -> full swap). */
+export function setTailScrollAnchor(sessionId: string, anchor: TailPreviewScrollAnchor | null): void {
+	useLive.setState((s) => {
+		const live = s.sessions[sessionId];
+		if (!live) return s;
+		if (
+			live.tailScrollAnchor?.atBottom === anchor?.atBottom &&
+			live.tailScrollAnchor?.distanceFromBottom === anchor?.distanceFromBottom &&
+			live.tailScrollAnchor?.anchorItemId === anchor?.anchorItemId
+		) {
+			return s;
+		}
+		return {
+			sessions: {
+				...s.sessions,
+				[sessionId]: { ...live, tailScrollAnchor: anchor },
+			},
+		};
+	});
+}
+
+function slimPreviewItem(item: TranscriptItem): TranscriptItem {
+	const text =
+		typeof item.text === "string" && item.text.length > TAIL_PREVIEW_TEXT_CAP
+			? `${item.text.slice(0, TAIL_PREVIEW_TEXT_CAP)}…`
+			: item.text;
+	const thinking =
+		typeof item.thinking === "string" && item.thinking.length > TAIL_PREVIEW_THINKING_CAP
+			? `${item.thinking.slice(0, TAIL_PREVIEW_THINKING_CAP)}…`
+			: item.thinking;
+	const toolResult = item.toolResult
+		? {
+				toolCallId: item.toolResult.toolCallId,
+				toolName: item.toolResult.toolName,
+				text: "",
+				isError: item.toolResult.isError,
+				details: null,
+				bodyOmitted: true,
+				textChars: item.toolResult.textChars ?? (item.toolResult.text.length || undefined),
+				diffAdds: item.toolResult.diffAdds,
+				diffDels: item.toolResult.diffDels,
+				imageCount: item.toolResult.imageCount ?? (item.toolResult.images?.length || undefined),
+			}
+		: null;
+	const toolCalls =
+		item.toolCalls.length > 0
+			? item.toolCalls.map((call) => ({
+					id: call.id,
+					name: call.name,
+					args: call.argsOmitted ? null : call.args,
+					intent: call.intent,
+					...(call.argsOmitted ? { argsOmitted: true } : {}),
+				}))
+			: item.toolCalls;
+	return {
+		...item,
+		text,
+		thinking,
+		toolCalls,
+		toolResult,
+	};
+}
+
+/**
+ * Extract a compact read-only tail snapshot (last 1–2 user/assistant turns,
+ * up to 20 human-visible items, <= 128 KB) without mutating `items`.
+ */
+export function extractTailPreviewItems(
+	items: readonly TranscriptItem[],
+	isSideChat = false,
+): TranscriptItem[] {
+	if (items.length === 0) return [];
+	const scoped = isSideChat ? trimSideChatItems([...items], true) : items;
+	if (scoped.length === 0) return [];
+
+	// Locate the start of the last 2 user turns (falling back to last 1 turn, then last 20 items).
+	const userIndices: number[] = [];
+	for (let i = scoped.length - 1; i >= 0 && userIndices.length < 2; i--) {
+		const it = scoped[i];
+		if (!it.hidden && it.kind === "user") userIndices.push(i);
+	}
+	let start = userIndices.length === 2 ? userIndices[1] : (userIndices[0] ?? Math.max(0, scoped.length - MAX_TAIL_PREVIEW_ITEMS));
+	if (scoped.length - start > MAX_TAIL_PREVIEW_ITEMS) {
+		const lastUser = userIndices[0];
+		if (lastUser !== undefined && scoped.length - lastUser <= MAX_TAIL_PREVIEW_ITEMS) {
+			start = lastUser;
+		} else {
+			start = Math.max(0, scoped.length - MAX_TAIL_PREVIEW_ITEMS);
+		}
+	}
+
+	let preview = scoped.slice(start).map(slimPreviewItem);
+	// If the final turn exceeded MAX_TAIL_PREVIEW_ITEMS and dropped its user prompt,
+	// prepend that single user prompt so the visible turn keeps its question header.
+	const lastUser = userIndices[0];
+	if (lastUser !== undefined && lastUser < start) {
+		preview = [slimPreviewItem(scoped[lastUser]), ...preview.slice(-(MAX_TAIL_PREVIEW_ITEMS - 1))];
+	}
+	// Enforce per-session preview byte cap by shedding oldest items first.
+	while (preview.length > 2 && transcriptWeight(preview, MAX_SINGLE_TAIL_PREVIEW_BYTES) > MAX_SINGLE_TAIL_PREVIEW_BYTES) {
+		preview = preview.slice(1);
+	}
+	return preview;
+}
+
+function isUnstartedSideChat(id: string, live: SessionLive): boolean {
+	if (live.sideChatInheritedIds !== undefined) return true;
+	const meta = useSessions.getState().sessions[id];
+	return meta?.kind === "side" && trimSideChatItems(live.items, true).length === 0;
+}
+
+function hasUnfinishedStreamSnapshot(id: string, live: SessionLive): boolean {
+	return live.restoredUnfinished != null || snapshotTimers.has(id) || loadSnapshot(id) !== null;
+}
+
+function isTreeNavigatedSession(id: string): boolean {
+	return treeNavigatedSessions.has(id) || treeResendSessions.has(id);
+}
+
+function keepActiveSubagentsOnly(live: SessionLive): Record<string, SubagentInfo> {
+	if (!live.alive) return {};
+	let anyActive = false;
+	const active: Record<string, SubagentInfo> = {};
+	for (const [subId, info] of Object.entries(live.subagents)) {
+		if (info.status === "pending" || info.status === "running") {
+			active[subId] = info;
+			anyActive = true;
+		}
+	}
+	return anyActive ? active : {};
+}
 
 /**
  * Mark a session's transcript as on screen; release when the reader goes away.
@@ -2653,7 +2892,7 @@ let leftTranscripts: string[] = [];
  */
 export function holdTranscript(sessionId: string): () => void {
 	shownTranscripts.set(sessionId, (shownTranscripts.get(sessionId) ?? 0) + 1);
-	leftTranscripts = leftTranscripts.filter((id) => id !== sessionId);
+	leftTranscripts = leftTranscripts.filter((entry) => entry.id !== sessionId);
 	return () => {
 		const n = (shownTranscripts.get(sessionId) ?? 1) - 1;
 		if (n > 0) {
@@ -2667,49 +2906,142 @@ export function holdTranscript(sessionId: string): () => void {
 
 function trackHiddenTranscript(id: string): void {
 	if (shownTranscripts.has(id)) return;
-	leftTranscripts = leftTranscripts.filter((left) => left !== id);
-	leftTranscripts.push(id);
+	leftTranscripts = leftTranscripts.filter((left) => left.id !== id);
+	leftTranscripts.push({ id, leftAt: Date.now() });
 	evictLeftTranscripts();
 }
 
-function evictLeftTranscripts(): void {
-	if (!leftTranscripts.length) return;
+export function evictLeftTranscripts(now = Date.now()): void {
+	if (warmEvictTimer !== null) {
+		clearTimeout(warmEvictTimer);
+		warmEvictTimer = null;
+	}
+	if (!leftTranscripts.length && !tailPreviewOrder.length) return;
+	let nextExpiryMs = Number.POSITIVE_INFINITY;
+	const evictedIds: string[] = [];
+
 	useLive.setState((s) => {
 		let sessions = s.sessions;
-		let kept = 0;
-		let bytes = 0;
-		const remaining: string[] = [];
+		let keptWarm = 0;
+		let warmBytes = 0;
+		const remaining: Array<{ id: string; leftAt: number }> = [];
+
 		for (let i = leftTranscripts.length - 1; i >= 0; i--) {
-			const id = leftTranscripts[i];
+			const entry = leftTranscripts[i];
+			const { id, leftAt } = entry;
 			if (shownTranscripts.has(id)) continue;
 			const live = sessions[id];
-			if (!live || (!live.items.length && !Object.keys(live.subagents).length)) continue;
-			if (!useSessions.getState().sessions[id]?.file || live.streaming || (live.alive && isFlowBusy(live))) {
-				remaining.push(id);
+			const hasHeavyData =
+				live != null &&
+				(live.items.length > 0 ||
+					Object.keys(live.tools).length > 0 ||
+					live.liveRequests.length > 0 ||
+					Object.keys(live.subagents).length > 0 ||
+					live.streamingMessage !== null);
+			if (!live || !hasHeavyData) continue;
+
+			const meta = useSessions.getState().sessions[id];
+			// Safety skip boundaries: never compress sessions without a backing file,
+			// actively streaming/compacting sessions, pending unsent echoes, unstarted
+			// side-chats, sessions with unfinished stream snapshots, or tree-navigated sessions.
+			if (
+				!meta?.file ||
+				live.streaming ||
+				(live.alive && isFlowBusy(live)) ||
+				live.pendingUserEchoes.length > 0 ||
+				isUnstartedSideChat(id, live) ||
+				hasUnfinishedStreamSnapshot(id, live) ||
+				isTreeNavigatedSession(id)
+			) {
+				remaining.push(entry);
 				continue;
 			}
-			const weight = transcriptWeight(live.items);
-			if (kept < RETAINED_IDLE_TRANSCRIPTS && weight + bytes <= IDLE_TRANSCRIPT_BYTES) {
-				bytes += weight;
-				kept++;
-				remaining.push(id);
+
+			const ageMs = Math.max(0, now - leftAt);
+			const weight = transcriptWeight(live.items, WARM_IDLE_TRANSCRIPT_BYTES);
+			if (
+				keptWarm < WARM_IDLE_TRANSCRIPTS &&
+				ageMs < WARM_IDLE_TRANSCRIPT_MS &&
+				weight + warmBytes <= WARM_IDLE_TRANSCRIPT_BYTES
+			) {
+				warmBytes += weight;
+				keptWarm++;
+				remaining.push(entry);
+				nextExpiryMs = Math.min(nextExpiryMs, Math.max(1, WARM_IDLE_TRANSCRIPT_MS - ageMs));
 				continue;
 			}
+
+			// Tier 2 compression: clear full `items`, reset `nextOffset`/`tailId`, and
+			// release heavy transient objects (even when `live.alive === true` as long as
+			// idle), while capturing only the bottom ~15–20 visible items in `tailPreviewItems`.
 			invalidateTranscriptCache([id]);
+			evictedIds.push(id);
+			const preview =
+				live.items.length > 0
+					? extractTailPreviewItems(live.items, meta.kind === "side")
+					: live.tailPreviewItems
+						? [...live.tailPreviewItems]
+						: [];
 			if (sessions === s.sessions) sessions = { ...sessions };
 			sessions[id] = {
 				...live,
 				items: [],
 				nextOffset: 0,
 				tailId: null,
-				...(!live.alive && {
-					streamingMessage: null, tools: {}, liveRequests: [], subagents: {}, thinkingDurations: {},
-				}),
+				streamingMessage: null,
+				tools: {},
+				liveRequests: [],
+				subagents: keepActiveSubagentsOnly(live),
+				thinkingDurations: {},
+				tailPreviewItems: preview.length > 0 ? preview : undefined,
 			};
+			tailPreviewOrder = tailPreviewOrder.filter((pid) => pid !== id);
+			if (preview.length > 0) tailPreviewOrder.push(id);
 		}
 		leftTranscripts = remaining.reverse();
+
+		// Enforce Tier 2 bounds (max 8 sessions, total < 1 MB).
+		let previewCount = 0;
+		let previewBytes = 0;
+		const keptPreviews: string[] = [];
+		for (let i = tailPreviewOrder.length - 1; i >= 0; i--) {
+			const id = tailPreviewOrder[i];
+			const live = sessions[id];
+			const preview = live?.tailPreviewItems;
+			if (!live || !preview || preview.length === 0) continue;
+			const weight = transcriptWeight(preview, MAX_TAIL_PREVIEW_BYTES);
+			if (
+				previewCount < MAX_TAIL_PREVIEW_SESSIONS &&
+				previewBytes + weight <= MAX_TAIL_PREVIEW_BYTES
+			) {
+				previewCount++;
+				previewBytes += weight;
+				keptPreviews.push(id);
+				continue;
+			}
+			if (sessions === s.sessions) sessions = { ...sessions };
+			sessions[id] = {
+				...live,
+				tailPreviewItems: undefined,
+				tailScrollAnchor: null,
+			};
+		}
+		tailPreviewOrder = keptPreviews.reverse();
+
 		return sessions === s.sessions ? s : { sessions };
 	});
+
+	if (evictedIds.length > 0) {
+		void import("./tree")
+			.then((tree) => tree.evictTreeLeafEntries?.(evictedIds))
+			.catch(() => {});
+	}
+	if (Number.isFinite(nextExpiryMs)) {
+		warmEvictTimer = setTimeout(() => {
+			warmEvictTimer = null;
+			evictLeftTranscripts();
+		}, nextExpiryMs);
+	}
 }
 
 /** Grace before a removed session's composer state is dropped: a catalog
@@ -2726,8 +3058,11 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 	if (ids.length === 0) return;
 	const gone = new Set(ids);
 	invalidateTranscriptCache(ids);
-	leftTranscripts = leftTranscripts.filter((id) => !gone.has(id));
+	leftTranscripts = leftTranscripts.filter((entry) => !gone.has(entry.id));
+	tailPreviewOrder = tailPreviewOrder.filter((id) => !gone.has(id));
 	for (const id of gone) {
+		treeNavigatedSessions.delete(id);
+		treeResendSessions.delete(id);
 		streamSnapshotsHydrated.delete(id);
 		clearSnapshot(id);
 		clearTimeout(snapshotTimers.get(id));
@@ -2756,13 +3091,17 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 		import("../features/chat/editDrafts"),
 		import("./ui"),
 		import("./filePreview"),
-	]).then(([side, ask, tool, list, ui, files]) => {
+		import("./tree"),
+		import("../features/chat/PlanPanel"),
+	]).then(([side, ask, tool, list, ui, files, tree, plan]) => {
 		side.useSideChatView.getState().pruneSessions(ids);
 		ask.pruneAskState(ids);
 		tool.pruneToolCards(ids);
 		list.pruneEditDrafts(itemIds);
 		ui.pruneRightSessions(ids);
 		files.useFilePreview.getState().pruneSessions(ids);
+		tree.pruneTreeSessions?.(ids);
+		plan.prunePlanPanelCaches?.(ids);
 	});
 	void import("../features/chat/Composer")
 		.then((composer) => {
@@ -2796,6 +3135,16 @@ const localRowsLoading = new Map<string, symbol>();
 const localRowsReadOnly = new Set<string>();
 /** Dedup digest of the last persisted rows per session (the JSON itself is not kept). */
 const localRowsSavedJson = new Map<string, string>();
+const MAX_LOCAL_ROWS_DIGESTS = 100;
+
+function setLocalRowsDigest(sessionId: string, digest: string): void {
+	localRowsSavedJson.delete(sessionId);
+	localRowsSavedJson.set(sessionId, digest);
+	if (localRowsSavedJson.size > MAX_LOCAL_ROWS_DIGESTS) {
+		const oldest = localRowsSavedJson.keys().next().value;
+		if (oldest !== undefined) localRowsSavedJson.delete(oldest);
+	}
+}
 
 /** Length + 53-bit cyrb53 hash: enough to tell "unchanged" from "changed". */
 function jsonDigest(json: string): string {
@@ -2816,7 +3165,7 @@ function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boo
 	localRowsLoading.delete(sessionId);
 	if (readable) localRowsReadOnly.delete(sessionId);
 	else localRowsReadOnly.add(sessionId);
-	localRowsSavedJson.set(sessionId, jsonDigest(JSON.stringify(stored)));
+	setLocalRowsDigest(sessionId, jsonDigest(JSON.stringify(stored)));
 	const echoes: UserEcho[] = [];
 	const outputs: CommandOutputEntry[] = [];
 	const flows: FlowNotice[] = [];
@@ -2903,7 +3252,7 @@ function saveLocalRows(sessionId: string): void {
 	);
 	const digest = jsonDigest(JSON.stringify(rows));
 	if (digest === localRowsSavedJson.get(sessionId)) return;
-	localRowsSavedJson.set(sessionId, digest);
+	setLocalRowsDigest(sessionId, digest);
 	ipcMod ??= import("../lib/ipc");
 	void ipcMod.then((m) => m.localRowsSet(sessionId, rows)).catch(() => {});
 }
@@ -3002,7 +3351,23 @@ export function startLiveEvents(): void {
 			}
 		}),
 		onSessionsRemoved(pruneRemovedSessions),
+		...(typeof onTreeNavigated === "function"
+			? [onTreeNavigated((payload) => markTreeNavigated(payload.sessionId))]
+			: []),
 	];
+}
+
+/** Reset module-level transcript retention bookkeeping (unit tests only). */
+export function resetTranscriptRetentionForTest(): void {
+	if (warmEvictTimer !== null) {
+		clearTimeout(warmEvictTimer);
+		warmEvictTimer = null;
+	}
+	shownTranscripts.clear();
+	leftTranscripts = [];
+	tailPreviewOrder = [];
+	treeNavigatedSessions.clear();
+	treeResendSessions.clear();
 }
 
 // Auto-wire inside the Tauri webview so module B doesn't touch main.tsx.

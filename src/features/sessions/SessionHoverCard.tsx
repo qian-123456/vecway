@@ -32,7 +32,7 @@ interface HoverDetails {
 	usage: UsageSummary | null;
 }
 
-const HOVER_DETAILS_CACHE_LIMIT = 120;
+const HOVER_DETAILS_CACHE_LIMIT = 60;
 const hoverDetailsCache = new Map<string, HoverDetails>();
 
 export function clearHoverDetailsCache(): void {
@@ -66,6 +66,7 @@ export function formatCompactTokens(n: number | null | undefined): string {
 }
 
 function cacheHoverDetails(key: string, value: HoverDetails): void {
+	hoverDetailsCache.delete(key);
 	if (hoverDetailsCache.size >= HOVER_DETAILS_CACHE_LIMIT) {
 		const oldest = hoverDetailsCache.keys().next().value;
 		if (oldest) hoverDetailsCache.delete(oldest);
@@ -76,6 +77,10 @@ function cacheHoverDetails(key: string, value: HoverDetails): void {
 function useSessionHoverDetails(session: SessionMeta, active: boolean): HoverDetails | null {
 	const cacheKey = `${session.id}|${session.updatedAt}`;
 	const cached = hoverDetailsCache.get(cacheKey) ?? null;
+	if (cached) {
+		hoverDetailsCache.delete(cacheKey);
+		hoverDetailsCache.set(cacheKey, cached);
+	}
 	const [fetched, setFetched] = useState<{ key: string; data: HoverDetails } | null>(null);
 
 	useEffect(() => {

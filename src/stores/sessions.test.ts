@@ -1,7 +1,14 @@
 import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta, Workspace } from "../lib/contracts";
 import { onSessionsRemoved, onSessionsUpdated } from "../lib/events";
-import { listSessions, listWorkspaces } from "../lib/ipc";
+import {
+	getSessionMeta,
+	getSessionSummary,
+	listSessions,
+	listSessionsBootstrap,
+	listSessionsPage,
+	listWorkspaces,
+} from "../lib/ipc";
 import {
 	startSessionEvents,
 	stopSessionEvents,
@@ -15,6 +22,10 @@ vi.mock("../lib/events", () => ({
 
 vi.mock("../lib/ipc", () => ({
 	listSessions: vi.fn(),
+	listSessionsBootstrap: vi.fn(),
+	listSessionsPage: vi.fn(),
+	getSessionSummary: vi.fn(),
+	getSessionMeta: vi.fn(),
 	listWorkspaces: vi.fn(),
 }));
 
@@ -105,6 +116,17 @@ describe("useSessions store", () => {
 		});
 
 		vi.mocked(listSessions).mockResolvedValue([]);
+		vi.mocked(listSessionsBootstrap).mockResolvedValue(null as never);
+		vi.mocked(listSessionsPage).mockResolvedValue({ sessions: [], total: 0, hasMore: false });
+		vi.mocked(getSessionSummary).mockResolvedValue({
+			totalSessions: 0,
+			byWorkspace: {},
+			byCwd: {},
+			byGroup: {},
+			modeActivity: {},
+			inboxSessionBadge: 0,
+		});
+		vi.mocked(getSessionMeta).mockResolvedValue(null);
 		vi.mocked(listWorkspaces).mockResolvedValue([]);
 	});
 
@@ -395,6 +417,139 @@ describe("useSessions store", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("bootstraps bounded sessions with summary, expands scopes on demand, and fetches single session meta", async () => {
+		const s1 = createSession("s1", { workspaceId: "w1", title: "Recent 1" });
+		const sOlder = createSession("s-old", { workspaceId: "w1", title: "Older 1" });
+		const sRestored = createSession("s-last", { workspaceId: "w1", title: "Last Opened" });
+		const w1 = createWorkspace("w1");
+
+		vi.mocked(listWorkspaces).mockResolvedValue([w1]);
+		vi.mocked(listSessionsBootstrap).mockResolvedValueOnce({
+			sessions: [s1],
+			summary: {
+				totalSessions: 25,
+				byWorkspace: { "code|w1": 25 },
+				byCwd: { "code|w1|/test": 25 },
+				byGroup: {},
+				modeActivity: { code: { badge: 2, running: 1 } },
+				inboxSessionBadge: 2,
+			},
+			hasMore: true,
+			windowHours: 24,
+		});
+
+		await useSessions.getState().load();
+		expect(listSessions).not.toHaveBeenCalled();
+		expect(useSessions.getState().hasMore).toBe(true);
+		expect(useSessions.getState().summary?.byWorkspace["code|w1"]).toBe(25);
+		expect(useSessions.getState().sessions).toEqual({ s1 });
+
+		vi.mocked(listSessionsPage).mockResolvedValueOnce({
+			sessions: [sOlder],
+			total: 25,
+			hasMore: true,
+		});
+		await useSessions.getState().loadMoreForScope("w1|default", {
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			offset: 1,
+			limit: 25,
+		});
+		expect(useSessions.getState().sessions["s-old"]).toEqual(sOlder);
+
+		vi.mocked(getSessionMeta).mockResolvedValueOnce(sRestored);
+		const fetched = await useSessions.getState().fetchSessionMeta("s-last");
+		expect(fetched).toEqual(sRestored);
+		expect(useSessions.getState().sessions["s-last"]).toEqual(sRestored);
+	});
+
+	it("tracks contiguous scopeCursors from offset 0 so Pass-1 non-contiguous attention rows never skip intermediate sessions", async () => {
+		// Bootstrap loaded recent s00..s01 + old awaiting s05 (3 loaded, but s02..s04 are unloaded between them).
+		const s00 = createSession("s00", { workspaceId: "w1" });
+		const s01 = createSession("s01", { workspaceId: "w1" });
+		const s02 = createSession("s02", { workspaceId: "w1" });
+		const s03 = createSession("s03", { workspaceId: "w1" });
+		const s04 = createSession("s04", { workspaceId: "w1" });
+		const s05 = createSession("s05", { workspaceId: "w1", attention: "awaiting" });
+
+		vi.mocked(listSessionsBootstrap).mockResolvedValueOnce({
+			sessions: [s00, s01, s05],
+			summary: {
+				totalSessions: 6,
+				byWorkspace: { "code|w1": 6 },
+				byCwd: {},
+				byGroup: {},
+				modeActivity: { code: { badge: 1, running: 0 } },
+				inboxSessionBadge: 1,
+			},
+			hasMore: true,
+			windowHours: 24,
+		});
+		await useSessions.getState().load();
+
+		// First expand omits offset -> starts at 0 so s02/s03 are NEVER skipped!
+		vi.mocked(listSessionsPage).mockResolvedValueOnce({
+			sessions: [s00, s01, s02, s03],
+			total: 6,
+			hasMore: true,
+		});
+		await useSessions.getState().loadMoreForScope("w1|default", {
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			limit: 4,
+		});
+		expect(listSessionsPage).toHaveBeenLastCalledWith({
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			offset: 0,
+			limit: 4,
+		});
+		expect(useSessions.getState().scopeCursors["w1|default"]).toEqual({
+			nextOffset: 4,
+			exhausted: false,
+		});
+		expect(useSessions.getState().sessions.s02).toEqual(s02);
+		expect(useSessions.getState().sessions.s03).toEqual(s03);
+
+		// Second expand continues contiguously from offset 4 and marks exhausted when hasMore=false.
+		vi.mocked(listSessionsPage).mockResolvedValueOnce({
+			sessions: [s04, s05],
+			total: 6,
+			hasMore: false,
+		});
+		await useSessions.getState().loadMoreForScope("w1|default", {
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			limit: 4,
+		});
+		expect(listSessionsPage).toHaveBeenLastCalledWith({
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			offset: 4,
+			limit: 4,
+		});
+		expect(useSessions.getState().scopeCursors["w1|default"]).toEqual({
+			nextOffset: 6,
+			exhausted: true,
+		});
+		expect(useSessions.getState().sessions.s04).toEqual(s04);
+
+		// Further un-offset calls on an exhausted scope are no-ops.
+		const callsBefore = vi.mocked(listSessionsPage).mock.calls.length;
+		await useSessions.getState().loadMoreForScope("w1|default", {
+			mode: "code",
+			workspaceId: "w1",
+			excludePinned: true,
+			limit: 4,
+		});
+		expect(vi.mocked(listSessionsPage).mock.calls.length).toBe(callsBefore);
 	});
 
 });

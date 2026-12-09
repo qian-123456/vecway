@@ -23,8 +23,22 @@ import { toast } from "../../lib/toast";
 import { Button, SettingsCard } from "./ui";
 import { describeFileCommandError as errMsg, isConflictError, isTooLargeToEdit } from "./fileEditorLogic";
 
-/** Unsaved drafts survive switching files / leaving the section. */
+/** Unsaved drafts survive switching files / leaving the section (LRU-bounded). */
+const MAX_FILE_EDITOR_DRAFTS = 20;
 const draftCache = new Map<string, { loaded: string; draft: string }>();
+
+function stashFileDraft(key: string, entry: { loaded: string; draft: string }): void {
+	draftCache.delete(key);
+	draftCache.set(key, entry);
+	if (draftCache.size > MAX_FILE_EDITOR_DRAFTS) {
+		const oldest = draftCache.keys().next().value;
+		if (oldest !== undefined) draftCache.delete(oldest);
+	}
+}
+
+export function clearFileEditorDraftCache(): void {
+	draftCache.clear();
+}
 
 type Tab = "edit" | "preview";
 
@@ -91,7 +105,7 @@ export function FileEditor({
 	useEffect(
 		() => () => {
 			const b = bufRef.current;
-			if (b.dirty && b.loaded !== null) draftCache.set(fileKey, { loaded: b.loaded, draft: b.draft });
+			if (b.dirty && b.loaded !== null) stashFileDraft(fileKey, { loaded: b.loaded, draft: b.draft });
 		},
 		[fileKey],
 	);

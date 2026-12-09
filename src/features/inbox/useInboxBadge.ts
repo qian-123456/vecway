@@ -36,9 +36,31 @@ export function useInboxGroups(): InboxGroups {
 	);
 }
 
-/** Sidebar 收件箱 badge: attention sessions within the window + open schedule todos. */
+/** Sidebar 收件箱 badge: attention sessions within the window + open schedule todos.
+ * When sessions are partially loaded (`hasMore`), merges any unloaded attention overflow
+ * from Rust's full-catalog summary (matching `notify::refresh_badge`) without double-counting
+ * schedule-todo superseded entries. */
 export function useInboxBadge(): number {
-	return useInboxGroups().badge;
+	const groups = useInboxGroups();
+	const sessions = useSessions((s) => s.sessions);
+	const summary = useSessions((s) => s.summary);
+	const hasMore = useSessions((s) => s.hasMore);
+	const summaryWindowHours = useSessions((s) => s.summaryWindowHours);
+	const { now, windowHours } = useInboxWindow();
+
+	useEffect(() => {
+		if (hasMore && summaryWindowHours !== null && summaryWindowHours !== windowHours) {
+			void useSessions.getState().refreshSummary(windowHours);
+		}
+	}, [hasMore, summaryWindowHours, windowHours]);
+
+	const rawLocalSessionBadge = useMemo(
+		() => (hasMore && summary ? groupInbox(Object.values(sessions), now, windowHours).badge : 0),
+		[hasMore, summary, sessions, now, windowHours],
+	);
+	const unloadedOverflow =
+		hasMore && summary ? Math.max(0, summary.inboxSessionBadge - rawLocalSessionBadge) : 0;
+	return groups.badge + unloadedOverflow;
 }
 
 export interface ModeActivity {
@@ -51,8 +73,18 @@ export interface ModeActivity {
 /** Per-space activity, used to hint at changes in spaces other than the active one. */
 export function useModeActivity(): Record<string, ModeActivity> {
 	const sessions = useSessions((s) => s.sessions);
+	const summary = useSessions((s) => s.summary);
+	const hasMore = useSessions((s) => s.hasMore);
+	const summaryWindowHours = useSessions((s) => s.summaryWindowHours);
 	const configuredSpaces = useSettings((s) => s.settings?.spaces);
 	const { now, windowHours } = useInboxWindow();
+
+	useEffect(() => {
+		if (hasMore && summaryWindowHours !== null && summaryWindowHours !== windowHours) {
+			void useSessions.getState().refreshSummary(windowHours);
+		}
+	}, [hasMore, summaryWindowHours, windowHours]);
+
 	return useMemo(() => {
 		const spaceIds = getConfiguredSpaces(configuredSpaces).map((s) => s.id);
 		const byMode: Record<string, SessionMeta[]> = {};
@@ -61,11 +93,20 @@ export function useModeActivity(): Record<string, ModeActivity> {
 			if (!byMode[s.mode]) byMode[s.mode] = [];
 			byMode[s.mode].push(s);
 		}
+		if (hasMore && summary) {
+			for (const mode of Object.keys(summary.modeActivity)) {
+				if (!byMode[mode]) byMode[mode] = [];
+			}
+		}
 		const out: Record<string, ModeActivity> = {};
 		for (const [mode, list] of Object.entries(byMode)) {
 			const g = groupInbox(list, now, windowHours);
-			out[mode] = { badge: g.badge, running: g.byKind.running.length };
+			const server = hasMore && summary ? summary.modeActivity[mode] : undefined;
+			out[mode] = {
+				badge: Math.max(g.badge, server?.badge ?? 0),
+				running: Math.max(g.byKind.running.length, server?.running ?? 0),
+			};
 		}
 		return out;
-	}, [sessions, configuredSpaces, now, windowHours]);
+	}, [sessions, summary, hasMore, configuredSpaces, now, windowHours]);
 }
