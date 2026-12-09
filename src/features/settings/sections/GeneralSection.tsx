@@ -5,8 +5,8 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, CheckCircle2, ChevronRight, FolderOpen, RotateCcw, ShieldCheck, XCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { SUPPORTED_LOCALES, type Locale } from "../../../lib/i18n";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { isLocaleLoaded, loadLocale, SUPPORTED_LOCALES, type Locale } from "../../../lib/i18n";
 import { useT } from "../../../stores/language";
 import { Segmented } from "../../../components/Segmented";
 import { errMsg } from "../../../lib/dialogs";
@@ -41,6 +41,7 @@ const AUTOMATION_OVERLAP_POLICIES = ["skip", "coalesce", "queue", "parallel"] as
 
 export function GeneralSection() {
 	const { locale, setLocale, t } = useT();
+	const pendingLocaleRef = useRef<Locale | null>(null);
 	const { settings, save } = useAppSettings();
 	const { models } = useCatalogModels();
 	const { navigate } = useSettingsNav();
@@ -255,7 +256,17 @@ export function GeneralSection() {
 						<Segmented
 							aria-label={t("settings.language")}
 							value={locale}
-							onChange={(val) => setLocale(val as Locale)}
+							onChange={(val) => {
+								const next = val as Locale;
+								pendingLocaleRef.current = next;
+								if (isLocaleLoaded(next)) {
+									setLocale(next);
+								} else {
+									void loadLocale(next).then(() => {
+										if (pendingLocaleRef.current === next) setLocale(next);
+									});
+								}
+							}}
 							options={SUPPORTED_LOCALES.map((l) => ({ value: l.value, label: l.nativeLabel }))}
 						/>
 					}

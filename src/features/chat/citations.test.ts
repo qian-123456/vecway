@@ -69,6 +69,19 @@ describe("normalizeCitations", () => {
 		expect(result).toContain(fenced);
 		expect(result).not.toContain("正文\uE200");
 	});
+
+	it("preserves citations inside tilde fences, nested backtick spans, and indented code", () => {
+		const cite = "\uE200cite\uE202https://example.com\uE201";
+		const tilde = `~~~txt\n${cite}\n~~~`;
+		const nestedSpan = `\`\`a \` ${cite} b\`\``;
+		const indented = `    ${cite}`;
+		const input = `${tilde}\n\n${nestedSpan}\n\n${indented}\n\nprose ${cite}`;
+		const out = normalizeCitations(input);
+		expect(out).toContain(tilde);
+		expect(out).toContain(nestedSpan);
+		expect(out).toContain(indented);
+		expect(out).not.toContain(`prose ${cite}`);
+	});
 });
 
 describe("rehypeCitationChips", () => {

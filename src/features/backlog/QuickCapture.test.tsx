@@ -43,11 +43,11 @@ describe("QuickCapture modal layer", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
-	it("renders modal with title, textarea, and full controls when open", () => {
+	it("renders modal with title, textarea, and full controls when open", async () => {
 		useUi.setState({ modal: { name: "quick-capture", props: { text: "从会话选中的文本", sessionId: "s1" } } });
 		render(<QuickCapture />);
 
-		expect(screen.getByRole("dialog")).toBeTruthy();
+		expect(await screen.findByRole("dialog")).toBeTruthy();
 		expect(screen.getByText("记到收集箱")).toBeTruthy();
 		expect(screen.getByDisplayValue("从会话选中的文本")).toBeTruthy();
 		expect(screen.getByText("缺陷")).toBeTruthy();
@@ -61,7 +61,7 @@ describe("QuickCapture modal layer", () => {
 		useUi.setState({ modal: { name: "quick-capture", props: { text: "需要解决的问题", sessionId: "s1" } } });
 		render(<QuickCapture />);
 
-		const textarea = screen.getByDisplayValue("需要解决的问题");
+		const textarea = await screen.findByDisplayValue("需要解决的问题");
 		fireEvent.keyDown(textarea, { key: "Enter" });
 
 		await waitFor(() => expect(backlogAdd).toHaveBeenCalledTimes(1));
@@ -69,11 +69,11 @@ describe("QuickCapture modal layer", () => {
 		expect(useUi.getState().modal).toBeNull();
 	});
 
-	it("closes modal on header close button click", () => {
+	it("closes modal on header close button click", async () => {
 		useUi.setState({ modal: { name: "quick-capture", props: {} } });
 		render(<QuickCapture />);
 
-		const closeBtn = screen.getByLabelText("关闭");
+		const closeBtn = await screen.findByLabelText("关闭");
 		fireEvent.click(closeBtn);
 		expect(useUi.getState().modal).toBeNull();
 	});

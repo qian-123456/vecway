@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FLAT_DICTS, interpolate, t } from "./index";
+import { FLAT_DICTS, interpolate, isLocaleLoaded, loadLocale, onLocaleLoaded, t } from "./index";
 
 const CJK = /[\u3400-\u9fff\uff00-\uffef\u3000-\u303f]/;
 const placeholders = (s: string) => [...s.matchAll(/\{([a-zA-Z0-9_-]+)\}/g)].map((m) => m[1]).sort();
@@ -58,5 +58,16 @@ describe("t()", () => {
 	it("interpolates and leaves unknown tokens intact", () => {
 		expect(interpolate("Hello {name}!", { name: "OMP" })).toBe("Hello OMP!");
 		expect(interpolate("Missing {param}")).toBe("Missing {param}");
+	});
+
+	it("exposes async locale loaders while keeping preloaded test dictionaries synchronous", async () => {
+		expect(isLocaleLoaded("zh-CN")).toBe(true);
+		expect(isLocaleLoaded("en-US")).toBe(true);
+		const zh = await loadLocale("zh-CN");
+		const en = await loadLocale("en-US");
+		expect(zh.get("common.confirm")).toBe("确认");
+		expect(en.get("common.confirm")).toBe("Confirm");
+		const unsubscribe = onLocaleLoaded(() => {});
+		unsubscribe();
 	});
 });

@@ -6,7 +6,7 @@ import { ProviderPanel } from "../../providers/ProviderPanel";
 import { useProviders } from "../../providers/store";
 import { OmpSections } from "../OmpSettingsList";
 import { SectionJumpBar } from "../SectionJumpBar";
-import { ompSectionFor } from "../ompPlacement";
+import { ompSectionFor } from "../ompRouting";
 import { useSettingsNav } from "../settingsNav";
 import { openSettingsTarget } from "../settingsTargets";
 import { Button, SectionHeader } from "../ui";

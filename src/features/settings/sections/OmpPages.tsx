@@ -1,7 +1,14 @@
+import { Suspense, lazy } from "react";
 import { useT } from "../../../stores/language";
-import { AgentDefsPanel } from "./AgentDefsPanel";
-import { MemoryFilesPanel } from "./MemoryFilesPanel";
 import { OmpSettingsPage } from "../OmpSettingsList";
+
+// Keep CodeMirror-backed editors out of lightweight OMP pages until Subagents/Memory open.
+const AgentDefsPanel = lazy(() =>
+	import("./AgentDefsPanel").then((m) => ({ default: m.AgentDefsPanel })),
+);
+const MemoryFilesPanel = lazy(() =>
+	import("./MemoryFilesPanel").then((m) => ({ default: m.MemoryFilesPanel })),
+);
 
 export function ThinkingSection() {
 	const { t } = useT();
@@ -35,7 +42,11 @@ export function SubagentsSection() {
 			page="subagents"
 			title={t("settings.nav.subagents")}
 			description={t("agentDefs.subagentsPageLead")}
-			lead={<AgentDefsPanel />}
+			lead={
+				<Suspense fallback={null}>
+					<AgentDefsPanel />
+				</Suspense>
+			}
 		/>
 	);
 }
@@ -44,7 +55,9 @@ export function MemorySection() {
 	const { t } = useT();
 	return (
 		<OmpSettingsPage page="memory" title={t("settings.nav.memory")} description={t("settings.nav.memoryLead")}>
-			<MemoryFilesPanel />
+			<Suspense fallback={null}>
+				<MemoryFilesPanel />
+			</Suspense>
 		</OmpSettingsPage>
 	);
 }

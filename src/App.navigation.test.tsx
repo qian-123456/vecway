@@ -134,7 +134,7 @@ describe("shell navigation ownership", () => {
 		const view = render(<App />);
 		act(() => useUi.getState().selectSession("b"));
 		await waitFor(() => expect(useSidebarStore.getState().activeMode).toBe("work"));
-		expect(view.getByTestId("session").textContent).toBe("b");
+		expect((await view.findByTestId("session")).textContent).toBe("b");
 		act(() => useUi.getState().setSidebarOpen(true));
 		expect(view.getByTestId("sidebar")).toBeTruthy();
 		expect(useSidebarStore.getState().activeMode).toBe("work");
@@ -151,13 +151,13 @@ describe("shell navigation ownership", () => {
 	it("74: new-session navigation replaces a fork draft in the rendered center", async () => {
 		const view = render(<App />);
 		act(() => openForkDraft("a"));
-		expect(view.getByTestId("fork")).toBeTruthy();
+		expect(await view.findByTestId("fork")).toBeTruthy();
 		await act(async () => { await startNewSession(); });
 		const id = usePendingSession.getState().selectedId;
 		expect(id).toBeTruthy();
 		expect(useForkDraft.getState().draft).toBeNull();
+		expect((await view.findByTestId("composer")).textContent).toBe(id);
 		expect(view.queryByTestId("fork")).toBeNull();
-		expect(view.getByTestId("composer").textContent).toBe(id);
 	});
 
 	it("74: new-session without a workspace clears fork priority and shows the launcher", async () => {
@@ -198,11 +198,11 @@ describe("shell navigation ownership", () => {
 		expect(useUi.getState().selectedSessionId).toBeNull();
 	});
 
-	it("75: still restores the last session on an untouched launch page", () => {
+	it("75: still restores the last session on an untouched launch page", async () => {
 		useUi.setState({ lastSessionId: "a" });
 		const view = render(<App />);
 		act(() => useSessions.setState({ hasLoaded: true }));
-		expect(view.getByTestId("session").textContent).toBe("a");
+		expect((await view.findByTestId("session")).textContent).toBe("a");
 	});
 
 	it("gates lazy overlays behind open state so closed overlays never mount on cold start", async () => {

@@ -9,12 +9,9 @@ import React, {
 } from "react";
 import { QuickCapture } from "./features/backlog/QuickCapture";
 import { HandbackDialog } from "./features/sidechat/HandbackDialog";
-import { SessionView } from "./features/chat/SessionView";
 import { SessionSidebar } from "./features/sessions/SessionSidebar";
 import { useSidebarStore } from "./features/sessions/sidebarStore";
-import { PendingSessionView } from "./features/sessions/PendingSessionView";
 import { usePendingSession } from "./features/sessions/pendingSession";
-import { ForkDraftView } from "./features/sessions/ForkDraftView";
 import { useForkDraft } from "./features/sessions/forkDraft";
 import { StartPage } from "./features/home/StartPage";
 import { useDoctorAutoScheduler } from "./features/heatmap/doctorStore";
@@ -51,6 +48,15 @@ import { BottomBar } from "./components/BottomBar";
 import { CENTER_WITHOUT_RIGHT_PANEL, CenterHeader } from "./components/CenterHeader";
 import { RightAside } from "./components/RightAside";
 
+const SessionView = lazy(() =>
+	import("./features/chat/SessionView").then((m) => ({ default: m.SessionView })),
+);
+const PendingSessionView = lazy(() =>
+	import("./features/sessions/PendingSessionView").then((m) => ({ default: m.PendingSessionView })),
+);
+const ForkDraftView = lazy(() =>
+	import("./features/sessions/ForkDraftView").then((m) => ({ default: m.ForkDraftView })),
+);
 const DocView = lazy(() =>
 	import("./features/editor/DocView").then((m) => ({ default: m.DocView })),
 );
