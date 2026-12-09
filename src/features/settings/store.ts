@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	diagnosticsEnabled: true,
 	systemDetection: true,
 	smartContextRouting: false,
-	idleSuspendMinutes: 10,
+	idleSuspendMinutes: 5,
 	defaultApprovalMode: "yolo",
 	ompBinary: "omp",
 	useLocalAgy: false,

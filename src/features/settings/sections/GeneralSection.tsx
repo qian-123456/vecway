@@ -262,9 +262,13 @@ export function GeneralSection() {
 								if (isLocaleLoaded(next)) {
 									setLocale(next);
 								} else {
-									void loadLocale(next).then(() => {
-										if (pendingLocaleRef.current === next) setLocale(next);
-									});
+									void loadLocale(next)
+										.then(() => {
+											if (pendingLocaleRef.current === next) setLocale(next);
+										})
+										.catch(() => {
+											if (pendingLocaleRef.current === next) pendingLocaleRef.current = null;
+										});
 								}
 							}}
 							options={SUPPORTED_LOCALES.map((l) => ({ value: l.value, label: l.nativeLabel }))}
