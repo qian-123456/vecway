@@ -114,7 +114,11 @@ export function HoverScrollText({
 		>
 			<span
 				ref={textRef}
-				className={clsx("inline-block whitespace-nowrap will-change-transform", innerClassName)}
+				className={clsx(
+					"inline-block whitespace-nowrap",
+					active && "will-change-transform",
+					innerClassName,
+				)}
 				style={{
 					transform: active ? `translateX(-${overflow}px)` : undefined,
 					transition: canScroll

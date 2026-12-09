@@ -1584,13 +1584,10 @@ html[data-mode="light"] .liquid-glass {
 .sa-sheet-in,
 .apple-sheet-surface {
 	opacity: 1;
-	transform: translateX(0);
+	transform: none;
 	transition:
 		opacity var(--dur-sheet) var(--ease-sheet),
 		transform var(--dur-sheet) var(--ease-sheet);
-}
-.sa-sheet-in {
-	background-color: color-mix(in oklab, var(--bg-panel) 62%, transparent);
 }
 @starting-style {
 	.sa-sheet-in,
@@ -1664,11 +1661,14 @@ html[data-wallpaper="true"][data-wallpaper-effect="blur"] {
 }
 #app-wallpaper-background {
 	display: none;
-	filter: blur(var(--app-wallpaper-blur, 0px)) brightness(var(--app-wallpaper-brightness, 1));
-	transition: filter 0.25s ease;
 }
 html[data-wallpaper="true"] #app-wallpaper-background {
 	display: block;
+	filter: blur(var(--app-wallpaper-blur, 0px)) brightness(var(--app-wallpaper-brightness, 1));
+	transition: filter 0.25s ease;
+}
+html[data-wallpaper="true"][data-wallpaper-effect="clear"] #app-wallpaper-background {
+	filter: brightness(var(--app-wallpaper-brightness, 1));
 }
 #app-wallpaper-veil {
 	display: none;
@@ -1792,7 +1792,7 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 .apple-popover-surface {
 	transform-origin: var(--popover-origin, top left);
 	opacity: 1;
-	transform: scale(1);
+	transform: none;
 	transition:
 		opacity var(--dur-popover) var(--ease-out),
 		transform var(--dur-popover) var(--ease-out);
@@ -1822,7 +1822,7 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 .apple-tooltip-surface {
 	transform-origin: var(--popover-origin, bottom left);
 	opacity: 1;
-	transform: scale(1);
+	transform: none;
 	transition:
 		opacity var(--dur-tip) var(--ease-out),
 		transform var(--dur-tip) var(--ease-out);
@@ -1869,7 +1869,7 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 .apple-modal-panel {
 	transform-origin: center;
 	opacity: 1;
-	transform: scale(1) translateY(0);
+	transform: none;
 	transition:
 		opacity var(--dur-modal) var(--ease-out),
 		transform var(--dur-modal) var(--ease-out);
@@ -1902,7 +1902,7 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 
 .apple-toast {
 	opacity: 1;
-	transform: translateY(0) scale(1);
+	transform: none;
 	transition:
 		opacity var(--dur-toast) ease,
 		transform var(--dur-toast) var(--ease-drawer);
@@ -2382,7 +2382,6 @@ button:active,
 	border-radius: 999px;
 	background: color-mix(in srgb, var(--accent-fg) 75%, transparent);
 	box-shadow: 0 0 5px color-mix(in srgb, var(--accent-fg) 40%, transparent);
-	will-change: transform;
 	transition-property: transform;
 	transition-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
 }
@@ -2408,7 +2407,6 @@ button:active,
 	background-color: currentColor;
 	pointer-events: auto;
 	transform: translate(-50%, -50%);
-	will-change: transform, opacity;
 	transition:
 		background-color var(--es-dur) var(--es-ease),
 		opacity 0.2s ease-in-out,
@@ -2529,7 +2527,6 @@ button:active,
 	inset-inline: 0;
 	height: 0;
 	opacity: 0;
-	will-change: transform, opacity;
 	transform: translate(100%);
 	animation-name: es-fast-travel;
 	animation-timing-function: linear;
@@ -2682,7 +2679,7 @@ button:active,
 
 .copy-feedback-pill {
 	opacity: 1;
-	transform: translateY(0) scale(1);
+	transform: none;
 	transition:
 		opacity 140ms var(--ease-out),
 		transform 140ms var(--ease-out);

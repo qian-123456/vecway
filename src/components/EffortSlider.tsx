@@ -392,7 +392,7 @@ function TrackParticle({ index }: { index: number }) {
 			style={{
 				left: `${base}%`,
 				opacity: 0.4 + noise(index, 11) * 0.6,
-				transform: `translate3d(calc(${spot.dx}px - 50%), calc(${spot.y}px - 50%), 0) scale(${scale})`,
+				transform: `translate(calc(${spot.dx}px - 50%), calc(${spot.y}px - 50%)) scale(${scale})`,
 				transitionDuration: `${PARTICLE_CYCLE_S * spot.durationScale}s`,
 			}}
 		/>

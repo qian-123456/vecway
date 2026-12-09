@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const subagentTranscript = vi.fn();
+const subagentToolDetail = vi.fn();
 vi.mock("../../../lib/ipc", async (orig) => ({
 	...(await orig<object>()),
 	subagentTranscript: (...a: unknown[]) => subagentTranscript(...a),
+	subagentToolDetail: (...a: unknown[]) => subagentToolDetail(...a),
 }));
 
 import { SubagentSheet } from "./SubagentSheet";
@@ -29,11 +31,15 @@ const transcript = (output: string) => ({
 	reset: false,
 });
 
+beforeEach(() => {
+	subagentTranscript.mockReset();
+	subagentToolDetail.mockReset();
+});
 afterEach(cleanup);
 
 describe("SubagentSheet", () => {
 	it("shows real per-request statistics in the process pane", async () => {
-		subagentTranscript.mockResolvedValueOnce({
+		subagentTranscript.mockResolvedValue({
 			...transcript(""),
 			items: [{
 				id: "request", kind: "assistant", ts: "2026-10-26T22:16:54.000Z",
@@ -51,7 +57,7 @@ describe("SubagentSheet", () => {
 	});
 
 	it("shows known zero output and missing partial usage independently", async () => {
-		subagentTranscript.mockResolvedValueOnce({
+		subagentTranscript.mockResolvedValue({
 			...transcript(""),
 			items: [{
 				id: "partial", kind: "assistant", ts: "2026-10-26T22:16:54.000Z",
@@ -68,13 +74,13 @@ describe("SubagentSheet", () => {
 	});
 
 	it("drops the previous subagent's output when stepping to one that fails to load", async () => {
-		subagentTranscript.mockResolvedValueOnce(transcript("OUTPUT-A"));
+		subagentTranscript.mockResolvedValue(transcript("OUTPUT-A"));
 		const props = { parentFile: "/s/parent.jsonl", onClose: () => {} };
 		const { rerender } = render(<SubagentSheet {...props} row={row("a")} />);
 		fireEvent.click(screen.getByRole("button", { name: "输出" }));
 		expect(await screen.findByText(/OUTPUT-A/)).toBeTruthy();
 
-		subagentTranscript.mockRejectedValueOnce(new Error("no file yet"));
+		subagentTranscript.mockRejectedValue(new Error("no file yet"));
 		rerender(<SubagentSheet {...props} row={row("b")} />);
 		fireEvent.click(screen.getByRole("button", { name: "过程" }));
 		expect(await screen.findByText(/no file yet/)).toBeTruthy();
@@ -281,5 +287,195 @@ describe("SubagentSheet", () => {
 		expect(screen.queryByRole("button", { name: "提示词" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: /系统提示词/ }));
 		expect(screen.getByText("SYS-PROMPT-BODY")).toBeTruthy();
+	});
+
+	it("lazily fetches overview, systemPrompt, process, and output without advancing process cursor off-tab", async () => {
+		subagentTranscript.mockImplementation(
+			async (
+				_file: string,
+				_id: string,
+				fromByte: number,
+				opts?: { includeItems?: boolean; includeOutput?: boolean; includeSystemPrompt?: boolean },
+			) => ({
+				agentId: "lazy-1",
+				file: "/s/parent/lazy-1.jsonl",
+				summary: {
+					id: "lazy-1",
+					status: "completed",
+					toolCallCount: 1,
+					requestCount: 1,
+					tokens: 50,
+					cost: 0.001,
+					filePath: "/s/parent/lazy-1.jsonl",
+				},
+				prompt: "TASK-PROMPT",
+				systemPrompt: opts?.includeSystemPrompt ? "LAZY-SYSTEM-PROMPT" : null,
+				output: opts?.includeOutput ? "LAZY-FINAL-OUTPUT" : null,
+				outputPath: null,
+				items: opts?.includeItems
+					? [
+						{
+							id: "a1",
+							kind: "assistant",
+							ts: "2026-10-26T22:16:54.000Z",
+							text: "PROCESS-BODY",
+							toolCalls: [],
+						},
+					]
+					: [],
+				nextByte: opts?.includeItems ? 420 : fromByte,
+				reset: false,
+			}),
+		);
+
+		render(<SubagentSheet parentFile="/s/parent.jsonl" row={row("lazy-1")} onClose={() => {}} />);
+
+		// 1. Overview tab requests metadata/prompt only (no items, output, or systemPrompt).
+		expect(await screen.findByText("TASK-PROMPT")).toBeTruthy();
+		expect(subagentTranscript).toHaveBeenCalledTimes(1);
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", "lazy-1", 0, {
+			includeItems: false,
+			includeOutput: false,
+			includeSystemPrompt: false,
+		});
+
+		// 2. Expanding system prompt lazily requests `includeSystemPrompt: true` only.
+		fireEvent.click(screen.getByRole("button", { name: /系统提示词/ }));
+		expect(await screen.findByText("LAZY-SYSTEM-PROMPT")).toBeTruthy();
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", "lazy-1", 0, {
+			includeItems: false,
+			includeOutput: false,
+			includeSystemPrompt: true,
+		});
+
+		// 3. Opening output tab lazily requests `includeOutput: true` without advancing process cursor.
+		fireEvent.click(screen.getByRole("button", { name: "输出" }));
+		expect(await screen.findByText("LAZY-FINAL-OUTPUT")).toBeTruthy();
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", "lazy-1", 0, {
+			includeItems: false,
+			includeOutput: true,
+			includeSystemPrompt: false,
+		});
+
+		// 4. Opening process tab requests `includeItems: true` starting from byte 0 (never skipped!).
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+		expect(await screen.findByText("PROCESS-BODY")).toBeTruthy();
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", "lazy-1", 0, {
+			includeItems: true,
+			includeOutput: false,
+			includeSystemPrompt: false,
+		});
+	});
+
+	it("virtualizes the process tab so only visible rows mount for long transcripts", async () => {
+		const manyItems = Array.from({ length: 180 }, (_, idx) => ({
+			id: `step-${idx}`,
+			kind: "assistant" as const,
+			ts: "2026-10-26T22:16:54.000Z",
+			text: null,
+			toolCalls: [
+				{
+					id: `tc-${idx}`,
+					name: "read",
+					args: { path: `src/file_${idx}.ts` },
+					intent: `Inspect file ${idx}`,
+				},
+			],
+		}));
+		subagentTranscript.mockImplementation(
+			async (_file: string, _id: string, _fromByte: number, opts?: { includeItems?: boolean }) => ({
+				...transcript(""),
+				items: opts?.includeItems ? manyItems : [],
+				nextByte: opts?.includeItems ? 9000 : 0,
+			}),
+		);
+
+		render(<SubagentSheet parentFile="/s/parent.jsonl" row={row("virt")} onClose={() => {}} />);
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+
+		const container = await screen.findByTestId("subagent-process-virtual-list");
+		const renderedRows = container.querySelectorAll("[data-index]");
+		expect(renderedRows.length).toBeGreaterThan(0);
+		expect(renderedRows.length).toBeLessThan(60);
+		expect(screen.getByText("Inspect file 0")).toBeTruthy();
+		expect(screen.queryByText("Inspect file 179")).toBeNull();
+	});
+
+	it("hydrates omitted tool row details on demand via subagentToolDetail with error retry", async () => {
+		subagentTranscript.mockImplementation(
+			async (_file: string, _id: string, _fromByte: number, opts?: { includeItems?: boolean }) => ({
+				...transcript(""),
+				items: opts?.includeItems
+					? [
+						{
+							id: "a1",
+							kind: "assistant",
+							ts: "2026-10-26T22:16:54.000Z",
+							text: null,
+							toolCalls: [
+								{
+									id: "call_edit_1",
+									name: "edit",
+									args: { path: "src/app.ts" },
+									intent: null,
+									argsOmitted: true,
+								},
+							],
+						},
+						{
+							id: "r1",
+							kind: "tool_result",
+							ts: "2026-10-26T22:16:55.000Z",
+							toolResult: {
+								toolCallId: "call_edit_1",
+								toolName: "edit",
+								text: "",
+								isError: false,
+								details: null,
+								images: [],
+								bodyOmitted: true,
+								textChars: 120,
+								diffAdds: 2,
+								diffDels: 1,
+							},
+						},
+					]
+					: [],
+				nextByte: opts?.includeItems ? 500 : 0,
+			}),
+		);
+
+		subagentToolDetail
+			.mockRejectedValueOnce(new Error("disk read temporary error"))
+			.mockResolvedValueOnce({
+				toolCallId: "call_edit_1",
+				toolName: "edit",
+				args: { path: "src/app.ts", newText: "hydrated" },
+				text: "HYDRATED-TOOL-OUTPUT",
+				isError: false,
+				details: { diff: "@@ -1 +1 @@\n-oldLine\n+newLine" },
+				images: [],
+			});
+
+		render(<SubagentSheet parentFile="/s/parent.jsonl" row={row("hyd")} onClose={() => {}} />);
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+
+		const toolButton = await screen.findByRole("button", { name: /edit.*src\/app\.ts/ });
+		// Collapsed header still surfaces diff stats without hydrating.
+		expect(screen.getByText("+2")).toBeTruthy();
+		expect(subagentToolDetail).not.toHaveBeenCalled();
+
+		// Expanding triggers on-demand hydration; first call fails and shows full error + retry.
+		fireEvent.click(toolButton);
+		expect(await screen.findByText("disk read temporary error")).toBeTruthy();
+		expect(subagentToolDetail).toHaveBeenCalledWith("/s/parent.jsonl", "hyd", "call_edit_1");
+
+		// Clicking retry re-fetches and renders full output text + diff.
+		fireEvent.click(screen.getByRole("button", { name: "重试" }));
+		expect(await screen.findByText("HYDRATED-TOOL-OUTPUT")).toBeTruthy();
+		await waitFor(() => {
+			expect(screen.getByText(/newLine/)).toBeTruthy();
+		});
+		expect(subagentToolDetail).toHaveBeenCalledTimes(2);
 	});
 });

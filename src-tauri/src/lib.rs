@@ -690,6 +690,7 @@ pub fn run() {
             rpc::commands::tree_get,
             rpc::commands::subagent_list,
             rpc::commands::subagent_transcript,
+            rpc::commands::subagent_tool_detail,
             // C — git + time machine
             git::commands::git_summary,
             git::commands::git_badge,

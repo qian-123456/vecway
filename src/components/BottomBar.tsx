@@ -230,7 +230,7 @@ export function BottomBar() {
 						title={telemetryLabel}
 						aria-label={telemetryLabel}
 						aria-expanded={statsOpen}
-						className="group flex w-max shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -ml-1.5 text-[var(--text-muted)] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--bg-active-fill)] hover:text-[var(--text)] active:scale-[0.97] cursor-pointer"
+						className="group flex w-max shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 -ml-1.5 text-[var(--text-muted)] transition-colors duration-150 ease-[var(--ease-out)] hover:bg-[var(--bg-active-fill)] hover:text-[var(--text)] cursor-pointer"
 					>
 						<Gauge
 							size={11.5}

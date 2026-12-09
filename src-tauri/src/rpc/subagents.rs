@@ -6,15 +6,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
 use crate::catalog::{parse as cat_parse, transcript as cat_transcript};
-use crate::contracts::{SubagentRunSegment, SubagentStatus, SubagentSummary, SubagentTranscript};
+use crate::contracts::{
+    SubagentRunSegment, SubagentStatus, SubagentSummary, SubagentTranscript, ToolDetail,
+};
 use crate::paths;
 
 /// Locks touched within this window mark the agent as still running.
@@ -25,8 +27,30 @@ const MAX_OUTPUT_BYTES: u64 = 1_000_000;
 const PROMPT_PREVIEW: usize = 160;
 /// Maximum cached subagent summary entries across all visited sessions.
 const MAX_SUMMARY_CACHE_ENTRIES: usize = 512;
-/// Maximum cached subagent detail states (retaining `system_prompt`) across sessions.
-const MAX_DETAIL_CACHE_ENTRIES: usize = 128;
+/// Maximum cached subagent detail states across sessions (bounded small footprint;
+/// `system_prompt` is never kept resident in cache).
+const MAX_DETAIL_CACHE_ENTRIES: usize = 24;
+/// Idle TTL after which untouched detail cache entries are evicted.
+const DETAIL_CACHE_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Explicit field toggles for `subagent_transcript` so sheet tabs load lazily.
+/// Defaults are all `true` for backward compatibility with existing callers/mobile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptOptions {
+    pub include_items: bool,
+    pub include_output: bool,
+    pub include_system_prompt: bool,
+}
+
+impl Default for TranscriptOptions {
+    fn default() -> Self {
+        Self {
+            include_items: true,
+            include_output: true,
+            include_system_prompt: true,
+        }
+    }
+}
 
 fn allowed_root() -> PathBuf {
     paths::omp_sessions_dir()
@@ -89,6 +113,9 @@ struct AgentMeta {
     model: Option<String>,
     thinking_level: Option<String>,
     system_prompt: Option<String>,
+    /// True when `session_init.systemPrompt` was seen (lets cache drop the string
+    /// while still knowing whether an on-demand read can find one).
+    has_system_prompt: bool,
     /// `session_init.agent`: the omp agent type.
     agent: Option<String>,
     /// Full first user message (the spawned prompt / assignment).
@@ -127,11 +154,11 @@ fn accumulate(meta: &mut AgentMeta, v: &Value) {
                 .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
                 .map(SystemTime::from);
             meta.last_stop_reason = None;
-            if meta.system_prompt.is_none() {
-                meta.system_prompt = v
-                    .get("systemPrompt")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+            if let Some(sp) = v.get("systemPrompt").and_then(Value::as_str) {
+                meta.has_system_prompt = true;
+                if meta.system_prompt.is_none() {
+                    meta.system_prompt = Some(sp.to_string());
+                }
             }
             if meta.agent.is_none() {
                 meta.agent = v
@@ -284,7 +311,7 @@ fn record_timing(scan: &mut AgentState, v: &Value) {
 
 #[cfg(test)]
 fn scan_agent(path: &Path, from_byte: u64) -> std::io::Result<AgentState> {
-    scan_detail_file(path, from_byte, None).map(|r| r.state)
+    scan_detail_file(path, from_byte, true, None).map(|r| r.state)
 }
 
 /// Inferred status for a subagent file.
@@ -389,6 +416,38 @@ fn read_output(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// Stream a subagent JSONL from the start and stop at the first `session_init`
+/// carrying `systemPrompt`, avoiding retaining bulky system prompts in cache.
+fn read_system_prompt(path: &Path) -> Option<String> {
+    let f = fs::File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(64 * 1024, f);
+    let mut line = Vec::new();
+    let needle = b"\"session_init\"";
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let trimmed = if line.last() == Some(&b'\n') {
+            &line[..n - 1]
+        } else {
+            &line[..n]
+        };
+        if trimmed.len() < needle.len() || !trimmed.windows(needle.len()).any(|w| w == needle) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(trimmed) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) == Some("session_init") {
+            if let Some(sp) = v.get("systemPrompt").and_then(Value::as_str) {
+                return Some(sp.to_string());
+            }
+        }
+    }
+}
+
 /// Cross-platform file identity used to detect rotation/replacement across polls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileIdentity {
@@ -432,14 +491,17 @@ struct CachedAgent {
 struct CacheEntry {
     value: CachedAgent,
     last_access: u64,
+    last_access_at: Instant,
 }
 
-/// Bounded LRU cache of parsed subagent transcript states keyed by path.
+/// Bounded LRU cache of parsed subagent transcript states keyed by path,
+/// with optional idle TTL eviction.
 /// Callers snapshot entries under a short lock, perform all FS I/O and parsing
 /// lock-free, and commit updates under a second short lock.
 struct ScanCache {
     map: HashMap<PathBuf, CacheEntry>,
     max_entries: usize,
+    ttl: Option<Duration>,
     tick: u64,
     /// Total transcript bytes read from disk (observability / tests).
     bytes_read: u64,
@@ -453,23 +515,47 @@ impl Default for ScanCache {
 
 impl ScanCache {
     fn with_capacity(max_entries: usize) -> Self {
+        Self::with_capacity_and_ttl(max_entries, None)
+    }
+
+    fn with_capacity_and_ttl(max_entries: usize, ttl: Option<Duration>) -> Self {
         Self {
             map: HashMap::new(),
             max_entries: max_entries.max(1),
+            ttl,
             tick: 0,
             bytes_read: 0,
         }
     }
 
+    fn prune_expired_at(&mut self, now: Instant) {
+        let Some(ttl) = self.ttl else {
+            return;
+        };
+        self.map
+            .retain(|_, entry| now.saturating_duration_since(entry.last_access_at) <= ttl);
+    }
+
     fn get_cloned(&mut self, path: &Path) -> Option<CachedAgent> {
+        self.get_cloned_at(path, Instant::now())
+    }
+
+    fn get_cloned_at(&mut self, path: &Path, now: Instant) -> Option<CachedAgent> {
+        self.prune_expired_at(now);
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let entry = self.map.get_mut(path)?;
         entry.last_access = tick;
+        entry.last_access_at = now;
         Some(entry.value.clone())
     }
 
     fn upsert(&mut self, path: PathBuf, value: CachedAgent, force_replace: bool) {
+        self.upsert_at(path, value, force_replace, Instant::now());
+    }
+
+    fn upsert_at(&mut self, path: PathBuf, value: CachedAgent, force_replace: bool, now: Instant) {
+        self.prune_expired_at(now);
         if !force_replace {
             if let Some(existing) = self.map.get(&path) {
                 let e = &existing.value;
@@ -485,6 +571,7 @@ impl ScanCache {
             CacheEntry {
                 value,
                 last_access: tick,
+                last_access_at: now,
             },
         );
         self.evict_if_needed();
@@ -513,7 +600,12 @@ impl ScanCache {
 
 /// Parse the complete lines of `bytes` (which start at `state.next_byte`) into
 /// the running summary; a trailing partial line is left for the next pass.
-fn fold_lines(state: &mut AgentState, bytes: &[u8], keep_system_prompt: bool) {
+fn fold_lines(
+    state: &mut AgentState,
+    bytes: &[u8],
+    keep_system_prompt: bool,
+    keep_last_assistant: bool,
+) {
     let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     for line in bytes[..complete].split(|b| *b == b'\n') {
         if line.is_empty() {
@@ -526,10 +618,19 @@ fn fold_lines(state: &mut AgentState, bytes: &[u8], keep_system_prompt: bool) {
         accumulate(&mut state.meta, &v);
     }
     if !keep_system_prompt {
-        // The list never shows the system prompt; do not keep it resident.
         state.meta.system_prompt = None;
     }
+    if !keep_last_assistant {
+        state.meta.last_assistant_text = None;
+    }
     state.next_byte += complete as u64;
+}
+
+/// Clone `state` for `DETAIL_CACHE` without retaining bulky `system_prompt`.
+fn detail_cache_state(state: &AgentState) -> AgentState {
+    let mut cached = state.clone();
+    cached.meta.system_prompt = None;
+    cached
 }
 
 struct SummaryScanResult {
@@ -566,7 +667,7 @@ fn scan_summary_file(
                 f.read_to_end(&mut tail)?;
                 let bytes_read = tail.len() as u64;
                 let mut state = c.state.clone();
-                fold_lines(&mut state, &tail, false);
+                fold_lines(&mut state, &tail, false, false);
                 let actual_size = start + bytes_read;
                 let updated = CachedAgent {
                     identity,
@@ -589,7 +690,7 @@ fn scan_summary_file(
     f.read_to_end(&mut bytes)?;
     let bytes_read = bytes.len() as u64;
     let mut state = AgentState::default();
-    fold_lines(&mut state, &bytes, false);
+    fold_lines(&mut state, &bytes, false, false);
     let updated = CachedAgent {
         identity,
         size: bytes_read,
@@ -607,6 +708,8 @@ fn scan_summary_file(
 
 struct DetailScanResult {
     state: AgentState,
+    /// Freshly parsed `system_prompt` from this scan (never stored in `DETAIL_CACHE`).
+    system_prompt: Option<String>,
     items: Vec<crate::contracts::TranscriptItem>,
     reset: bool,
     updated_cache: Option<(CachedAgent, bool)>,
@@ -617,6 +720,7 @@ struct DetailScanResult {
 fn scan_detail_file(
     path: &Path,
     from_byte: u64,
+    include_items: bool,
     cached: Option<&CachedAgent>,
 ) -> std::io::Result<DetailScanResult> {
     let md = fs::metadata(path)?;
@@ -624,8 +728,80 @@ fn scan_detail_file(
     let modified = md.modified().ok();
     let identity = FileIdentity::from_metadata(&md);
 
-    // Incremental paths: reuse cached metadata/segments and seek directly to
-    // the cached/requested byte offset when the same file did not shrink or rewrite.
+    // Metadata-only fast path (`include_items == false`): keep cache metadata
+    // fresh without parsing/materializing transcript items or advancing the
+    // caller's process byte cursor.
+    if !include_items {
+        if let Some(c) = cached {
+            if c.identity == identity {
+                if size == c.size && modified == c.mtime {
+                    return Ok(DetailScanResult {
+                        state: c.state.clone(),
+                        system_prompt: None,
+                        items: Vec::new(),
+                        reset: false,
+                        updated_cache: None,
+                        bytes_read: 0,
+                        mtime: modified,
+                    });
+                }
+                if size > c.size && c.state.next_byte <= size {
+                    let start = c.state.next_byte;
+                    let mut f = fs::File::open(path)?;
+                    f.seek(SeekFrom::Start(start))?;
+                    let mut tail = Vec::new();
+                    f.read_to_end(&mut tail)?;
+                    let bytes_read = tail.len() as u64;
+                    let mut state = c.state.clone();
+                    fold_lines(&mut state, &tail, true, true);
+                    let system_prompt = state.meta.system_prompt.take();
+                    let actual_size = start + bytes_read;
+                    let updated = CachedAgent {
+                        identity,
+                        size: actual_size,
+                        mtime: modified,
+                        state: detail_cache_state(&state),
+                    };
+                    return Ok(DetailScanResult {
+                        state,
+                        system_prompt,
+                        items: Vec::new(),
+                        reset: false,
+                        updated_cache: Some((updated, false)),
+                        bytes_read,
+                        mtime: modified,
+                    });
+                }
+            }
+        }
+        let mut f = fs::File::open(path)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        f.read_to_end(&mut bytes)?;
+        let bytes_read = bytes.len() as u64;
+        let mut state = AgentState::default();
+        fold_lines(&mut state, &bytes, true, true);
+        let system_prompt = state.meta.system_prompt.take();
+        let updated = CachedAgent {
+            identity,
+            size: bytes_read,
+            mtime: modified,
+            state: detail_cache_state(&state),
+        };
+        let force_replace = cached.is_some_and(|c| c.identity != identity || bytes_read < c.size);
+        return Ok(DetailScanResult {
+            state,
+            system_prompt,
+            items: Vec::new(),
+            reset: false,
+            updated_cache: Some((updated, force_replace)),
+            bytes_read,
+            mtime: modified,
+        });
+    }
+
+    // Incremental paths (`include_items == true`): reuse cached metadata/segments
+    // and seek directly to the cached/requested byte offset when the same file
+    // did not shrink or rewrite.
     if from_byte > 0 && from_byte <= size {
         if let Some(c) = cached {
             if c.identity == identity {
@@ -635,6 +811,7 @@ fn scan_detail_file(
                 if unchanged && from_byte >= c.state.next_byte {
                     return Ok(DetailScanResult {
                         state: c.state.clone(),
+                        system_prompt: None,
                         items: Vec::new(),
                         reset: false,
                         updated_cache: None,
@@ -672,6 +849,7 @@ fn scan_detail_file(
                         }
                         return Ok(DetailScanResult {
                             state: c.state.clone(),
+                            system_prompt: None,
                             items,
                             reset: false,
                             updated_cache: None,
@@ -710,15 +888,17 @@ fn scan_detail_file(
                         }
                     }
                     state.next_byte = base + complete as u64;
+                    let system_prompt = state.meta.system_prompt.take();
                     let actual_size = base + bytes_read;
                     let updated = CachedAgent {
                         identity,
                         size: actual_size,
                         mtime: modified,
-                        state: state.clone(),
+                        state: detail_cache_state(&state),
                     };
                     return Ok(DetailScanResult {
                         state,
+                        system_prompt,
                         items,
                         reset: false,
                         updated_cache: Some((updated, false)),
@@ -768,16 +948,18 @@ fn scan_detail_file(
             }
         }
     }
+    let system_prompt = state.meta.system_prompt.take();
     let updated = CachedAgent {
         identity,
         size: actual_size,
         mtime: modified,
-        state: state.clone(),
+        state: detail_cache_state(&state),
     };
     let force_replace =
         reset || cached.is_some_and(|c| c.identity != identity || actual_size < c.size);
     Ok(DetailScanResult {
         state,
+        system_prompt,
         items,
         reset,
         updated_cache: Some((updated, force_replace)),
@@ -788,8 +970,12 @@ fn scan_detail_file(
 
 static SUMMARY_CACHE: LazyLock<Mutex<ScanCache>> =
     LazyLock::new(|| Mutex::new(ScanCache::with_capacity(MAX_SUMMARY_CACHE_ENTRIES)));
-static DETAIL_CACHE: LazyLock<Mutex<ScanCache>> =
-    LazyLock::new(|| Mutex::new(ScanCache::with_capacity(MAX_DETAIL_CACHE_ENTRIES)));
+static DETAIL_CACHE: LazyLock<Mutex<ScanCache>> = LazyLock::new(|| {
+    Mutex::new(ScanCache::with_capacity_and_ttl(
+        MAX_DETAIL_CACHE_ENTRIES,
+        Some(DETAIL_CACHE_IDLE_TTL),
+    ))
+});
 
 /// Nested subagents (an agent that dispatches its own) live one directory
 /// deeper per generation: `<dir>/<A>/<A>.<B>.jsonl`, `<dir>/<A>/<A>.<B>/...`.
@@ -993,19 +1179,36 @@ pub fn list(parent_file: &str) -> Result<Vec<SubagentSummary>, String> {
     )
 }
 
-fn transcript_with_mutex(
+fn resolve_agent_file_in(
     parent_file: &str,
     agent_id: &str,
-    from_byte: u64,
     root: &Path,
-    cache_lock: &Mutex<ScanCache>,
-) -> Result<SubagentTranscript, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     validate_agent_id(agent_id)?;
     let parent = validate_parent(parent_file, root)?;
     let dir = subagent_dir(&parent);
     let Some(file) = find_agent_file(&dir, agent_id) else {
         return Err(format!("subagent session not found: {agent_id}"));
     };
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canon_file = file
+        .canonicalize()
+        .map_err(|_| format!("subagent session not found: {agent_id}"))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err("subagent session file is outside the sessions directory".into());
+    }
+    Ok((dir, canon_file))
+}
+
+fn transcript_with_mutex_opts(
+    parent_file: &str,
+    agent_id: &str,
+    from_byte: u64,
+    opts: TranscriptOptions,
+    root: &Path,
+    cache_lock: &Mutex<ScanCache>,
+) -> Result<SubagentTranscript, String> {
+    let (dir, file) = resolve_agent_file_in(parent_file, agent_id, root)?;
     let agent_dir = file.parent().unwrap_or(&dir).to_path_buf();
 
     let cached = {
@@ -1014,7 +1217,7 @@ fn transcript_with_mutex(
     };
 
     // Perform incremental seek / read / parse completely outside the cache lock.
-    let res = scan_detail_file(&file, from_byte, cached.as_ref())
+    let res = scan_detail_file(&file, from_byte, opts.include_items, cached.as_ref())
         .map_err(|e| format!("read subagent transcript {agent_id}: {e}"))?;
 
     {
@@ -1030,23 +1233,73 @@ fn transcript_with_mutex(
     }
     let (status, output_path) = infer_status(&agent_dir, agent_id, &res.state.meta, res.mtime);
     let summary = summary_from(agent_id, &file, &res.state, status, output_path.clone());
-    // Prefer the output artifact; fall back to the last assistant text.
-    let output = output_path
-        .as_deref()
-        .and_then(read_output)
-        .or_else(|| res.state.meta.last_assistant_text.clone());
+    // Load bulky output & systemPrompt only when requested.
+    let output = if opts.include_output {
+        output_path
+            .as_deref()
+            .and_then(read_output)
+            .or_else(|| res.state.meta.last_assistant_text.clone())
+    } else {
+        None
+    };
+    let system_prompt = if opts.include_system_prompt {
+        res.system_prompt.or_else(|| {
+            res.state
+                .meta
+                .has_system_prompt
+                .then(|| read_system_prompt(&file))
+                .flatten()
+        })
+    } else {
+        None
+    };
+    // CRITICAL: advance/return the process byte cursor ONLY when `include_items == true`
+    // so polling on the overview/output tab never skips process transcript items.
+    let (items, next_byte, reset) = if opts.include_items {
+        (res.items, res.state.next_byte, res.reset)
+    } else {
+        (Vec::new(), from_byte, false)
+    };
     Ok(SubagentTranscript {
         agent_id: agent_id.to_string(),
         file: file.to_string_lossy().into_owned(),
         summary,
-        system_prompt: res.state.meta.system_prompt,
+        system_prompt,
         prompt: res.state.meta.prompt,
-        items: res.items,
+        items,
         output,
         output_path: output_path.map(|p| p.to_string_lossy().into_owned()),
-        next_byte: res.state.next_byte,
-        reset: res.reset,
+        next_byte,
+        reset,
     })
+}
+
+#[cfg(test)]
+fn transcript_with_mutex(
+    parent_file: &str,
+    agent_id: &str,
+    from_byte: u64,
+    root: &Path,
+    cache_lock: &Mutex<ScanCache>,
+) -> Result<SubagentTranscript, String> {
+    transcript_with_mutex_opts(
+        parent_file,
+        agent_id,
+        from_byte,
+        TranscriptOptions::default(),
+        root,
+        cache_lock,
+    )
+}
+
+pub fn transcript_in_with_options(
+    parent_file: &str,
+    agent_id: &str,
+    from_byte: u64,
+    opts: TranscriptOptions,
+    root: &Path,
+) -> Result<SubagentTranscript, String> {
+    transcript_with_mutex_opts(parent_file, agent_id, from_byte, opts, root, &DETAIL_CACHE)
 }
 
 pub fn transcript_in(
@@ -1055,7 +1308,28 @@ pub fn transcript_in(
     from_byte: u64,
     root: &Path,
 ) -> Result<SubagentTranscript, String> {
-    transcript_with_mutex(parent_file, agent_id, from_byte, root, &DETAIL_CACHE)
+    transcript_in_with_options(
+        parent_file,
+        agent_id,
+        from_byte,
+        TranscriptOptions::default(),
+        root,
+    )
+}
+
+pub fn transcript_with_options(
+    parent_file: &str,
+    agent_id: &str,
+    from_byte: Option<u64>,
+    opts: TranscriptOptions,
+) -> Result<SubagentTranscript, String> {
+    transcript_in_with_options(
+        parent_file,
+        agent_id,
+        from_byte.unwrap_or(0),
+        opts,
+        &allowed_root(),
+    )
 }
 
 pub fn transcript(
@@ -1063,12 +1337,37 @@ pub fn transcript(
     agent_id: &str,
     from_byte: Option<u64>,
 ) -> Result<SubagentTranscript, String> {
-    transcript_in(
+    transcript_with_options(
         parent_file,
         agent_id,
-        from_byte.unwrap_or(0),
-        &allowed_root(),
+        from_byte,
+        TranscriptOptions::default(),
     )
+}
+
+/// On-demand full un-filtered tool call/result detail for a subagent transcript.
+/// Reuses subagent path validation and `catalog::transcript::read_tool_detail`.
+pub fn tool_detail_in(
+    parent_file: &str,
+    agent_id: &str,
+    tool_call_id: &str,
+    root: &Path,
+) -> Result<ToolDetail, String> {
+    if tool_call_id.is_empty() {
+        return Err("tool call id must not be empty".into());
+    }
+    let (_dir, file) = resolve_agent_file_in(parent_file, agent_id, root)?;
+    cat_transcript::read_tool_detail(&file, tool_call_id)
+        .map_err(|e| format!("read subagent tool detail {agent_id}/{tool_call_id}: {e}"))?
+        .ok_or_else(|| format!("tool detail not found: {tool_call_id}"))
+}
+
+pub fn tool_detail(
+    parent_file: &str,
+    agent_id: &str,
+    tool_call_id: &str,
+) -> Result<ToolDetail, String> {
+    tool_detail_in(parent_file, agent_id, tool_call_id, &allowed_root())
 }
 
 #[cfg(test)]
@@ -1722,5 +2021,231 @@ mod tests {
         drop(guard);
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn transcript_flags_omit_unrequested_sections_and_never_advance_cursor_when_items_excluded() {
+        let (root, parent, subdir) = setup();
+        let p = parent.to_str().unwrap();
+        let file = subdir.join("Lazy.jsonl");
+        fs::write(&file, AGENT).unwrap();
+        fs::write(subdir.join("Lazy.md"), "# final output body").unwrap();
+        let cache = Mutex::new(ScanCache::with_capacity_and_ttl(
+            MAX_DETAIL_CACHE_ENTRIES,
+            Some(DETAIL_CACHE_IDLE_TTL),
+        ));
+
+        // 1. Overview poll (`include_items = false`, `include_output = false`, `include_system_prompt = false`)
+        let overview_opts = TranscriptOptions {
+            include_items: false,
+            include_output: false,
+            include_system_prompt: false,
+        };
+        let ov = transcript_with_mutex_opts(p, "Lazy", 0, overview_opts, &root, &cache).unwrap();
+        assert_eq!(ov.prompt.as_deref(), Some("do the thing"));
+        assert!(ov.items.is_empty());
+        assert!(ov.output.is_none());
+        assert!(ov.system_prompt.is_none());
+        assert!(ov.output_path.as_deref().unwrap().ends_with("Lazy.md"));
+        // CRITICAL: cursor stays at `from_byte` (0), never advanced to EOF.
+        assert_eq!(ov.next_byte, 0);
+        assert!(!ov.reset);
+
+        // Unchanged overview poll reads zero bytes from disk.
+        let bytes_after_first = cache.lock().unwrap().bytes_read;
+        let ov2 = transcript_with_mutex_opts(p, "Lazy", 0, overview_opts, &root, &cache).unwrap();
+        assert_eq!(cache.lock().unwrap().bytes_read, bytes_after_first);
+        assert_eq!(ov2.next_byte, 0);
+        assert!(ov2.items.is_empty());
+
+        // 2. Switch to process tab (`include_items = true`) from byte 0: gets ALL items without skipping!
+        let process_opts = TranscriptOptions {
+            include_items: true,
+            include_output: false,
+            include_system_prompt: false,
+        };
+        let proc1 =
+            transcript_with_mutex_opts(p, "Lazy", ov2.next_byte, process_opts, &root, &cache)
+                .unwrap();
+        assert_eq!(proc1.items.len(), 5);
+        assert!(proc1.output.is_none());
+        assert!(proc1.system_prompt.is_none());
+        assert_eq!(proc1.next_byte, AGENT.len() as u64);
+
+        // 3. Append a new line while user is back on overview tab polling with `from_byte = proc1.next_byte`.
+        let extra_line = concat!(
+            r#"{"type":"message","id":"m_later","timestamp":"T8","message":{"role":"assistant","content":[{"type":"text","text":"new step"}],"stopReason":"stop"}}"#,
+            "\n",
+        );
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            std::io::Write::write_all(&mut f, extra_line.as_bytes()).unwrap();
+        }
+        let ov3 =
+            transcript_with_mutex_opts(p, "Lazy", proc1.next_byte, overview_opts, &root, &cache)
+                .unwrap();
+        // Summary updates to reflect the new message, yet cursor does NOT advance past proc1.next_byte!
+        assert_eq!(ov3.summary.message_count, ov.summary.message_count + 1);
+        assert!(ov3.items.is_empty());
+        assert_eq!(ov3.next_byte, proc1.next_byte);
+
+        // 4. Returning to process tab from `ov3.next_byte` receives `m_later` (never skipped!).
+        let proc2 =
+            transcript_with_mutex_opts(p, "Lazy", ov3.next_byte, process_opts, &root, &cache)
+                .unwrap();
+        assert_eq!(proc2.items.len(), 1);
+        assert_eq!(proc2.items[0].id, "m_later");
+        assert_eq!(proc2.next_byte, (AGENT.len() + extra_line.len()) as u64);
+
+        // 5. Output tab fetches only output (cursor unchanged), systemPrompt fetches only systemPrompt.
+        let out_only = transcript_with_mutex_opts(
+            p,
+            "Lazy",
+            proc2.next_byte,
+            TranscriptOptions {
+                include_items: false,
+                include_output: true,
+                include_system_prompt: false,
+            },
+            &root,
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(out_only.output.as_deref(), Some("# final output body"));
+        assert!(out_only.items.is_empty());
+        assert!(out_only.system_prompt.is_none());
+        assert_eq!(out_only.next_byte, proc2.next_byte);
+
+        let sys_only = transcript_with_mutex_opts(
+            p,
+            "Lazy",
+            proc2.next_byte,
+            TranscriptOptions {
+                include_items: false,
+                include_output: false,
+                include_system_prompt: true,
+            },
+            &root,
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(sys_only.system_prompt.as_deref(), Some("SYS"));
+        assert!(sys_only.output.is_none());
+        assert!(sys_only.items.is_empty());
+        assert_eq!(sys_only.next_byte, proc2.next_byte);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn detail_cache_never_retains_system_prompt_and_evicts_expired_entries_after_ttl() {
+        let (root, parent, subdir) = setup();
+        let p = parent.to_str().unwrap();
+        let file = subdir.join("Ttl.jsonl");
+        fs::write(&file, AGENT).unwrap();
+        let canon_file = fs::canonicalize(&file).unwrap();
+
+        assert!(MAX_DETAIL_CACHE_ENTRIES <= 24);
+        let cache = Mutex::new(ScanCache::with_capacity_and_ttl(
+            MAX_DETAIL_CACHE_ENTRIES,
+            Some(Duration::from_secs(300)),
+        ));
+
+        let t = transcript_with_mutex(p, "Ttl", 0, &root, &cache).unwrap();
+        assert_eq!(t.system_prompt.as_deref(), Some("SYS"));
+
+        // Verify bulky system_prompt is stripped before caching while `has_system_prompt` stays true.
+        {
+            let guard = cache.lock().unwrap();
+            let entry = guard.map.get(&canon_file).unwrap();
+            assert!(entry.value.state.meta.system_prompt.is_none());
+            assert!(entry.value.state.meta.has_system_prompt);
+        }
+
+        // Verify TTL eviction drops entries idle past 5 minutes.
+        {
+            let mut guard = cache.lock().unwrap();
+            let future_before = Instant::now() + Duration::from_secs(299);
+            assert!(guard.get_cloned_at(&canon_file, future_before).is_some());
+            let future_after = future_before + Duration::from_secs(301);
+            assert!(guard.get_cloned_at(&canon_file, future_after).is_none());
+            assert!(guard.map.is_empty());
+        }
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn subagent_tool_detail_hydrates_full_args_diff_and_enforces_path_safety() {
+        let (root, parent, subdir) = setup();
+        let p = parent.to_str().unwrap();
+        let big_content = "line\n".repeat(1200);
+        let entry = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"TD","timestamp":"T0","cwd":"/w"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a1","timestamp":"T1","message":{{"role":"assistant","content":[{{"type":"toolCall","id":"call_edit_1","name":"edit","arguments":{{"path":"src/main.rs","oldText":"old","newText":{content}}}}}]}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"r1","timestamp":"T2","message":{{"role":"toolResult","toolCallId":"call_edit_1","toolName":"edit","content":[{{"type":"text","text":"applied diff cleanly"}},{{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}}],"details":{{"diff":"@@ -1 +1 @@\n-old\n+new"}},"isError":false}}}}"#,
+                "\n",
+            ),
+            content = serde_json::to_string(&big_content).unwrap(),
+        );
+        // Place in nested subagent to verify nested ID resolution too.
+        fs::create_dir_all(subdir.join("Parent")).unwrap();
+        fs::write(subdir.join("Parent.jsonl"), AGENT).unwrap();
+        fs::write(subdir.join("Parent").join("Parent.Child.jsonl"), &entry).unwrap();
+
+        // Compact transcript omits ordinary tool bodies/args.
+        let compact = transcript_in(p, "Parent.Child", 0, &root).unwrap();
+        let assistant = compact.items.iter().find(|i| i.id == "a1").unwrap();
+        assert!(assistant.tool_calls[0].args_omitted);
+        let result_item = compact.items.iter().find(|i| i.id == "r1").unwrap();
+        let tr = result_item.tool_result.as_ref().unwrap();
+        assert!(tr.body_omitted);
+        assert!(tr.text.is_empty());
+        assert!(tr.details.is_none());
+        assert_eq!(tr.image_count, Some(1));
+        assert!(tr.images.is_empty());
+
+        // On-demand `tool_detail_in` hydrates full args, output text, diff, and images.
+        let detail = tool_detail_in(p, "Parent.Child", "call_edit_1", &root).unwrap();
+        assert_eq!(detail.tool_call_id, "call_edit_1");
+        assert_eq!(detail.tool_name, "edit");
+        assert_eq!(detail.args.as_ref().unwrap()["newText"], big_content);
+        assert_eq!(detail.text, "applied diff cleanly");
+        assert_eq!(
+            detail.details.as_ref().unwrap()["diff"],
+            "@@ -1 +1 @@\n-old\n+new"
+        );
+        assert_eq!(detail.images.len(), 1);
+        assert_eq!(detail.images[0].mime_type, "image/png");
+
+        // Error & path safety cases.
+        assert!(tool_detail_in(p, "Parent.Child", "", &root).is_err());
+        assert!(tool_detail_in(p, "Parent.Child", "missing_call", &root).is_err());
+        for bad_id in ["", "..", "../escape", "a/b", ".hidden"] {
+            assert!(tool_detail_in(p, bad_id, "call_edit_1", &root).is_err());
+        }
+        let outside =
+            std::env::temp_dir().join(format!("ompws-td-out-{}.jsonl", uuid::Uuid::new_v4()));
+        fs::write(&outside, &entry).unwrap();
+        assert!(tool_detail_in(
+            outside.to_str().unwrap(),
+            "Parent.Child",
+            "call_edit_1",
+            &root
+        )
+        .is_err());
+
+        #[cfg(unix)]
+        {
+            let link = subdir.join("Escape.jsonl");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(tool_detail_in(p, "Escape", "call_edit_1", &root).is_err());
+        }
+
+        fs::remove_dir_all(&root).ok();
+        fs::remove_file(&outside).ok();
     }
 }

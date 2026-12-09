@@ -371,16 +371,38 @@ export const treeGet = (sessionId: string) =>
 export const subagentList = (parentFile: string) =>
 	invoke<SubagentSummary[]>("subagent_list", { parentFile });
 
+export interface SubagentTranscriptOptions {
+	includeItems?: boolean;
+	includeOutput?: boolean;
+	includeSystemPrompt?: boolean;
+}
+
 /** Contract C5: normalized subagent transcript; `fromByte` for tailing. */
 export const subagentTranscript = (
 	parentFile: string,
 	agentId: string,
 	fromByte?: number,
+	opts?: SubagentTranscriptOptions,
 ) =>
 	invoke<SubagentTranscript>("subagent_transcript", {
 		parentFile,
 		agentId,
 		fromByte: fromByte ?? null,
+		includeItems: opts?.includeItems ?? null,
+		includeOutput: opts?.includeOutput ?? null,
+		includeSystemPrompt: opts?.includeSystemPrompt ?? null,
+	});
+
+/** Contract C5: on-demand un-filtered tool call/result detail from a subagent transcript. */
+export const subagentToolDetail = (
+	parentFile: string,
+	agentId: string,
+	toolCallId: string,
+) =>
+	invoke<ToolDetail>("subagent_tool_detail", {
+		parentFile,
+		agentId,
+		toolCallId,
 	});
 
 // ---- C — git / time machine ----

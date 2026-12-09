@@ -86,7 +86,7 @@ export function Segmented<T extends string>({
 						"apple-seg-thumb pointer-events-none absolute top-0.5 bottom-0.5 left-0 bg-[var(--seg-thumb-bg)] shadow-[var(--seg-thumb-shadow)]",
 						pill ? "rounded-full" : "rounded-md",
 					)}
-					style={{ width: thumb.width, transform: `translate3d(${thumb.left}px, 0, 0)` }}
+					style={{ width: thumb.width, transform: `translateX(${thumb.left}px)` }}
 				/>
 			)}
 			{options.map((o) => {

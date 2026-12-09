@@ -15,6 +15,8 @@ import type { SubagentSummary } from "../../../lib/contracts";
 import { subagentList } from "../../../lib/ipc";
 
 export const DISK_POLL_MS = 3000;
+/** Hard upper bound on concurrent tracked parent session files in memory. */
+export const MAX_DISK_POLLER_ENTRIES = 16;
 
 type Listener = (list: SubagentSummary[]) => void;
 
@@ -28,6 +30,49 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
+
+function disposeEntry(file: string, entry: Entry): void {
+	entry.dead = true;
+	clearTimeout(entry.timer);
+	entry.timer = undefined;
+	entry.last = null;
+	entry.listeners.clear();
+	if (entries.get(file) === entry) entries.delete(file);
+}
+
+function evictOverflow(protectFile?: string): void {
+	while (entries.size > MAX_DISK_POLLER_ENTRIES) {
+		let victim: [string, Entry] | undefined;
+		// Prefer evicting an idle entry before an active one.
+		for (const pair of entries) {
+			if (pair[0] === protectFile) continue;
+			if (!shouldPoll(pair[1])) {
+				victim = pair;
+				break;
+			}
+			if (!victim) victim = pair;
+		}
+		if (!victim) break;
+		disposeEntry(victim[0], victim[1]);
+	}
+}
+
+/** Drop cached poller entries (all entries when `file` is omitted) and stop timers. */
+export function clearDiskSubagentCache(file?: string): void {
+	if (file !== undefined) {
+		const entry = entries.get(file);
+		if (entry) disposeEntry(file, entry);
+		return;
+	}
+	for (const [key, entry] of [...entries]) {
+		disposeEntry(key, entry);
+	}
+}
+
+/** Current number of tracked parent files in the disk poller cache. */
+export function diskSubagentCacheSize(): number {
+	return entries.size;
+}
 
 function shouldPoll(e: Entry): boolean {
 	if ([...e.listeners.values()].some(Boolean)) return true;
@@ -83,6 +128,11 @@ export function subscribeDiskSubagents(
 			dead: false,
 		};
 		entries.set(file, e);
+		evictOverflow(file);
+	} else {
+		// Refresh LRU insertion order.
+		entries.delete(file);
+		entries.set(file, e);
 	}
 	const entry = e;
 	entry.listeners.set(listener, parentActive);
@@ -102,9 +152,7 @@ export function subscribeDiskSubagents(
 		unsubscribe() {
 			entry.listeners.delete(listener);
 			if (entry.listeners.size > 0 || entry.dead) return;
-			entry.dead = true;
-			clearTimeout(entry.timer);
-			if (entries.get(file) === entry) entries.delete(file);
+			disposeEntry(file, entry);
 		},
 	};
 }

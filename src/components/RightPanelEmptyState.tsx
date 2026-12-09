@@ -91,10 +91,10 @@ export function RightPanelEmptyState({ tabBadges }: RightPanelEmptyStateProps) {
 										} else setRightTab(opt.id);
 									}}
 									className={clsx(
-										"group flex w-full items-center justify-between rounded-xl border border-neutral-800/80 bg-neutral-800/40 p-3 text-left transition-all",
+										"group flex w-full items-center justify-between rounded-xl border border-neutral-800/80 bg-neutral-800/40 p-3 text-left transition-[background-color,border-color,box-shadow]",
 										blocked
 											? "cursor-not-allowed opacity-40"
-											: "hover:border-neutral-700/80 hover:bg-neutral-800 hover:shadow-lg hover:shadow-neutral-950/20 active:scale-[0.99]",
+											: "hover:border-neutral-700/80 hover:bg-neutral-800 hover:shadow-lg hover:shadow-neutral-950/20",
 									)}
 								>
 									<div className="flex items-center gap-3">

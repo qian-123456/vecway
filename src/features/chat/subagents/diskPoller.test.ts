@@ -7,7 +7,13 @@ vi.mock("../../../lib/ipc", () => ({
 	subagentList: (file: string) => subagentList(file),
 }));
 
-import { DISK_POLL_MS, subscribeDiskSubagents } from "./diskPoller";
+import {
+	clearDiskSubagentCache,
+	DISK_POLL_MS,
+	diskSubagentCacheSize,
+	MAX_DISK_POLLER_ENTRIES,
+	subscribeDiskSubagents,
+} from "./diskPoller";
 
 const agent = (status: SubagentSummary["status"]): SubagentSummary =>
 	({ id: "A", status }) as SubagentSummary;
@@ -22,6 +28,7 @@ describe("subscribeDiskSubagents", () => {
 		subagentList.mockReset();
 	});
 	afterEach(() => {
+		clearDiskSubagentCache();
 		vi.useRealTimers();
 	});
 
@@ -90,5 +97,26 @@ describe("subscribeDiskSubagents", () => {
 		expect(vi.getTimerCount()).toBe(1);
 		s2.unsubscribe();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("bounds the module cache to MAX_DISK_POLLER_ENTRIES and clears timers on clearDiskSubagentCache", async () => {
+		subagentList.mockResolvedValue([agent("completed")]);
+		const subs = [];
+		for (let i = 0; i < MAX_DISK_POLLER_ENTRIES + 6; i++) {
+			subs.push(subscribeDiskSubagents(`/bounded-${i}.jsonl`, vi.fn(), false));
+		}
+		await flush();
+		expect(diskSubagentCacheSize()).toBeLessThanOrEqual(MAX_DISK_POLLER_ENTRIES);
+
+		subagentList.mockResolvedValue([agent("running")]);
+		const liveSub = subscribeDiskSubagents("/live-cleanup.jsonl", vi.fn(), true);
+		await flush();
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+		clearDiskSubagentCache();
+		expect(diskSubagentCacheSize()).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+		for (const s of subs) s.unsubscribe();
+		liveSub.unsubscribe();
 	});
 });

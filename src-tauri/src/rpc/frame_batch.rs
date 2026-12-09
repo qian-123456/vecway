@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::catalog::parse::content_text;
 use crate::catalog::transcript::{
     count_diff_lines, count_tool_output_images, guard_surface_details, is_surface_tool,
-    slim_details, slim_details_legacy, slim_tool_args, tool_output_images,
+    json_exceeds_bytes, slim_details, slim_details_legacy, slim_tool_args, tool_output_images,
 };
 use crate::contracts::ToolDetail;
 use crate::rpc::process::{OutEvent, OutSink};
@@ -526,6 +526,149 @@ pub(crate) fn slim_rpc_frame_legacy(mut frame: Value) -> Value {
     frame
 }
 
+const SUBAGENT_PROGRESS_MAX_RECENT_TOOLS: usize = 8;
+const SUBAGENT_PROGRESS_MAX_RECENT_OUTPUT: usize = 4;
+const SUBAGENT_PROGRESS_MAX_OUTPUT_ITEM_CHARS: usize = 512;
+const SUBAGENT_PROGRESS_MAX_TASK_CHARS: usize = 512;
+const SUBAGENT_PROGRESS_MAX_DETAIL_CHARS: usize = 240;
+const SUBAGENT_PROGRESS_MAX_INLINE_OUTPUT_CHARS: usize = 2048;
+const SUBAGENT_PROGRESS_MAX_JSON_BYTES: usize = 2048;
+const SUBAGENT_PROGRESS_MAX_DEPTH: usize = 4;
+
+fn truncate_str_chars(s: &str, max_chars: usize) -> Option<String> {
+    s.char_indices()
+        .nth(max_chars)
+        .map(|(byte_idx, _)| s[..byte_idx].to_string())
+}
+
+fn cap_string_field(obj: &mut serde_json::Map<String, Value>, key: &str, max_chars: usize) {
+    if let Some(short) = obj
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|s| truncate_str_chars(s, max_chars))
+    {
+        obj.insert(key.to_string(), Value::String(short));
+    }
+}
+
+fn cap_tool_args_value(obj: &mut serde_json::Map<String, Value>, tool_name: &str, key: &str) {
+    let Some(val) = obj.get(key) else {
+        return;
+    };
+    if let Some(s) = val.as_str() {
+        if let Some(short) = truncate_str_chars(s, SUBAGENT_PROGRESS_MAX_DETAIL_CHARS) {
+            obj.insert(key.to_string(), Value::String(short));
+        }
+        return;
+    }
+    let (slimmed, _) = slim_tool_args(tool_name, val);
+    if json_exceeds_bytes(&slimmed, SUBAGENT_PROGRESS_MAX_JSON_BYTES).is_some() {
+        obj.remove(key);
+    } else {
+        obj.insert(key.to_string(), slimmed);
+    }
+}
+
+fn slim_recent_tool_entry(entry: &mut Value) {
+    let Some(obj) = entry.as_object_mut() else {
+        return;
+    };
+    let tool_name = obj
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    cap_string_field(obj, "intent", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    cap_string_field(obj, "argsKey", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    cap_tool_args_value(obj, &tool_name, "args");
+}
+
+fn slim_progress_object(prog: &mut Value, depth: usize) {
+    let Some(obj) = prog.as_object_mut() else {
+        return;
+    };
+    cap_string_field(obj, "task", SUBAGENT_PROGRESS_MAX_TASK_CHARS);
+    cap_string_field(obj, "assignment", SUBAGENT_PROGRESS_MAX_TASK_CHARS);
+    cap_string_field(obj, "description", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    cap_string_field(obj, "lastIntent", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    cap_string_field(obj, "currentToolIntent", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    cap_string_field(
+        obj,
+        "currentToolArgsKey",
+        SUBAGENT_PROGRESS_MAX_DETAIL_CHARS,
+    );
+    let current_tool = obj
+        .get("currentTool")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    cap_tool_args_value(obj, &current_tool, "currentToolArgs");
+
+    if let Some(recent_tools) = obj.get_mut("recentTools").and_then(Value::as_array_mut) {
+        if recent_tools.len() > SUBAGENT_PROGRESS_MAX_RECENT_TOOLS {
+            let drop_count = recent_tools.len() - SUBAGENT_PROGRESS_MAX_RECENT_TOOLS;
+            recent_tools.drain(..drop_count);
+        }
+        for entry in recent_tools.iter_mut() {
+            slim_recent_tool_entry(entry);
+        }
+    }
+
+    if let Some(recent_output) = obj.get_mut("recentOutput").and_then(Value::as_array_mut) {
+        if recent_output.len() > SUBAGENT_PROGRESS_MAX_RECENT_OUTPUT {
+            let drop_count = recent_output.len() - SUBAGENT_PROGRESS_MAX_RECENT_OUTPUT;
+            recent_output.drain(..drop_count);
+        }
+        for item in recent_output.iter_mut() {
+            if let Some(short) = item
+                .as_str()
+                .and_then(|s| truncate_str_chars(s, SUBAGENT_PROGRESS_MAX_OUTPUT_ITEM_CHARS))
+            {
+                *item = Value::String(short);
+            }
+        }
+    }
+
+    cap_string_field(obj, "output", SUBAGENT_PROGRESS_MAX_INLINE_OUTPUT_CHARS);
+    cap_string_field(obj, "stderr", SUBAGENT_PROGRESS_MAX_INLINE_OUTPUT_CHARS);
+    if obj
+        .get("structuredOutput")
+        .is_some_and(|v| json_exceeds_bytes(v, SUBAGENT_PROGRESS_MAX_JSON_BYTES).is_some())
+    {
+        obj.remove("structuredOutput");
+    }
+
+    if depth < SUBAGENT_PROGRESS_MAX_DEPTH {
+        if let Some(nested) = obj
+            .get_mut("inflightTaskDetails")
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(progress) = nested.get_mut("progress").and_then(Value::as_array_mut) {
+                for child in progress.iter_mut() {
+                    slim_progress_object(child, depth + 1);
+                }
+            }
+            if let Some(results) = nested.get_mut("results").and_then(Value::as_array_mut) {
+                for child in results.iter_mut() {
+                    slim_progress_object(child, depth + 1);
+                }
+            }
+        }
+    }
+}
+
+fn slim_subagent_progress_frame(frame: &mut Value) {
+    let Some(payload) = frame.get_mut("payload").and_then(Value::as_object_mut) else {
+        return;
+    };
+    cap_string_field(payload, "task", SUBAGENT_PROGRESS_MAX_TASK_CHARS);
+    cap_string_field(payload, "assignment", SUBAGENT_PROGRESS_MAX_TASK_CHARS);
+    cap_string_field(payload, "description", SUBAGENT_PROGRESS_MAX_DETAIL_CHARS);
+    if let Some(progress) = payload.get_mut("progress") {
+        slim_progress_object(progress, 0);
+    }
+}
+
 /// True when `slim_rpc_frame` transforms `frame` for the desktop webview.
 /// Allows the production sink to avoid cloning high-frequency non-tool frames
 /// (e.g. `message_update`) when splitting desktop vs. bus delivery.
@@ -539,6 +682,7 @@ pub(crate) fn needs_desktop_projection(frame: &Value) -> bool {
                 | "message_end"
                 | "turn_end"
                 | "agent_end"
+                | "subagent_progress"
         )
     )
 }
@@ -604,6 +748,9 @@ pub(crate) fn slim_rpc_frame(mut frame: Value) -> Value {
                     slim_message_object(msg);
                 }
             }
+        }
+        Some("subagent_progress") => {
+            slim_subagent_progress_frame(&mut frame);
         }
         _ => {}
     }
@@ -1360,5 +1507,115 @@ mod tests {
         assert_eq!(end["result"]["content"][0]["text"], "edited");
         assert_eq!(end["result"]["details"], json!({ "diff": "-a\n+b" }));
         assert!(end["result"].get("bodyOmitted").is_none());
+    }
+
+    #[test]
+    fn slim_rpc_frame_caps_subagent_progress_fields_while_legacy_preserves_them() {
+        let recent_tools: Vec<Value> = (0..14)
+            .map(|i| {
+                json!({
+                    "tool": "write",
+                    "args": { "path": format!("file_{i}.rs"), "content": "x".repeat(4000) },
+                    "argsKey": "k".repeat(400),
+                    "intent": "i".repeat(400)
+                })
+            })
+            .collect();
+        let recent_output: Vec<Value> = (0..10)
+            .map(|i| Value::String(format!("chunk-{i}-{}", "y".repeat(1200))))
+            .collect();
+        let raw = json!({
+            "type": "subagent_progress",
+            "payload": {
+                "index": 0,
+                "agent": "scout",
+                "task": "t".repeat(2000),
+                "assignment": "a".repeat(2000),
+                "description": "d".repeat(500),
+                "progress": {
+                    "index": 0,
+                    "id": "sub-1",
+                    "agent": "scout",
+                    "status": "running",
+                    "task": "p".repeat(2000),
+                    "currentTool": "write",
+                    "currentToolArgs": { "path": "big.ts", "content": "c".repeat(5000) },
+                    "currentToolIntent": "m".repeat(500),
+                    "recentTools": recent_tools,
+                    "recentOutput": recent_output,
+                    "output": "o".repeat(5000),
+                    "structuredOutput": { "blob": "z".repeat(4000) },
+                    "toolCount": 14,
+                    "tokens": 1234,
+                    "inflightTaskDetails": {
+                        "progress": [{
+                            "index": 0,
+                            "id": "nested-1",
+                            "recentOutput": (0..6).map(|_| "n".repeat(900)).collect::<Vec<_>>()
+                        }]
+                    }
+                }
+            }
+        });
+
+        assert!(needs_desktop_projection(&raw));
+        let slim = slim_rpc_frame(raw.clone());
+        let p = &slim["payload"];
+        assert_eq!(
+            p["task"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_TASK_CHARS
+        );
+        assert_eq!(
+            p["assignment"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_TASK_CHARS
+        );
+        assert_eq!(
+            p["description"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_DETAIL_CHARS
+        );
+
+        let prog = &p["progress"];
+        assert_eq!(prog["toolCount"], 14);
+        assert_eq!(prog["tokens"], 1234);
+        assert_eq!(prog["currentToolArgs"], json!({ "path": "big.ts" }));
+        assert_eq!(
+            prog["currentToolIntent"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_DETAIL_CHARS
+        );
+        let tools = prog["recentTools"].as_array().unwrap();
+        assert_eq!(tools.len(), SUBAGENT_PROGRESS_MAX_RECENT_TOOLS);
+        // Kept the LAST 8 entries (6..14), with bulky write content stripped.
+        assert_eq!(tools[0]["args"], json!({ "path": "file_6.rs" }));
+        assert_eq!(tools[7]["args"], json!({ "path": "file_13.rs" }));
+        assert_eq!(
+            tools[0]["intent"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_DETAIL_CHARS
+        );
+
+        let outputs = prog["recentOutput"].as_array().unwrap();
+        assert_eq!(outputs.len(), SUBAGENT_PROGRESS_MAX_RECENT_OUTPUT);
+        assert!(outputs[0].as_str().unwrap().starts_with("chunk-6-"));
+        assert_eq!(
+            outputs[0].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_OUTPUT_ITEM_CHARS
+        );
+        assert_eq!(
+            prog["output"].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_INLINE_OUTPUT_CHARS
+        );
+        assert!(prog.get("structuredOutput").is_none());
+
+        let nested_out = prog["inflightTaskDetails"]["progress"][0]["recentOutput"]
+            .as_array()
+            .unwrap();
+        assert_eq!(nested_out.len(), SUBAGENT_PROGRESS_MAX_RECENT_OUTPUT);
+        assert_eq!(
+            nested_out[0].as_str().unwrap().chars().count(),
+            SUBAGENT_PROGRESS_MAX_OUTPUT_ITEM_CHARS
+        );
+
+        // Mobile SSE legacy path must leave `subagent_progress` completely intact.
+        let legacy = slim_rpc_frame_legacy(raw.clone());
+        assert_eq!(legacy, raw);
     }
 }

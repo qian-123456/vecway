@@ -8,7 +8,8 @@ use tracing::Instrument;
 use crate::diagnostics::{self, DiagnosticEvent};
 
 use crate::contracts::{
-    LiveSessionInfo, OmpStaleness, PendingUiRequest, StartOpts, SubagentSummary, SubagentTranscript,
+    LiveSessionInfo, OmpStaleness, PendingUiRequest, StartOpts, SubagentSummary,
+    SubagentTranscript, ToolDetail,
 };
 use crate::state::{AppEvent, AppState};
 
@@ -366,18 +367,45 @@ pub async fn subagent_list(
 /// Contract C5: normalized subagent transcript + meta + final output.
 /// `from_byte` is an incremental cursor (returns only complete lines
 /// appended since that offset; `reset` marks a truncation restart).
+/// `include_items` / `include_output` / `include_system_prompt` default to `true`
+/// when omitted; the byte cursor only advances when `include_items == true`.
 #[tauri::command]
 pub async fn subagent_transcript(
     _state: tauri::State<'_, AppState>,
     parent_file: String,
     agent_id: String,
     from_byte: Option<u64>,
+    include_items: Option<bool>,
+    include_output: Option<bool>,
+    include_system_prompt: Option<bool>,
 ) -> Result<SubagentTranscript, String> {
+    let opts = crate::rpc::subagents::TranscriptOptions {
+        include_items: include_items.unwrap_or(true),
+        include_output: include_output.unwrap_or(true),
+        include_system_prompt: include_system_prompt.unwrap_or(true),
+    };
     tokio::task::spawn_blocking(move || {
-        crate::rpc::subagents::transcript(&parent_file, &agent_id, from_byte)
+        crate::rpc::subagents::transcript_with_options(&parent_file, &agent_id, from_byte, opts)
     })
     .await
     .map_err(|e| format!("subagent_transcript task failed: {e}"))?
+}
+
+/// Contract C5: on-demand full un-filtered tool call/result detail from a
+/// subagent JSONL transcript, reusing subagent path validation and
+/// `catalog::transcript::read_tool_detail`.
+#[tauri::command]
+pub async fn subagent_tool_detail(
+    _state: tauri::State<'_, AppState>,
+    parent_file: String,
+    agent_id: String,
+    tool_call_id: String,
+) -> Result<ToolDetail, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::rpc::subagents::tool_detail(&parent_file, &agent_id, &tool_call_id)
+    })
+    .await
+    .map_err(|e| format!("subagent_tool_detail task failed: {e}"))?
 }
 
 #[cfg(test)]

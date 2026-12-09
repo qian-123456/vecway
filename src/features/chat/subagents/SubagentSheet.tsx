@@ -4,6 +4,7 @@
  * the merged AgentRow plus `subagent_transcript` incremental polling.
  */
 
+import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
@@ -24,14 +25,21 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Z_LAYER } from "../../../components/FloatingLayer";
-import type { SubagentRunSegment, SubagentTranscript, TranscriptItem } from "../../../lib/contracts";
+import type {
+	SubagentRunSegment,
+	SubagentTranscript,
+	ToolCall,
+	ToolDetail,
+	TranscriptItem,
+} from "../../../lib/contracts";
 import { copyText, errMsg } from "../../../lib/dialogs";
 import { useEscapeKey } from "../../../lib/hooks";
-import { subagentTranscript } from "../../../lib/ipc";
+import { subagentToolDetail, subagentTranscript } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { prefersReducedMotion, usePresence } from "../../../lib/motion";
 import { tNow, useT } from "../../../stores/language";
 import { Markdown } from "../../../components/Markdown";
+import { DiffView } from "../DiffView";
 import { formatTokens } from "../sessionStats";
 import { RequestStatsLine } from "../RequestStatsLine";
 import { ToolOutputGallery } from "../ToolOutputGallery";
@@ -88,17 +96,90 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 	);
 }
 
-/** Compact transcript tool call row with expandable output. */
-function ToolRow({ item, output }: { item: TranscriptItem; output?: TranscriptItem }) {
+type ProcessRow =
+	| { kind: "tool"; key: string; call: ToolCall; output?: TranscriptItem }
+	| { kind: "assistant_text"; key: string; item: TranscriptItem }
+	| { kind: "orphan_tool_result"; key: string; item: TranscriptItem };
+
+/** Compact transcript tool call row with on-demand detail hydration on expand. */
+function ToolRow({
+	parentFile,
+	agentId,
+	call,
+	output,
+}: {
+	parentFile?: string;
+	agentId: string;
+	call: ToolCall;
+	output?: TranscriptItem;
+}) {
 	const { t } = useT();
 	const [open, setOpen] = useState(false);
-	const call = item.toolCalls?.[0];
-	if (!call) return null;
+	const [detail, setDetail] = useState<ToolDetail | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [detailError, setDetailError] = useState<string | null>(null);
+	const [retrySeq, setRetrySeq] = useState(0);
+
+	const bodyOmitted = output?.toolResult?.bodyOmitted === true;
+	const argsOmitted = call.argsOmitted === true;
+	const needsHydration = Boolean(parentFile && call.id && (bodyOmitted || argsOmitted));
+	const textChars = output?.toolResult?.textChars;
+	const resultImageCount = output?.toolResult?.imageCount;
+
+	useEffect(() => {
+		if (!open) {
+			setDetail(null);
+			setDetailError(null);
+			setLoading(false);
+			return;
+		}
+		if (!needsHydration || !parentFile || !call.id) return;
+		let cancelled = false;
+		setLoading(true);
+		setDetailError(null);
+		subagentToolDetail(parentFile, agentId, call.id)
+			.then((value) => {
+				if (cancelled) return;
+				setDetail(value);
+				setDetailError(null);
+			})
+			.catch((err) => {
+				if (cancelled) return;
+				setDetailError(errMsg(err));
+			})
+			.finally(() => {
+				if (!cancelled) setLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [open, needsHydration, parentFile, agentId, call.id, textChars, resultImageCount, retrySeq]);
+
 	const intent = call.intent;
-	const argSummary = argPreview(call.args);
-	const outText = output?.toolResult?.text ?? "";
-	const images = output?.toolResult?.images;
-	const isErr = output?.toolResult?.isError;
+	const effectiveArgs = detail?.args ?? call.args;
+	const argSummary = argPreview(effectiveArgs);
+	const outText = detail ? detail.text : (output?.toolResult?.text ?? "");
+	const rawDetails = detail ? detail.details : output?.toolResult?.details;
+	const diff =
+		rawDetails &&
+		typeof rawDetails === "object" &&
+		typeof (rawDetails as Record<string, unknown>).diff === "string"
+			? ((rawDetails as Record<string, unknown>).diff as string)
+			: null;
+	const images = detail?.images?.length ? detail.images : output?.toolResult?.images;
+	const imageCount = resultImageCount ?? images?.length ?? 0;
+	const diffAdds = output?.toolResult?.diffAdds;
+	const diffDels = output?.toolResult?.diffDels;
+	const isErr = detail?.isError ?? output?.toolResult?.isError;
+	const showArgsFallback =
+		!loading &&
+		!detailError &&
+		!outText &&
+		!diff &&
+		!images?.length &&
+		detail?.args != null &&
+		!(typeof detail.args === "object" && Object.keys(detail.args as Record<string, unknown>).length === 0);
+
 	return (
 		<div>
 			<button
@@ -125,15 +206,62 @@ function ToolRow({ item, output }: { item: TranscriptItem; output?: TranscriptIt
 				<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--text-30)]">
 					{intent ?? argSummary}
 				</span>
-				{!!images?.length && (
+				{(diffAdds != null || diffDels != null) && (
+					<span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums">
+						{diffAdds != null && <span className="text-[var(--status-success)]">+{diffAdds}</span>}
+						{diffAdds != null && diffDels != null ? " " : ""}
+						{diffDels != null && <span className="text-[var(--status-error)]">−{diffDels}</span>}
+					</span>
+				)}
+				{imageCount > 0 && (
 					<span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-50)]">
-						{t("tools.images.count", { count: images.length })}
+						{t("tools.images.count", { count: imageCount })}
 					</span>
 				)}
 			</button>
+			{open && loading && !detail && (
+				<div className="mx-1 mb-1 flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--text-40)]">
+					<Loader2 size={11} className="shrink-0 animate-spin" />
+					<span>{t("chat.loadingShort")}</span>
+				</div>
+			)}
+			{open && detailError && (
+				<div className="mx-1 mb-1 flex items-start justify-between gap-2 rounded-[10px] border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-2.5 py-1.5 text-[11px] text-[var(--status-error)]">
+					<span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{detailError}</span>
+					<button
+						type="button"
+						onClick={() => setRetrySeq((n) => n + 1)}
+						className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] underline hover:bg-[var(--ghost-hover)]"
+					>
+						{t("common.retry")}
+					</button>
+				</div>
+			)}
+			{open && diff && (
+				<div className="mx-1 mb-1">
+					<DiffView
+						diff={diff}
+						file={
+							effectiveArgs && typeof effectiveArgs === "object"
+								? (["path", "file", "filePath", "target_file"]
+										.map((k) => (effectiveArgs as Record<string, unknown>)[k])
+										.find((v): v is string => typeof v === "string" && v.length > 0))
+								: undefined
+						}
+						sessionId={agentId}
+					/>
+				</div>
+			)}
 			{open && outText && (
 				<pre className="mx-1 mb-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-[var(--text-40)]">
 					{outText}
+				</pre>
+			)}
+			{open && showArgsFallback && (
+				<pre className="mx-1 mb-1 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1.5 font-mono text-[11px] leading-5 text-[var(--text-40)]">
+					{typeof detail?.args === "string"
+						? detail.args
+						: JSON.stringify(detail?.args, null, 2)}
 				</pre>
 			)}
 			{open && !!images?.length && <ToolOutputGallery images={images} />}
@@ -222,9 +350,18 @@ export function SubagentSheet({
 	const [taskClamped, setTaskClamped] = useState(false);
 	const [contextOpen, setContextOpen] = useState(false);
 	const [segmentsExpanded, setSegmentsExpanded] = useState(false);
+	const [loadedOutput, setLoadedOutput] = useState<string | null>(null);
+	const [loadedSystemPrompt, setLoadedSystemPrompt] = useState<string | null>(null);
+	const [systemPromptLoaded, setSystemPromptLoaded] = useState(false);
+	const [systemPromptLoading, setSystemPromptLoading] = useState(false);
+	const [systemPromptError, setSystemPromptError] = useState<string | null>(null);
 	const taskRef = useRef<HTMLParagraphElement>(null);
+	const bodyScrollRef = useRef<HTMLDivElement>(null);
 	const nextByteRef = useRef(0);
 	const itemsRef = useRef<TranscriptItem[]>([]);
+	const overviewDoneRef = useRef(false);
+	const processDoneRef = useRef(false);
+	const outputDoneRef = useRef(false);
 	const [items, setItems] = useState<TranscriptItem[]>([]);
 
 	useEscapeKey(onClose, open);
@@ -318,9 +455,7 @@ export function SubagentSheet({
 	const isLiveRef = useRef(isLive);
 	isLiveRef.current = isLive;
 
-	// Load the subagent transcript (systemPrompt/prompt/output/items) once per
-	// open sheet; while the agent is live, keep tailing via nextByte so the
-	// 过程 tab streams. Stops at a terminal status or when the file is gone.
+	// Reset per-subagent state when stepping between subagents or after the sheet unmounts.
 	useEffect(() => {
 		setSystemOpen(false);
 		setTaskOpen(false);
@@ -329,30 +464,89 @@ export function SubagentSheet({
 	}, [row.id]);
 
 	useEffect(() => {
+		if (!present) {
+			setData(null);
+			setError(null);
+			setItems([]);
+			setLoadedOutput(null);
+			setLoadedSystemPrompt(null);
+			setSystemPromptLoaded(false);
+			setSystemPromptLoading(false);
+			setSystemPromptError(null);
+			itemsRef.current = [];
+			nextByteRef.current = 0;
+			overviewDoneRef.current = false;
+			processDoneRef.current = false;
+			outputDoneRef.current = false;
+			return;
+		}
 		if (!open) return;
 		// Stepping to another subagent must not show the previous one's data.
 		setData(null);
 		setError(null);
 		setItems([]);
-		if (!file) return;
+		setLoadedOutput(null);
+		setLoadedSystemPrompt(null);
+		setSystemPromptLoaded(false);
+		setSystemPromptLoading(false);
+		setSystemPromptError(null);
+		itemsRef.current = [];
+		nextByteRef.current = 0;
+		overviewDoneRef.current = false;
+		processDoneRef.current = false;
+		outputDoneRef.current = false;
+	}, [present, open, file, row.id]);
+
+	// Lazily load only the active tab's data (`overview` -> summary/prompt only,
+	// `process` -> incremental items + byte cursor, `output` -> final output).
+	// Polling on `overview` or `output` never advances `nextByteRef`.
+	useEffect(() => {
+		if (!open || !file) return;
+		const includeItems = tab === "process";
+		const includeOutput = tab === "output";
+		if (tab === "overview" && overviewDoneRef.current) return;
+		if (tab === "process" && processDoneRef.current) return;
+		if (tab === "output" && outputDoneRef.current) return;
+
 		let cancelled = false;
 		let timer: number | undefined;
-		nextByteRef.current = 0;
-		itemsRef.current = [];
 		const tick = async () => {
 			try {
-				const t = await subagentTranscript(file, row.id, nextByteRef.current);
+				const t = await subagentTranscript(file, row.id, nextByteRef.current, {
+					includeItems,
+					includeOutput,
+					includeSystemPrompt: false,
+				});
 				if (cancelled) return;
 				setData(t);
 				setError(null);
-				if (t.reset) {
-					itemsRef.current = [];
+				if (t.output != null) {
+					setLoadedOutput(t.output);
 				}
-				itemsRef.current = [...itemsRef.current, ...t.items];
-				nextByteRef.current = t.nextByte;
-				setItems(itemsRef.current);
-				const terminal = isTerminalStatus(t?.summary?.status);
-				if (!terminal && isLiveRef.current) timer = window.setTimeout(tick, POLL_MS);
+				if (t.systemPrompt != null) {
+					setLoadedSystemPrompt(t.systemPrompt);
+					setSystemPromptLoaded(true);
+				}
+				if (includeItems) {
+					if (t.reset) {
+						itemsRef.current = [];
+					}
+					if (t.reset || t.items.length > 0) {
+						itemsRef.current = [...itemsRef.current, ...t.items];
+						setItems(itemsRef.current);
+					}
+					nextByteRef.current = t.nextByte;
+				}
+				const terminal =
+					isTerminalStatus(t?.summary?.status) ||
+					(!t?.summary?.status && !isLiveRef.current);
+				if (terminal) {
+					if (tab === "overview") overviewDoneRef.current = true;
+					else if (tab === "process") processDoneRef.current = true;
+					else if (tab === "output") outputDoneRef.current = true;
+				} else if (isLiveRef.current) {
+					timer = window.setTimeout(tick, POLL_MS);
+				}
 			} catch (e) {
 				if (cancelled) return;
 				setError(errMsg(e));
@@ -364,7 +558,36 @@ export function SubagentSheet({
 			cancelled = true;
 			clearTimeout(timer);
 		};
-	}, [open, file, row.id]);
+	}, [open, file, row.id, tab]);
+
+	// Fetch bulky `systemPrompt` lazily only when the user expands that section.
+	useEffect(() => {
+		if (!open || !file || !systemOpen || systemPromptLoaded) return;
+		let cancelled = false;
+		setSystemPromptLoading(true);
+		setSystemPromptError(null);
+		subagentTranscript(file, row.id, nextByteRef.current, {
+			includeItems: false,
+			includeOutput: false,
+			includeSystemPrompt: true,
+		})
+			.then((t) => {
+				if (cancelled) return;
+				setLoadedSystemPrompt(t.systemPrompt ?? null);
+				setSystemPromptLoaded(true);
+				setSystemPromptError(null);
+			})
+			.catch((e) => {
+				if (cancelled) return;
+				setSystemPromptError(errMsg(e));
+			})
+			.finally(() => {
+				if (!cancelled) setSystemPromptLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [open, file, row.id, systemOpen, systemPromptLoaded]);
 
 	// Map toolCallId -> toolResult item for compact process rows.
 	const callIds = useMemo(() => {
@@ -383,6 +606,64 @@ export function SubagentSheet({
 		}
 		return m;
 	}, [items]);
+
+	const processRows = useMemo<ProcessRow[]>(() => {
+		const out: ProcessRow[] = [];
+		for (const it of items) {
+			if (it.kind === "assistant") {
+				for (const c of it.toolCalls ?? []) {
+					out.push({
+						kind: "tool",
+						key: `${it.id}:tool:${c.id}`,
+						call: c,
+						output: resultsByCallId.get(c.id),
+					});
+				}
+				if (it.text || requestStatFromItem(it)) {
+					out.push({
+						kind: "assistant_text",
+						key: `${it.id}:text`,
+						item: it,
+					});
+				}
+			} else if (it.kind === "tool_result") {
+				if (!callIds.has(it.toolResult?.toolCallId ?? "")) {
+					out.push({
+						kind: "orphan_tool_result",
+						key: `${it.id}:orphan`,
+						item: it,
+					});
+				}
+			}
+		}
+		return out;
+	}, [items, callIds, resultsByCallId]);
+
+	const processVirtualizer = useVirtualizer({
+		count: tab === "process" ? processRows.length : 0,
+		getScrollElement: () => bodyScrollRef.current,
+		estimateSize: (index) => {
+			const r = processRows[index];
+			if (!r) return 28;
+			if (r.kind === "tool") return 26;
+			if (r.kind === "orphan_tool_result") return 24;
+			return r.item.text ? 64 : 24;
+		},
+		measureElement: (el, _entry, instance) => {
+			const h = el.getBoundingClientRect().height;
+			if (h > 0) return Math.round(h);
+			const idx = Number(el.getAttribute("data-index") ?? 0);
+			return instance.options.estimateSize(Number.isFinite(idx) ? idx : 0);
+		},
+		overscan: 8,
+		initialRect: { width: 460, height: 600 },
+		observeElementRect: (instance, cb) =>
+			observeElementRect(instance, (rect) => {
+				cb(rect.height > 0 ? rect : { width: rect.width || 460, height: 600 });
+			}),
+		getItemKey: (index) => processRows[index]?.key ?? index,
+	});
+	const virtualProcessRows = processVirtualizer.getVirtualItems();
 
 	// Prefer full verbatim prompt from transcript (`data.prompt`); fall back to row summary while loading.
 	const taskPrompt = data?.prompt ?? row.task ?? row.assignment ?? undefined;
@@ -410,8 +691,12 @@ export function SubagentSheet({
 	const showTaskToggle = taskOpen || taskClamped || longTaskHeuristic;
 
 	const outputText =
-		data?.output ?? row.output ?? undefined;
+		loadedOutput ?? data?.output ?? row.output ?? undefined;
 	const outputPath = data?.outputPath ?? row.outputPath ?? undefined;
+	const effectiveSystemPrompt = loadedSystemPrompt ?? data?.systemPrompt ?? null;
+	const showSystemPromptSection = Boolean(
+		effectiveSystemPrompt || (file && (!systemPromptLoaded || systemPromptError)),
+	);
 
 	const doReveal = async () => {
 		if (!outputPath) return;
@@ -533,7 +818,7 @@ export function SubagentSheet({
 				</div>
 
 				{/* Body */}
-				<div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+				<div ref={bodyScrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
 					{tab === "overview" && (
 						<div className="space-y-4">
 							{failureText && (
@@ -805,12 +1090,13 @@ export function SubagentSheet({
 									</div>
 								</section>
 							)}
-							{data?.systemPrompt && (
+							{showSystemPromptSection && (
 								<section className={CARD_CLASS}>
 									<div className="flex items-center justify-between">
 										<button
 											type="button"
 											onClick={() => setSystemOpen(!systemOpen)}
+											aria-expanded={systemOpen}
 											className="flex items-center gap-1 text-[11px] text-[var(--text-40)] transition-colors hover:text-[var(--text-60)]"
 										>
 											<ChevronRight
@@ -822,11 +1108,24 @@ export function SubagentSheet({
 											/>
 											{t("subagents.systemPrompt")}
 										</button>
-										<CopyButton text={data.systemPrompt} label={t("common.copy")} />
+										{effectiveSystemPrompt && (
+											<CopyButton text={effectiveSystemPrompt} label={t("common.copy")} />
+										)}
 									</div>
-									{systemOpen && (
+									{systemOpen && systemPromptLoading && !effectiveSystemPrompt && (
+										<div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--text-40)]">
+											<Loader2 size={11} className="shrink-0 animate-spin" />
+											<span>{t("chat.loadingShort")}</span>
+										</div>
+									)}
+									{systemOpen && systemPromptError && (
+										<p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] text-[var(--status-error)]">
+											{systemPromptError}
+										</p>
+									)}
+									{systemOpen && effectiveSystemPrompt && (
 										<pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-[var(--text-40)]">
-											{data.systemPrompt}
+											{effectiveSystemPrompt}
 										</pre>
 									)}
 								</section>
@@ -846,46 +1145,65 @@ export function SubagentSheet({
 									{error}
 								</p>
 							)}
-							{file && !error && items.length === 0 && (
+							{file && !error && processRows.length === 0 && (
 								<p className="text-[12px] text-[var(--text-30)]">
 									{isLive ? t("subagents.waitingForOutput") : t("subagents.noProcessRecord")}
 								</p>
 							)}
-							{items.map((it) => {
-								if (it.kind === "assistant") {
-									return (
-										<div key={it.id} className="py-0.5">
-											{it.toolCalls?.map((c) => (
-												<ToolRow
-													key={c.id}
-													item={{ ...it, toolCalls: [c] }}
-													output={resultsByCallId.get(c.id)}
-												/>
-											))}
-											{it.text && <Markdown text={it.text} />}
-											<RequestStatsLine stat={requestStatFromItem(it)!} className="mt-0.5" />
-										</div>
-									);
-								}
-								if (it.kind === "tool_result") {
-									// Rendered inline under its tool call; orphans show dimmed.
-									if (callIds.has(it.toolResult?.toolCallId ?? "")) {
-										return null;
-									}
-									return (
-										<div key={it.id}>
-											<div className="flex items-center gap-1.5 px-1 font-mono text-[11px] text-[var(--text-30)]">
-												<span>{it.toolResult?.toolName}</span>
-												<span className="min-w-0 flex-1 truncate">
-													{it.toolResult?.text?.slice(0, 80)}
-												</span>
+							{processRows.length > 0 && (
+								<div
+									data-testid="subagent-process-virtual-list"
+									style={{
+										height: processVirtualizer.getTotalSize(),
+										paddingTop: virtualProcessRows[0]?.start ?? 0,
+									}}
+									className="relative w-full"
+								>
+									{virtualProcessRows.map((vRow) => {
+										const pRow = processRows[vRow.index];
+										if (!pRow) return null;
+										return (
+											<div
+												key={vRow.key}
+												data-index={vRow.index}
+												ref={processVirtualizer.measureElement}
+												className="py-0.5"
+											>
+												{pRow.kind === "tool" && (
+													<ToolRow
+														parentFile={file}
+														agentId={row.id}
+														call={pRow.call}
+														output={pRow.output}
+													/>
+												)}
+												{pRow.kind === "assistant_text" && (
+													<>
+														{pRow.item.text && <Markdown text={pRow.item.text} />}
+														<RequestStatsLine
+															stat={requestStatFromItem(pRow.item)!}
+															className="mt-0.5"
+														/>
+													</>
+												)}
+												{pRow.kind === "orphan_tool_result" && (
+													<div>
+														<div className="flex items-center gap-1.5 px-1 font-mono text-[11px] text-[var(--text-30)]">
+															<span>{pRow.item.toolResult?.toolName}</span>
+															<span className="min-w-0 flex-1 truncate">
+																{pRow.item.toolResult?.text?.slice(0, 80)}
+															</span>
+														</div>
+														{!!pRow.item.toolResult?.images?.length && (
+															<ToolOutputGallery images={pRow.item.toolResult.images} />
+														)}
+													</div>
+												)}
 											</div>
-											{!!it.toolResult?.images?.length && <ToolOutputGallery images={it.toolResult.images} />}
-										</div>
-									);
-								}
-								return null;
-							})}
+										);
+									})}
+								</div>
+							)}
 						</div>
 					)}
 
