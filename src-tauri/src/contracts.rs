@@ -270,6 +270,75 @@ pub struct SessionMetaPatch {
     pub workspace_id: Option<String>,
 }
 
+/// Per-space badge counters matching `notify::inbox_badge_count` and sidebar `useModeActivity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeBadgeSummary {
+    /// Non-archived app-owned sessions with awaiting/error/unread attention (windowed except awaiting).
+    pub badge: u32,
+    /// Non-archived app-owned sessions with `running` attention.
+    pub running: u32,
+}
+
+/// Full-catalog summary counters for on-demand sidebar loading ("+ 展开 N 条") and cross-space badges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCatalogSummary {
+    /// Total non-empty sessions in the catalog.
+    pub total_sessions: u32,
+    /// Non-archived, non-pinned session counts keyed by `"<mode>|<workspaceId>"` or `"<mode>|__unassigned"`.
+    pub by_workspace: std::collections::HashMap<String, u32>,
+    /// Non-archived, non-pinned session counts keyed by `"<mode>|<workspaceId>|<normalizedCwd>"`.
+    pub by_cwd: std::collections::HashMap<String, u32>,
+    /// Non-archived, non-pinned global-workspace counts keyed by `"<mode>|grp:<groupId>"` or `"<mode>|__ungrouped"`.
+    pub by_group: std::collections::HashMap<String, u32>,
+    /// Per-space badge and running counters keyed by space mode slug.
+    pub mode_activity: std::collections::HashMap<String, ModeBadgeSummary>,
+    /// Total cross-space session inbox badge count (matches `notify::inbox_badge_count`).
+    pub inbox_session_badge: u32,
+}
+
+/// Bounded cold-start session list plus full-catalog summary (`list_sessions_bootstrap`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionBootstrapPage {
+    pub sessions: Vec<SessionMeta>,
+    pub summary: SessionCatalogSummary,
+    pub has_more: bool,
+    pub window_hours: u32,
+}
+
+/// Filter & pagination arguments for `list_sessions_page`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPageQuery {
+    pub mode: Option<SpaceMode>,
+    /// Workspace id, or `"__unassigned"` for `workspace_id.is_none()`.
+    pub workspace_id: Option<String>,
+    /// Session group id, or `"__ungrouped"` for `group_id.is_none()`.
+    pub group_id: Option<String>,
+    /// Optional cwd directory prefix (for worktree subgroups).
+    pub cwd_prefix: Option<String>,
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
+    pub archived_only: bool,
+    #[serde(default)]
+    pub exclude_pinned: bool,
+    #[serde(default)]
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+/// One paged slice of sessions (`list_sessions_page`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPage {
+    pub sessions: Vec<SessionMeta>,
+    pub total: u32,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceKind {

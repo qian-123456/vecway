@@ -14,8 +14,12 @@ const overlayMounts = vi.hoisted(() => ({
 }));
 const settingsThrow = vi.hoisted(() => ({ message: null as string | null }));
 vi.mock("@tauri-apps/api/core", () => ({
-	invoke: vi.fn(async (cmd: string) => {
+	invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
 		if (cmd === "list_sessions") return backend.sessions;
+		if (cmd === "get_session_meta") {
+			const sid = args?.sessionId;
+			return backend.sessions.find((s) => s.id === sid) ?? null;
+		}
 		if (cmd === "list_workspaces") return backend.workspaces;
 		if (cmd === "get_transcript") return { sessionId: "a", items: [], nextOffset: 0, reset: true, tailId: null };
 		if (cmd.startsWith("privacy")) return { entries: [], rules: [] };
@@ -203,6 +207,22 @@ describe("shell navigation ownership", () => {
 		const view = render(<App />);
 		act(() => useSessions.setState({ hasLoaded: true }));
 		expect((await view.findByTestId("session")).textContent).toBe("a");
+	});
+
+	it("D5-2: restores an older lastSessionId via get_session_meta when outside the initial bootstrap slice", async () => {
+		const older = session("old-code", "code");
+		backend.sessions = [...backend.sessions, older];
+		// Bootstrap loaded only recent sessions (does not contain `old-code`), with `hasMore: true`.
+		useSessions.setState({
+			sessions: { a: session("a", "code") },
+			hasMore: true,
+			hasLoaded: false,
+		});
+		useUi.setState({ lastSessionId: "old-code" });
+		const view = render(<App />);
+		act(() => useSessions.setState({ hasLoaded: true }));
+		expect((await view.findByTestId("session")).textContent).toBe("old-code");
+		expect(useSessions.getState().sessions["old-code"]).toEqual(older);
 	});
 
 	it("gates lazy overlays behind open state so closed overlays never mount on cold start", async () => {

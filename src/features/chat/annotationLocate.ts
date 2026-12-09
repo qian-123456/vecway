@@ -17,12 +17,19 @@ let clearTimer = 0;
  * live store as (itemId, quote) only, so the annotation's recorded occurrence
  * is parked here, keyed the same way, until the quote is located.
  */
+const MAX_OCCURRENCE_HINTS = 32;
 const occurrenceHints = new Map<string, { occurrence?: number; answerPart?: number }>();
 const hintKey = (itemId: string, quote: string) => `${itemId}\u0000${quote}`;
 
 export function setQuoteOccurrenceHint(itemId: string, quote: string, occurrence?: number, answerPart?: number): void {
-	if (occurrence === undefined && answerPart === undefined) occurrenceHints.delete(hintKey(itemId, quote));
-	else occurrenceHints.set(hintKey(itemId, quote), { occurrence, answerPart });
+	const key = hintKey(itemId, quote);
+	occurrenceHints.delete(key);
+	if (occurrence === undefined && answerPart === undefined) return;
+	occurrenceHints.set(key, { occurrence, answerPart });
+	if (occurrenceHints.size > MAX_OCCURRENCE_HINTS) {
+		const oldest = occurrenceHints.keys().next().value;
+		if (oldest !== undefined) occurrenceHints.delete(oldest);
+	}
 }
 
 /** The virtualizer must mount the selected slice, not merely the first answer row. */

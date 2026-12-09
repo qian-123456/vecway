@@ -18,7 +18,7 @@ import {
 import { onTreeNavigated } from "../../lib/events";
 import { useTree } from "../../stores/tree";
 import { TreeResendBanner } from "./TreeResendBanner";
-import { holdTranscript, useLive } from "../../stores/live";
+import { holdTranscript, markTreeNavigated, useLive } from "../../stores/live";
 import { refreshTranscriptCache } from "../../stores/transcript";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
@@ -239,6 +239,7 @@ export function SessionView({
 		let cancelled = false;
 		const off = onTreeNavigated((p) => {
 			if (cancelled || p.sessionId !== sessionId) return;
+			markTreeNavigated(p.sessionId);
 			void refreshTranscript();
 		});
 		return () => {

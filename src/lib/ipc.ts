@@ -83,7 +83,11 @@ import type {
 	PrUrlInfo,
 	ServiceInfo,
 	SearchIndexStatus,
+	SessionBootstrapPage,
+	SessionCatalogSummary,
 	SessionMeta,
+	SessionPage,
+	SessionPageQuery,
 	SessionSearchHit,
 	SessionMetaPatch,
 	SessionGroup,
@@ -155,6 +159,26 @@ export const allowedToolsList = () => invoke<string[]>("allowed_tools_list");
 // ---- A — catalog ----
 
 export const listSessions = () => invoke<SessionMeta[]>("list_sessions");
+
+export const listSessionsBootstrap = (
+	perWorkspaceLimit?: number,
+	windowHours?: number,
+) =>
+	invoke<SessionBootstrapPage>("list_sessions_bootstrap", {
+		perWorkspaceLimit: perWorkspaceLimit ?? null,
+		windowHours: windowHours ?? null,
+	});
+
+export const listSessionsPage = (query: SessionPageQuery) =>
+	invoke<SessionPage>("list_sessions_page", { query });
+
+export const getSessionSummary = (windowHours?: number) =>
+	invoke<SessionCatalogSummary>("get_session_summary", {
+		windowHours: windowHours ?? null,
+	});
+
+export const getSessionMeta = (sessionId: string) =>
+	invoke<SessionMeta | null>("get_session_meta", { sessionId });
 
 export const getTranscript = (
 	sessionId: string,

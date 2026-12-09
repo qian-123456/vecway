@@ -44,7 +44,17 @@ interface CachedProbeOutcome {
 	error: string | null;
 }
 
+const PROBE_RESULT_CACHE_LIMIT = 40;
 const probeResultCache = new Map<string, CachedProbeOutcome>();
+
+function cacheProbeResult(key: string, outcome: CachedProbeOutcome): void {
+	probeResultCache.delete(key);
+	probeResultCache.set(key, outcome);
+	if (probeResultCache.size > PROBE_RESULT_CACHE_LIMIT) {
+		const oldest = probeResultCache.keys().next().value;
+		if (oldest !== undefined) probeResultCache.delete(oldest);
+	}
+}
 
 /** Test helper to reset cached probe outcomes between unit tests. */
 export function clearAutomationProbeCacheForTest(): void {
@@ -236,7 +246,7 @@ export function AutomationDraftCard({
 				agentTrigger: draft.agentTrigger ?? "on_signal",
 				scheduleId: draft.id ?? null,
 			});
-			probeResultCache.set(cacheKey, { result: res, error: null });
+			cacheProbeResult(cacheKey, { result: res, error: null });
 			setProbeResult(res);
 			const summary = t("schedules.probeToastDone", {
 				outcome: probeOutcomeLabel(res.outcome),
@@ -247,7 +257,7 @@ export function AutomationDraftCard({
 			else toast.success(summary);
 		} catch (e) {
 			const message = e instanceof Error ? e.message : String(e);
-			probeResultCache.set(cacheKey, { result: null, error: message });
+			cacheProbeResult(cacheKey, { result: null, error: message });
 			setProbeResult(null);
 			setProbeError(message);
 			toast.error(t("schedules.probeToastFailed", { error: message }));

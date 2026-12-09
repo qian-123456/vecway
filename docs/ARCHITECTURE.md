@@ -311,6 +311,11 @@ pub struct SessionMeta {                // #[derive(Debug, Clone, Default, Parti
   pub group_id: Option<String>,   // SessionGroup (chat space); only global-workspace sessions
 }
 pub enum Attention { Awaiting, Error, Unread, Running } // snake_case; precedence awaiting > error > unread > running
+pub struct ModeBadgeSummary { pub badge: u32, pub running: u32 }
+pub struct SessionCatalogSummary { pub total_sessions: u32, pub by_workspace: HashMap<String, u32>, pub by_cwd: HashMap<String, u32>, pub by_group: HashMap<String, u32>, pub mode_activity: HashMap<String, ModeBadgeSummary>, pub inbox_session_badge: u32 }
+pub struct SessionBootstrapPage { pub sessions: Vec<SessionMeta>, pub summary: SessionCatalogSummary, pub has_more: bool, pub window_hours: u32 }
+pub struct SessionPageQuery { pub mode: Option<SpaceMode>, pub workspace_id: Option<String>, pub group_id: Option<String>, pub cwd_prefix: Option<String>, pub include_archived: bool, pub archived_only: bool, pub exclude_pinned: bool, pub offset: usize, pub limit: Option<usize> }
+pub struct SessionPage { pub sessions: Vec<SessionMeta>, pub total: u32, pub has_more: bool }
 
 pub enum WorkspaceKind { Project, Global }
 pub struct Workspace { pub id: String, pub path: String, pub name: String, pub kind: WorkspaceKind, pub sort: i64, pub mode: SpaceMode, pub path_missing: bool }
@@ -777,7 +782,11 @@ including field types, unknown keys and `droppedEvents`; framework deserializati
 must not echo malformed diagnostic values before the fixed rejection is applied.
 
 **A — catalog:**
-- `list_sessions() -> Vec<SessionMeta>`
+- `list_sessions() -> Vec<SessionMeta>` — full backward-compatible catalog listing (newest `updated_at` first); kept intact for mobile, full-list fallback, and archive/filter hydration
+- `list_sessions_bootstrap(per_workspace_limit: Option<usize>, window_hours: Option<u32>) -> SessionBootstrapPage` — bounded cold-start listing returning all non-archived pinned sessions, all active/attention sessions (all awaiting/running + windowed error/unread), recent sessions per workspace/worktree/group (plus side-chat children of included parents), and full-catalog `SessionCatalogSummary` counts/badges
+- `list_sessions_page(query: SessionPageQuery) -> SessionPage` — on-demand paginated session loader scoped by `mode`, `workspace_id` (or `"__unassigned"`), `group_id` (or `"__ungrouped"`), optional `cwd_prefix`, and archive/pin flags (used when expanding 「+ 展开 N 条」 or opening unassigned/deleted-worktree buckets)
+- `get_session_summary(window_hours: Option<u32>) -> SessionCatalogSummary` — fast in-memory full-catalog counts (`byWorkspace`, `byCwd`, `byGroup`) and cross-space badge/running counters matching `notify::inbox_badge_count`
+- `get_session_meta(session_id: String) -> Option<SessionMeta>` — single-session metadata lookup (used for `lastSessionId` startup restore when outside the initial bootstrap slice)
 - `get_transcript(session_id, from_offset: Option<u64>, tail_id: Option<String>, full: Option<bool>) -> TranscriptPage` — full parse from 0 or incremental from byte offset (streamed line by line). The offset is only trusted while the file under it is unchanged: omp rewrites the jsonl in place (`/shake`), so the read restarts from 0 with `reset = true` when `from_offset` is past EOF, is not a line boundary, or the entry ending there is not `tail_id` (the previous page's `tail_id`; the mobile `GET /sessions/:id/transcript` takes it as `?tail=` and uses the full reader). When `full` is false/omitted (desktop default), ordinary tool calls/results are compactly projected to collapsed header metadata (`bodyOmitted`, `argsOmitted`, `textChars`, `diffAdds`, `diffDels`, `imageCount`), surface tools (`task`/`agent`/`ask`/`vecway_automation`/`vecway_space`) keep their inline summaries with a 4 KiB guardrail on unknown oversized fields, and full tool payloads are loaded on demand via `get_tool_detail`. Passing `full = true` returns the complete un-omitted transcript (e.g. for Copy as Markdown).
 - `get_tool_detail(session_id: String, tool_call_id: String) -> ToolDetail` — on-demand full args, output text, details/diff, and images for an expanded tool card; checks the bounded active-run live tool detail cache (16 MiB cap, cleared on turn end/exit) and fills missing fields from disk before streaming the session jsonl
 - `session_find(session_id: String, query: String, side_chat_after_id: Option<String>) -> Vec<ThreadFindMatch>` — streaming case-insensitive plain-text prose search executed in Rust directly against the session jsonl (including the side-chat boundary prompt display text when provided)

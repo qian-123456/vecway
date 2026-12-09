@@ -171,6 +171,50 @@ export interface SessionMetaPatch {
 	workspaceId?: string;
 }
 
+/** Per-space badge counters matching backend `notify::inbox_badge_count`. */
+export interface ModeBadgeSummary {
+	badge: number;
+	running: number;
+}
+
+/** Full-catalog counts & cross-space badge summary (`get_session_summary`). */
+export interface SessionCatalogSummary {
+	totalSessions: number;
+	byWorkspace: Record<string, number>;
+	byCwd: Record<string, number>;
+	byGroup: Record<string, number>;
+	modeActivity: Record<string, ModeBadgeSummary>;
+	inboxSessionBadge: number;
+}
+
+/** Bounded cold-start session list + full-catalog summary (`list_sessions_bootstrap`). */
+export interface SessionBootstrapPage {
+	sessions: SessionMeta[];
+	summary: SessionCatalogSummary;
+	hasMore: boolean;
+	windowHours: number;
+}
+
+/** Filter & pagination arguments for `list_sessions_page`. */
+export interface SessionPageQuery {
+	mode?: SpaceMode;
+	workspaceId?: string;
+	groupId?: string;
+	cwdPrefix?: string;
+	includeArchived?: boolean;
+	archivedOnly?: boolean;
+	excludePinned?: boolean;
+	offset?: number;
+	limit?: number;
+}
+
+/** One paged slice of sessions (`list_sessions_page`). */
+export interface SessionPage {
+	sessions: SessionMeta[];
+	total: number;
+	hasMore: boolean;
+}
+
 export type WorkspaceKind = "project" | "global";
 
 export interface Workspace {

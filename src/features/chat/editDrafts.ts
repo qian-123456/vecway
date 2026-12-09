@@ -3,6 +3,7 @@
  * Kept out of MessageList.tsx so the live store can prune it without importing
  * a component module.
  */
+const MAX_EDIT_DRAFTS = 50;
 const editDrafts = new Map<string, string>();
 
 export function hasEditDraft(itemId: string): boolean {
@@ -14,7 +15,12 @@ export function getEditDraft(itemId: string): string | undefined {
 }
 
 export function setEditDraft(itemId: string, text: string): void {
+	editDrafts.delete(itemId);
 	editDrafts.set(itemId, text);
+	if (editDrafts.size > MAX_EDIT_DRAFTS) {
+		const oldest = editDrafts.keys().next().value;
+		if (oldest !== undefined) editDrafts.delete(oldest);
+	}
 }
 
 export function clearEditDraft(itemId: string): void {

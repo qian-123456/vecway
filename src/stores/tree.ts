@@ -14,7 +14,7 @@
 
 import { create } from "zustand";
 import { rpcSend } from "../lib/ipc";
-import { useLive } from "./live";
+import { setTreeResendActive, useLive } from "./live";
 
 export interface TreeResend {
 	/** User entry the composer will restart from (already navigated past). */
@@ -38,6 +38,47 @@ interface TreeState {
 
 const leafRequests = new Map<string, number>();
 const leafEntries = new Map<string, Set<string>>();
+const MAX_TREE_LEAF_ENTRIES = 16;
+
+function setLeafEntries(sessionId: string, ids: Set<string>): void {
+	leafEntries.delete(sessionId);
+	leafEntries.set(sessionId, ids);
+	if (leafEntries.size > MAX_TREE_LEAF_ENTRIES) {
+		const oldest = leafEntries.keys().next().value;
+		if (oldest !== undefined) leafEntries.delete(oldest);
+	}
+}
+
+/** Drop cached entry-id sets for hidden/evicted sessions (their transcripts were evicted). */
+export function evictTreeLeafEntries(ids: readonly string[]): void {
+	for (const id of ids) leafEntries.delete(id);
+}
+
+/** Drop all tree state for deleted sessions. */
+export function pruneTreeSessions(ids: readonly string[]): void {
+	if (ids.length === 0) return;
+	for (const id of ids) {
+		leafRequests.delete(id);
+		leafEntries.delete(id);
+		setTreeResendActive(id, false);
+	}
+	useTree.setState((s) => {
+		let leaf = s.leaf;
+		let resend = s.resend;
+		for (const id of ids) {
+			if (id in leaf) {
+				if (leaf === s.leaf) leaf = { ...leaf };
+				delete leaf[id];
+			}
+			if (id in resend) {
+				if (resend === s.resend) resend = { ...resend };
+				delete resend[id];
+			}
+		}
+		if (leaf === s.leaf && resend === s.resend) return s;
+		return { leaf, resend };
+	});
+}
 
 interface EntrySnapshot {
 	entries: { id: string }[];
@@ -88,17 +129,21 @@ export const useTree = create<TreeState>((set, get) => ({
 				return;
 			}
 			get().setLeaf(sessionId, data.leafId ?? null);
-			leafEntries.set(sessionId, ids);
+			setLeafEntries(sessionId, ids);
 		} catch {
 			// Keep only a branch confirmed against the current transcript.
 		}
 	},
-	startResend: (sessionId, draft) =>
-		set((s) => ({ resend: { ...s.resend, [sessionId]: draft } })),
-	cancelResend: (sessionId) =>
+	startResend: (sessionId, draft) => {
+		setTreeResendActive(sessionId, true);
+		set((s) => ({ resend: { ...s.resend, [sessionId]: draft } }));
+	},
+	cancelResend: (sessionId) => {
+		setTreeResendActive(sessionId, false);
 		set((s) => {
 			if (!(sessionId in s.resend)) return s;
 			const { [sessionId]: _gone, ...rest } = s.resend;
 			return { resend: rest };
-		}),
+		});
+	},
 }));

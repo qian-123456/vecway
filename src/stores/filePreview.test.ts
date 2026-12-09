@@ -273,4 +273,15 @@ describe("openFileLink directory routing and security guard", () => {
 		]);
 		expect(useToasts.getState().items).toEqual([]);
 	});
+
+	it("caps per-session file preview tab snapshots with LRU eviction", () => {
+		for (let i = 0; i < 40; i++) {
+			useUi.setState({ selectedSessionId: `fp-sess-${i}` });
+			useFilePreview.getState().openFile(`/tmp/file-${i}.md`);
+		}
+		useUi.setState({ selectedSessionId: "fp-sess-39" });
+		expect(useFilePreview.getState().tabs.map((t) => t.path)).toEqual(["/tmp/file-39.md"]);
+		useUi.setState({ selectedSessionId: "fp-sess-0" });
+		expect(useFilePreview.getState().tabs).toEqual([]);
+	});
 });

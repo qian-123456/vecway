@@ -9,9 +9,19 @@ vi.mock("../lib/ipc", async (importOriginal) => ({
 	localRowsGet: h.localRowsGet,
 }));
 
-import { emptySessionLive, holdTranscript, pruneRemovedSessions, useLive } from "./live";
+import {
+	emptySessionLive,
+	holdTranscript,
+	markTreeNavigated,
+	MAX_TAIL_PREVIEW_SESSIONS,
+	pruneRemovedSessions,
+	resetTranscriptRetentionForTest,
+	useLive,
+	WARM_IDLE_TRANSCRIPT_MS,
+} from "./live";
 import { prepareSideChatFirstPrompt, refreshTranscriptCache } from "./transcript";
 import { useSessions } from "./sessions";
+import { useTree } from "./tree";
 
 // The desktop targets ES2021, which does not expose Promise.withResolvers.
 function deferred<T>() {
@@ -32,8 +42,10 @@ const page = (sid: string, items: TranscriptItem[], nextOffset = 10): Transcript
 beforeEach(() => {
 	h.getTranscript.mockReset();
 	h.localRowsGet.mockReset();
+	resetTranscriptRetentionForTest();
 	useLive.setState({ sessions: {} });
 	useSessions.setState({ sessions: {} });
+	useTree.setState({ leaf: {}, resend: {} });
 });
 
 describe("idle history budget", () => {
@@ -62,16 +74,158 @@ describe("idle history budget", () => {
 		leave();
 	});
 
-	it("enforces a shared byte budget even when fewer than three idle histories are cached", () => {
-		const ids = ["older-history", "newer-history"];
-		useSessions.setState({ sessions: Object.fromEntries(ids.map(id => [id, { file: `${id}.jsonl` } as never])) });
-		for (const id of ids) {
-			const leave = holdTranscript(id);
-			useLive.getState().setItems(id, [item(id, "x".repeat(5 * 1024 * 1024))], 1);
-			leave();
+	it("keeps 1 warm session within 4 MB for 30s, then demotes to Tier 2 tailPreviewItems and caps Tier 2 at 8 sessions", () => {
+		vi.useFakeTimers();
+		try {
+			const ids = Array.from({ length: MAX_TAIL_PREVIEW_SESSIONS + 3 }, (_, i) => `s${i}`);
+			useSessions.setState({
+				sessions: Object.fromEntries(ids.map((id) => [id, { id, file: `/${id}.jsonl` } as never])),
+			});
+			for (const id of ids) {
+				const leave = holdTranscript(id);
+				const items = [
+					item(`${id}-u1`, `question 1 for ${id}`),
+					{ ...item(`${id}-a1`, `answer 1 for ${id}`), kind: "assistant" as const },
+					item(`${id}-u2`, `question 2 for ${id}`),
+					{ ...item(`${id}-a2`, `answer 2 for ${id}`), kind: "assistant" as const },
+				];
+				useLive.getState().setItems(id, items, 42, `${id}-a2`);
+				leave();
+			}
+			const newest = ids[ids.length - 1];
+			// Only the 1 most-recently-left session stays warm with full `items`.
+			expect(useLive.getState().sessions[newest].items).toHaveLength(4);
+			expect(useLive.getState().sessions[newest].tailPreviewItems).toBeUndefined();
+
+			// The prior 8 sessions were demoted to Tier 2 `tailPreviewItems` with full `items` cleared.
+			const prev = ids[ids.length - 2];
+			expect(useLive.getState().sessions[prev].items).toEqual([]);
+			expect(useLive.getState().sessions[prev].nextOffset).toBe(0);
+			expect(useLive.getState().sessions[prev].tailId).toBeNull();
+			expect(useLive.getState().sessions[prev].tailPreviewItems?.map((it) => it.id)).toEqual([
+				`${prev}-u1`, `${prev}-a1`, `${prev}-u2`, `${prev}-a2`,
+			]);
+
+			// Sessions past the Tier 2 cap (8) shed `tailPreviewItems` too.
+			expect(useLive.getState().sessions[ids[0]].tailPreviewItems).toBeUndefined();
+
+			// After the 30s hot window elapses, the warm session demotes to Tier 2 automatically.
+			vi.advanceTimersByTime(WARM_IDLE_TRANSCRIPT_MS + 10);
+			expect(useLive.getState().sessions[newest].items).toEqual([]);
+			expect(useLive.getState().sessions[newest].tailPreviewItems?.length).toBe(4);
+		} finally {
+			vi.useRealTimers();
 		}
-		expect(useLive.getState().sessions[ids[0]].items).toEqual([]);
-		expect(useLive.getState().sessions[ids[1]].items[0].id).toBe(ids[1]);
+	});
+
+	it("releases heavy tools/liveRequests/terminal subagents even when alive === true (idle), while keeping running subagents", () => {
+		useSessions.setState({
+			sessions: {
+				s1: { id: "s1", file: "/s1.jsonl" } as never,
+				s2: { id: "s2", file: "/s2.jsonl" } as never,
+			},
+		});
+		const leave1 = holdTranscript("s1");
+		useLive.setState({
+			sessions: {
+				s1: {
+					...emptySessionLive(),
+					alive: true,
+					streaming: false,
+					items: [item("u1", "hi"), { ...item("a1", "hello"), kind: "assistant" }],
+					nextOffset: 100,
+					tailId: "a1",
+					tools: {
+						t1: {
+							toolCallId: "t1",
+							toolName: "bash",
+							args: { cmd: "ls" },
+							intent: null,
+							status: "done",
+							text: "big output",
+							details: null,
+						},
+					},
+					subagents: {
+						doneSub: { status: "completed", label: "done" },
+						runSub: { status: "running", label: "still running" },
+					},
+				},
+			},
+		});
+		leave1();
+		// Push a second session so s1 is immediately evicted from Tier 1 to Tier 2.
+		const leave2 = holdTranscript("s2");
+		useLive.getState().setItems("s2", [item("u2", "next")], 10, "u2");
+		leave2();
+
+		const s1 = useLive.getState().sessions.s1;
+		expect(s1.alive).toBe(true);
+		expect(s1.items).toEqual([]);
+		expect(s1.tools).toEqual({});
+		expect(s1.liveRequests).toEqual([]);
+		expect(Object.keys(s1.subagents)).toEqual(["runSub"]);
+		expect(s1.tailPreviewItems?.map((it) => it.id)).toEqual(["u1", "a1"]);
+	});
+
+	it("skips Tier 2 compression for unstarted side-chats, unfinished stream snapshots, and tree:navigated sessions", () => {
+		useSessions.setState({
+			sessions: {
+				side: { id: "side", file: "/side.jsonl", kind: "side" } as never,
+				snap: { id: "snap", file: "/snap.jsonl" } as never,
+				nav: { id: "nav", file: "/nav.jsonl" } as never,
+				evictor: { id: "evictor", file: "/evictor.jsonl" } as never,
+			},
+		});
+
+		const leaveSide = holdTranscript("side");
+		useLive.setState((s) => ({
+			sessions: {
+				...s.sessions,
+				side: { ...emptySessionLive(), items: [item("inherited")], sideChatInheritedIds: ["inherited"] },
+			},
+		}));
+		leaveSide();
+
+		const leaveSnap = holdTranscript("snap");
+		useLive.setState((s) => ({
+			sessions: {
+				...s.sessions,
+				snap: {
+					...emptySessionLive(),
+					items: [item("u1")],
+					restoredUnfinished: {
+						v: 1,
+						savedAt: Date.now(),
+						answerText: "partial...",
+						toolIds: [],
+						streamingMessage: null,
+						liveRequests: [],
+						tools: {},
+						thinkingStartedAt: null,
+						thinkingEndedAt: null,
+						turnStartedAt: null,
+						thinkingDurations: {},
+					},
+				},
+			},
+		}));
+		leaveSnap();
+
+		const leaveNav = holdTranscript("nav");
+		useLive.getState().setItems("nav", [item("branch-u1")], 10, "branch-u1");
+		markTreeNavigated("nav");
+		leaveNav();
+
+		// Leave another normal session to push older sessions out of Tier 1.
+		const leaveEvictor = holdTranscript("evictor");
+		useLive.getState().setItems("evictor", [item("ev1")], 10, "ev1");
+		leaveEvictor();
+
+		// All three guarded sessions MUST retain full `items` untouched.
+		expect(useLive.getState().sessions.side.items.map((i) => i.id)).toEqual(["inherited"]);
+		expect(useLive.getState().sessions.snap.items.map((i) => i.id)).toEqual(["u1"]);
+		expect(useLive.getState().sessions.nav.items.map((i) => i.id)).toEqual(["branch-u1"]);
 	});
 });
 

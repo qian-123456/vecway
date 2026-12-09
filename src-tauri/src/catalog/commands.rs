@@ -2,8 +2,9 @@
 
 use super::{session_index, store, transcript, usage};
 use crate::contracts::{
-    Model, SessionGroup, SessionHeatmapEntry, SessionMeta, SessionMetaPatch, SessionSnapshot,
-    SessionStatus, SpaceMode, ThreadFindMatch, ToolDetail, TranscriptPage, UsageSummary, Workspace,
+    Model, SessionBootstrapPage, SessionCatalogSummary, SessionGroup, SessionHeatmapEntry,
+    SessionMeta, SessionMetaPatch, SessionPage, SessionPageQuery, SessionSnapshot, SessionStatus,
+    SpaceMode, ThreadFindMatch, ToolDetail, TranscriptPage, UsageSummary, Workspace,
 };
 use crate::state::AppState;
 use tauri::Emitter as _;
@@ -11,6 +12,39 @@ use tauri::Emitter as _;
 #[tauri::command]
 pub async fn list_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<SessionMeta>, String> {
     Ok(crate::catalog::list(&state).await)
+}
+
+#[tauri::command]
+pub async fn list_sessions_bootstrap(
+    state: tauri::State<'_, AppState>,
+    per_workspace_limit: Option<usize>,
+    window_hours: Option<u32>,
+) -> Result<SessionBootstrapPage, String> {
+    Ok(crate::catalog::list_bootstrap(&state, per_workspace_limit, window_hours).await)
+}
+
+#[tauri::command]
+pub async fn list_sessions_page(
+    state: tauri::State<'_, AppState>,
+    query: SessionPageQuery,
+) -> Result<SessionPage, String> {
+    Ok(crate::catalog::list_page(&state, &query).await)
+}
+
+#[tauri::command]
+pub async fn get_session_summary(
+    state: tauri::State<'_, AppState>,
+    window_hours: Option<u32>,
+) -> Result<SessionCatalogSummary, String> {
+    Ok(crate::catalog::summary(&state, window_hours).await)
+}
+
+#[tauri::command]
+pub async fn get_session_meta(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<SessionMeta>, String> {
+    Ok(crate::catalog::get(&state, &session_id).await)
 }
 
 #[tauri::command]
