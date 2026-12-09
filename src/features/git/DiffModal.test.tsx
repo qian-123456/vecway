@@ -6,8 +6,9 @@ import { useComposer } from "../../stores/composer";
 import { useUi } from "../../stores/ui";
 import { DiffModal } from "./DiffModal";
 
+const mockDispatchPrompt = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock("../../lib/ipc", () => ({
-	dispatchPrompt: vi.fn(async () => undefined),
+	dispatchPrompt: (...args: unknown[]) => mockDispatchPrompt(...args),
 }));
 
 beforeAll(() => {
@@ -62,5 +63,25 @@ describe("DiffModal annotation performance", () => {
 		fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
 		expect(useComposer.getState().annotations["sess-diff"]).toHaveLength(1);
 		expect(useComposer.getState().annotations["sess-diff"][0].comment).toBe("fix this");
+	});
+
+	it("preserves the typed comment when sendToAgent fails so the user can retry", async () => {
+		mockDispatchPrompt.mockRejectedValueOnce(new Error("network fail"));
+		const load = vi.fn(async () => SAMPLE_DIFF);
+		const onClose = vi.fn();
+
+		render(<DiffModal title="Diff" load={load} onClose={onClose} />);
+		await waitFor(() => expect(screen.getByText(/42/)).toBeTruthy());
+
+		fireEvent.click(screen.getByText(/42/));
+		const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+		fireEvent.change(textarea, { target: { value: "keep this on error" } });
+
+		const sendBtn = screen.getByRole("button", { name: /发给 Agent/ });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => expect(mockDispatchPrompt).toHaveBeenCalledTimes(1));
+		expect(textarea.value).toBe("keep this on error");
+		expect(onClose).not.toHaveBeenCalled();
 	});
 });

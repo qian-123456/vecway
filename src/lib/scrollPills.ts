@@ -57,16 +57,14 @@ const entries = new Map<HTMLElement, Entry>();
 let onEntriesChange: (() => void) | null = null;
 
 /** Cached `overflowY` scrollability and clipping ancestor lists to avoid calling
- * `getComputedStyle` on every pointermove/scroll/sync frame. Invalidated on
+ * `getComputedStyle` on every scroll/wheel/sync frame. Invalidated on
  * resize and throttled DOM prune. */
 let overflowScrollableCache = new WeakMap<Element, boolean>();
 let clipAncestorsCache = new WeakMap<HTMLElement, Element[]>();
-let scrollerLookupCache = new WeakMap<Element, HTMLElement | null>();
 
 function invalidateStyleCaches(): void {
 	overflowScrollableCache = new WeakMap<Element, boolean>();
 	clipAncestorsCache = new WeakMap<HTMLElement, Element[]>();
-	scrollerLookupCache = new WeakMap<Element, HTMLElement | null>();
 }
 
 function hasVisibleEntry(): boolean {
@@ -93,38 +91,18 @@ function isScrollable(el: Element): boolean {
 /** Find the nearest vertically-scrollable ancestor (or self). */
 function scrollerOf(target: Element | null): HTMLElement | null {
 	if (!target) return null;
-	const cached = scrollerLookupCache.get(target);
-	if (cached !== undefined) {
-		if (cached === null) {
-			// Re-check document scrolling element only if it became scrollable.
-			return document.scrollingElement instanceof HTMLElement &&
-				document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight + 1
-				? document.scrollingElement
-				: null;
-		}
-		if (cached.isConnected && cached.scrollHeight > cached.clientHeight + 1) {
-			return cached;
-		}
-		scrollerLookupCache.delete(target);
-	}
 	let el: HTMLElement | null =
 		target === document.body || target === document.documentElement
 			? (document.scrollingElement as HTMLElement | null)
 			: (target as HTMLElement | null);
 	while (el && el !== document.body && el !== document.documentElement) {
-		if (isScrollable(el)) {
-			scrollerLookupCache.set(target, el);
-			return el;
-		}
+		if (isScrollable(el)) return el;
 		el = el.parentElement;
 	}
-	const root =
-		document.scrollingElement instanceof HTMLElement &&
+	return document.scrollingElement instanceof HTMLElement &&
 		document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight + 1
-			? document.scrollingElement
-			: null;
-	scrollerLookupCache.set(target, root);
-	return root;
+		? document.scrollingElement
+		: null;
 }
 
 function entryFor(el: HTMLElement): Entry {

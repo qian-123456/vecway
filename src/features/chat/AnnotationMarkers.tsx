@@ -349,6 +349,7 @@ function MarkerLayer({
 	const [markers, setMarkers] = useState<MarkerPos[]>([]);
 	const [savedRanges, setSavedRanges] = useState<Range[]>([]);
 	const hitRectsRef = useRef<HighlightRect[][]>([]);
+	const containerRectRef = useRef<DOMRect | null>(null);
 	const markersRef = useRef<MarkerPos[]>([]);
 	const sourcesRef = useRef<MarkerSource[]>(sources);
 	sourcesRef.current = sources;
@@ -409,6 +410,7 @@ function MarkerLayer({
 			const ranges: Range[] = [];
 			const hitRects: HighlightRect[][] = [];
 			const next = measureMarkers(container, sourcesRef.current, ranges, hitRects);
+			containerRectRef.current = container.getBoundingClientRect();
 			const positionsSame = sameMarkerPositions(markersRef.current, next);
 			hitRectsRef.current = hitRects;
 			markersRef.current = next;
@@ -421,7 +423,10 @@ function MarkerLayer({
 		};
 		scheduleRef.current = schedule;
 
-		const resizeObserver = new ResizeObserver(schedule);
+		const resizeObserver = new ResizeObserver(() => {
+			containerRectRef.current = null;
+			schedule();
+		});
 		resizeObserver.observe(container);
 		const mutationObserver = new MutationObserver((records) => {
 			// Ignore our own marker layer and any RangeHighlightOverlay (saved, native,
@@ -473,13 +478,14 @@ function MarkerLayer({
 		if (!container) return;
 		let frame = 0;
 		let point = { x: 0, y: 0 };
-		let cachedContainerRect: DOMRect | null = null;
 		const invalidateRect = () => {
-			cachedContainerRect = null;
+			containerRectRef.current = null;
 		};
 		const getContainerRect = () => {
-			if (!cachedContainerRect) cachedContainerRect = container.getBoundingClientRect();
-			return cachedContainerRect;
+			if (!containerRectRef.current) {
+				containerRectRef.current = container.getBoundingClientRect();
+			}
+			return containerRectRef.current;
 		};
 		const hit = (x: number, y: number) => {
 			const rectGroups = hitRectsRef.current;
@@ -530,12 +536,15 @@ function MarkerLayer({
 				aim(h?.m.id ?? null, h?.rect);
 			});
 		};
-		const onLeave = () => aim(null);
+		const onLeave = () => {
+			containerRectRef.current = null;
+			aim(null);
+		};
 		const onClick = (e: MouseEvent) => {
 			const t = e.target as Element;
 			if (layerRef.current?.contains(t) || t.closest("a,button,input,textarea")) return;
 			if (selecting()) return;
-			cachedContainerRect = null;
+			containerRectRef.current = null;
 			const h = hit(e.clientX, e.clientY);
 			if (!h) return;
 			aim(null);

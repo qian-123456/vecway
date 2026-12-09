@@ -164,7 +164,7 @@ function DiffAnnotationBar({
 	sessionId: string | null;
 	onCancel: () => void;
 	onSubmit: (comment: string, closeAfter: boolean) => void;
-	onSendToAgent: (comment: string) => Promise<void>;
+	onSendToAgent: (comment: string) => Promise<boolean>;
 }) {
 	const { t } = useT();
 	const [comment, setComment] = useState("");
@@ -179,8 +179,8 @@ function DiffAnnotationBar({
 		if (sending) return;
 		setSending(true);
 		try {
-			await onSendToAgent(comment);
-			setComment("");
+			const ok = await onSendToAgent(comment);
+			if (ok) setComment("");
 		} finally {
 			setSending(false);
 		}
@@ -609,10 +609,10 @@ export function DiffModal({
 		}
 	};
 
-	const sendToAgent = async (commentText: string) => {
-		if (!sel || !sessionId) return;
+	const sendToAgent = async (commentText: string): Promise<boolean> => {
+		if (!sel || !sessionId) return false;
 		const segments = describeSelectionSegments(lines, sel[0], sel[1]);
-		if (segments.length === 0) return;
+		if (segments.length === 0) return false;
 
 		const parts = segments.map((d, idx) => {
 			const fileDesc = d.file ? `文件: ${d.file}` : `差异: ${title}`;
@@ -631,8 +631,10 @@ export function DiffModal({
 			);
 			setSel(null);
 			onClose();
+			return true;
 		} catch (e) {
 			toast.error(errMsg(e));
+			return false;
 		}
 	};
 

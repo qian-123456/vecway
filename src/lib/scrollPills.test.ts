@@ -31,4 +31,40 @@ describe("scrollPills pointermove fast path", () => {
 			stop();
 		}
 	});
+
+	it("shows a pill when an overflow-y:auto container starts non-scrollable and later grows", () => {
+		class RO {
+			observe() {}
+			disconnect() {}
+		}
+		vi.stubGlobal("ResizeObserver", RO);
+		const stop = startScrollPills();
+		const scroller = document.createElement("div");
+		scroller.style.overflowY = "auto";
+		const child = document.createElement("div");
+		scroller.append(child);
+		document.body.append(scroller);
+
+		let scrollHeight = 200;
+		Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 200 });
+		Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+		vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+
+		try {
+			// Wheel while not yet overflowing -> no pill created.
+			child.dispatchEvent(new Event("wheel", { bubbles: true }));
+			expect(document.querySelector(".scroll-pill")).toBeNull();
+
+			// Content grows -> subsequent wheel must discover the scroller and show its pill.
+			scrollHeight = 800;
+			child.dispatchEvent(new Event("wheel", { bubbles: true }));
+			const pill = document.querySelector(".scroll-pill");
+			expect(pill).not.toBeNull();
+			expect(pill!.classList.contains("scroll-pill--visible")).toBe(true);
+		} finally {
+			scroller.remove();
+			stop();
+			vi.unstubAllGlobals();
+		}
+	});
 });
