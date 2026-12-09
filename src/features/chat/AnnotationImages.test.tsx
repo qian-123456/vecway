@@ -19,18 +19,20 @@ const pasteEvent = (files: File[], types = ["Files"]) => {
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 describe("useAnnotationAttachments", () => {
- it("saves screenshot data and leaves plain text untouched", async () => {
+ it("saves screenshot data without spawning clipboardFilePaths and leaves plain text untouched", async () => {
   const add = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add));
   const text = pasteEvent([], ["text/plain"]); result.current.onPaste(text.event);
   expect(text.preventDefault).not.toHaveBeenCalled();
   act(() => result.current.onPaste(pasteEvent([new File(["x"], "s.png", { type: "image/png" })]).event));
   await waitFor(() => expect(add).toHaveBeenCalledWith({ images: ["/clip/pasted.png"], files: [] }));
+  expect(m.clipboardFilePaths).not.toHaveBeenCalled();
  });
  it("splits Finder image and file paths", async () => {
   m.clipboardFilePaths.mockResolvedValueOnce(["/x/a.jpg", "/x/report.pdf"]);
   const add = vi.fn(); const { result } = renderHook(() => useAnnotationAttachments(add));
   act(() => result.current.onPaste(pasteEvent([]).event));
   await waitFor(() => expect(add).toHaveBeenCalledWith({ images: ["/clip/a.jpg"], files: ["/x/report.pdf"] }));
+  expect(m.clipboardFilePaths).toHaveBeenCalledTimes(1);
  });
  it("picks unrestricted mixed attachments", async () => {
   m.open.mockResolvedValueOnce(["/x/b.png", "/x/log.txt"]);
@@ -54,7 +56,10 @@ describe("AnnotationAttachmentStrip", () => {
   const remove = vi.fn();
   const { container } = render(<AnnotationAttachmentStrip images={[{ path: "/clip/a.png", index: 2 }, { path: "/clip/b.png", index: 4 }]} onRemoveImage={remove} />);
   expect(screen.getByText("#2")).toBeTruthy();
-  fireEvent.error(container.querySelectorAll("img")[0]);
+  const firstImg = container.querySelectorAll("img")[0];
+  expect(firstImg.getAttribute("loading")).toBe("lazy");
+  expect(firstImg.getAttribute("decoding")).toBe("async");
+  fireEvent.error(firstImg);
   expect(container.querySelectorAll("img")).toHaveLength(1);
   fireEvent.click(screen.getAllByRole("button", { name: "移除图片" })[0]); expect(remove).toHaveBeenCalledWith(2);
   fireEvent.click(screen.getAllByRole("button", { name: "批注图片" })[0]);

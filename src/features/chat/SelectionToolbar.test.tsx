@@ -589,3 +589,44 @@ describe("focus lifecycle and immediate annotation typing", () => {
 		expect(h.openNewSideChat).toHaveBeenCalledWith("sess-1");
 	});
 });
+
+describe("annotation typing & drag performance regressions", () => {
+	it("typing in the comment box does not rebuild RangeHighlightOverlay rects", () => {
+		render(<Host />);
+		const ta = openCommentBox();
+		const spy = vi.spyOn(Range.prototype, "getClientRects");
+		spy.mockClear();
+		fireEvent.change(ta, { target: { value: "a" } });
+		fireEvent.change(ta, { target: { value: "ab" } });
+		fireEvent.change(ta, { target: { value: "abc" } });
+		expect(spy).not.toHaveBeenCalled();
+		spy.mockRestore();
+	});
+
+	it("keeps data-native-overlay-active steady across selectionchange ticks without toggling off/on", async () => {
+		render(<Host />);
+		const stream = screen.getByTestId("stream");
+		const removeSpy = vi.spyOn(stream, "removeAttribute");
+		const node = screen.getByText(STREAM_TEXT).firstChild!;
+		const sel = window.getSelection()!;
+
+		const updateSel = (end: number) => {
+			const range = document.createRange();
+			range.setStart(node, 0);
+			range.setEnd(node, end);
+			sel.removeAllRanges();
+			sel.addRange(range);
+			fireEvent(document, new Event("selectionchange"));
+		};
+
+		updateSel(4);
+		await waitFor(() => expect(stream.hasAttribute("data-native-overlay-active")).toBe(true));
+		removeSpy.mockClear();
+
+		updateSel(8);
+		updateSel(12);
+		await waitFor(() => expect(stream.hasAttribute("data-native-overlay-active")).toBe(true));
+		expect(removeSpy).not.toHaveBeenCalledWith("data-native-overlay-active");
+		removeSpy.mockRestore();
+	});
+});

@@ -21,6 +21,32 @@ export function isAnnotating(scrollEl?: HTMLElement | null): boolean {
 
 const RELEASE_POLL_MS = 250;
 
+const releaseWaiters = new Set<() => void>();
+let releaseTimer: number | null = null;
+
+function subscribeAnnotationRelease(onRelease: () => void): () => void {
+	releaseWaiters.add(onRelease);
+	if (releaseTimer === null) {
+		releaseTimer = window.setInterval(() => {
+			if (isAnnotating()) return;
+			if (releaseTimer !== null) {
+				window.clearInterval(releaseTimer);
+				releaseTimer = null;
+			}
+			const pending = [...releaseWaiters];
+			releaseWaiters.clear();
+			for (const cb of pending) cb();
+		}, RELEASE_POLL_MS);
+	}
+	return () => {
+		releaseWaiters.delete(onRelease);
+		if (releaseWaiters.size === 0 && releaseTimer !== null) {
+			window.clearInterval(releaseTimer);
+			releaseTimer = null;
+		}
+	};
+}
+
 /**
  * Returns `value`, except while the user is annotating: then the value last
  * seen before the annotation began stays in effect, so the disclosure DOM under
@@ -36,11 +62,9 @@ export function useValueFrozenWhileAnnotating<T>(value: T): T {
 			if (held !== value) setHeld(value);
 			return;
 		}
-		// Annotating with a pending change: wait for the marker/selection to go.
-		const id = window.setInterval(() => {
-			if (!isAnnotating()) setHeld(value);
-		}, RELEASE_POLL_MS);
-		return () => window.clearInterval(id);
+		if (held === value) return;
+		// Annotating with a pending change: share one poller across all disclosures.
+		return subscribeAnnotationRelease(() => setHeld(value));
 	}, [annotating, held, value]);
 	return frozen ? held : value;
 }

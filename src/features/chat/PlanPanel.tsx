@@ -16,6 +16,7 @@ import { Markdown } from "../../components/Markdown";
 import { copyText, errMsg } from "../../lib/dialogs";
 import { scrollBehavior } from "../../lib/motion";
 import { toast } from "../../lib/toast";
+import { useShallow } from "zustand/react/shallow";
 import { useComposer } from "../../stores/composer";
 import { useT } from "../../stores/language";
 import { useLive } from "../../stores/live";
@@ -231,28 +232,48 @@ function PlanReview({
 	useEffect(() => setShowDiff(false), [plan.version, content]);
 
 	const planUrl = plan.planUrl ?? plan.planFile ?? "";
-	const annotations = useComposer((s) => s.annotations[sessionId]);
-	const pendingBySection = useMemo(() => {
-		const list = (annotations ?? []).filter((a) => a.source === "doc" && a.file === planUrl);
-		return { total: list.length, list };
-	}, [annotations, planUrl]);
+	const planAnnotationTexts = useComposer(
+		useShallow((s) =>
+			(s.annotations[sessionId] ?? [])
+				.filter((a) => a.source === "doc" && a.file === planUrl)
+				.map((a) => a.text),
+		),
+	);
+	const sectionNoteCounts = useMemo(() => {
+		const counts = new Map<number, number>();
+		for (const text of planAnnotationTexts) {
+			const idx = sectionOf(content, text, sectionRanges);
+			if (idx >= 0) counts.set(idx, (counts.get(idx) ?? 0) + 1);
+		}
+		return counts;
+	}, [planAnnotationTexts, content, sectionRanges]);
 
 	// The CommonMark section index and rendered h2 elements share document order.
 	const headings = () => Array.from(scrollRef.current?.querySelectorAll<HTMLElement>("[data-plan-body] h2") ?? []);
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el || showDiff) return;
-		const onScroll = () => {
+		let raf = 0;
+		const measureHeading = () => {
+			raf = 0;
 			const top = el.getBoundingClientRect().top + 40;
 			let cur = 0;
-			headings().forEach((h, i) => {
-				if (h.getBoundingClientRect().top <= top) cur = i;
-			});
-			setCurSection(cur);
+			const hs = el.querySelectorAll<HTMLElement>("[data-plan-body] h2");
+			for (let i = 0; i < hs.length; i++) {
+				if (hs[i].getBoundingClientRect().top <= top) cur = i;
+			}
+			setCurSection((prev) => (prev === cur ? prev : cur));
 		};
-		onScroll();
+		const onScroll = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(measureHeading);
+		};
+		measureHeading();
 		el.addEventListener("scroll", onScroll, { passive: true });
-		return () => el.removeEventListener("scroll", onScroll);
+		return () => {
+			if (raf) cancelAnimationFrame(raf);
+			el.removeEventListener("scroll", onScroll);
+		};
 	}, [showDiff, body]);
 	const jump = (i: number) => {
 		const h = headings()[i];
@@ -261,8 +282,7 @@ function PlanReview({
 		const top = el.scrollTop + h.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop - 8;
 		el.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior() });
 	};
-	const sectionNotes = (i: number) =>
-		pendingBySection.list.filter((a) => sectionOf(content, a.text, sectionRanges) === i).length;
+	const sectionNotes = useCallback((i: number) => sectionNoteCounts.get(i) ?? 0, [sectionNoteCounts]);
 
 	// 放大: remember the width to go back to.
 	const rightWidth = useUi((s) => s.rightWidth);
@@ -366,7 +386,7 @@ function PlanReview({
 					sessionId={sessionId}
 					plan={plan}
 					disabled={revising}
-					pending={pendingBySection.total}
+					pending={planAnnotationTexts.length}
 				/>
 			)}
 		</div>

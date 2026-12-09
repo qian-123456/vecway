@@ -7,7 +7,7 @@ import { Image as ImageIcon, ImageOff, Plus, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { errMsg } from "../../lib/dialogs";
-import { clipboardFilePaths, importImageFile, saveClipboardImage } from "../../lib/ipc";
+import * as ipc from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { imageFileToBase64 } from "../sidechat/sideChatAttachments";
 import { tNow, useT } from "../../stores/language";
@@ -76,7 +76,7 @@ export function useAnnotationAttachments(
 	}, []);
 
 	const importPaths = async (paths: string[]) => ({
-		images: await settleAll(paths.filter((p) => SUPPORTED_PATH_RE.test(p)).map((p) => importImageFile(p))),
+		images: await settleAll(paths.filter((p) => SUPPORTED_PATH_RE.test(p)).map((p) => ipc.importImageFile(p))),
 		files: paths.filter((p) => !SUPPORTED_PATH_RE.test(p)),
 	});
 
@@ -85,20 +85,40 @@ export function useAnnotationAttachments(
 			const data = e.clipboardData;
 			if (!data) return;
 			const imageFiles: File[] = [];
-			for (const item of Array.from(data.items)) {
+			let hasNonImageFile = false;
+			for (const item of Array.from(data.items ?? [])) {
 				if (item.kind !== "file") continue;
 				const f = item.getAsFile();
 				if (f?.type.startsWith("image/")) imageFiles.push(f);
+				else hasNonImageFile = true;
+			}
+			if (imageFiles.length === 0 && !hasNonImageFile && data.files?.length) {
+				for (const f of Array.from(data.files)) {
+					if (f.type.startsWith("image/")) imageFiles.push(f);
+					else hasNonImageFile = true;
+				}
 			}
 			const hasFiles = data.types.includes("Files");
 			if (imageFiles.length === 0 && !hasFiles) return; // plain text paste
 			// Suppress before any await so a filename never lands in the comment.
 			e.preventDefault();
+			// Pure screenshot / direct image clipboard data has image File items without
+			// Finder's text/plain filename list or non-image files: skip the osascript
+			// clipboardFilePaths() roundtrip (~150-400ms stall).
+			const needsNativePaths =
+				hasFiles &&
+				(imageFiles.length === 0 || hasNonImageFile || data.types.includes("text/plain"));
 			void run(async () => {
-				// Finder copy: real paths on the pasteboard.
-				const native = hasFiles ? await clipboardFilePaths().catch(() => [] as string[]) : [];
-				if (native.length > 0) return importPaths(native);
-				return { images: await settleAll(imageFiles.map(async (f) => saveClipboardImage(await imageFileToBase64(f)))), files: [] };
+				if (needsNativePaths) {
+					const native = await ipc.clipboardFilePaths().catch(() => [] as string[]);
+					if (native.length > 0) return importPaths(native);
+				}
+				return {
+					images: await settleAll(
+						imageFiles.map(async (f) => ipc.saveClipboardImage(await imageFileToBase64(f))),
+					),
+					files: [],
+				};
 			});
 		},
 		[run],
@@ -139,7 +159,7 @@ export function useAnnotationAttachments(
 			setDragging(false);
 			if (!files.length) return;
 			e.preventDefault();
-			void run(async () => ({ images: await settleAll(files.map(async (f) => saveClipboardImage(await imageFileToBase64(f)))), files: [] }));
+			void run(async () => ({ images: await settleAll(files.map(async (f) => ipc.saveClipboardImage(await imageFileToBase64(f)))), files: [] }));
 		},
 	};
 	return { busy: pending > 0, pendingRef, invalidate, onPaste, pick, dragging, dropProps };
@@ -165,6 +185,26 @@ export function AnnotationAddButton({ onClick, busy }: { onClick: () => void; bu
 	);
 }
 
+const THUMB_MAX_DIM = 96;
+const THUMB_CACHE_LIMIT = 200;
+const thumbSrcCache = new Map<string, string>();
+
+function cacheThumbSrc(path: string, src: string): void {
+	if (thumbSrcCache.size >= THUMB_CACHE_LIMIT) {
+		const oldest = thumbSrcCache.keys().next().value;
+		if (oldest !== undefined) thumbSrcCache.delete(oldest);
+	}
+	thumbSrcCache.set(path, src);
+}
+
+function resolveThumbnailApi(): ((path: string, maxDim?: number) => Promise<string>) | null {
+	try {
+		return typeof ipc.getImageThumbnail === "function" ? ipc.getImageThumbnail : null;
+	} catch {
+		return null;
+	}
+}
+
 function AnnotationThumbTile({
 	path,
 	index,
@@ -183,8 +223,38 @@ function AnnotationThumbTile({
 	onRemove?: () => void;
 }) {
 	const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+	const [imgSrc, setImgSrc] = useState<string | null>(() => {
+		const cached = thumbSrcCache.get(path);
+		if (cached) return cached;
+		return resolveThumbnailApi() ? null : convertFileSrc(path);
+	});
 	useEffect(() => {
 		setStatus("loading");
+		const cached = thumbSrcCache.get(path);
+		if (cached) {
+			setImgSrc(cached);
+			return;
+		}
+		const getThumb = resolveThumbnailApi();
+		if (!getThumb) {
+			setImgSrc(convertFileSrc(path));
+			return;
+		}
+		let cancelled = false;
+		setImgSrc(null);
+		getThumb(path, THUMB_MAX_DIM)
+			.then((thumbPath) => {
+				if (cancelled) return;
+				const src = convertFileSrc(thumbPath);
+				cacheThumbSrc(path, src);
+				setImgSrc(src);
+			})
+			.catch(() => {
+				if (!cancelled) setImgSrc(convertFileSrc(path));
+			});
+		return () => {
+			cancelled = true;
+		};
 	}, [path]);
 
 	return (
@@ -209,14 +279,18 @@ function AnnotationThumbTile({
 						{status === "loading" && (
 							<ImageIcon size={14} className="absolute text-[var(--text-30)]" aria-hidden="true" />
 						)}
-						<img
-							src={convertFileSrc(path)}
-							alt={alt}
-							onLoad={() => setStatus("loaded")}
-							onError={() => setStatus("error")}
-							className={`h-full w-full object-cover transition-opacity duration-150 ${status === "loaded" ? "opacity-100" : "opacity-0"}`}
-							draggable={false}
-						/>
+						{imgSrc && (
+							<img
+								src={imgSrc}
+								alt={alt}
+								loading="lazy"
+								decoding="async"
+								onLoad={() => setStatus("loaded")}
+								onError={() => setStatus("error")}
+								className={`h-full w-full object-cover transition-opacity duration-150 ${status === "loaded" ? "opacity-100" : "opacity-0"}`}
+								draggable={false}
+							/>
+						)}
 					</>
 				)}
 				<div className="pointer-events-none absolute inset-0 bg-white/10 opacity-0 transition-opacity duration-150 group-hover/thumb:opacity-100" />

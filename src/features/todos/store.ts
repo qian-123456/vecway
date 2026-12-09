@@ -35,7 +35,7 @@ export const useTodos = create<TodosState>((set, get) => ({
 	refresh: async () => {
 		try {
 			const [todos, counts] = await Promise.all([
-				todosList(true),
+				todosList(false),
 				todosCounts(),
 			]);
 			const openCount = todos.filter((t) => t.status === "open").length;

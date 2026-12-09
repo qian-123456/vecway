@@ -3,7 +3,6 @@
  * come from `textAnnotationsOf`, the same numbering as the outgoing `[n]` blocks. */
 
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import {
 	sideChatAnnKey,
 	useComposer,
@@ -17,10 +16,12 @@ import {
 	collectTextSegments,
 	locateQuote,
 	messageQuoteRoot,
+	normalizeWithMap,
 	segmentRange,
+	type NormalizedText,
 	type TextSegment,
 } from "./annotationAnchor";
-import { RangeHighlightOverlay } from "./rangeHighlightGeometry";
+import { type HighlightRect, RangeHighlightOverlay } from "./rangeHighlightGeometry";
 
 const MARKER_PX = 20;
 /** How far the badge dips into the quote's first line (it sits on the line, not
@@ -126,43 +127,66 @@ function docMarkerSources(
  * the same one `formatWithAnnotations` writes into the outgoing message.
  */
 export function markerSources(
-    main: readonly Annotation[],
-    sidechat: readonly Annotation[],
-    docFile?: string,
+	main: readonly Annotation[],
+	sidechat: readonly Annotation[],
+	docFile?: string,
 ): MarkerSource[] {
-    return [
-        ...messageMarkerSources(main, "main"),
-        ...messageMarkerSources(sidechat, "sidechat"),
-        ...(docFile ? docMarkerSources(main, "main", docFile) : []),
-        ...(docFile ? docMarkerSources(sidechat, "sidechat", docFile) : []),
-    ];
+	if (docFile) {
+		return [
+			...docMarkerSources(main, "main", docFile),
+			...docMarkerSources(sidechat, "sidechat", docFile),
+		];
+	}
+	return [
+		...messageMarkerSources(main, "main"),
+		...messageMarkerSources(sidechat, "sidechat"),
+	];
 }
-
 
 interface ItemText {
 	el: HTMLElement;
 	text: string;
+	normalized: NormalizedText;
 	segments: TextSegment<Text>[];
 }
 
+interface ClipInfo {
+	clipsX: boolean;
+	clipsY: boolean;
+	box: DOMRect | null;
+}
+
 /** Intersects a text fragment with its scroll/clip ancestors, up to `stop`. */
-function visibleRectWithin(range: Range, rect: DOMRect, stop: HTMLElement): DOMRect | null {
+function visibleRectWithin(
+	range: Range,
+	rect: DOMRect,
+	stop: HTMLElement,
+	clipCache: Map<Element, ClipInfo>,
+): DOMRect | null {
 	let { left, right, top, bottom } = rect;
 	const start = range.startContainer;
 	let el: Element | null = start instanceof Element ? start : start.parentElement;
 	for (; el && el !== stop; el = el.parentElement) {
-		const style = getComputedStyle(el);
-		const clipsY = style.overflowY !== "" && style.overflowY !== "visible";
-		const clipsX = style.overflowX !== "" && style.overflowX !== "visible";
-		if (!clipsY && !clipsX) continue;
-		const box = el.getBoundingClientRect();
-		if (clipsY) {
-			top = Math.max(top, box.top);
-			bottom = Math.min(bottom, box.bottom);
+		let info = clipCache.get(el);
+		if (!info) {
+			const style = getComputedStyle(el);
+			const clipsY = style.overflowY !== "" && style.overflowY !== "visible";
+			const clipsX = style.overflowX !== "" && style.overflowX !== "visible";
+			info = {
+				clipsX,
+				clipsY,
+				box: clipsX || clipsY ? el.getBoundingClientRect() : null,
+			};
+			clipCache.set(el, info);
 		}
-		if (clipsX) {
-			left = Math.max(left, box.left);
-			right = Math.min(right, box.right);
+		if (!info.box) continue;
+		if (info.clipsY) {
+			top = Math.max(top, info.box.top);
+			bottom = Math.min(bottom, info.box.bottom);
+		}
+		if (info.clipsX) {
+			left = Math.max(left, info.box.left);
+			right = Math.min(right, info.box.right);
 		}
 		if (right <= left || bottom <= top) return null;
 	}
@@ -178,24 +202,35 @@ export function measureMarkers(
 	container: HTMLElement,
 	sources: readonly MarkerSource[],
 	ranges: Range[],
+	hitRects?: HighlightRect[][],
 ): MarkerPos[] {
 	const cRect = container.getBoundingClientRect();
 	const { scrollTop, scrollLeft, clientWidth } = container;
 	const maxLeft = scrollLeft + Math.max(0, clientWidth - MARKER_PX - EDGE_PX);
 	const itemTexts = new Map<string, ItemText | null>();
+	const clipCache = new Map<Element, ClipInfo>();
 	const out: MarkerPos[] = [];
 
-    for (const src of sources) {
-        const key = JSON.stringify([src.itemId, src.answerPart, src.docFile]);
-        let item = itemTexts.get(key);
-        if (item === undefined) {
-            const el = src.docFile ? container : src.itemId ? messageQuoteRoot(src.itemId, src.answerPart) : null;
-            item = el && container.contains(el) ? { el, ...collectTextSegments(el) } : null;
-            itemTexts.set(key, item);
-        }
-        if (!item) continue;
+	for (const src of sources) {
+		const key = `${src.itemId ?? ""}\0${src.answerPart ?? ""}\0${src.docFile ?? ""}`;
+		let item = itemTexts.get(key);
+		if (item === undefined) {
+			const el = src.docFile
+				? container
+				: src.itemId
+					? messageQuoteRoot(src.itemId, src.answerPart)
+					: null;
+			if (el && container.contains(el)) {
+				const collected = collectTextSegments(el);
+				item = { el, ...collected, normalized: normalizeWithMap(collected.text) };
+			} else {
+				item = null;
+			}
+			itemTexts.set(key, item);
+		}
+		if (!item) continue;
 
-		const hit = locateQuote(item.text, src.quote, src.occurrence);
+		const hit = locateQuote(item.normalized, src.quote, src.occurrence);
 		if (!hit) continue;
 		const range = segmentRange(item.segments, hit.start, hit.end);
 		if (!range) continue;
@@ -203,16 +238,31 @@ export function measureMarkers(
 		// be scrolled out while the rest of the quote is still visible. Anchor to
 		// the first visible fragment, clipped to the nested scroller, but retain
 		// the full range for highlighting. Fully collapsed quotes stay hidden.
-		const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+		const rawRects = range.getClientRects();
+		const rects: DOMRect[] = [];
+		for (let i = 0; i < rawRects.length; i++) {
+			const r = rawRects[i];
+			if (r.width > 0 && r.height > 0) rects.push(r);
+		}
 		if (rects.length === 0) rects.push(range.getBoundingClientRect());
 		let first: DOMRect | null = null;
 		for (const rect of rects) {
 			if (rect.width === 0 && rect.height === 0) continue;
-			first = visibleRectWithin(range, rect, item.el);
+			first = visibleRectWithin(range, rect, item.el, clipCache);
 			if (first) break;
 		}
 		if (!first) continue;
 		ranges.push(range);
+		if (hitRects) {
+			hitRects.push(
+				rects.map((r) => ({
+					left: r.left - cRect.left + scrollLeft,
+					top: r.top - cRect.top + scrollTop,
+					width: r.width,
+					height: r.height,
+				})),
+			);
+		}
 
 		// Centered over the quote's first character, just above its line, and
 		// clamped so it never leaves the container.
@@ -232,40 +282,98 @@ export function measureMarkers(
 	return out;
 }
 
-function sameMarkers(a: readonly MarkerPos[], b: readonly MarkerPos[]): boolean {
+function sameMarkerPositions(a: readonly MarkerPos[], b: readonly MarkerPos[]): boolean {
 	if (a.length !== b.length) return false;
-	return a.every((m, i) => {
+	for (let i = 0; i < a.length; i++) {
+		const m = a[i];
 		const o = b[i];
-		return (
-			m.id === o.id &&
-			m.n === o.n &&
-			m.kind === o.kind &&
-			m.itemId === o.itemId &&
-			m.title === o.title &&
-			m.top === o.top &&
-			m.left === o.left
-		);
-	});
+		if (
+			m.id !== o.id ||
+			m.kind !== o.kind ||
+			m.itemId !== o.itemId ||
+			m.top !== o.top ||
+			m.left !== o.left
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function sameRanges(a: readonly Range[], b: readonly Range[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (
+			a[i].startContainer !== b[i].startContainer ||
+			a[i].startOffset !== b[i].startOffset ||
+			a[i].endContainer !== b[i].endContainer ||
+			a[i].endOffset !== b[i].endOffset
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function isIgnoredMutationTarget(node: Node, layer: HTMLElement | null): boolean {
+	if (layer && layer.contains(node)) return true;
+	const el = node instanceof Element ? node : node.parentElement;
+	return Boolean(el?.closest("[data-annotation-overlay]"));
+}
+
+function isIgnoredMutationRecord(r: MutationRecord, layer: HTMLElement | null): boolean {
+	if (isIgnoredMutationTarget(r.target, layer)) return true;
+	if (r.type === "childList" && (r.addedNodes.length > 0 || r.removedNodes.length > 0)) {
+		const allOverlay = (nodes: NodeList) => {
+			for (let i = 0; i < nodes.length; i++) {
+				const n = nodes[i];
+				if (!(n instanceof Element) || !n.hasAttribute("data-annotation-overlay")) return false;
+			}
+			return true;
+		};
+		if (allOverlay(r.addedNodes) && allOverlay(r.removedNodes)) return true;
+	}
+	return false;
 }
 
 function MarkerLayer({
-    sessionId,
-    containerRef,
-    sources,
+	sessionId,
+	containerRef,
+	sources,
 }: {
-    sessionId: string;
-    containerRef: RefObject<HTMLElement | null>;
-    sources: MarkerSource[];
+	sessionId: string;
+	containerRef: RefObject<HTMLElement | null>;
+	sources: MarkerSource[];
 }) {
-    const layerRef = useRef<HTMLDivElement>(null);
-    const [markers, setMarkers] = useState<MarkerPos[]>([]);
-    const [savedRanges, setSavedRanges] = useState<Range[]>([]);
-    const rangesRef = useRef<Range[]>([]);
-    const markersRef = useRef<MarkerPos[]>([]);
-    const main = useComposer((s) => s.annotations[sessionId] ?? EMPTY_ANNOTATIONS);
-    const side = useComposer((s) => s.annotations[sideChatAnnKey(sessionId)] ?? EMPTY_ANNOTATIONS);
-    const storeKeyOf = (kind: MarkerKind) => (kind === "main" ? sessionId : sideChatAnnKey(sessionId));
-    const [active, setActive] = useState<{ id: string; anchor: Anchor } | null>(null);
+	const layerRef = useRef<HTMLDivElement>(null);
+	const [markers, setMarkers] = useState<MarkerPos[]>([]);
+	const [savedRanges, setSavedRanges] = useState<Range[]>([]);
+	const hitRectsRef = useRef<HighlightRect[][]>([]);
+	const markersRef = useRef<MarkerPos[]>([]);
+	const sourcesRef = useRef<MarkerSource[]>(sources);
+	sourcesRef.current = sources;
+	// Decouple geometry measurement from comment/title/locale edits: only re-measure
+	// when anchor identity or quote location changes, never when a note's text is edited.
+	const anchorKey = useMemo(
+		() =>
+			sources
+				.map(
+					(s) =>
+						`${s.id}\0${s.kind}\0${s.itemId ?? ""}\0${s.answerPart ?? ""}\0${s.docFile ?? ""}\0${s.occurrence ?? ""}\0${s.quote}`,
+				)
+				.join("\x1f"),
+		[sources],
+	);
+	const sourceById = useMemo(() => {
+		const map = new Map<string, MarkerSource>();
+		for (const s of sources) map.set(s.id, s);
+		return map;
+	}, [sources]);
+	const scheduleRef = useRef<() => void>(() => {});
+	const main = useComposer((s) => s.annotations[sessionId] ?? EMPTY_ANNOTATIONS);
+	const side = useComposer((s) => s.annotations[sideChatAnnKey(sessionId)] ?? EMPTY_ANNOTATIONS);
+	const storeKeyOf = (kind: MarkerKind) => (kind === "main" ? sessionId : sideChatAnnKey(sessionId));
+	const [active, setActive] = useState<{ id: string; anchor: Anchor } | null>(null);
 	// The popover closes on pointerdown; the click that follows on the same
 	// marker/text must not reopen it (re-click = toggle closed).
 	const closedAt = useRef<{ id: string; at: number } | null>(null);
@@ -299,23 +407,26 @@ function MarkerLayer({
 			frame = 0;
 			if (disposed) return;
 			const ranges: Range[] = [];
-			const next = measureMarkers(container, sources, ranges);
-            setSavedRanges(ranges);
-			rangesRef.current = ranges;
+			const hitRects: HighlightRect[][] = [];
+			const next = measureMarkers(container, sourcesRef.current, ranges, hitRects);
+			const positionsSame = sameMarkerPositions(markersRef.current, next);
+			hitRectsRef.current = hitRects;
 			markersRef.current = next;
-			setMarkers((prev) => (sameMarkers(prev, next) ? prev : next));
+			setSavedRanges((prev) => (positionsSame && sameRanges(prev, ranges) ? prev : ranges));
+			setMarkers((prev) => (sameMarkerPositions(prev, next) ? prev : next));
 		};
-		// Coalesce bursts of DOM/resize events into one measurement per frame.
+		// Coalesce bursts of DOM/resize/nested-scroll events into one measurement per frame.
 		const schedule = () => {
 			if (frame === 0) frame = requestAnimationFrame(measure);
 		};
+		scheduleRef.current = schedule;
 
 		const resizeObserver = new ResizeObserver(schedule);
 		resizeObserver.observe(container);
 		const mutationObserver = new MutationObserver((records) => {
-			// Our own marker updates live inside the container; ignore them or the
-			// layer would re-measure itself forever.
-			if (layer && records.every((r) => layer.contains(r.target))) return;
+			// Ignore our own marker layer and any RangeHighlightOverlay (saved, native,
+			// or pending) so selection/highlight DOM updates never cascade into measure().
+			if (records.every((r) => isIgnoredMutationRecord(r, layer))) return;
 			schedule();
 		});
 		mutationObserver.observe(container, {
@@ -331,40 +442,70 @@ function MarkerLayer({
 		// Nested scrollers (code blocks, tables) move the quoted text without any
 		// DOM mutation. `scroll` does not bubble, so listen in the capture phase;
 		// the container's own scroll carries the markers with it and needs no work.
-		// Measured and committed synchronously: deferring to a frame makes the
-		// badge trail the text by a frame, which reads as damping.
 		const onNestedScroll = (e: Event) => {
 			if (e.target === container) return;
-			if (frame !== 0) cancelAnimationFrame(frame);
-			flushSync(measure);
+			schedule();
 		};
 		container.addEventListener("scroll", onNestedScroll, { capture: true, passive: true });
 		schedule();
 
 		return () => {
 			disposed = true;
-            setSavedRanges([]);
+			scheduleRef.current = () => {};
 			if (frame !== 0) cancelAnimationFrame(frame);
 			resizeObserver.disconnect();
 			mutationObserver.disconnect();
 			window.removeEventListener("resize", schedule);
 			container.removeEventListener("scroll", onNestedScroll, { capture: true });
 		};
-    }, [containerRef, sources]);
+	}, [containerRef]);
+
+	// Re-measure when anchored sources are added, removed, or moved (without tearing
+	// down observers or flashing saved highlights).
+	useEffect(() => {
+		scheduleRef.current();
+	}, [anchorKey]);
 
 	// Highlights have no DOM, so hover/click on annotated text hit-tests the
-	// painted ranges against the pointer position.
+	// cached scroll-space geometry rects against the pointer position.
 	useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;
 		let frame = 0;
 		let point = { x: 0, y: 0 };
+		let cachedContainerRect: DOMRect | null = null;
+		const invalidateRect = () => {
+			cachedContainerRect = null;
+		};
+		const getContainerRect = () => {
+			if (!cachedContainerRect) cachedContainerRect = container.getBoundingClientRect();
+			return cachedContainerRect;
+		};
 		const hit = (x: number, y: number) => {
-			for (let i = 0; i < rangesRef.current.length; i++) {
-				for (const r of rangesRef.current[i].getClientRects()) {
-					if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+			const rectGroups = hitRectsRef.current;
+			if (rectGroups.length === 0) return null;
+			const cRect = getContainerRect();
+			const scrollLeft = container.scrollLeft;
+			const scrollTop = container.scrollTop;
+			const cx = x - cRect.left + scrollLeft;
+			const cy = y - cRect.top + scrollTop;
+			for (let i = 0; i < rectGroups.length; i++) {
+				const rects = rectGroups[i];
+				for (let j = 0; j < rects.length; j++) {
+					const r = rects[j];
+					if (cx >= r.left && cx <= r.left + r.width && cy >= r.top && cy <= r.top + r.height) {
 						const m = markersRef.current[i];
-						if (m) return { m, rect: r };
+						if (m) {
+							return {
+								m,
+								rect: new DOMRect(
+									r.left + cRect.left - scrollLeft,
+									r.top + cRect.top - scrollTop,
+									r.width,
+									r.height,
+								),
+							};
+						}
 					}
 				}
 			}
@@ -375,6 +516,7 @@ function MarkerLayer({
 			return !!sel && !sel.isCollapsed;
 		};
 		const onMove = (e: MouseEvent) => {
+			if (hitRectsRef.current.length === 0) return;
 			if (layerRef.current?.contains(e.target as Node)) return;
 			if (e.buttons !== 0 || selecting()) {
 				aim(null);
@@ -393,6 +535,7 @@ function MarkerLayer({
 			const t = e.target as Element;
 			if (layerRef.current?.contains(t) || t.closest("a,button,input,textarea")) return;
 			if (selecting()) return;
+			cachedContainerRect = null;
 			const h = hit(e.clientX, e.clientY);
 			if (!h) return;
 			aim(null);
@@ -402,11 +545,13 @@ function MarkerLayer({
 		container.addEventListener("mousemove", onMove);
 		container.addEventListener("mouseleave", onLeave);
 		container.addEventListener("click", onClick);
+		window.addEventListener("resize", invalidateRect);
 		return () => {
 			if (frame !== 0) cancelAnimationFrame(frame);
 			container.removeEventListener("mousemove", onMove);
 			container.removeEventListener("mouseleave", onLeave);
 			container.removeEventListener("click", onClick);
+			window.removeEventListener("resize", invalidateRect);
 		};
 	}, [containerRef, aim, pressClosed]);
 
@@ -423,43 +568,49 @@ function MarkerLayer({
 		return list.find((a) => a.id === id);
 	};
 	const activeMarker = active ? markers.find((m) => m.id === active.id) : undefined;
-	const activeAnn = activeMarker ? lookup(activeMarker.id, activeMarker.kind) : undefined;
+	const activeSource = activeMarker ? sourceById.get(activeMarker.id) ?? activeMarker : undefined;
+	const activeAnn = activeSource ? lookup(activeSource.id, activeSource.kind) : undefined;
 	const hoverMarker = hover && !active ? markers.find((m) => m.id === hover.id) : undefined;
-	const hoverAnn = hoverMarker ? lookup(hoverMarker.id, hoverMarker.kind) : undefined;
+	const hoverSource = hoverMarker ? sourceById.get(hoverMarker.id) ?? hoverMarker : undefined;
+	const hoverAnn = hoverSource ? lookup(hoverSource.id, hoverSource.kind) : undefined;
 
 	return (
 		<>
-            <RangeHighlightOverlay rootRef={containerRef} ranges={savedRanges} tone="saved" />
+			<RangeHighlightOverlay rootRef={containerRef} ranges={savedRanges} tone="saved" />
 			<div
 				ref={layerRef}
 				className="pointer-events-none absolute left-0 top-0 h-0 w-full"
 			>
-				{markers.map((m) => (
-					<button
-						key={m.id}
-						type="button"
-						aria-label={m.title}
-						onClick={(e) => {
-							aim(null);
-							if (pressClosed(m.id)) return;
-							setActive({ id: m.id, anchor: e.currentTarget });
-						}}
-						onMouseEnter={(e) => aim(m.id, e.currentTarget)}
-						onMouseLeave={() => aim(null)}
-						style={{ top: m.top, left: m.left }}
-						className={`pointer-events-auto absolute z-10 flex h-5 w-5 items-center justify-center rounded-full ${KIND_CLASS[m.kind]} text-[11px] leading-none text-[var(--accent-fg)] shadow-sm transition-transform hover:scale-110`}
-					>
-						{m.n}
-					</button>
-				))}
+				{markers.map((m) => {
+					const latest = sourceById.get(m.id);
+					if (!latest) return null;
+					return (
+						<button
+							key={m.id}
+							type="button"
+							aria-label={latest.title}
+							onClick={(e) => {
+								aim(null);
+								if (pressClosed(m.id)) return;
+								setActive({ id: m.id, anchor: e.currentTarget });
+							}}
+							onMouseEnter={(e) => aim(m.id, e.currentTarget)}
+							onMouseLeave={() => aim(null)}
+							style={{ top: m.top, left: m.left }}
+							className={`pointer-events-auto absolute z-10 flex h-5 w-5 items-center justify-center rounded-full ${KIND_CLASS[latest.kind]} text-[11px] leading-none text-[var(--accent-fg)] shadow-sm transition-transform hover:scale-110`}
+						>
+							{latest.n}
+						</button>
+					);
+				})}
 			</div>
-			{active && activeMarker && activeAnn && (
+			{active && activeSource && activeAnn && (
 				<AnnotationNotePopover
 					key={active.id}
 					anchor={active.anchor}
-					storeKey={storeKeyOf(activeMarker.kind)}
+					storeKey={storeKeyOf(activeSource.kind)}
 					annotation={activeAnn}
-					n={activeMarker.n}
+					n={activeSource.n}
 					scrollTarget={containerRef.current}
 					onClose={() => {
 						closedAt.current = { id: active.id, at: performance.now() };
@@ -467,8 +618,8 @@ function MarkerLayer({
 					}}
 				/>
 			)}
-			{hover && hoverMarker && hoverAnn && (
-				<AnnotationHoverCard anchor={hover.anchor} annotation={hoverAnn} n={hoverMarker.n} />
+			{hover && hoverSource && hoverAnn && (
+				<AnnotationHoverCard anchor={hover.anchor} annotation={hoverAnn} n={hoverSource.n} />
 			)}
 		</>
 	);
