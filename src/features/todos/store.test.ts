@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { todosList } from "../../lib/ipc";
 import { startTodos, stopTodos, useTodos } from "./store";
 
 const mockUnlisten = vi.fn();
@@ -28,12 +29,13 @@ describe("todos store listener lifecycle", () => {
 		mockOnTodosChanged.mockResolvedValue(mockUnlisten);
 	});
 
-	it("startTodos subscribes to onTodosChanged and calls refresh", async () => {
+	it("startTodos subscribes to onTodosChanged and requests only open todos (includeClosed=false)", async () => {
 		const refreshSpy = vi.spyOn(useTodos.getState(), "refresh");
 		await startTodos();
 
 		expect(mockOnTodosChanged).toHaveBeenCalledTimes(1);
 		expect(refreshSpy).toHaveBeenCalled();
+		expect(todosList).toHaveBeenCalledWith(false);
 	});
 
 	it("startTodos is idempotent when already subscribed", async () => {

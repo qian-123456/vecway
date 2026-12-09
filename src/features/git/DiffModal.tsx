@@ -12,7 +12,7 @@ import {
 	WrapText,
 	X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Z_LAYER } from "../../components/FloatingLayer";
 import {
@@ -105,7 +105,7 @@ function StatusBadge({ file }: { file: DiffFile }) {
 }
 
 /** Line number gutter cell with the hover "+" annotation button. */
-function Gutter({
+const Gutter = memo(function Gutter({
 	nos,
 	onAdd,
 	group,
@@ -152,6 +152,119 @@ function Gutter({
 			)}
 		</div>
 	);
+});
+
+/** Isolated annotation input bar so typing never re-renders thousands of diff rows. */
+function DiffAnnotationBar({
+	sessionId,
+	onCancel,
+	onSubmit,
+	onSendToAgent,
+}: {
+	sessionId: string | null;
+	onCancel: () => void;
+	onSubmit: (comment: string, closeAfter: boolean) => void;
+	onSendToAgent: (comment: string) => Promise<boolean>;
+}) {
+	const { t } = useT();
+	const [comment, setComment] = useState("");
+	const [sending, setSending] = useState(false);
+
+	const handleSubmit = (closeAfter: boolean) => {
+		onSubmit(comment, closeAfter);
+		setComment("");
+	};
+
+	const handleSend = async () => {
+		if (sending) return;
+		setSending(true);
+		try {
+			const ok = await onSendToAgent(comment);
+			if (ok) setComment("");
+		} finally {
+			setSending(false);
+		}
+	};
+
+	return (
+		<div className="flex flex-col gap-2.5 hairline-t bg-[var(--bg)] p-3">
+			{sessionId ? (
+				<>
+					<textarea
+						autoFocus
+						value={comment}
+						onChange={(e) => setComment(e.target.value)}
+						onKeyDown={(e) => {
+							if (isComposing(e)) return;
+							if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+								e.preventDefault();
+								handleSubmit(true);
+							}
+						}}
+						placeholder={t("git.diff.commentPlaceholder")}
+						rows={2}
+						className="min-w-0 w-full resize-none rounded-xl hairline bg-[var(--bg-panel)] p-2.5 text-xs text-neutral-200 outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)] transition-colors"
+					/>
+					<div className="flex items-center justify-between gap-2">
+						<div className="text-[11px] text-neutral-400">
+							{t("git.diff.shortcutHintPrefix")}
+							<kbd className="rounded-md hairline bg-[var(--bg-active-fill)] px-1.5 py-0.5 text-neutral-300 font-mono text-[10px]">
+								Cmd+Enter
+							</kbd>{" "}
+							{t("git.diff.shortcutHintSuffix")}
+						</div>
+						<div className="flex items-center gap-2">
+							<button
+								type="button"
+								onClick={onCancel}
+								className="press-scale rounded-lg px-2.5 py-1 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] hover:text-neutral-200 transition-colors"
+							>
+								{t("common.cancel")}
+							</button>
+							<button
+								type="button"
+								onClick={() => handleSubmit(false)}
+								className="press-scale rounded-lg hairline bg-[var(--bg-active-fill)] px-2.5 py-1 text-xs text-neutral-300 hover:bg-[var(--bg-hover)] transition-colors"
+								title={t("git.diff.draftOnlyTitle")}
+							>
+								{t("git.diff.draftOnly")}
+							</button>
+							<button
+								type="button"
+								disabled={sending}
+								onClick={() => void handleSend()}
+								className="press-scale flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-strong)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-colors"
+								title={t("git.diff.sendToAgentTitle")}
+							>
+								<Send size={13} /> {sending ? t("git.diff.sending") : t("git.diff.sendToAgent")}
+							</button>
+							<button
+								type="button"
+								onClick={() => handleSubmit(true)}
+								className="press-scale flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 transition-colors"
+								title={t("git.diff.submitAndCloseTitle")}
+							>
+								<MessageSquarePlus size={14} /> {t("git.diff.submitAndClose")}
+							</button>
+						</div>
+					</div>
+				</>
+			) : (
+				<div className="flex items-center justify-between">
+					<span className="text-xs text-neutral-400">
+						{t("git.diff.selectSessionFirst")}
+					</span>
+					<button
+						type="button"
+						onClick={onCancel}
+						className="press-scale rounded-lg px-2.5 py-1 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] transition-colors"
+					>
+						{t("common.cancel")}
+					</button>
+				</div>
+			)}
+		</div>
+	);
 }
 
 /**
@@ -174,9 +287,7 @@ export function DiffModal({
 	const [error, setError] = useState<string | null>(null);
 	const [reloadNonce, setReloadNonce] = useState(0);
 	const [sel, setSel] = useState<[number, number] | null>(null);
-	const [comment, setComment] = useState("");
 	const [note, setNote] = useState<string | null>(null);
-	const [sending, setSending] = useState(false);
 	const [visibleCount, setVisibleCount] = useState(RENDER_CHUNK);
 	const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set());
 	const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -224,6 +335,20 @@ export function DiffModal({
 
 	const lines = useMemo(() => (text ? parseUnifiedDiff(text) : []), [text]);
 	const files = useMemo(() => groupDiffFiles(lines), [lines]);
+	// Cache syntax-highlighted ReactNodes per parsed diff so selection, scrolling,
+	// and view switches never re-run regex tokenization over already-highlighted lines.
+	const highlightCache = useMemo(() => new Map<number, ReactNode>(), [lines]);
+	const getHighlighted = useCallback(
+		(index: number): ReactNode => {
+			const cached = highlightCache.get(index);
+			if (cached !== undefined) return cached;
+			const l = lines[index];
+			const node = l ? renderHighlightedCode(l.text, l.kind) : null;
+			highlightCache.set(index, node);
+			return node;
+		},
+		[highlightCache, lines],
+	);
 	// Build both views' row lists once per diff so toggling views never re-parses.
 	const fileRows = useMemo<FileRows[]>(
 		() =>
@@ -249,12 +374,16 @@ export function DiffModal({
 		[files, lines],
 	);
 
-	const realFiles = files.filter((f) => f.path !== null);
+	const realFiles = useMemo(() => files.filter((f) => f.path !== null), [files]);
 	const multiFile = realFiles.length > 1;
 	const showSidebar = multiFile && sidebarOpen;
-	const totals = realFiles.reduce(
-		(acc, f) => ({ adds: acc.adds + f.adds, dels: acc.dels + f.dels }),
-		{ adds: 0, dels: 0 },
+	const totals = useMemo(
+		() =>
+			realFiles.reduce(
+				(acc, f) => ({ adds: acc.adds + f.adds, dels: acc.dels + f.dels }),
+				{ adds: 0, dels: 0 },
+			),
+		[realFiles],
 	);
 	const contentWidth = dialogWidth - (showSidebar ? SIDEBAR_WIDTH : 0);
 	const viewMode: "unified" | "split" =
@@ -374,7 +503,7 @@ export function DiffModal({
 						{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}
 					</span>
 					<span className={clsx("select-text min-w-0 flex-1 pr-3", codeClass)}>
-						{renderHighlightedCode(l.text, l.kind)}
+						{getHighlighted(i)}
 					</span>
 				</div>
 			);
@@ -412,7 +541,7 @@ export function DiffModal({
 					{cell.kind === changed ? (side === "left" ? "-" : "+") : " "}
 				</span>
 				<span className={clsx("select-text min-w-0 flex-1 pr-3", codeClass)}>
-					{renderHighlightedCode(cell.text, cell.kind)}
+					{getHighlighted(cell.origIdx)}
 				</span>
 			</div>
 		);
@@ -442,7 +571,7 @@ export function DiffModal({
 		</button>
 	);
 
-	const submitAnnotation = (closeAfter = true) => {
+	const submitAnnotation = (commentText: string, closeAfter = true) => {
 		if (!sel || !sessionId) return;
 		const segments = describeSelectionSegments(lines, sel[0], sel[1]);
 		if (segments.length === 0) return;
@@ -451,7 +580,7 @@ export function DiffModal({
 			addAnnotation(sessionId, {
 				source: "diff",
 				...seg,
-				comment: comment.trim() || undefined,
+				comment: commentText.trim() || undefined,
 			});
 		}
 
@@ -463,7 +592,6 @@ export function DiffModal({
 		}
 
 		setSel(null);
-		setComment("");
 		if (closeAfter) {
 			onClose();
 		} else {
@@ -481,20 +609,19 @@ export function DiffModal({
 		}
 	};
 
-	const sendToAgent = async () => {
-		if (!sel || !sessionId || sending) return;
+	const sendToAgent = async (commentText: string): Promise<boolean> => {
+		if (!sel || !sessionId) return false;
 		const segments = describeSelectionSegments(lines, sel[0], sel[1]);
-		if (segments.length === 0) return;
+		if (segments.length === 0) return false;
 
 		const parts = segments.map((d, idx) => {
 			const fileDesc = d.file ? `文件: ${d.file}` : `差异: ${title}`;
 			const lineDesc = d.lines ? ` 第 ${d.lines} 行` : "";
 			return `### 片段 ${idx + 1} (${fileDesc}${lineDesc})\n\`\`\`diff\n${d.text}\n\`\`\``;
 		});
-		const userComment = comment.trim() ? `批注说明：${comment.trim()}\n\n` : "";
+		const userComment = commentText.trim() ? `批注说明：${commentText.trim()}\n\n` : "";
 		const promptText = `请处理以下代码差异批注：\n${userComment}${parts.join("\n\n")}`;
 
-		setSending(true);
 		try {
 			await dispatchPrompt(sessionId, promptText);
 			toast.success(
@@ -503,12 +630,11 @@ export function DiffModal({
 					: t("git.diff.sentToAgent"),
 			);
 			setSel(null);
-			setComment("");
 			onClose();
+			return true;
 		} catch (e) {
 			toast.error(errMsg(e));
-		} finally {
-			setSending(false);
+			return false;
 		}
 	};
 
@@ -726,83 +852,12 @@ export function DiffModal({
 
 				{/* Selection & Annotation Bar */}
 				{sel && (
-					<div className="flex flex-col gap-2.5 hairline-t bg-[var(--bg)] p-3">
-						{sessionId ? (
-							<>
-								<textarea
-									autoFocus
-									value={comment}
-									onChange={(e) => setComment(e.target.value)}
-									onKeyDown={(e) => {
-										if (isComposing(e)) return;
-										if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-											e.preventDefault();
-											submitAnnotation(true);
-										}
-									}}
-									placeholder={t("git.diff.commentPlaceholder")}
-									rows={2}
-									className="min-w-0 w-full resize-none rounded-xl hairline bg-[var(--bg-panel)] p-2.5 text-xs text-neutral-200 outline-none focus:ring-1 focus:ring-[color-mix(in_srgb,var(--accent)_50%,transparent)] transition-colors"
-								/>
-								<div className="flex items-center justify-between gap-2">
-									<div className="text-[11px] text-neutral-400">
-										{t("git.diff.shortcutHintPrefix")}
-										<kbd className="rounded-md hairline bg-[var(--bg-active-fill)] px-1.5 py-0.5 text-neutral-300 font-mono text-[10px]">
-											Cmd+Enter
-										</kbd>{" "}
-										{t("git.diff.shortcutHintSuffix")}
-									</div>
-									<div className="flex items-center gap-2">
-										<button
-											type="button"
-											onClick={() => setSel(null)}
-											className="press-scale rounded-lg px-2.5 py-1 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] hover:text-neutral-200 transition-colors"
-										>
-											{t("common.cancel")}
-										</button>
-										<button
-											type="button"
-											onClick={() => submitAnnotation(false)}
-											className="press-scale rounded-lg hairline bg-[var(--bg-active-fill)] px-2.5 py-1 text-xs text-neutral-300 hover:bg-[var(--bg-hover)] transition-colors"
-											title={t("git.diff.draftOnlyTitle")}
-										>
-											{t("git.diff.draftOnly")}
-										</button>
-										<button
-											type="button"
-											disabled={sending}
-											onClick={sendToAgent}
-											className="press-scale flex items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--accent-strong)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-colors"
-											title={t("git.diff.sendToAgentTitle")}
-										>
-											<Send size={13} /> {sending ? t("git.diff.sending") : t("git.diff.sendToAgent")}
-										</button>
-										<button
-											type="button"
-											onClick={() => submitAnnotation(true)}
-											className="press-scale flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-fg)] hover:opacity-90 transition-colors"
-											title={t("git.diff.submitAndCloseTitle")}
-										>
-											<MessageSquarePlus size={14} /> {t("git.diff.submitAndClose")}
-										</button>
-									</div>
-								</div>
-							</>
-						) : (
-							<div className="flex items-center justify-between">
-								<span className="text-xs text-neutral-400">
-									{t("git.diff.selectSessionFirst")}
-								</span>
-								<button
-									type="button"
-									onClick={() => setSel(null)}
-									className="press-scale rounded-lg px-2.5 py-1 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] transition-colors"
-								>
-									{t("common.cancel")}
-								</button>
-							</div>
-						)}
-					</div>
+					<DiffAnnotationBar
+						sessionId={sessionId}
+						onCancel={() => setSel(null)}
+						onSubmit={submitAnnotation}
+						onSendToAgent={sendToAgent}
+					/>
 				)}
 			</div>
 		</div>,

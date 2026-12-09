@@ -24,31 +24,36 @@ export interface NormalizedText {
 
 const SPACE_RE = /\s/;
 
+function isSpaceChar(raw: string, i: number): boolean {
+	const code = raw.charCodeAt(i);
+	if (code === 32 || (code >= 9 && code <= 13)) return true;
+	return code > 127 && SPACE_RE.test(raw[i]);
+}
+
 /**
  * Collapses every whitespace run to one space and trims both ends, keeping an
  * offset map back into the raw string so matches can be mapped to raw offsets.
  */
 export function normalizeWithMap(raw: string): NormalizedText {
-	let text = "";
+	const parts: string[] = [];
 	const map: number[] = [];
 	let pendingSpace = -1;
 	for (let i = 0; i < raw.length; i++) {
-		const ch = raw[i];
-		if (SPACE_RE.test(ch)) {
+		if (isSpaceChar(raw, i)) {
 			// Leading whitespace is dropped; runs collapse to the first index.
-			if (text.length > 0 && pendingSpace < 0) pendingSpace = i;
+			if (parts.length > 0 && pendingSpace < 0) pendingSpace = i;
 			continue;
 		}
 		if (pendingSpace >= 0) {
-			text += " ";
+			parts.push(" ");
 			map.push(pendingSpace);
 			pendingSpace = -1;
 		}
-		text += ch;
+		parts.push(raw[i]);
 		map.push(i);
 	}
 	map.push(raw.length);
-	return { text, map };
+	return { text: parts.join(""), map };
 }
 
 /** Longest-first search strings for a quote: its first non-empty line, then prefixes. */
@@ -85,13 +90,13 @@ function needleMatches(hayText: string, needle: string): number[] {
  * without it, or whose message no longer has that many matches, use the first.
  */
 export function locateQuote(
-	haystack: string,
+	haystack: string | NormalizedText,
 	quote: string,
 	occurrence?: number,
 ): { start: number; end: number } | null {
 	const needles = quoteNeedles(quote);
 	if (needles.length === 0) return null;
-	const hay = normalizeWithMap(haystack);
+	const hay = typeof haystack === "string" ? normalizeWithMap(haystack) : haystack;
 	const full = normalizeWithMap(quote).text;
 	for (const needle of needles) {
 		const matches = needleMatches(hay.text, needle);
@@ -191,7 +196,8 @@ export function segmentEndpoints<T>(
 }
 
 /** Text nodes that never appear in a user's selection (or duplicate visible text). */
-const SKIPPED_ANCESTOR = "script, style, .katex-mathml";
+const SKIPPED_ANCESTOR = "script, style, .katex-mathml, [data-annotation-overlay]";
+const BLOCK_SELECTOR = "p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div";
 
 /**
  * Concatenates visible text in document order, separating rendered blocks and
@@ -202,17 +208,20 @@ export function collectTextSegments(root: Element): {
 	text: string;
 	segments: TextSegment<Text>[];
 } {
+	if (root.closest(SKIPPED_ANCESTOR)) return { text: "", segments: [] };
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
 		acceptNode(node) {
-			if (node.parentElement?.closest(SKIPPED_ANCESTOR)) return NodeFilter.FILTER_REJECT;
 			if (node.nodeType === Node.ELEMENT_NODE) {
-				return (node as Element).tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+				const el = node as Element;
+				if (el.matches(SKIPPED_ANCESTOR)) return NodeFilter.FILTER_REJECT;
+				return el.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
 			}
 			return NodeFilter.FILTER_ACCEPT;
 		},
 	});
 	const segments: TextSegment<Text>[] = [];
 	const parts: string[] = [];
+	const blockCache = new Map<Element, Element | null>();
 	let offset = 0;
 	let lastBlock: Element | null = null;
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -223,9 +232,17 @@ export function collectTextSegments(root: Element): {
 		}
 		const data = (node as Text).data;
 		if (data.length === 0) continue;
-		const block = node.parentElement?.closest(
-			"p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, div",
-		) ?? null;
+		const parent = node.parentElement;
+		let block: Element | null = null;
+		if (parent) {
+			const cached = blockCache.get(parent);
+			if (cached !== undefined) {
+				block = cached;
+			} else {
+				block = parent.closest(BLOCK_SELECTOR);
+				blockCache.set(parent, block);
+			}
+		}
 		if (lastBlock !== null && block !== lastBlock) {
 			parts.push("\n");
 			offset += 1;

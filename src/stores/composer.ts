@@ -68,7 +68,7 @@ export interface ComposerState {
 		patch: Partial<Annotation> | string,
 	): void;
 	removeAnnotation(sessionId: string, id: string): void;
-	clearAnnotations(sessionId: string): void;
+	clearAnnotations(sessionId: string, ids?: readonly string[]): void;
 	/**
 	 * Move one annotation between lists (main composer ⇄ side-chat composer);
 	 * preserves fields, assigns a fresh id.
@@ -231,6 +231,83 @@ function loadComposerDrafts(): Pick<ComposerState, "drafts" | "draftIdeas"> {
 		}
 	} catch { /* storage unavailable */ }
 	return { drafts, draftIdeas };
+}
+
+const DRAFT_PERSIST_DEBOUNCE_MS = 250;
+let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDraftSnapshot: {
+	drafts: Record<string, string>;
+	draftIdeas: Record<string, DraftIdea[]>;
+} | null = null;
+let sideChatPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSideChatDrafts: Record<string, string> | null = null;
+
+function cancelDraftPersistTimer(): void {
+	if (draftPersistTimer !== null) {
+		clearTimeout(draftPersistTimer);
+		draftPersistTimer = null;
+	}
+	pendingDraftSnapshot = null;
+}
+
+function cancelSideChatPersistTimer(): void {
+	if (sideChatPersistTimer !== null) {
+		clearTimeout(sideChatPersistTimer);
+		sideChatPersistTimer = null;
+	}
+	pendingSideChatDrafts = null;
+}
+
+function scheduleSaveComposerDrafts(
+	drafts: Record<string, string>,
+	draftIdeas: Record<string, DraftIdea[]>,
+): void {
+	pendingDraftSnapshot = { drafts, draftIdeas };
+	if (draftPersistTimer !== null) clearTimeout(draftPersistTimer);
+	draftPersistTimer = setTimeout(() => {
+		draftPersistTimer = null;
+		const snap = pendingDraftSnapshot;
+		pendingDraftSnapshot = null;
+		if (snap) saveComposerDrafts(snap.drafts, snap.draftIdeas);
+	}, DRAFT_PERSIST_DEBOUNCE_MS);
+}
+
+function scheduleSaveSideChatDrafts(sideChatDrafts: Record<string, string>): void {
+	pendingSideChatDrafts = sideChatDrafts;
+	if (sideChatPersistTimer !== null) clearTimeout(sideChatPersistTimer);
+	sideChatPersistTimer = setTimeout(() => {
+		sideChatPersistTimer = null;
+		const snap = pendingSideChatDrafts;
+		pendingSideChatDrafts = null;
+		if (snap) saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, snap);
+	}, DRAFT_PERSIST_DEBOUNCE_MS);
+}
+
+/** Flush any debounced draft persistence to localStorage immediately. */
+export function flushPendingDraftPersistence(): void {
+	if (draftPersistTimer !== null) {
+		clearTimeout(draftPersistTimer);
+		draftPersistTimer = null;
+	}
+	if (pendingDraftSnapshot) {
+		const snap = pendingDraftSnapshot;
+		pendingDraftSnapshot = null;
+		saveComposerDrafts(snap.drafts, snap.draftIdeas);
+	}
+	if (sideChatPersistTimer !== null) {
+		clearTimeout(sideChatPersistTimer);
+		sideChatPersistTimer = null;
+	}
+	if (pendingSideChatDrafts) {
+		const snap = pendingSideChatDrafts;
+		pendingSideChatDrafts = null;
+		saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, snap);
+	}
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+	window.addEventListener("beforeunload", flushPendingDraftPersistence);
+	window.addEventListener("pagehide", flushPendingDraftPersistence);
 }
 
 function saveComposerDrafts(drafts: Record<string, string>, draftIdeas: Record<string, DraftIdea[]>): void {
@@ -467,10 +544,19 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				),
 			},
 		})),
-	clearAnnotations: (sessionId) =>
-		set((s) => ({
-			annotations: { ...s.annotations, [sessionId]: [] },
-		})),
+	clearAnnotations: (sessionId, ids) =>
+		set((s) => {
+			const list = s.annotations[sessionId];
+			if (!ids) {
+				if (!list?.length) return s;
+				return { annotations: { ...s.annotations, [sessionId]: [] } };
+			}
+			if (!list?.length || ids.length === 0) return s;
+			const drop = new Set(ids);
+			const next = list.filter((a) => !drop.has(a.id));
+			if (next.length === list.length) return s;
+			return { annotations: { ...s.annotations, [sessionId]: next } };
+		}),
 	moveAnnotation: (fromKey, toKey, id) =>
 		set((s) => {
 			if (fromKey === toKey) return s;
@@ -488,7 +574,8 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		}),
 	annotationTarget: loadAnnotationTarget(),
 	setAnnotationTarget: (target) =>
-		set(() => {
+		set((s) => {
+			if (s.annotationTarget === target) return s;
 			try {
 				localStorage.setItem(STORAGE_KEY_ANNOTATION_TARGET, target);
 			} catch {
@@ -671,20 +758,26 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				if (next.length) draftIdeas[sessionId] = next;
 				else delete draftIdeas[sessionId];
 			}
-			saveComposerDrafts(drafts, draftIdeas);
+			scheduleSaveComposerDrafts(drafts, draftIdeas);
 			return { drafts, draftIdeas };
 		}),
-	clearDraft: (sessionId) => get().setDraft(sessionId, ""),
+	clearDraft: (sessionId) => {
+		get().setDraft(sessionId, "");
+		cancelDraftPersistTimer();
+		const s = get();
+		saveComposerDrafts(s.drafts, s.draftIdeas);
+	},
 	sideChatDrafts: loadMap(STORAGE_KEY_SIDECHAT_DRAFTS),
 	setSideChatDraft: (parentId, text) =>
 		set((s) => {
 			const sideChatDrafts = { ...s.sideChatDrafts, [parentId]: text };
-			saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
+			scheduleSaveSideChatDrafts(sideChatDrafts);
 			return { sideChatDrafts };
 		}),
 	clearSideChatDraft: (parentId) =>
 		set((s) => {
 			const sideChatDrafts = { ...s.sideChatDrafts, [parentId]: "" };
+			cancelSideChatPersistTimer();
 			saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
 			return { sideChatDrafts };
 		}),
@@ -710,7 +803,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 				...s.focusNonce,
 				[sessionId]: (s.focusNonce[sessionId] ?? 0) + 1,
 			},
-			collapsed: { ...s.collapsed, [sessionId]: false },
+			...(s.collapsed[sessionId] ? { collapsed: { ...s.collapsed, [sessionId]: false } } : {}),
 		})),
 	prefillHints: {},
 	setPrefillHint: (sessionId, hint) =>
@@ -727,7 +820,10 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			};
 			const drafts = stripOne(s.drafts);
 			const draftIdeas = stripOne(s.draftIdeas);
-			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) saveComposerDrafts(drafts, draftIdeas);
+			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) {
+				cancelDraftPersistTimer();
+				saveComposerDrafts(drafts, draftIdeas);
+			}
 			return {
 				annotations: stripOne(s.annotations),
 				images: stripOne(s.images),
@@ -751,8 +847,12 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			const drafts = strip(s.drafts);
 			const draftIdeas = strip(s.draftIdeas);
 			const sideChatDrafts = strip(s.sideChatDrafts);
-			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) saveComposerDrafts(drafts, draftIdeas);
+			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) {
+				cancelDraftPersistTimer();
+				saveComposerDrafts(drafts, draftIdeas);
+			}
 			if (sideChatDrafts !== s.sideChatDrafts) {
+				cancelSideChatPersistTimer();
 				saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
 			}
 			return {

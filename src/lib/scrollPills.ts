@@ -31,6 +31,15 @@ const PILL_VISIBLE = "scroll-pill--visible";
 const IDLE_MS = 1400;
 const PILL_W = 6;
 const PILL_MIN_H = 32;
+const PRUNE_THROTTLE_MS = 250;
+
+type VisibleBox = {
+	top: number;
+	bottom: number;
+	left: number;
+	right: number;
+	height: number;
+};
 
 type Entry = {
 	el: HTMLElement;
@@ -40,23 +49,48 @@ type Entry = {
 	hovered: boolean;
 	drag: { pointerId: number; startY: number; startScrollTop: number } | null;
 	ro: ResizeObserver;
+	lastRect: VisibleBox | null;
 };
 
 const entries = new Map<HTMLElement, Entry>();
 /** Set by `startScrollPills`: (dis)connects the DOM observer as entries come and go. */
 let onEntriesChange: (() => void) | null = null;
 
+/** Cached `overflowY` scrollability and clipping ancestor lists to avoid calling
+ * `getComputedStyle` on every scroll/wheel/sync frame. Invalidated on
+ * resize and throttled DOM prune. */
+let overflowScrollableCache = new WeakMap<Element, boolean>();
+let clipAncestorsCache = new WeakMap<HTMLElement, Element[]>();
+
+function invalidateStyleCaches(): void {
+	overflowScrollableCache = new WeakMap<Element, boolean>();
+	clipAncestorsCache = new WeakMap<HTMLElement, Element[]>();
+}
+
+function hasVisibleEntry(): boolean {
+	for (const entry of entries.values()) {
+		if (entry.visible) return true;
+	}
+	return false;
+}
+
+function hasScrollableOverflow(el: Element): boolean {
+	const cached = overflowScrollableCache.get(el);
+	if (cached !== undefined) return cached;
+	const st = getComputedStyle(el);
+	const result = st.overflowY === "auto" || st.overflowY === "scroll" || st.overflowY === "overlay";
+	overflowScrollableCache.set(el, result);
+	return result;
+}
+
 function isScrollable(el: Element): boolean {
 	if (!(el instanceof HTMLElement)) return false;
-	const st = getComputedStyle(el);
-	return (
-		/(auto|scroll)/.test(st.overflowY) &&
-		el.scrollHeight > el.clientHeight + 1
-	);
+	return hasScrollableOverflow(el) && el.scrollHeight > el.clientHeight + 1;
 }
 
 /** Find the nearest vertically-scrollable ancestor (or self). */
 function scrollerOf(target: Element | null): HTMLElement | null {
+	if (!target) return null;
 	let el: HTMLElement | null =
 		target === document.body || target === document.documentElement
 			? (document.scrollingElement as HTMLElement | null)
@@ -92,6 +126,7 @@ function entryFor(el: HTMLElement): Entry {
 			hovered: false,
 			drag: null,
 			ro,
+			lastRect: null,
 		};
 		ro.observe(el);
 		attachPillHandlers(e);
@@ -102,18 +137,29 @@ function entryFor(el: HTMLElement): Entry {
 	return entry;
 }
 
+function clippingAncestors(el: HTMLElement): Element[] {
+	const cached = clipAncestorsCache.get(el);
+	if (cached) return cached;
+	const list: Element[] = [];
+	for (let a = el.parentElement; a; a = a.parentElement) {
+		const st = getComputedStyle(a);
+		if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+		list.push(a);
+	}
+	clipAncestorsCache.set(el, list);
+	return list;
+}
+
 /** The scroller's rect intersected with every clipping ancestor and the
  * viewport — a scroller taller than its clipped container (modal body, card)
  * must not draw its pill in the clipped-away region. */
-function visibleRect(el: HTMLElement) {
+function visibleRect(el: HTMLElement): VisibleBox {
 	const r = el.getBoundingClientRect();
 	let top = r.top;
 	let bottom = r.bottom;
 	let left = r.left;
 	let right = r.right;
-	for (let a = el.parentElement; a; a = a.parentElement) {
-		const st = getComputedStyle(a);
-		if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+	for (const a of clippingAncestors(el)) {
 		const ar = a.getBoundingClientRect();
 		top = Math.max(top, ar.top);
 		bottom = Math.min(bottom, ar.bottom);
@@ -214,6 +260,7 @@ function layout(el: HTMLElement, entry: Entry): void {
 	}
 	const { scrollTop, scrollHeight, clientHeight } = el;
 	const { rect, trackH, pillH, maxScroll } = metrics(el);
+	entry.lastRect = rect;
 	if (
 		scrollHeight <= clientHeight + 1 ||
 		rect.height < PILL_MIN_H ||
@@ -370,8 +417,8 @@ function syncVisiblePills(): void {
 			const [a, ea] = vis[i];
 			const [b, eb] = vis[j];
 			if (!ea.visible || !eb.visible) continue;
-			const ra = visibleRect(a);
-			const rb = visibleRect(b);
+			const ra = ea.lastRect ?? visibleRect(a);
+			const rb = eb.lastRect ?? visibleRect(b);
 			const overlap =
 				Math.abs(ra.right - rb.right) <= 40 &&
 				!(ra.bottom < rb.top || rb.bottom < ra.top);
@@ -387,6 +434,7 @@ function ensureSync(): void {
 }
 
 export function prune(): void {
+	invalidateStyleCaches();
 	// Sweep pill nodes no entry owns (leaked by a dead instance / lost entry).
 	const owned = new Set<Element>();
 	for (const entry of entries.values()) owned.add(entry.pill);
@@ -443,7 +491,7 @@ export function startScrollPills(): () => void {
 	// on the pointer, then keep dragging until release (macOS jump-to-spot).
 	// Hidden pill → every pointer event passes through untouched.
 	const onDown = (e: PointerEvent) => {
-		if (e.button !== 0) return;
+		if (e.button !== 0 || !hasVisibleEntry()) return;
 		const t = e.target as Element | null;
 		if (t instanceof Element && t.classList.contains(PILL_CLASS)) return;
 		const el = scrollerOf(t);
@@ -470,28 +518,47 @@ export function startScrollPills(): () => void {
 		beginDrag(entry, e);
 	};
 	// Keep-alive only: pointer over the visible pill's rail re-arms the fade.
-	// Hidden pills are never woken by plain movement.
+	// Hidden pills are never woken by plain movement. Uses cached visible rects
+	// and rAF throttling so pointermove never forces getComputedStyle/layout.
+	let moveRaf = 0;
+	let moveX = 0;
+	let moveY = 0;
+	let moveTarget: Element | null = null;
 	const onMove = (e: PointerEvent) => {
+		if (!hasVisibleEntry()) return;
 		const t = e.target as Element | null;
 		if (t instanceof Element && t.classList.contains(PILL_CLASS)) return;
-		const el = scrollerOf(t);
-		if (!el) return;
-		const entry = entries.get(el);
-		if (!entry?.visible) return;
-		const r = el.getBoundingClientRect();
-		if (
-			e.clientX >= r.right - PILL_W - 4 &&
-			e.clientX <= r.right &&
-			e.clientY >= r.top &&
-			e.clientY <= r.bottom
-		)
-			show(el);
+		moveX = e.clientX;
+		moveY = e.clientY;
+		moveTarget = t;
+		if (moveRaf !== 0) return;
+		moveRaf = window.requestAnimationFrame(() => {
+			moveRaf = 0;
+			const target = moveTarget;
+			moveTarget = null;
+			for (const [el, entry] of entries) {
+				if (!entry.visible) continue;
+				const r = entry.lastRect;
+				if (!r) continue;
+				if (
+					moveX >= r.right - PILL_W - 4 &&
+					moveX <= r.right &&
+					moveY >= r.top &&
+					moveY <= r.bottom &&
+					(!target || el.contains(target))
+				) {
+					show(el);
+					return;
+				}
+			}
+		});
 	};
 	let resizeRaf = 0;
 	const onResize = () => {
 		if (resizeRaf !== 0) return;
 		resizeRaf = window.requestAnimationFrame(() => {
 			resizeRaf = 0;
+			invalidateStyleCaches();
 			for (const [el, entry] of entries) {
 				if (entry.visible) layout(el, entry);
 			}
@@ -505,16 +572,40 @@ export function startScrollPills(): () => void {
 	window.addEventListener("pointermove", onMove, { capture: true, passive: true });
 	window.addEventListener("resize", onResize, { passive: true });
 
-	// MutationObserver: instantly prune pills when modal/view DOM subtrees are
-	// removed. Only observed while at least one pill entry exists, so an idle
-	// app (no scroll yet) pays nothing for DOM churn such as streaming chat.
-	let moRaf = 0;
-	const observer = new MutationObserver(() => {
-		if (moRaf !== 0) return;
-		moRaf = window.requestAnimationFrame(() => {
-			moRaf = 0;
+	// MutationObserver: prune pills when modal/view DOM subtrees are removed.
+	// Only observed while at least one pill entry exists, and throttled so
+	// streaming/annotation DOM churn never triggers 60Hz getComputedStyle scans.
+	let moTimer: ReturnType<typeof setTimeout> | null = null;
+	const isIgnoredPillMutation = (r: MutationRecord): boolean => {
+		const target = r.target;
+		const el = target instanceof Element ? target : target.parentElement;
+		if (el?.classList.contains(PILL_CLASS) || el?.closest("[data-annotation-overlay]")) {
+			return true;
+		}
+		if (r.type === "childList" && (r.addedNodes.length > 0 || r.removedNodes.length > 0)) {
+			const allIgnored = (nodes: NodeList) => {
+				for (let i = 0; i < nodes.length; i++) {
+					const n = nodes[i];
+					if (
+						!(n instanceof Element) ||
+						(!n.classList.contains(PILL_CLASS) && !n.hasAttribute("data-annotation-overlay"))
+					) {
+						return false;
+					}
+				}
+				return true;
+			};
+			if (allIgnored(r.addedNodes) && allIgnored(r.removedNodes)) return true;
+		}
+		return false;
+	};
+	const observer = new MutationObserver((records) => {
+		if (records.every(isIgnoredPillMutation)) return;
+		if (moTimer !== null) return;
+		moTimer = setTimeout(() => {
+			moTimer = null;
 			prune();
-		});
+		}, PRUNE_THROTTLE_MS);
 	});
 	let observing = false;
 	onEntriesChange = () => {
@@ -533,13 +624,18 @@ export function startScrollPills(): () => void {
 	const stop = () => {
 		window.removeEventListener("scroll", onScroll, { capture: true });
 		window.removeEventListener("wheel", onWheel, { capture: true });
-	window.removeEventListener("pointerdown", onDown, { capture: true });
-	window.removeEventListener("pointermove", onMove, { capture: true });
+		window.removeEventListener("pointerdown", onDown, { capture: true });
+		window.removeEventListener("pointermove", onMove, { capture: true });
 		document.body.classList.remove(DRAG_BODY_CLASS);
 		window.removeEventListener("resize", onResize);
 		onEntriesChange = null;
 		observer.disconnect();
-		if (moRaf !== 0) window.cancelAnimationFrame(moRaf);
+		if (moTimer !== null) {
+			clearTimeout(moTimer);
+			moTimer = null;
+		}
+		if (moveRaf !== 0) window.cancelAnimationFrame(moveRaf);
+		if (resizeRaf !== 0) window.cancelAnimationFrame(resizeRaf);
 		if (syncRaf !== 0) {
 			window.cancelAnimationFrame(syncRaf);
 			syncRaf = 0;
@@ -551,6 +647,7 @@ export function startScrollPills(): () => void {
 			entry.ro.disconnect();
 		}
 		entries.clear();
+		invalidateStyleCaches();
 		if (w.__ompScrollPillsStop === stop) w.__ompScrollPillsStop = undefined;
 	};
 	w.__ompScrollPillsStop = stop;

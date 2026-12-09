@@ -33,6 +33,7 @@ export function SelectionBubble({
 }) {
 	const innerRef = useRef<HTMLDivElement>(null);
 	const [pos, setPos] = useState<{ left: number; top: number; arrowX: number; above: boolean } | null>(null);
+	const lastSizeRef = useRef<{ w: number; h: number } | null>(null);
 
 	const update = useCallback(() => {
 		const el = innerRef.current;
@@ -41,6 +42,7 @@ export function SelectionBubble({
 		const vp = usableViewport();
 		const w = el.offsetWidth;
 		const h = el.offsetHeight;
+		lastSizeRef.current = { w, h };
 		const cx = a.left + a.width / 2;
 		const left = Math.min(Math.max(cx - w / 2, vp.left), Math.max(vp.left, vp.right - w));
 		const roomAbove = a.top - BUBBLE_GAP - vp.top;
@@ -55,19 +57,47 @@ export function SelectionBubble({
 		);
 	}, [anchor]);
 
-	// Every render: the selection may move inside the same anchor element.
-	useLayoutEffect(update);
+	const updateRef = useRef(update);
+	updateRef.current = update;
+
+	// Re-measure synchronously when the anchor or container styling changes.
+	// Element anchors (e.g. a mirror span inside an input) can move when their
+	// host re-renders with the same element ref; DOMRect anchors never move
+	// unless `anchor` itself changes or the bubble's own dimensions change.
+	const elementAnchorChildren = anchor instanceof Element ? children : null;
+	useLayoutEffect(() => {
+		update();
+	}, [update, className, elementAnchorChildren]);
+
 	useEffect(() => {
-		const ro = new ResizeObserver(update);
-		if (innerRef.current) ro.observe(innerRef.current);
-		window.addEventListener("resize", update);
-		window.addEventListener("scroll", update, true);
-		return () => {
-			ro.disconnect();
-			window.removeEventListener("resize", update);
-			window.removeEventListener("scroll", update, true);
+		let raf = 0;
+		const schedule = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(() => {
+				raf = 0;
+				updateRef.current();
+			});
 		};
-	}, [update]);
+		const ro = new ResizeObserver((entries) => {
+			const el = innerRef.current;
+			if (!el) return;
+			const last = lastSizeRef.current;
+			const entry = entries[0];
+			if (last && entry && entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+				if (el.offsetWidth === last.w && el.offsetHeight === last.h) return;
+			}
+			schedule();
+		});
+		if (innerRef.current) ro.observe(innerRef.current);
+		window.addEventListener("resize", schedule);
+		window.addEventListener("scroll", schedule, true);
+		return () => {
+			if (raf) cancelAnimationFrame(raf);
+			ro.disconnect();
+			window.removeEventListener("resize", schedule);
+			window.removeEventListener("scroll", schedule, true);
+		};
+	}, []);
 
 	return createPortal(
 		<div

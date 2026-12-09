@@ -19,25 +19,55 @@ export function useGutterSelection(containerRef: RefObject<HTMLElement | null>):
 			if (!(target instanceof HTMLElement) || target.closest("a,button,input,textarea,select,[contenteditable=true]")) return;
 			// Only empty layout surfaces qualify, not a press on rich text itself.
 			if (target.tagName !== "DIV") return;
+			const containerRect = container.getBoundingClientRect();
+			if (event.clientX < containerRect.left || event.clientX > containerRect.right) return;
+			const SKIP_CONTROLS = "button,a,input,textarea,select,[contenteditable=true]";
 			let left = Infinity;
 			let row: HTMLElement | null = null;
+			const measureRange = document.createRange();
 			for (const candidate of container.querySelectorAll<HTMLElement>("[data-index]")) {
 				const box = candidate.getBoundingClientRect();
-				if (event.clientY < box.top || event.clientY > box.bottom) continue;
-				const walker = document.createTreeWalker(candidate, NodeFilter.SHOW_TEXT);
+				if (
+					event.clientY < box.top ||
+					event.clientY > box.bottom ||
+					event.clientX < box.left ||
+					event.clientX > box.right
+				) {
+					continue;
+				}
+				const walker = document.createTreeWalker(
+					candidate,
+					NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+					{
+						acceptNode(node) {
+							if (node.nodeType === Node.ELEMENT_NODE) {
+								const el = node as Element;
+								if (el.matches(SKIP_CONTROLS)) return NodeFilter.FILTER_REJECT;
+								const r = el.getBoundingClientRect();
+								if (r.height > 0 && (event.clientY < r.top || event.clientY > r.bottom)) {
+									return NodeFilter.FILTER_REJECT;
+								}
+								return NodeFilter.FILTER_SKIP;
+							}
+							return NodeFilter.FILTER_ACCEPT;
+						},
+					},
+				);
 				for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-					if (!node.textContent?.trim() || node.parentElement?.closest("button,a,input,textarea,select,[contenteditable=true]")) continue;
-					const range = document.createRange();
-					range.selectNodeContents(node);
-					for (const rect of range.getClientRects()) {
-						if (event.clientY >= rect.top && event.clientY <= rect.bottom && rect.width > 0 && rect.left < left) {
-							left = rect.left;
-							row = candidate;
+					if (!node.textContent?.trim()) continue;
+					measureRange.selectNodeContents(node);
+					for (const rect of measureRange.getClientRects()) {
+						if (event.clientY >= rect.top && event.clientY <= rect.bottom && rect.width > 0) {
+							if (event.clientX >= rect.left) return;
+							if (rect.left < left) {
+								left = rect.left;
+								row = candidate;
+							}
 						}
 					}
 				}
 			}
-			if (!row || event.clientX >= left || event.clientX < container.getBoundingClientRect().left) return;
+			if (!row || event.clientX >= left) return;
 			const range = document.caretRangeFromPoint?.(left + 1, event.clientY);
 			if (range && row.contains(range.startContainer)) anchor = { node: range.startContainer, offset: range.startOffset };
 		};

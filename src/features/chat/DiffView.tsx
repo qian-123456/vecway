@@ -181,6 +181,60 @@ export function diffCounts(lines: DiffLine[]): { adds: number; dels: number } {
 	return { adds, dels };
 }
 
+/** Isolated inline comment box so typing never re-renders all visible diff rows. */
+function DiffCommentBox({
+	onSubmit,
+	onCancel,
+}: {
+	onSubmit: (comment: string) => void;
+	onCancel: () => void;
+}) {
+	const { t } = useT();
+	const [comment, setComment] = useState("");
+	const handleSubmit = () => {
+		onSubmit(comment);
+		setComment("");
+	};
+	return (
+		<div className="mt-1 flex flex-col gap-1">
+			<textarea
+				autoFocus
+				value={comment}
+				onChange={(e) => setComment(e.target.value)}
+				onKeyDown={(e) => {
+					if (isComposing(e)) return;
+					if (e.key === "Escape") {
+						claimEscape(e);
+						onCancel();
+					} else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+						e.preventDefault();
+						handleSubmit();
+					}
+				}}
+				placeholder={t("chat.diff.inputPlaceholder")}
+				rows={2}
+				className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1.5 text-[12px] text-[var(--text)] outline-none focus:border-[var(--accent)] transition-colors"
+			/>
+			<div className="flex gap-2">
+				<button
+					type="button"
+					onClick={handleSubmit}
+					className="rounded bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90"
+				>
+					{t("chat.diff.addNote")}
+				</button>
+				<button
+					type="button"
+					onClick={onCancel}
+					className="rounded px-2.5 py-1 text-[11px] text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+				>
+					{t("common.cancel")}
+				</button>
+			</div>
+		</div>
+	);
+}
+
 export function DiffView({
 	diff,
 	file,
@@ -205,7 +259,6 @@ export function DiffView({
 	// Selection is a contiguous range of rendered rows [anchor, end].
 	const [anchor, setAnchor] = useState<number | null>(null);
 	const [end, setEnd] = useState<number | null>(null);
-	const [comment, setComment] = useState("");
 	const [commenting, setCommenting] = useState(false);
 
 	const lo = anchor !== null && end !== null ? Math.min(anchor, end) : anchor;
@@ -233,7 +286,7 @@ export function DiffView({
 			: `${nums[0]}-${nums[nums.length - 1]}`;
 	};
 
-	const submit = () => {
+	const submit = (commentText: string) => {
 		if (lo === null || hi === null) return;
 		const text = lines
 			.slice(lo, hi + 1)
@@ -244,11 +297,10 @@ export function DiffView({
 			text,
 			file,
 			lines: lineRange(),
-			comment: comment || undefined,
+			comment: commentText || undefined,
 		});
 		setAnchor(null);
 		setEnd(null);
-		setComment("");
 		setCommenting(false);
 	};
 
@@ -462,48 +514,14 @@ export function DiffView({
 			)}
 
 			{commenting && (
-				<div className="mt-1 flex flex-col gap-1">
-					<textarea
-						autoFocus
-						value={comment}
-						onChange={(e) => setComment(e.target.value)}
-						onKeyDown={(e) => {
-							if (isComposing(e)) return;
-							if (e.key === "Escape") {
-								claimEscape(e);
-								setCommenting(false);
-								setAnchor(null);
-								setEnd(null);
-							} else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-								e.preventDefault();
-								submit();
-							}
-						}}
-						placeholder={t("chat.diff.inputPlaceholder")}
-						rows={2}
-						className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] px-2.5 py-1.5 text-[12px] text-[var(--text)] outline-none focus:border-[var(--accent)] transition-colors"
-					/>
-					<div className="flex gap-2">
-						<button
-							type="button"
-							onClick={submit}
-							className="rounded bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90"
-						>
-							{t("chat.diff.addNote")}
-						</button>
-						<button
-							type="button"
-							onClick={() => {
-								setCommenting(false);
-								setAnchor(null);
-								setEnd(null);
-							}}
-							className="rounded px-2.5 py-1 text-[11px] text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
-						>
-							{t("common.cancel")}
-						</button>
-					</div>
-				</div>
+				<DiffCommentBox
+					onSubmit={submit}
+					onCancel={() => {
+						setCommenting(false);
+						setAnchor(null);
+						setEnd(null);
+					}}
+				/>
 			)}
 		</div>
 	);

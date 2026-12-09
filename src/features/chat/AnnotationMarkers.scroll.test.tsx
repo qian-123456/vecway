@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposer } from "../../stores/composer";
@@ -31,6 +31,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	cleanup();
 	vi.restoreAllMocks();
 	useComposer.setState({ annotations: {} });
 });
@@ -53,9 +54,28 @@ describe("AnnotationMarkers nested scrolling", () => {
 		const before = badge()!.style.left;
 
 		textLeft = 120;
-		// Dispatched outside act(): the badge must already be repositioned in the
-		// same event turn, a trailing badge reads as damping.
+		// Nested scroll coalesces badge repositioning via requestAnimationFrame.
 		container.querySelector("pre")!.dispatchEvent(new Event("scroll"));
-		expect(badge()!.style.left).not.toBe(before);
+		await waitFor(() => expect(badge()!.style.left).not.toBe(before));
+	});
+
+	it("updates badge title on comment edit without re-measuring geometry", async () => {
+		const ref = createRef<HTMLDivElement>();
+		const { container } = render(
+			<div ref={ref}>
+				<div id="msg-m1">
+					<p>some needle text here</p>
+				</div>
+				<AnnotationMarkers sessionId="s1" containerRef={ref} />
+			</div>,
+		);
+		const badge = () => container.querySelector<HTMLButtonElement>("button[aria-label]");
+		await waitFor(() => expect(badge()).not.toBeNull());
+		const rectsSpy = vi.spyOn(Range.prototype, "getClientRects");
+		rectsSpy.mockClear();
+
+		useComposer.getState().updateAnnotation("s1", "a", "edited comment");
+		await waitFor(() => expect(badge()!.getAttribute("aria-label")).toContain("edited comment"));
+		expect(rectsSpy).not.toHaveBeenCalled();
 	});
 });

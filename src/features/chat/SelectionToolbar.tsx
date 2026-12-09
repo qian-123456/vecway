@@ -6,7 +6,7 @@
 
 import clsx from "clsx";
 import { ArrowUp, CornerUpLeft, MessageSquareQuote, PanelRight } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LIGHTBOX_SELECTOR } from "../../components/FloatingLayer";
 import { SelectionBubble } from "../../components/SelectionBubble";
 import { isComposing } from "../../lib/hooks";
@@ -30,6 +30,7 @@ import { RangeHighlightOverlay } from "./rangeHighlightGeometry";
 
 /** Tallest the comment box grows before it scrolls instead of expanding. */
 const COMMENT_MAX_HEIGHT = 160;
+const EMPTY_RANGES: readonly Range[] = [];
 
 function isInteractiveInput(node: EventTarget | null): boolean {
 	if (!(node instanceof Element)) return false;
@@ -94,7 +95,7 @@ function BubbleAction({
 }
 
 /** Wraps the message stream; renders the floating bubble when text is selected. */
-export function SelectionToolbar({
+export const SelectionToolbar = memo(function SelectionToolbar({
 	sessionId,
 	containerRef,
 	compact = false,
@@ -296,26 +297,35 @@ export function SelectionToolbar({
 		editorRef.current.focus();
 	}, [commenting]);
 
-    const pendingRange = commenting ? sel?.range : undefined;
-    useEffect(() => {
-        const onSelectionChange = () => {
-            const root = containerRef.current;
-            const selection = window.getSelection();
-            if (commenting || !root || !selection || selection.isCollapsed || selection.rangeCount === 0) {
-                clearNativeRange();
-                return;
-            }
-            const range = selection.getRangeAt(0);
-            if (!root.contains(range.commonAncestorContainer)) {
-                clearNativeRange();
-                return;
-            }
-            nativeRangeRef.current = range.cloneRange();
-            setNativeRangeVersion((version) => version + 1);
-        };
-        document.addEventListener("selectionchange", onSelectionChange);
-        return () => document.removeEventListener("selectionchange", onSelectionChange);
-    }, [clearNativeRange, commenting, containerRef]);
+	const pendingRange = commenting ? (sel?.range ?? null) : null;
+	useEffect(() => {
+		let raf = 0;
+		const syncSelection = () => {
+			raf = 0;
+			const root = containerRef.current;
+			const selection = window.getSelection();
+			if (commenting || !root || !selection || selection.isCollapsed || selection.rangeCount === 0) {
+				clearNativeRange();
+				return;
+			}
+			const range = selection.getRangeAt(0);
+			if (!root.contains(range.commonAncestorContainer)) {
+				clearNativeRange();
+				return;
+			}
+			nativeRangeRef.current = range.cloneRange();
+			setNativeRangeVersion((version) => version + 1);
+		};
+		const onSelectionChange = () => {
+			if (raf) return;
+			raf = requestAnimationFrame(syncSelection);
+		};
+		document.addEventListener("selectionchange", onSelectionChange);
+		return () => {
+			if (raf) cancelAnimationFrame(raf);
+			document.removeEventListener("selectionchange", onSelectionChange);
+		};
+	}, [clearNativeRange, commenting, containerRef]);
 
 
 	useEffect(() => {
@@ -394,16 +404,32 @@ export function SelectionToolbar({
 				dismiss("stage");
 			}
 		};
+		let scrollRaf = 0;
+		const syncScrollRect = () => {
+			scrollRaf = 0;
+			const cur = selRef.current;
+			if (!cur) return;
+			if (!boxRef.current?.contains(document.activeElement)) return;
+			// The virtualizer may have unmounted the row: the live range then collapses
+			// into the list and measures as an empty rect. Keep the last good position.
+			const rect = cur.range.getBoundingClientRect();
+			if (cur.range.collapsed || (rect.width === 0 && rect.height === 0)) return;
+			if (
+				rect.left === cur.rect.left &&
+				rect.top === cur.rect.top &&
+				rect.width === cur.rect.width &&
+				rect.height === cur.rect.height
+			) {
+				return;
+			}
+			setSel((prev) => (prev === cur ? { ...cur, rect } : prev));
+		};
 		const onScroll = () => {
 			const cur = selRef.current;
 			if (!cur) return;
 			// Never close while the comment is being typed: re-anchor to the moved text.
 			if (boxRef.current?.contains(document.activeElement)) {
-				// The virtualizer may have unmounted the row: the live range then collapses
-				// into the list and measures as an empty rect. Keep the last good position.
-				const rect = cur.range.getBoundingClientRect();
-				if (cur.range.collapsed || (rect.width === 0 && rect.height === 0)) return;
-				setSel({ ...cur, rect });
+				if (!scrollRaf) scrollRaf = requestAnimationFrame(syncScrollRect);
 				return;
 			}
 			dismiss("stage");
@@ -412,12 +438,11 @@ export function SelectionToolbar({
 		// propagation, so no kind of blank area can swallow the dismissal.
 		document.addEventListener("mouseup", onUp);
 		window.addEventListener("mousedown", onDown, true);
-		window.addEventListener("pointerdown", onDown, true);
 		container.addEventListener("scroll", onScroll, { passive: true });
 		return () => {
+			if (scrollRaf) cancelAnimationFrame(scrollRaf);
 			document.removeEventListener("mouseup", onUp);
 			window.removeEventListener("mousedown", onDown, true);
-			window.removeEventListener("pointerdown", onDown, true);
 			container.removeEventListener("scroll", onScroll);
 		};
 	}, [containerRef, dismiss]);
@@ -475,17 +500,26 @@ export function SelectionToolbar({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [hasSel, dismiss]);
 	const nativeRange = !commenting && nativeRangeVersion > 0 ? nativeRangeRef.current : null;
-    useEffect(() => {
-        const root = containerRef.current;
-        if (!root) return;
-        root.toggleAttribute("data-native-overlay-active", Boolean(nativeRange));
-        return () => root.removeAttribute("data-native-overlay-active");
-    }, [containerRef, nativeRange, nativeRangeVersion]);
+	const hasNativeRange = Boolean(nativeRange);
+	const nativeRanges = useMemo(
+		() => (nativeRange ? [nativeRange] : EMPTY_RANGES),
+		[nativeRange, nativeRangeVersion],
+	);
+	const pendingRanges = useMemo(
+		() => (pendingRange ? [pendingRange] : EMPTY_RANGES),
+		[pendingRange],
+	);
+	useEffect(() => {
+		const root = containerRef.current;
+		if (!root || !hasNativeRange) return;
+		root.setAttribute("data-native-overlay-active", "");
+		return () => root.removeAttribute("data-native-overlay-active");
+	}, [containerRef, hasNativeRange]);
 
-    return (
-        <>
-            <RangeHighlightOverlay rootRef={containerRef} ranges={nativeRange ? [nativeRange] : []} tone="native" />
-            <RangeHighlightOverlay rootRef={containerRef} ranges={pendingRange ? [pendingRange] : []} tone="pending" />
+	return (
+		<>
+			<RangeHighlightOverlay rootRef={containerRef} ranges={nativeRanges} tone="native" />
+			<RangeHighlightOverlay rootRef={containerRef} ranges={pendingRanges} tone="pending" />
             {sel && (
                 <SelectionBubble anchor={sel.rect} ref={boxRef} className={commenting ? "!rounded-[20px] !p-1.5" : undefined}>
 			{/* Read by MessageList: no auto-scroll while the annotation bubble is open. */}
@@ -577,4 +611,4 @@ export function SelectionToolbar({
             )}
         </>
 	);
-}
+});

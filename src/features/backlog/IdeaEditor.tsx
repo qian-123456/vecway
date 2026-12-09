@@ -31,6 +31,26 @@ interface ImageMark {
 	height: number;
 }
 
+const MARK_EPSILON = 0.05;
+
+function sameImageMarks(a: readonly ImageMark[], b: readonly ImageMark[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (
+			a[i].index !== b[i].index ||
+			Boolean(a[i].isFile) !== Boolean(b[i].isFile) ||
+			Math.abs(a[i].left - b[i].left) > MARK_EPSILON ||
+			Math.abs(a[i].top - b[i].top) > MARK_EPSILON ||
+			Math.abs(a[i].width - b[i].width) > MARK_EPSILON ||
+			Math.abs(a[i].height - b[i].height) > MARK_EPSILON
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Auto-growing native textarea. A single plain-text mirror measures image ranges;
  * only per-range decorations (a clipped `#N` glyph tint + matching underline) are
@@ -126,10 +146,12 @@ export const IdeaEditor = forwardRef<
 		}
 	}, [doc.text]);
 
-	useLayoutEffect(() => {
+	const hasAttachments = doc.images.length > 0 || (doc.files?.length ?? 0) > 0;
+	const measureMarksRef = useRef<() => void>(() => {});
+	measureMarksRef.current = () => {
 		const mirror = mirrorRef.current;
 		const node = mirror?.firstChild;
-		if (!mirror || !node || doc.images.length === 0 && !doc.files?.length) {
+		if (!mirror || !node || !hasAttachments) {
 			setMarks((previous) => (previous.length > 0 ? [] : previous));
 			setTints((previous) => (previous.length > 0 ? [] : previous));
 			return;
@@ -142,45 +164,56 @@ export const IdeaEditor = forwardRef<
 		}
 		const range = document.createRange();
 		if (typeof range.getClientRects !== "function") return;
-		const measure = () => {
-			const { left, top, width } = mirror.getBoundingClientRect();
-			// Range rectangles are in viewport pixels, while styles below use local CSS pixels.
-			const scale = width / parseFloat(getComputedStyle(mirror).width) || 1;
-			const nextMarks: ImageMark[] = [];
-			const nextTints: ImageMark[] = [];
-			const collectRects = (index: number, start: number, end: number, out: ImageMark[], isFile: boolean) => {
-				range.setStart(node, start);
-				range.setEnd(node, end);
-				for (const rect of range.getClientRects()) {
-					if (rect.width > 0 && rect.height > 0) {
-						out.push({
-							index,
-							isFile,
-							left: (rect.left - left) / scale,
-							top: (rect.top - top) / scale,
-							width: rect.width / scale,
-							height: rect.height / scale,
-						});
-					}
+		const { left, top, width } = mirror.getBoundingClientRect();
+		// Range rectangles are in viewport pixels, while styles below use local CSS pixels.
+		const scale = width / parseFloat(getComputedStyle(mirror).width) || 1;
+		const nextMarks: ImageMark[] = [];
+		const nextTints: ImageMark[] = [];
+		const collectRects = (index: number, start: number, end: number, out: ImageMark[], isFile: boolean) => {
+			range.setStart(node, start);
+			range.setEnd(node, end);
+			for (const rect of range.getClientRects()) {
+				if (rect.width > 0 && rect.height > 0) {
+					out.push({
+						index,
+						isFile,
+						left: (rect.left - left) / scale,
+						top: (rect.top - top) / scale,
+						width: rect.width / scale,
+						height: rect.height / scale,
+					});
 				}
-			};
-			for (const match of matches) {
-				const index = Number(match[2]);
-				const start = match.index;
-				const end = start + match[0].length;
-				collectRects(index, start, end, nextMarks, match[1] === "📎");
-				// The suffix is always `#` followed by the captured digits. Leave the emoji in its native colors.
-				collectRects(index, end - match[2].length - 1, end, nextTints, match[1] === "📎");
 			}
-			setMarks(nextMarks);
-			setTints(nextTints);
-			setScrollTop(taRef.current?.scrollTop ?? 0);
 		};
-		measure();
-		const observer = new ResizeObserver(measure);
+		for (const match of matches) {
+			const index = Number(match[2]);
+			const start = match.index;
+			const end = start + match[0].length;
+			collectRects(index, start, end, nextMarks, match[1] === "📎");
+			// The suffix is always `#` followed by the captured digits. Leave the emoji in its native colors.
+			collectRects(index, end - match[2].length - 1, end, nextTints, match[1] === "📎");
+		}
+		setMarks((previous) => (sameImageMarks(previous, nextMarks) ? previous : nextMarks));
+		setTints((previous) => (sameImageMarks(previous, nextTints) ? previous : nextTints));
+		const nextScrollTop = taRef.current?.scrollTop ?? 0;
+		setScrollTop((previous) => (previous === nextScrollTop ? previous : nextScrollTop));
+	};
+
+	useLayoutEffect(() => {
+		measureMarksRef.current();
+	}, [text, doc.images, doc.files, textClass, boxClass, hasAttachments]);
+
+	// Keep ResizeObserver stable across keystrokes and IME preedit updates.
+	useEffect(() => {
+		if (!hasAttachments) return;
+		const mirror = mirrorRef.current;
+		if (!mirror) return;
+		const observer = new ResizeObserver(() => {
+			measureMarksRef.current();
+		});
 		observer.observe(mirror);
 		return () => observer.disconnect();
-	}, [text, doc.images, doc.files, textClass, boxClass]);
+	}, [hasAttachments]);
 
 	const base = `w-full whitespace-pre-wrap break-words border px-2.5 py-1.5 font-sans ${textClass} ${boxClass}`;
 	const slots = preview === null ? null : new Set([...text.matchAll(imageTokenRegex())].map(([, index]) => Number(index)));

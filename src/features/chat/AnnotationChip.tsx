@@ -257,7 +257,7 @@ export function AnnotationChip({
 	moveLabel?: string;
 }) {
 	const { t } = useT();
-	const removeAnnotation = useComposer((s) => s.removeAnnotation);
+	const clearAnnotations = useComposer((s) => s.clearAnnotations);
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 	const popRef = useRef<HTMLOListElement>(null);
 	const [hovered, setHovered] = useState(false);
@@ -314,7 +314,7 @@ export function AnnotationChip({
 					aria-label={t("chat.annotation.clearNotes")}
 					title={t("chat.annotation.clearNotes")}
 					onClick={() => {
-						for (const a of annotations) removeAnnotation(sessionId, a.id);
+						clearAnnotations(sessionId, annotations.map((a) => a.id));
 						setEditingId(null);
 						setFocused(false);
 					}}

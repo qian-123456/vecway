@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Section navigation uses the document scroller, not its positioned ancestors. */
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposer } from "../../stores/composer";
 import { emptySessionLive, useLive } from "../../stores/live";
@@ -129,15 +129,19 @@ describe("PlanPanel section navigation", () => {
 		}
 	});
 
-	it("keeps the full current heading and accessible section selection in sync with scrolling", () => {
+	it("keeps the full current heading and accessible section selection in sync with scrolling", async () => {
 		show();
 		render(<PlanPanel />);
 		const { scroller, secondBounds } = geometry();
-		expect(navigation().getByRole("button", { current: "location" }).textContent).toContain("Context");
+		await waitFor(() =>
+			expect(navigation().getByRole("button", { current: "location" }).textContent).toContain("Context"),
+		);
 		expect(screen.getByRole("button", { name: /^目录/ }).textContent).toContain("01");
 		secondBounds.mockReturnValue(new DOMRect(0, 188, 240, 20));
 		fireEvent.scroll(scroller);
-		expect(navigation().getByRole("button", { current: "location" }).textContent).toContain(APPROACH);
+		await waitFor(() =>
+			expect(navigation().getByRole("button", { current: "location" }).textContent).toContain(APPROACH),
+		);
 		const trigger = screen.getByRole("button", { name: /^目录/ });
 		expect(trigger.textContent).toContain("02");
 		expect(trigger.textContent).toContain(APPROACH);

@@ -4,7 +4,7 @@ import CodeMirror, { type ViewUpdate } from "@uiw/react-codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import clsx from "clsx";
 import { FileText, MessageSquarePlus, RefreshCw, Save, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../../components/Markdown";
 import { isComposing, useEscapeKey, useShortPath } from "../../lib/hooks";
 import { basename } from "../../lib/paths";
@@ -23,6 +23,115 @@ interface Selection {
 	text: string;
 }
 
+const CM_EXTENSIONS = [markdown()];
+const CM_STYLE = { height: "100%" } as const;
+const CM_BASIC_SETUP = { lineNumbers: true, foldGutter: false, highlightActiveLine: true } as const;
+
+/** Isolated bottom annotation bar so typing never re-renders DocView or reconfigures CodeMirror. */
+function DocAnnotationBar({
+	sel,
+	sessionId,
+	sessionList,
+	hasCommentRef,
+	onAnnotate,
+	onDismiss,
+}: {
+	sel: Selection;
+	sessionId: string | null;
+	sessionList: { id: string; label?: string; title?: string }[];
+	hasCommentRef: MutableRefObject<boolean>;
+	onAnnotate: (target: string, comment: string) => void;
+	onDismiss: () => void;
+}) {
+	const { t } = useT();
+	const [comment, setComment] = useState("");
+	const [pickSession, setPickSession] = useState("");
+	hasCommentRef.current = Boolean(comment.trim());
+
+	useEffect(() => {
+		return () => {
+			hasCommentRef.current = false;
+		};
+	}, [hasCommentRef]);
+
+	const annTarget = sessionId ?? (pickSession || null);
+	const submit = () => {
+		if (!annTarget) return;
+		onAnnotate(annTarget, comment);
+		setComment("");
+		hasCommentRef.current = false;
+	};
+
+	return (
+		<div className="flex shrink-0 items-end gap-2 border-t border-[var(--border-divider)] bg-[var(--bg-panel)] p-2.5 shadow-lg">
+			<div className="min-w-0 flex-1">
+				<div className="mb-1 truncate text-[10px] text-neutral-400 font-mono" title={sel.text}>
+					{t("editor.selectedSnippet", { text: sel.text.length > 80 ? `${sel.text.slice(0, 80)}…` : sel.text })}
+				</div>
+				<textarea
+					autoFocus
+					value={comment}
+					onChange={(e) => {
+						hasCommentRef.current = Boolean(e.target.value.trim());
+						setComment(e.target.value);
+					}}
+					placeholder={t("editor.annotationInputPlaceholder")}
+					rows={2}
+					className="w-full resize-none rounded-lg border border-[var(--border-divider)] bg-[var(--well-bg)] p-2 text-xs text-[var(--text)] outline-none focus:border-amber-500"
+					onKeyDown={(e) => {
+						if (isComposing(e)) return;
+						if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+							e.preventDefault();
+							submit();
+						}
+						if (e.key === "Escape") {
+							claimEscape(e);
+							if (!comment.trim()) {
+								onDismiss();
+							}
+						}
+					}}
+				/>
+			</div>
+			{!sessionId && (
+				<NativeSelect
+					value={pickSession}
+					onChange={(e) => setPickSession(e.target.value)}
+					containerClassName="max-w-36 shrink-0"
+				>
+					<option value="">{t("editor.selectTargetSession")}</option>
+					{sessionList.map((s) => (
+						<option key={s.id} value={s.id}>
+							{s.label} {s.title}
+						</option>
+					))}
+				</NativeSelect>
+			)}
+			<button
+				type="button"
+				disabled={!annTarget}
+				onClick={submit}
+				title={annTarget ? t("editor.addAnnotationTip") : t("editor.firstSelectSession")}
+				className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-amber-400 disabled:opacity-40"
+			>
+				<MessageSquarePlus size={14} />
+				<span>{t("editor.annotateShortcut")}</span>
+			</button>
+			<button
+				type="button"
+				onClick={() => {
+					setComment("");
+					hasCommentRef.current = false;
+					onDismiss();
+				}}
+				className="rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] transition-colors"
+			>
+				{t("common.cancel")}
+			</button>
+		</div>
+	);
+}
+
 export function DocView({ path }: { path: string }) {
 	const { t } = useT();
 	const buffer = useFileBuffer(path);
@@ -30,8 +139,7 @@ export function DocView({ path }: { path: string }) {
 	const [tab, setTab] = useState<Tab>("preview");
 	const [note, setNote] = useState<string | null>(null);
 	const [sel, setSel] = useState<Selection | null>(null);
-	const [comment, setComment] = useState("");
-	const [pickSession, setPickSession] = useState("");
+	const hasCommentRef = useRef(false);
 	const [lastAnnotatedSessionId, setLastAnnotatedSessionId] = useState<string | null>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
 
@@ -74,10 +182,10 @@ export function DocView({ path }: { path: string }) {
 
 	const reload = buffer.reload;
 
-	const captureSelection = () => {
+	const captureSelection = useCallback(() => {
 		const s = window.getSelection();
 		if (!s || s.isCollapsed || !previewRef.current?.contains(s.anchorNode)) {
-			if (!comment.trim()) {
+			if (!hasCommentRef.current) {
 				setSel(null);
 			}
 			return;
@@ -85,12 +193,12 @@ export function DocView({ path }: { path: string }) {
 		const text = s.toString().trim();
 		if (text) {
 			setSel({ text });
-		} else if (!comment.trim()) {
+		} else if (!hasCommentRef.current) {
 			setSel(null);
 		}
-	};
+	}, []);
 
-	const handleCmUpdate = (viewUpdate: ViewUpdate) => {
+	const handleCmUpdate = useCallback((viewUpdate: ViewUpdate) => {
 		// IME composition marks the composing text as a selection; it is not a user selection.
 		if (viewUpdate.view.composing || viewUpdate.view.compositionStarted) return;
 		if (viewUpdate.selectionSet) {
@@ -100,35 +208,42 @@ export function DocView({ path }: { path: string }) {
 				if (text) {
 					setSel({ text });
 				}
-			} else if (!comment.trim()) {
+			} else if (!hasCommentRef.current) {
 				setSel(null);
 			}
 		}
-	};
+	}, []);
 
-	const annotate = () => {
-		const target = sessionId ?? (pickSession || null);
-		if (!sel || !target) return;
-		addAnnotation(target, {
-			source: "doc",
-			file: path,
-			text: sel.text,
-			comment: comment.trim() || undefined,
-		});
-		const sLabel = sessions[target]?.label || target.slice(0, 6);
-		setLastAnnotatedSessionId(target);
-		const added = t("editor.addedAnnotationToSession", { session: sLabel });
-		setNote(added);
-		toast.success(added);
-		setTimeout(() => {
-			setNote((n) => (n === added ? null : n));
-		}, 2500);
+	const annotate = useCallback(
+		(target: string, commentText: string) => {
+			if (!sel || !target) return;
+			addAnnotation(target, {
+				source: "doc",
+				file: path,
+				text: sel.text,
+				comment: commentText.trim() || undefined,
+			});
+			const sLabel = sessions[target]?.label || target.slice(0, 6);
+			setLastAnnotatedSessionId(target);
+			const added = t("editor.addedAnnotationToSession", { session: sLabel });
+			setNote(added);
+			toast.success(added);
+			setTimeout(() => {
+				setNote((n) => (n === added ? null : n));
+			}, 2500);
+			setSel(null);
+			window.getSelection()?.removeAllRanges();
+		},
+		[sel, addAnnotation, path, sessions, t],
+	);
+	const dismissSelection = useCallback(() => {
 		setSel(null);
-		setComment("");
 		window.getSelection()?.removeAllRanges();
-	};
-	const sessionList = Object.values(sessions).filter((s) => !s.archived);
-	const annTarget = sessionId ?? (pickSession || null);
+	}, []);
+	const sessionList = useMemo(
+		() => Object.values(sessions).filter((s) => !s.archived),
+		[sessions],
+	);
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
@@ -235,11 +350,11 @@ export function DocView({ path }: { path: string }) {
 							value={draft}
 							onChange={setDraft}
 							onUpdate={handleCmUpdate}
-							extensions={[markdown()]}
+							extensions={CM_EXTENSIONS}
 							theme="dark"
 							height="100%"
-							style={{ height: "100%" }}
-							basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
+							style={CM_STYLE}
+							basicSetup={CM_BASIC_SETUP}
 						/>
 					</div>
 					<div
@@ -272,80 +387,24 @@ export function DocView({ path }: { path: string }) {
 						value={draft}
 						onChange={setDraft}
 						onUpdate={handleCmUpdate}
-						extensions={[markdown()]}
+						extensions={CM_EXTENSIONS}
 						theme="dark"
 						height="100%"
-						style={{ height: "100%" }}
-						basicSetup={{ lineNumbers: true, foldGutter: false, highlightActiveLine: true }}
+						style={CM_STYLE}
+						basicSetup={CM_BASIC_SETUP}
 					/>
 				</div>
 			)}
 
 			{sel && (
-				<div className="flex shrink-0 items-end gap-2 border-t border-[var(--border-divider)] bg-[var(--bg-panel)] p-2.5 shadow-lg">
-					<div className="min-w-0 flex-1">
-						<div className="mb-1 truncate text-[10px] text-neutral-400 font-mono" title={sel.text}>
-							{t("editor.selectedSnippet", { text: sel.text.length > 80 ? `${sel.text.slice(0, 80)}…` : sel.text })}
-						</div>
-						<textarea
-							autoFocus
-							value={comment}
-							onChange={(e) => setComment(e.target.value)}
-							placeholder={t("editor.annotationInputPlaceholder")}
-							rows={2}
-							className="w-full resize-none rounded-lg border border-[var(--border-divider)] bg-[var(--well-bg)] p-2 text-xs text-[var(--text)] outline-none focus:border-amber-500"
-							onKeyDown={(e) => {
-								if (isComposing(e)) return;
-								if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-									e.preventDefault();
-									if (annTarget) annotate();
-								}
-								if (e.key === "Escape") {
-									claimEscape(e);
-									if (!comment.trim()) {
-										setSel(null);
-										window.getSelection()?.removeAllRanges();
-									}
-								}
-							}}
-						/>
-					</div>
-					{!sessionId && (
-						<NativeSelect
-							value={pickSession}
-							onChange={(e) => setPickSession(e.target.value)}
-							containerClassName="max-w-36 shrink-0"
-						>
-							<option value="">{t("editor.selectTargetSession")}</option>
-							{sessionList.map((s) => (
-								<option key={s.id} value={s.id}>
-									{s.label} {s.title}
-								</option>
-							))}
-						</NativeSelect>
-					)}
-					<button
-						type="button"
-						disabled={!annTarget}
-						onClick={annotate}
-						title={annTarget ? t("editor.addAnnotationTip") : t("editor.firstSelectSession")}
-						className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-amber-400 disabled:opacity-40"
-					>
-						<MessageSquarePlus size={14} />
-						<span>{t("editor.annotateShortcut")}</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => {
-							setSel(null);
-							setComment("");
-							window.getSelection()?.removeAllRanges();
-						}}
-						className="rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] transition-colors"
-					>
-						{t("common.cancel")}
-					</button>
-				</div>
+				<DocAnnotationBar
+					sel={sel}
+					sessionId={sessionId}
+					sessionList={sessionList}
+					hasCommentRef={hasCommentRef}
+					onAnnotate={annotate}
+					onDismiss={dismissSelection}
+				/>
 			)}
 
 		</div>

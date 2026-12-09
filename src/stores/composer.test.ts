@@ -10,8 +10,14 @@ globalThis.localStorage = {
 	},
 } as Storage;
 
-import { beforeEach, describe, expect, it } from "vitest";
-import { type Annotation, formatWithAnnotations, sideChatAnnKey, useComposer } from "./composer";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	type Annotation,
+	flushPendingDraftPersistence,
+	formatWithAnnotations,
+	sideChatAnnKey,
+	useComposer,
+} from "./composer";
 
 function ann(partial: Omit<Annotation, "id">): Annotation {
 	return { ...partial, id: "x" };
@@ -238,10 +244,52 @@ describe("side-chat annotations", () => {
 		expect(useComposer.getState().annotations).toBe(before);
 	});
 
-	it("remembers the annotation destination in localStorage", () => {
+	it("remembers the annotation destination in localStorage and no-ops when unchanged", () => {
+		const setItemSpy = vi.spyOn(localStorage, "setItem");
 		useComposer.getState().setAnnotationTarget("sidechat");
 		expect(useComposer.getState().annotationTarget).toBe("sidechat");
 		expect(localStorage.getItem("ompws:annotation-target")).toBe("sidechat");
+		setItemSpy.mockClear();
+		const listener = vi.fn();
+		const unsub = useComposer.subscribe(listener);
+		useComposer.getState().setAnnotationTarget("sidechat");
+		expect(setItemSpy).not.toHaveBeenCalled();
+		expect(listener).not.toHaveBeenCalled();
+		unsub();
+		setItemSpy.mockRestore();
+	});
+
+	it("clearAnnotations supports batched removal of specific ids in one update", () => {
+		const c = useComposer.getState();
+		c.addAnnotation("p1", { source: "message", text: "one" });
+		c.addAnnotation("p1", { source: "message", text: "two" });
+		c.addAnnotation("p1", { source: "doc", file: "/img.png", text: "[图片: /img.png]" });
+		const [a1, a2, img] = useComposer.getState().annotations["p1"]!;
+		const listener = vi.fn();
+		const unsub = useComposer.subscribe(listener);
+		c.clearAnnotations("p1", [a1.id, a2.id]);
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(useComposer.getState().annotations["p1"]).toEqual([img]);
+		unsub();
+	});
+
+	it("debounces setDraft localStorage persistence and flushes on demand", () => {
+		vi.useFakeTimers();
+		try {
+			const setItemSpy = vi.spyOn(localStorage, "setItem");
+			const c = useComposer.getState();
+			c.setDraft("s-deb", "a");
+			c.setDraft("s-deb", "ab");
+			c.setDraft("s-deb", "abc");
+			expect(useComposer.getState().drafts["s-deb"]).toBe("abc");
+			expect(setItemSpy).not.toHaveBeenCalled();
+			flushPendingDraftPersistence();
+			expect(setItemSpy).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(localStorage.getItem("omp_composer_drafts") ?? "{}")["s-deb"]).toBe("abc");
+			setItemSpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
