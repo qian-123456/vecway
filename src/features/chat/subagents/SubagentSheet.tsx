@@ -38,6 +38,7 @@ import { subagentToolDetail, subagentTranscript } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { prefersReducedMotion, usePresence } from "../../../lib/motion";
 import { tNow, useT } from "../../../stores/language";
+import { useUi } from "../../../stores/ui";
 import { Markdown } from "../../../components/Markdown";
 import { DiffView } from "../DiffView";
 import { formatTokens } from "../sessionStats";
@@ -105,11 +106,13 @@ type ProcessRow =
 function ToolRow({
 	parentFile,
 	agentId,
+	sessionId,
 	call,
 	output,
 }: {
 	parentFile?: string;
 	agentId: string;
+	sessionId: string;
 	call: ToolCall;
 	output?: TranscriptItem;
 }) {
@@ -248,7 +251,7 @@ function ToolRow({
 										.find((v): v is string => typeof v === "string" && v.length > 0))
 								: undefined
 						}
-						sessionId={agentId}
+						sessionId={sessionId}
 					/>
 				</div>
 			)}
@@ -341,6 +344,7 @@ export function SubagentSheet({
 	onNext?: () => void;
 }) {
 	const { t } = useT();
+	const selectedSessionId = useUi((s) => s.selectedSessionId);
 	const { present, exiting } = usePresence(open, SHEET_EXIT_MS);
 	const [tab, setTab] = useState<Tab>("overview");
 	const [data, setData] = useState<SubagentTranscript | null>(null);
@@ -1173,6 +1177,7 @@ export function SubagentSheet({
 													<ToolRow
 														parentFile={file}
 														agentId={row.id}
+														sessionId={selectedSessionId ?? row.id}
 														call={pRow.call}
 														output={pRow.output}
 													/>

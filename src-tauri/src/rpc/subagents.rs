@@ -2145,7 +2145,9 @@ mod tests {
         fs::write(&file, AGENT).unwrap();
         let canon_file = fs::canonicalize(&file).unwrap();
 
-        assert!(MAX_DETAIL_CACHE_ENTRIES <= 24);
+        const {
+            assert!(MAX_DETAIL_CACHE_ENTRIES <= 24);
+        }
         let cache = Mutex::new(ScanCache::with_capacity_and_ttl(
             MAX_DETAIL_CACHE_ENTRIES,
             Some(Duration::from_secs(300)),
