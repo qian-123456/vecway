@@ -82,6 +82,24 @@ describe("plan section index", () => {
 			{ title: "A bold link and code !", from: 0, to: md.length },
 		]);
 	});
+
+	it("handles nested backticks in inline code, snake_case identifiers, CRLF, and quoted fences", () => {
+		const md = [
+			"> ~~~",
+			"> ## Quoted fenced heading",
+			"> ~~~",
+			"",
+			"## Use ``foo_bar `baz` `` and `my_var` with _italic_!",
+			"",
+			"Setext CRLF",
+			"---",
+		].join("\r\n");
+		const sections = planSections(md);
+		expect(sections.map((s) => s.title)).toEqual([
+			"Use foo_bar `baz` and my_var with italic!",
+			"Setext CRLF",
+		]);
+	});
 });
 
 describe("plan helpers", () => {

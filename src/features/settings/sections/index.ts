@@ -1,38 +1,38 @@
-/** Route map: nav section id → section component (ids per `NAV_GROUPS`). */
-import type { ComponentType } from "react";
-import { AboutSection } from "./AboutSection";
-import { AdvancedSection } from "./AdvancedSection";
-import { AutomationSection } from "./AutomationSection";
-import { RulesFilesSection } from "./RulesFilesSection";
-import { AppearanceSection } from "./AppearanceSection";
-import { ContextWindowSection } from "./ContextWindowSection";
-import { FallbackSection } from "./FallbackSection";
-import { GeneralSection } from "./GeneralSection";
-import { GuideSection } from "./GuideSection";
-import { DoctorSection, InboxSection } from "./InboxSection";
-import { McpSettingsSection } from "./McpSettingsSection";
-import { MobileSettingsSection } from "./MobileSettingsSection";
-import { NotificationsSection } from "./NotificationsSection";
-import {
-	FilesSection,
-	HelperModelsSection,
-	MemorySection,
-	ShellSection,
-	SkillsSection,
-	SubagentsSection,
-	ThinkingSection,
-	ToolsSection,
-	WebSection,
-} from "./OmpPages";
-import { PluginsSettingsSection } from "./PluginsSettingsSection";
-import { PromptCompositionSection } from "./PromptCompositionSection";
-import { PrivacySection } from "./PrivacySection";
-import { ProvidersSection } from "./ProvidersSection";
-import { RolesSection } from "./RolesSection";
-import { SessionsSection } from "./SessionsSection";
-import { ShortcutsSection } from "./ShortcutsSection";
-import { SpacesSection } from "./SpacesSection";
-import { StorageSection } from "./StorageSection";
+/** Route map: nav section id → lazy section component (ids per `NAV_GROUPS`). */
+import { lazy, type ComponentType } from "react";
+
+const AboutSection = lazy(() => import("./AboutSection").then((m) => ({ default: m.AboutSection })));
+const AdvancedSection = lazy(() => import("./AdvancedSection").then((m) => ({ default: m.AdvancedSection })));
+const AutomationSection = lazy(() => import("./AutomationSection").then((m) => ({ default: m.AutomationSection })));
+const RulesFilesSection = lazy(() => import("./RulesFilesSection").then((m) => ({ default: m.RulesFilesSection })));
+const AppearanceSection = lazy(() => import("./AppearanceSection").then((m) => ({ default: m.AppearanceSection })));
+const ContextWindowSection = lazy(() => import("./ContextWindowSection").then((m) => ({ default: m.ContextWindowSection })));
+const FallbackSection = lazy(() => import("./FallbackSection").then((m) => ({ default: m.FallbackSection })));
+const GeneralSection = lazy(() => import("./GeneralSection").then((m) => ({ default: m.GeneralSection })));
+const GuideSection = lazy(() => import("./GuideSection").then((m) => ({ default: m.GuideSection })));
+const DoctorSection = lazy(() => import("./InboxSection").then((m) => ({ default: m.DoctorSection })));
+const InboxSection = lazy(() => import("./InboxSection").then((m) => ({ default: m.InboxSection })));
+const McpSettingsSection = lazy(() => import("./McpSettingsSection").then((m) => ({ default: m.McpSettingsSection })));
+const MobileSettingsSection = lazy(() => import("./MobileSettingsSection").then((m) => ({ default: m.MobileSettingsSection })));
+const NotificationsSection = lazy(() => import("./NotificationsSection").then((m) => ({ default: m.NotificationsSection })));
+const FilesSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.FilesSection })));
+const HelperModelsSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.HelperModelsSection })));
+const MemorySection = lazy(() => import("./OmpPages").then((m) => ({ default: m.MemorySection })));
+const ShellSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.ShellSection })));
+const SkillsSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.SkillsSection })));
+const SubagentsSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.SubagentsSection })));
+const ThinkingSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.ThinkingSection })));
+const ToolsSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.ToolsSection })));
+const WebSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.WebSection })));
+const PluginsSettingsSection = lazy(() => import("./PluginsSettingsSection").then((m) => ({ default: m.PluginsSettingsSection })));
+const PromptCompositionSection = lazy(() => import("./PromptCompositionSection").then((m) => ({ default: m.PromptCompositionSection })));
+const PrivacySection = lazy(() => import("./PrivacySection").then((m) => ({ default: m.PrivacySection })));
+const ProvidersSection = lazy(() => import("./ProvidersSection").then((m) => ({ default: m.ProvidersSection })));
+const RolesSection = lazy(() => import("./RolesSection").then((m) => ({ default: m.RolesSection })));
+const SessionsSection = lazy(() => import("./SessionsSection").then((m) => ({ default: m.SessionsSection })));
+const ShortcutsSection = lazy(() => import("./ShortcutsSection").then((m) => ({ default: m.ShortcutsSection })));
+const SpacesSection = lazy(() => import("./SpacesSection").then((m) => ({ default: m.SpacesSection })));
+const StorageSection = lazy(() => import("./StorageSection").then((m) => ({ default: m.StorageSection })));
 
 export const SECTION_COMPONENTS: Record<string, ComponentType> = {
 	general: GeneralSection,

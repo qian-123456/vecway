@@ -55,4 +55,19 @@ describe("normalizeMath", () => {
 			expect(normalizeMath(s)).toBe(s);
 		}
 	});
+
+	it("handles nested backtick/tilde fences, longer fences, escaped backticks, and blank-line boundaries", () => {
+		const nested = "````md\n```\necho $x$\n~~~\n````\n\n$y$";
+		expect(normalizeMath(nested)).toBe("````md\n```\necho $x$\n~~~\n````\n\n$$y$$");
+
+		const tilde = "~~~~sh\n~~~\necho $$\n~~~~\n\n$z$";
+		expect(normalizeMath(tilde)).toBe("~~~~sh\n~~~\necho $$\n~~~~\n\n$$z$$");
+
+		// Escaped backtick does not open an inline code span; double-escaped backslash + backtick does.
+		expect(normalizeMath("\\` $x$ `")).toBe("\\` $$x$$ `");
+		expect(normalizeMath("\\\\`$x$`")).toBe("\\\\`$x$`");
+
+		// Unclosed backtick in one paragraph does not swallow math in the next paragraph.
+		expect(normalizeMath("unclosed `tick\n\nnext $x$ and `tick")).toBe("unclosed `tick\n\nnext $$x$$ and `tick");
+	});
 });

@@ -32,13 +32,13 @@ import {
 	Wrench,
 	type LucideIcon,
 } from "lucide-react";
-import { t as translate, type Locale } from "../../lib/i18n";
+import { isLocaleLoaded, t as translate, type Locale } from "../../lib/i18n";
 import { useLanguageStore } from "../../stores/language";
 import type { OmpConfigEntry } from "../../lib/contracts";
 import { FIELD_REGISTRY, fieldDescription, fieldLabel } from "./fieldRegistry";
 import { BUILTIN_ROLES, asRecord, customRoles } from "./modelRoles";
-import { ompConfigDescription, ompConfigTitle } from "./ompConfigMeta";
-import { isDesktopRelevant, ompSearchTerms, ompSectionFor } from "./ompPlacement";
+import type { OmpSearchMeta } from "./ompMetaLoader";
+import { isDesktopRelevant, ompSectionFor, ompSectionTitle } from "./ompRouting";
 
 export interface NavItem {
 	id: string;
@@ -250,40 +250,64 @@ const EXTRA_TERMS: Record<string, string[]> = {
 	"model-fallback": ["fallback", "回退", "回退链", "切换顺序", "保存位置", "/model", "备用模型"],
 };
 
-/** Build the per-page search index (call once per omp entry list). */
-export function buildSearchIndex(ompEntries: readonly OmpConfigEntry[], locale?: Locale): SearchIndex {
+/** Build the per-page search index (call only when searching). */
+export function buildSearchIndex(
+	ompEntries: readonly OmpConfigEntry[],
+	locale?: Locale,
+	ompMeta?: OmpSearchMeta | null,
+): SearchIndex {
 	const index: SearchIndex = new Map();
 	const add = (page: string, field: IndexedField) => {
 		const list = index.get(page);
 		if (list) list.push(field);
 		else index.set(page, [field]);
 	};
+	const zhLoaded = isLocaleLoaded("zh-CN");
+	const enLoaded = isLocaleLoaded("en-US");
 
 	for (const f of FIELD_REGISTRY) {
 		const label = fieldLabel(f, locale);
 		const desc = fieldDescription(f, locale);
 		add(f.sectionId, {
 			name: label,
-			top: lower([label, fieldLabel(f, "zh-CN"), fieldLabel(f, "en-US")]),
+			top: lower([
+				label,
+				zhLoaded ? fieldLabel(f, "zh-CN") : undefined,
+				enLoaded ? fieldLabel(f, "en-US") : undefined,
+			]),
 			mid: lower(f.keywords),
-			low: lower([desc, fieldDescription(f, "zh-CN"), fieldDescription(f, "en-US")]),
+			low: lower([
+				desc,
+				zhLoaded ? fieldDescription(f, "zh-CN") : undefined,
+				enLoaded ? fieldDescription(f, "en-US") : undefined,
+			]),
 		});
 	}
 
 	for (const e of ompEntries) {
 		const editorPage = editorPageOf(e.key);
 		if (!editorPage && !isDesktopRelevant(e.key)) continue;
-		const title = ompConfigTitle(e.key, locale);
-		const titleZh = ompConfigTitle(e.key, "zh-CN");
-		const titleEn = ompConfigTitle(e.key, "en-US");
-		const desc = ompConfigDescription(e.key, e.description, locale);
-		const mid = ompSearchTerms(e.key, locale).filter((t) => t !== title && t !== desc);
-		add(editorPage ?? ompSectionFor(e.key).page, {
-			name: title,
-			top: lower([title, titleZh, titleEn]),
-			mid: lower(mid),
-			low: lower([desc]),
-		});
+		const section = ompSectionFor(e.key);
+		if (ompMeta) {
+			const title = ompMeta.ompConfigTitle(e.key, locale);
+			const titleZh = ompMeta.ompConfigTitle(e.key, "zh-CN");
+			const titleEn = ompMeta.ompConfigTitle(e.key, "en-US");
+			const desc = ompMeta.ompConfigDescription(e.key, e.description, locale);
+			const mid = ompMeta.ompSearchTerms(e.key, locale).filter((t) => t !== title && t !== desc);
+			add(editorPage ?? section.page, {
+				name: title,
+				top: lower([title, titleZh, titleEn]),
+				mid: lower(mid),
+				low: lower([desc]),
+			});
+		} else {
+			add(editorPage ?? section.page, {
+				name: e.key,
+				top: lower([e.key]),
+				mid: lower([ompSectionTitle(section, locale), section.tui]),
+				low: lower([e.description]),
+			});
+		}
 	}
 
 	const roles = customRoles(asRecord(ompEntries.find((e) => e.key === "modelRoles")?.value));
@@ -306,7 +330,8 @@ export function buildSearchIndex(ompEntries: readonly OmpConfigEntry[], locale?:
 	return index;
 }
 
-const NAV_LOCALES = (): Locale[] => [...new Set<Locale>([useLanguageStore.getState().locale, "zh-CN", "en-US"])];
+const NAV_LOCALES = (): Locale[] =>
+	[...new Set<Locale>([useLanguageStore.getState().locale, "zh-CN", "en-US"])].filter(isLocaleLoaded);
 
 /** Score one nav page for a lowercased query; names are readable matched settings. */
 export function searchSection(index: SearchIndex, item: NavItem, q: string): SectionSearchResult {

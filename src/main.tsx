@@ -2,7 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
-import { tNow } from "./stores/language";
+import { loadLocale } from "./lib/i18n";
+import { tNow, useLanguageStore } from "./stores/language";
 import { initTheme } from "./lib/theme";
 import { startScrollPills } from "./lib/scrollPills";
 import { installDraftAutoCleanup } from "./features/sessions/newSession";
@@ -113,10 +114,23 @@ class RootErrorBoundary extends React.Component<
 	}
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-	<React.StrictMode>
-		<RootErrorBoundary>
-			<App />
-		</RootErrorBoundary>
-	</React.StrictMode>,
-);
+async function mountApp(): Promise<void> {
+	// Await the active locale chunk BEFORE mounting React so `tNow()` stays 100%
+	// synchronous on frame 1 with zero untranslated flashes.
+	try {
+		await loadLocale(useLanguageStore.getState().locale);
+	} catch (err) {
+		captureDiagnosticError("bootstrap", err);
+		console.error("initial locale load failed", err);
+	}
+
+	ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+		<React.StrictMode>
+			<RootErrorBoundary>
+				<App />
+			</RootErrorBoundary>
+		</React.StrictMode>,
+	);
+}
+
+void mountApp();

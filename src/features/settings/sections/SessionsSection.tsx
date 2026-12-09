@@ -11,6 +11,8 @@ import { SectionJumpBar } from "../SectionJumpBar";
 import { useEffect } from "react";
 import { useT } from "../../../stores/language";
 
+const IDLE_SUSPEND_PRESETS = [3, 5, 10, 15] as const;
+
 export function SessionsSection() {
 	const { t } = useT();
 	const { settings, save } = useAppSettings();
@@ -35,29 +37,58 @@ export function SessionsSection() {
 				<SettingRow
 					fieldId="idleSuspendMinutes"
 					label={t("settingsSections.sessions.idleSuspendLabel")}
+					description={t("settingsSections.sessions.idleSuspendSummary")}
 					infoTip={t("settingsSections.sessions.idleSuspendDesc")}
 					hint={minutes === 0 ? t("settingsSections.sessions.idleSuspendNever") : t("settingsSections.sessions.idleSuspendMinutes", { minutes })}
+					stacked
 					control={
-						<CommitInput
-							type="number"
-							min={0}
-							max={1440}
-							className="w-24"
-							aria-label={t("settingsSections.sessions.idleSuspendLabel")}
-							value={String(minutes)}
-							normalize={(raw) => {
-								const s = raw.trim();
-								return /^\d+$/.test(s) ? String(Number(s)) : s;
-							}}
-							validate={(raw) => {
-								if (!/^\d+$/.test(raw)) return t("settingsCore.validation.idleSuspendMinutesRange");
-								const n = Number(raw);
-								return Number.isInteger(n) && n >= 0 && n <= 1440
-									? null
-									: t("settingsCore.validation.idleSuspendMinutesRange");
-							}}
-							onCommit={(v) => save({ idleSuspendMinutes: Number(v) })}
-						/>
+						<div className="flex flex-wrap items-center gap-2">
+							<div
+								role="group"
+								aria-label={t("settingsSections.sessions.idleSuspendPresetGroupAria")}
+								className="flex flex-wrap items-center gap-1.5"
+							>
+								{IDLE_SUSPEND_PRESETS.map((preset) => {
+									const active = minutes === preset;
+									return (
+										<button
+											key={preset}
+											type="button"
+											aria-pressed={active}
+											disabled={!settings}
+											onClick={() => void save({ idleSuspendMinutes: preset })}
+											className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+												active
+													? "bg-[color-mix(in_srgb,var(--accent)_18%,transparent)] text-[var(--accent)] ring-1 ring-inset ring-[color-mix(in_srgb,var(--accent)_40%,transparent)]"
+													: "hairline bg-[var(--bg-active-fill)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+											}`}
+										>
+											{t("settingsSections.sessions.idleSuspendPreset", { minutes: preset })}
+										</button>
+									);
+								})}
+							</div>
+							<CommitInput
+								type="number"
+								min={0}
+								max={1440}
+								className="w-24"
+								aria-label={t("settingsSections.sessions.idleSuspendLabel")}
+								value={String(minutes)}
+								normalize={(raw) => {
+									const s = raw.trim();
+									return /^\d+$/.test(s) ? String(Number(s)) : s;
+								}}
+								validate={(raw) => {
+									if (!/^\d+$/.test(raw)) return t("settingsCore.validation.idleSuspendMinutesRange");
+									const n = Number(raw);
+									return Number.isInteger(n) && n >= 0 && n <= 1440
+										? null
+										: t("settingsCore.validation.idleSuspendMinutesRange");
+								}}
+								onCommit={(v) => save({ idleSuspendMinutes: Number(v) })}
+							/>
+						</div>
 					}
 				/>
 				<ToggleRow

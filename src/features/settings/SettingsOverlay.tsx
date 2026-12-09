@@ -2,11 +2,13 @@ import { useEffect, useRef } from "react";
 import { Settings as SettingsIcon, X } from "lucide-react";
 import { isEscapeClaimed } from "../../lib/escapeClaim";
 import { isComposing } from "../../lib/hooks";
+import { unloadSecondaryLocale } from "../../lib/i18n";
 import { prefersReducedMotion, usePresence } from "../../lib/motion";
 import { hideAllScrollPills } from "../../lib/scrollPills";
 import { useUi } from "../../stores/ui";
-import { useT } from "../../stores/language";
+import { useLanguageStore, useT } from "../../stores/language";
 import { nestedModalOpen, useSettingsEscape } from "./nestedModal";
+import { clearSettingsRuntimeCaches } from "./ompMetaLoader";
 import { SettingsPage } from "./SettingsPage";
 
 /**
@@ -50,6 +52,14 @@ function SettingsOverlayInner({
 	const { t } = useT();
 	const closeSettings = useUi((s) => s.closeSettings);
 	const dialogRef = useRef<HTMLDivElement>(null);
+
+	// Release temporary Settings-only caches and secondary locale dictionary when the overlay closes.
+	useEffect(() => {
+		return () => {
+			clearSettingsRuntimeCaches();
+			unloadSecondaryLocale(useLanguageStore.getState().locale);
+		};
+	}, []);
 
 	// Focus management: focus dialog or first control when opened, restore on close/exit
 	useEffect(() => {

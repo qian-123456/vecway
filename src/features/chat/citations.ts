@@ -15,7 +15,7 @@
  *    `<cite-chip>` elements rendered by `MarkdownCitationChip`.
  */
 
-import { commonmarkLanguage } from "@codemirror/lang-markdown";
+import { transformMarkdownProse } from "./mathNormalize";
 
 /** Tag emitted by `rehypeCitationChips`; markdown maps it to a citation pill. */
 export const CITE_CHIP_TAG = "cite-chip";
@@ -95,18 +95,7 @@ function normalizeSegment(segment: string): string {
 export function normalizeCitations(text: string): string {
 	if (!PUA_ANY_RE.test(text)) return text;
 	if (!/[`~\t]| {4}/.test(text)) return normalizeSegment(text);
-	let out = "";
-	let cursor = 0;
-	commonmarkLanguage.parser.parse(text).iterate({
-		enter(node) {
-			if (node.name !== "FencedCode" && node.name !== "CodeBlock" && node.name !== "InlineCode") return;
-			out += normalizeSegment(text.slice(cursor, node.from));
-			out += text.slice(node.from, node.to);
-			cursor = node.to;
-			return false;
-		},
-	});
-	return out + normalizeSegment(text.slice(cursor));
+	return transformMarkdownProse(text, normalizeSegment);
 }
 
 /** Display host for a citation pill (strips leading `www.`). */

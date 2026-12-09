@@ -4,8 +4,9 @@
  */
 import { Search, X } from "lucide-react";
 import clsx from "clsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isComposing } from "../../lib/hooks";
+import { isLocaleLoaded, loadLocale, onLocaleLoaded } from "../../lib/i18n";
 import { prefersReducedMotion, scrollBehavior } from "../../lib/motion";
 import { useUi } from "../../stores/ui";
 import { useSettingsEscape } from "./nestedModal";
@@ -19,9 +20,9 @@ import {
 	searchSection,
 	type NavItem,
 } from "./navigation";
-import { OMP_CONFIG_META, ompConfigTitle } from "./ompConfigMeta";
+import { getLoadedOmpSearchMeta, loadOmpSearchMeta, type OmpSearchMeta } from "./ompMetaLoader";
 import { useOmpConfigStore } from "./ompConfigStore";
-import { isDesktopRelevant, ompSearchTerms, ompSectionFor } from "./ompPlacement";
+import { isDesktopRelevant, isKnownRoutedOmpKey, ompSectionFor } from "./ompRouting";
 import { SECTION_COMPONENTS } from "./sections";
 import { SettingsNavContext, type SettingsNavValue } from "./settingsNav";
 import { useSettings } from "./store";
@@ -67,6 +68,8 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 	const searchRef = useRef<HTMLInputElement>(null);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const [searchFocused, setSearchFocused] = useState(false);
+	const [ompSearchMeta, setOmpSearchMeta] = useState<OmpSearchMeta | null>(() => getLoadedOmpSearchMeta());
+	const [localeTick, setLocaleTick] = useState(0);
 	useSlashSearch(() => focusAndSelect(searchRef.current), { tier: "modal", scopeRef: rootRef });
 
 	useEffect(() => {
@@ -77,6 +80,32 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 	useEffect(() => {
 		void loadOmpConfig();
 	}, [loadOmpConfig]);
+
+	// Lazily fetch the secondary locale while Settings is open so bilingual search works seamlessly.
+	useEffect(() => {
+		const unsubscribe = onLocaleLoaded(() => setLocaleTick((n) => n + 1));
+		const secondary = locale === "zh-CN" ? "en-US" : "zh-CN";
+		if (!isLocaleLoaded(secondary)) {
+			void loadLocale(secondary).catch(() => {});
+		}
+		return unsubscribe;
+	}, [locale]);
+
+	// Lazily load full OMP metadata (~257 KB) only once the user focuses or types in Settings search.
+	const navQueryL = navQuery.trim().toLowerCase();
+	useEffect(() => {
+		if (!searchFocused && !navQueryL) return;
+		if (ompSearchMeta) return;
+		let alive = true;
+		void loadOmpSearchMeta()
+			.then((meta) => {
+				if (alive) setOmpSearchMeta(meta);
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, [searchFocused, navQueryL, ompSearchMeta]);
 
 	// Switching sections always lands at the top of the new section.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: activeSection is the trigger
@@ -122,7 +151,7 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 		const isOmpKey =
 			pendingFocus &&
 			!FIELD_REGISTRY.some((f) => f.id === pendingFocus) &&
-			OMP_CONFIG_META[pendingFocus] !== undefined &&
+			(isKnownRoutedOmpKey(pendingFocus) || ompEntries.some((e) => e.key === pendingFocus)) &&
 			isDesktopRelevant(pendingFocus);
 		if (pendingFocus && isOmpKey) {
 			// OMP config rows carry data-omp-key; the key's placement decides the page,
@@ -199,8 +228,11 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 	}, [focusFlash, activeSection]);
 
 	// Ranked nav search: label hit > title/name > keyword/English label/key > description.
-	const navQueryL = navQuery.trim().toLowerCase();
-	const searchIndex = useMemo(() => buildSearchIndex(ompEntries, locale), [ompEntries, locale]);
+	// Only build the search index when a query is active so opening Settings stays lightweight.
+	const searchIndex = useMemo(
+		() => (navQueryL ? buildSearchIndex(ompEntries, locale, ompSearchMeta) : new Map()),
+		[navQueryL, ompEntries, locale, ompSearchMeta, localeTick],
+	);
 	const navGroupsMatched = useMemo<{ id: string; title: string; items: NavEntry[] }[]>(() => {
 		if (!navQueryL) {
 			return NAV_GROUPS.map((g) => ({ id: g.id, title: navGroupTitle(t, g), items: g.items.map((i) => ({ ...i, hint: null })) }));
@@ -211,7 +243,7 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 			.sort((a, b) => b.score - a.score || a.order - b.order)
 			.map<NavEntry>((r) => ({ ...r.item, hint: r.names.length > 0 ? r.names.join(" · ") : null }));
 		return ranked.length > 0 ? [{ id: "searchResults", title: t("settings.searchResults"), items: ranked }] : [];
-	}, [navQueryL, searchIndex, locale]); // `t` is derived from `locale`
+	}, [navQueryL, searchIndex, locale, localeTick]); // `t` is derived from `locale`
 	const allMatchedItems = useMemo(() => navGroupsMatched.flatMap((g) => g.items), [navGroupsMatched]);
 
 	// Jump to the best match when the query changes; keep the active page inside the result set.
@@ -239,18 +271,22 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 			const native = field ? root.querySelector<HTMLElement>(`[data-field-id="${CSS.escape(field.id)}"]`) : null;
 			if (native) return native;
 			const rows = [...root.querySelectorAll<HTMLElement>("[data-omp-key]")];
-			const byTitle = rows.find((el) => {
-				const key = el.dataset.ompKey ?? "";
+			if (ompSearchMeta) {
+				const byTitle = rows.find((el) => {
+					const key = el.dataset.ompKey ?? "";
+					return (
+						ompSearchMeta.ompConfigTitle(key, locale).toLowerCase().includes(navQueryL) ||
+						ompSearchMeta.ompConfigTitle(key, "zh-CN").toLowerCase().includes(navQueryL)
+					);
+				});
+				if (byTitle) return byTitle;
 				return (
-					ompConfigTitle(key, locale).toLowerCase().includes(navQueryL) ||
-					ompConfigTitle(key, "zh-CN").toLowerCase().includes(navQueryL)
+					rows.find((el) =>
+						ompSearchMeta.ompSearchTerms(el.dataset.ompKey ?? "", locale).some((term) => term.toLowerCase().includes(navQueryL)),
+					) ?? null
 				);
-			});
-			if (byTitle) return byTitle;
-			return (
-				rows.find((el) => ompSearchTerms(el.dataset.ompKey ?? "", locale).some((t) => t.toLowerCase().includes(navQueryL))) ??
-				null
-			);
+			}
+			return rows.find((el) => (el.dataset.ompKey ?? "").toLowerCase().includes(navQueryL)) ?? null;
 		};
 		let flashed: HTMLElement | null = null;
 		let flashTimer = 0;
@@ -276,7 +312,7 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 			clearTimeout(flashTimer);
 			flashed?.classList.remove(...FLASH_CLASSES);
 		};
-	}, [activeSection, navQueryL, ompEntries.length]);
+	}, [activeSection, navQueryL, ompEntries.length, ompSearchMeta, locale]);
 
 	/** Arrow keys move between visible nav items (and activate them). */
 	const moveNav = (fromId: string, delta: number) => {
@@ -416,7 +452,15 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 						</div>
 					) : (
 						<SettingsNavContext.Provider value={navValue}>
-							{ActiveSection && <ActiveSection />}
+							<Suspense
+								fallback={
+									<div className="py-12 text-center text-xs text-neutral-500">
+										{t("common.loading")}
+									</div>
+								}
+							>
+								{ActiveSection && <ActiveSection />}
+							</Suspense>
 						</SettingsNavContext.Provider>
 					)}
 				</div>
