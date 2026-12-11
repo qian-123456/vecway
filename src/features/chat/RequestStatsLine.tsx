@@ -6,7 +6,7 @@
 import clsx from "clsx";
 import { useMemo, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
-import { useDisplayPrefs } from "../../stores/displayPrefs";
+import { REQUEST_STAT_FIELD_IDS, useDisplayPrefs } from "../../stores/displayPrefs";
 import { useT, tNow } from "../../stores/language";
 import {
 	REQUEST_STAT_FIELDS,
@@ -168,6 +168,14 @@ function RequestCard({ stat }: { stat: RequestStat }) {
 			<TimeSplit stat={stat} />
 		</div>
 	);
+}
+
+/** Space for the answer's metrics while the provider is still producing them. */
+export function AnswerStatsPlaceholder() {
+	const visible = useDisplayPrefs(
+		(s) => s.requestStats && REQUEST_STAT_FIELD_IDS.some((field) => field !== "time" && s.requestStatFields[field]),
+	);
+	return visible ? <div aria-hidden="true" className="mt-0.5 h-5" data-answer-stats-placeholder="" /> : null;
 }
 
 /**

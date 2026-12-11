@@ -1,3 +1,4 @@
+import { notifyPaneResize } from "./stores/paneResize";
 import React, {
 	Suspense,
 	lazy,
@@ -416,6 +417,7 @@ export default function App() {
 			currentOpen: ui.sidebarOpen,
 			previewCollapse: false,
 		};
+		notifyPaneResize("start");
 		setDraggingSide("left");
 	}, []);
 
@@ -445,6 +447,7 @@ export default function App() {
 			currentOpen: true,
 			previewCollapse: false,
 		};
+		notifyPaneResize("start");
 		setDraggingSide("right");
 	}, []);
 	useEffect(() => {
@@ -557,6 +560,7 @@ export default function App() {
 				if (ui.sidebarOpen) applyLeftDom(true, widths.leftWidth, false);
 				d.handleEl.setAttribute("aria-valuenow", String(Math.round(widths.rightWidth)));
 			}
+			notifyPaneResize("preview");
 		};
 
 		const onMove = (e: PointerEvent) => {
@@ -639,6 +643,7 @@ export default function App() {
 					}
 				}
 			}
+			notifyPaneResize("end");
 			setDraggingSide(null);
 		};
 
@@ -658,6 +663,7 @@ export default function App() {
 				releaseCapture(d);
 				restoreCommittedDom(d);
 			}
+			notifyPaneResize("end");
 			setDraggingSide(null);
 		};
 
@@ -696,6 +702,7 @@ export default function App() {
 				drag.current = null;
 				releaseCapture(active);
 				restoreCommittedDom(active);
+				notifyPaneResize("end");
 			}
 		};
 	}, [draggingSide, setSidebarWidth, setRightWidth, setSidebarOpen]);

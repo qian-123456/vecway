@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
+import { notifyPaneResize } from "../../stores/paneResize";
 import type { Virtualizer } from "@tanstack/react-virtual";
 
 const virtualizerCapture = vi.hoisted(() => ({ current: null as Virtualizer<HTMLDivElement, Element> | null }));
@@ -446,6 +447,118 @@ describe("MessageList streaming scroll stability", () => {
 			] } } }));
 		});
 		expect(ctl.getScrollTop()).toBe(1600);
+	});
+
+	it("holds the same centered character through divider release and yields to actual scroll input", () => {
+		vi.useFakeTimers();
+		let width = 900;
+		let textY = 1500;
+		vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, items: [
+			makeItem({ id: "u1", kind: "user", text: "Explain layout" }),
+			makeItem({ id: "a1", kind: "assistant", text: "Stable character in a wrapped response", stopReason: "stop" }),
+		] } } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const view = render(<div ref={scrollRef}><MessageList sessionId="s1" scrollRef={scrollRef} /></div>);
+		const el = scrollRef.current!;
+		const ctl = attachScrollMetrics(el, { scrollHeight: 3000, clientHeight: 600, initialScrollTop: 1200 });
+		el.getBoundingClientRect = () => new DOMRect(0, 0, width, 600);
+		const root = view.container.querySelector("#msg-a1")!;
+		const text = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode() as Text;
+		let caretHit = true;
+		const caret = () => (caretHit ? { offsetNode: text, offset: 2 } : null);
+		vi.stubGlobal("CSS", { ...CSS, escape: (value: string) => value });
+		Object.defineProperties(document, {
+			caretPositionFromPoint: { configurable: true, value: caret },
+		});
+		Object.defineProperty(Range.prototype, "getClientRects", {
+			configurable: true,
+			value(this: Range) {
+				expect(this.startOffset).toBe(2);
+				return [new DOMRect(10, textY - el.scrollTop, 10, 20)];
+			},
+		});
+
+		try {
+			act(() => {
+				fireEvent.wheel(el, { deltaY: -60 });
+				el.dispatchEvent(new Event("scroll"));
+				notifyPaneResize("start");
+			});
+			caretHit = false; // The shell's drag overlay intercepts center hit tests.
+			const v = virtualizerCapture.current!;
+			act(() => {
+				v.scrollRect = { width: 900, height: 0 };
+				v.measure();
+			});
+			expect(view.container.querySelector("#msg-a1")).toBe(root);
+			for (const [nextWidth, nextTextY] of [[620, 1640], [920, 1520], [740, 1580]]) {
+				act(() => {
+					width = nextWidth;
+					textY = nextTextY;
+					notifyPaneResize("preview");
+					vi.advanceTimersByTime(16);
+				});
+				expect(ctl.getScrollTop()).toBe(nextTextY - 300);
+			}
+			act(() => {
+				width = 732;
+				textY = 1600;
+				notifyPaneResize("end");
+				vi.advanceTimersByTime(32);
+			});
+			expect(ctl.getScrollTop()).toBe(1300);
+			act(() => {
+				// A late measurement changes the DOM scroll offset after release.
+				el.scrollTop = 1000;
+				el.dispatchEvent(new Event("scroll"));
+			});
+			expect(ctl.getScrollTop()).toBe(1300);
+			act(() => {
+				fireEvent.wheel(el, { deltaY: -60 });
+				el.scrollTop = 1150;
+				el.dispatchEvent(new Event("scroll"));
+			});
+			expect(ctl.getScrollTop()).toBe(1150);
+		} finally {
+			Reflect.deleteProperty(document, "caretPositionFromPoint");
+			Reflect.deleteProperty(Range.prototype, "getClientRects");
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("keeps the live bottom pinned during divider previews without clearing row measurements", () => {
+		vi.useFakeTimers();
+		let width = 900;
+		vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+		useLive.setState({ sessions: { s1: {
+			...emptySessionLive(),
+			alive: true,
+			streaming: true,
+			streamingMessage: { role: "assistant", content: [{ type: "text", text: "Live answer" }] } as never,
+			items: [makeItem({ id: "u1", kind: "user", text: "Explain layout" })],
+		} } });
+		const scrollRef = createRef<HTMLDivElement>();
+		render(<div ref={scrollRef}><MessageList sessionId="s1" scrollRef={scrollRef} /></div>);
+		const ctl = attachScrollMetrics(scrollRef.current!, { scrollHeight: 3000, clientHeight: 600, initialScrollTop: 2400 });
+		const v = virtualizerCapture.current!;
+		const measure = vi.spyOn(v, "measure");
+		act(() => {
+			notifyPaneResize("start");
+			width = 700;
+			ctl.setScrollHeight(3300);
+			notifyPaneResize("preview");
+		});
+		expect(ctl.getScrollTop()).toBe(2700);
+		act(() => {
+			width = 950;
+			ctl.setScrollHeight(2600);
+			notifyPaneResize("preview");
+			notifyPaneResize("end");
+			vi.advanceTimersByTime(32);
+		});
+		expect(ctl.getScrollTop()).toBe(2000);
+		expect(measure).not.toHaveBeenCalled();
 	});
 
 	it("recovers mounted rows when a stale zero-height virtualizer rect empties the range", () => {

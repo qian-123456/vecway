@@ -17,6 +17,13 @@ import { tNow } from "../../stores/language";
 import { navigateTree } from "./treeNav";
 import type { TreeVersions } from "./treePath";
 
+const ANSWER_FOOTER_SPACE = "mt-1.5 min-h-5";
+
+/** Match the finished action row's vertical space without exposing controls. */
+export function AnswerFooterPlaceholder() {
+	return <div aria-hidden="true" className={ANSWER_FOOTER_SPACE} data-answer-footer-placeholder="" />;
+}
+
 /** Tiny status letters in the changed-files list; color only on the letter. */
 const STATUS_LETTER_STYLE: Record<string, string> = {
 	A: "text-[var(--status-success)]",
@@ -157,7 +164,7 @@ export function AnswerFooter({
 		"flex h-5 w-5 items-center justify-center rounded text-[var(--text-30)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]";
 
 	return (
-		<div className="mt-1.5 flex min-h-5 w-full flex-col gap-1 text-[11px] text-[var(--text-30)]">
+		<div className={`${ANSWER_FOOTER_SPACE} flex w-full flex-col gap-1 text-[11px] text-[var(--text-30)]`}>
 			<div className="flex items-center gap-0.5">
 				{/* Answer time: fixed at the row's left edge so it stays put whether or
 				 * not the (hover-only) icon buttons after it are showing. */}

@@ -704,25 +704,38 @@ describe("agent_end answer handoff", () => {
 			useLive.getState().reduceFrame({ sessionId: "s1", frame: { type: frameType, message: { role: "assistant", id: "answer-request", completedAt: 2000, stopReason: "stop", content: [{ type: "text", text: "The final visible answer" }] } } });
 			const { container } = mount("s1");
 			expect(screen.getByText("The final visible answer")).toBeTruthy();
+			const reserve = "[data-answer-footer-placeholder]";
+			const statReserve = "[data-answer-stats-placeholder]";
+			const copy = { name: tNow("chat.undo.copyReply") };
+			expect(container.querySelectorAll(reserve)).toHaveLength(1);
+			expect(container.querySelector(reserve)?.getAttribute("aria-hidden")).toBe("true");
+			expect(screen.queryByRole("button", copy)).toBeNull();
+			expect(container.querySelectorAll(statReserve)).toHaveLength(frameType === "message_update" ? 1 : 0);
 			act(() => useLive.getState().reduceFrame({ sessionId: "s1", frame: { type: "agent_end" } }));
 			act(() => vi.advanceTimersByTime(30_000));
-			expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
-			expect(container.querySelector("#msg-live")).not.toBeNull();
-			act(() => useLive.getState().appendItems("s1", [], 2));
-			expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
-			act(() => useLive.getState().setItems("s1", [
-				item({ id: "u1", kind: "user", text: "Explain the result" }),
-				item({ id: "persisted-answer", kind: "assistant", text: "The final visible", completedAt: 2000 }),
-			], 2));
-			expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
-			expect(screen.queryByText("The final visible")).toBeNull();
-			expect(container.querySelector("#msg-live")).not.toBeNull();
-			act(() => useLive.getState().setItems("s1", [
-				item({ id: "u1", kind: "user", text: "Explain the result" }),
-				item({ id: "persisted-answer", kind: "assistant", text: "The final visible answer", completedAt: 2000 }),
-			], 3));
-			expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
-			expect(container.querySelector("#msg-live")).toBeNull();
+				expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
+				expect(container.querySelector("#msg-live")).not.toBeNull();
+				act(() => useLive.getState().appendItems("s1", [], 2));
+				expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
+				act(() => useLive.getState().setItems("s1", [
+					item({ id: "u1", kind: "user", text: "Explain the result" }),
+					item({ id: "persisted-answer", kind: "assistant", text: "The final visible", completedAt: 2000 }),
+				], 2));
+				expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
+				expect(screen.queryByText("The final visible")).toBeNull();
+				expect(container.querySelector("#msg-live")).not.toBeNull();
+				expect(container.querySelectorAll(reserve)).toHaveLength(1);
+				expect(container.querySelectorAll(statReserve)).toHaveLength(frameType === "message_update" ? 1 : 0);
+				expect(screen.queryByRole("button", copy)).toBeNull();
+				act(() => useLive.getState().setItems("s1", [
+					item({ id: "u1", kind: "user", text: "Explain the result" }),
+					item({ id: "persisted-answer", kind: "assistant", text: "The final visible answer", completedAt: 2000 }),
+				], 3));
+				expect(screen.getAllByText("The final visible answer")).toHaveLength(1);
+				expect(container.querySelector("#msg-live")).toBeNull();
+				expect(container.querySelector(reserve)).toBeNull();
+				expect(container.querySelector(statReserve)).toBeNull();
+				expect(screen.getByRole("button", copy)).toBeTruthy();
 		} finally {
 			vi.useRealTimers();
 		}
