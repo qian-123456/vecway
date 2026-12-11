@@ -100,13 +100,13 @@ describe("useBacklog store", () => {
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog.getState();
 		expect(fresh.lastKind).toBe("bug");
-		expect(fresh.draft).toEqual({ text: "半句话 🖼️  #2", kind: "idea", images: ["/tmp/removed.png", "/tmp/a.png"] });
+		expect(fresh.draft).toEqual({ text: "半句话 🖼️  #2", kind: "idea", images: ["/tmp/removed.png", "/tmp/a.png"], files: [] });
 
 		fresh.clearDraft();
 		expect(fresh.lastKind).toBe("bug");
 		vi.resetModules();
 		const cleared = (await import("./backlogStore")).useBacklog.getState();
-		expect(cleared.draft).toEqual({ text: "", kind: "bug", images: [] });
+		expect(cleared.draft).toEqual({ text: "", kind: "bug", images: [], files: [] });
 	});
 
 	it("ignores corrupt stored values and defaults to idea", async () => {
@@ -116,7 +116,7 @@ describe("useBacklog store", () => {
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog.getState();
 		expect(fresh.lastKind).toBe("idea");
-		expect(fresh.draft).toEqual({ text: "", kind: "idea", images: [] });
+		expect(fresh.draft).toEqual({ text: "", kind: "idea", images: [], files: [] });
 	});
 
 	it("falls back to idea for a stored legacy todo kind (last kind and draft)", async () => {
@@ -126,12 +126,12 @@ describe("useBacklog store", () => {
 		vi.resetModules();
 		const fresh = (await import("./backlogStore")).useBacklog.getState();
 		expect(fresh.lastKind).toBe("idea");
-		expect(fresh.draft).toEqual({ text: "旧", kind: "idea", images: [] });
+		expect(fresh.draft).toEqual({ text: "旧", kind: "idea", images: [], files: [] });
 	});
 
 	it("restores the edit buffer after a simulated reload, clearing it on save/cancel", async () => {
 		mem.clear();
-		const buffer = { id: "a", text: "改到一半 🖼️ #2", images: ["/tmp/removed.png", "/tmp/a.png"] };
+		const buffer = { id: "a", text: "改到一半 🖼️ #2 📎 #1", images: ["/tmp/removed.png", "/tmp/a.png"], files: ["/tmp/spec.md"] };
 		useBacklog.getState().setEditBuffer(buffer);
 
 		vi.resetModules();

@@ -68,8 +68,14 @@ function readEditBuffer(): BacklogEditBuffer | null {
 		if (!raw) return null;
 		const v = JSON.parse(raw) as Partial<BacklogEditBuffer> & { stableImageSlots?: boolean };
 		if (typeof v.id !== "string" || typeof v.text !== "string") return null;
-		if (!Array.isArray(v.images)) return { id: v.id, text: v.text };
-		const doc = { text: v.text, files: Array.isArray(v.files) ? v.files.filter((p): p is string => typeof p === "string") : [], images: v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath) };
+		if (!Array.isArray(v.images) && !Array.isArray(v.files)) return { id: v.id, text: v.text };
+		const doc = {
+			text: v.text,
+			files: Array.isArray(v.files) ? v.files.filter((p): p is string => typeof p === "string") : [],
+			images: Array.isArray(v.images)
+				? v.images.filter((p): p is string => typeof p === "string").map(remapLegacyImagePath)
+				: [],
+		};
 		return { id: v.id, ...(v.stableImageSlots ? doc : ensureTokens(doc)) };
 	} catch {
 		return null;

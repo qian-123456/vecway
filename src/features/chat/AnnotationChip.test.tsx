@@ -12,6 +12,7 @@ vi.mock("../../stores/live", () => ({
 	useLive: (selector: (s: { scrollToItem: typeof scrollToItem }) => unknown) =>
 		selector({ scrollToItem }),
 }));
+vi.mock("../privacy/SecretChip", () => ({ PrivacyText: ({ text }: { text: string }) => text }));
 
 beforeAll(() => {
 	class RO {
@@ -97,8 +98,8 @@ describe("AnnotationChip multi-line comment", () => {
 		const a: Annotation = { ...ann("a1"), comment: "第一行\n第二行" };
 		render(<AnnotationChip sessionId="sess-1" annotations={[a]} />);
 		openPopover();
-		const shown = screen.getByText(/批注：/);
-		expect(shown.textContent).toBe("批注：第一行\n第二行");
+		const shown = screen.getByText(/第一行/);
+		expect(shown.textContent).toBe("第一行\n第二行");
 	});
 
 	it("edits in a multi-line box: Enter saves, Shift+Enter does not", () => {

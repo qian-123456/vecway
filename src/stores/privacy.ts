@@ -32,6 +32,8 @@ export const usePrivacy = create<PrivacyState>((set, get) => ({
 			subscribed = true;
 			void onPrivacyChanged(() => {
 				void get().load();
+			}).catch(() => {
+				subscribed = false;
 			});
 		}
 		const snap = await privacyList();
