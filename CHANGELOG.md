@@ -4,6 +4,16 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.3] - 2026-12-11
+
+### 新特性 / Features
+- **长对话分页加载与滚动稳定 / Transcript Pagination & Scroll Stability**：消息流支持分段加载历史记录，并在窗口尺寸变化、回复完成与展开详情时保持当前阅读位置或稳定跟随底部。 / Added paginated history loading for long transcripts while preserving reading position or stable bottom-following across window resizes, reply completions, and detail expansions.
+
+### 修复与性能 / Fixes & Performance
+- **前后端内存瘦身与按需加载 / Frontend & Backend Memory Slimming**：后端精简内存占用并加入定期内存回收，前端采用两级尾部预览缓存、按需加载会话与子代理详情、有界缓存及代码分包与多语言按需加载。 / Reduced Rust memory footprint with periodic purging, and introduced two-tier tail preview caching, on-demand session and subagent loading, bounded caches, bundle splitting, and lazy locale loading on the frontend.
+- **批注输入与子代理界面流畅度 / Annotation & Subagent Responsiveness**：消除批注选择与输入时的卡顿，子代理标签页改为懒加载并虚拟化长执行步骤列表，同时清理冗余 GPU 合成层。 / Eliminated jank when selecting or typing in annotations, made subagent tabs lazy with virtualized process lists, and cleaned up redundant GPU compositing layers.
+- **设置同步与隐私/灵感修复 / Settings Sync & Privacy/Backlog Fixes**：同步空闲挂起默认时长为 5 分钟并保护语言加载异常，修复灵感编辑缓冲区文件恢复与隐私订阅守卫。 / Synced the idle-suspend default to 5 minutes with guarded locale loading, and fixed file restoration in the backlog edit buffer and privacy subscription guards.
+
 ## [v0.4.2] - 2026-12-09
 
 ### 新特性 / Features
