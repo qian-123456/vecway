@@ -79,10 +79,15 @@ function loadAttempts(): Record<string, number> {
 	}
 }
 
-/** Load transcript items for any session (live cache first) and distill them. */
+/** Use the live cache only when it contains the whole transcript. */
 export async function getSkeleton(sessionId: string): Promise<SessionDiagnosticSkeleton> {
-	const cached = useLive.getState().sessions[sessionId]?.items;
-	const items = cached && cached.length > 0 ? cached : (await getTranscript(sessionId)).items;
+	const live = useLive.getState().sessions[sessionId];
+	const partial = Boolean(
+		live?.historyWindow && (live.historyWindow.olderCursor || live.historyWindow.newerCursor),
+	);
+	const items = live && live.items.length > 0 && !partial
+		? live.items
+		: (await getTranscript(sessionId)).items;
 	const meta = useSessions.getState().sessions[sessionId];
 	return distillSessionSkeleton(items, {
 		id: sessionId,
@@ -125,11 +130,14 @@ export const useDoctor = create<DoctorState>((set, get) => {
 				}
 			}
 			patch(sessionId, { status: "running", error: null, lenses });
+			const running = get().bySession[sessionId];
 			try {
 				const skeleton = await getSkeleton(sessionId);
+				if (get().bySession[sessionId] !== running) return;
 				skeletonCache[sessionId] = skeleton;
 				const prompt = buildDiagnosisPrompt(skeleton, lenses, question);
 				const raw = await heatmapDiagnose(prompt, null);
+				if (get().bySession[sessionId] !== running) return;
 				const result = parseDiagnosis(raw, lenses);
 				const diagnosedAt = result.generatedAt;
 				const thread: DoctorTurn[] = question?.trim()
@@ -162,7 +170,9 @@ export const useDoctor = create<DoctorState>((set, get) => {
 					return { history };
 				});
 			} catch (e) {
-				patch(sessionId, { status: "error", error: errorText(e) });
+				if (get().bySession[sessionId] === running) {
+					patch(sessionId, { status: "error", error: errorText(e) });
+				}
 			}
 		},
 
@@ -172,20 +182,25 @@ export const useDoctor = create<DoctorState>((set, get) => {
 			if (!cur?.result || cur.status === "running" || !q) return;
 			const userTurn: DoctorTurn = { role: "user", text: q, at: Date.now() };
 			patch(sessionId, { status: "running", error: null, thread: [...cur.thread, userTurn] });
+			const running = get().bySession[sessionId];
 			try {
 				const skeleton = skeletonCache[sessionId] ?? (await getSkeleton(sessionId));
+				if (get().bySession[sessionId] !== running) return;
 				skeletonCache[sessionId] = skeleton;
 				const raw = await heatmapDiagnose(
 					buildFollowUpPrompt(skeleton, cur.result, cur.thread, q),
 					null,
 				);
+				if (get().bySession[sessionId] !== running) return;
 				const thread = get().bySession[sessionId]?.thread ?? [userTurn];
 				patch(sessionId, {
 					status: "idle",
 					thread: [...thread, { role: "assistant", text: raw.trim(), at: Date.now() }],
 				});
 			} catch (e) {
-				patch(sessionId, { status: "error", error: errorText(e) });
+				if (get().bySession[sessionId] === running) {
+					patch(sessionId, { status: "error", error: errorText(e) });
+				}
 			}
 		},
 

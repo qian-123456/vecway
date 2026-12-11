@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import type { TranscriptItem } from "../../../lib/contracts";
 import { claimEscape } from "../../../lib/escapeClaim";
 import { isComposing } from "../../../lib/hooks";
 import { useT } from "../../../stores/language";
@@ -11,7 +10,6 @@ import { sessionFind } from "../../../lib/ipc";
 import { isSideChatPrompt } from "../sideChatView";
 import { useThreadFind } from "./threadFindStore";
 
-const EMPTY: TranscriptItem[] = [];
 const BTN =
 	"flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-60)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:opacity-40";
 
@@ -28,20 +26,22 @@ export function ThreadFindBar({ sessionId }: { sessionId: string }) {
 
 function Bar({ sessionId }: { sessionId: string }) {
 	const { t } = useT();
-	const rawItems = useLive((s) => s.sessions[sessionId]?.items ?? EMPTY);
+	// Search reads the complete file, not the visible cache. Loading an older
+	// page or expanding the cache for a jump must not reset the active match.
+	const nextOffset = useLive((s) => s.sessions[sessionId]?.nextOffset);
+	const tailId = useLive((s) => s.sessions[sessionId]?.tailId);
 	const awaitingFirstPrompt = useLive((s) => s.sessions[sessionId]?.sideChatInheritedIds !== undefined);
 	// The message list hides a side chat's inherited parent history; search must
 	// count the same visible items or it reports hits that can never be located.
 	const isSideChat = useSessions((s) => (s.sessions[sessionId]?.forkDepth ?? 0) > 0);
-	let sideChatBoundaryId: string | undefined;
-	if (isSideChat) {
-		for (let i = rawItems.length - 1; i >= 0; i--) {
-			if (rawItems[i].kind === "user" && isSideChatPrompt(rawItems[i].text)) {
-				sideChatBoundaryId = rawItems[i].id;
-				break;
-			}
+	const sideChatBoundaryId = useLive((s) => {
+		const items = isSideChat ? s.sessions[sessionId]?.items : undefined;
+		if (!items) return undefined;
+		for (let i = items.length - 1; i >= 0; i--) {
+			if (items[i].kind === "user" && isSideChatPrompt(items[i].text)) return items[i].id;
 		}
-	}
+		return undefined;
+	});
 	const streamingMessage = useLive((s) => s.sessions[sessionId]?.streaming ? s.sessions[sessionId]?.streamingMessage : null);
 	const query = useThreadFind((s) => s.query);
 	const index = useThreadFind((s) => s.index);
@@ -67,7 +67,7 @@ function Bar({ sessionId }: { sessionId: string }) {
 			}).catch(() => { if (id === request.current) setCommitted([]); });
 		}, 120);
 		return () => { clearTimeout(timer); request.current++; };
-	}, [sessionId, query, rawItems, isSideChat, awaitingFirstPrompt, sideChatBoundaryId]);
+	}, [sessionId, query, nextOffset, tailId, isSideChat, awaitingFirstPrompt, sideChatBoundaryId]);
 	useEffect(() => {
 		const live = inFlightMatches(streamingMessage, query);
 		useThreadFind.getState().setMatches([...committed, ...live.filter((match) => !committed.some((item) => item.itemId === match.itemId))]);

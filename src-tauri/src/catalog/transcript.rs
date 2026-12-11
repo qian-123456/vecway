@@ -1,18 +1,1898 @@
 //! Transcript normalization (`get_transcript`) and transcript usage sums.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
-use std::sync::LazyLock;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::parse::{content_text, resolve_blob_path};
 use crate::contracts::{
     AssistantContentPart, SessionSnapshot, ToolCall, ToolDetail, ToolOutputImage, ToolResultInfo,
-    TranscriptItem, TranscriptKind, TranscriptPage, Usage,
+    TranscriptItem, TranscriptKind, TranscriptPage, TranscriptStatsItem, TranscriptStatsToolCall,
+    TranscriptStatsToolResult, TranscriptWindowAfterCursor, TranscriptWindowCursor,
+    TranscriptWindowDelta, TranscriptWindowPage, TranscriptWindowSnapshot, Usage,
 };
+
+const WINDOW_ROWS: usize = 250;
+const WINDOW_BYTES: usize = 2 * 1024 * 1024;
+const WINDOW_PROJECTION_BUFFER: usize = 256 * 1024;
+// Don't parse a giant older row merely to discover that its display body will
+// not fit in this page. A page beginning with that row can still return it whole.
+const WINDOW_RAW_DEFER_BYTES: u64 = 8 * 1024 * 1024;
+// Cold-opening files at or above this threshold reads from the tail first and
+// builds the full line-offset index + whole-session stats in the background.
+const FAST_TAIL_MIN_BYTES: u64 = 4 * 1024 * 1024;
+const FAST_TAIL_INITIAL_CHUNK: u64 = 2 * 1024 * 1024;
+const FAST_TAIL_MAX_SCAN_BYTES: u64 = 12 * 1024 * 1024;
+// Bounded in-memory line-offset index cache (LRU + byte cap + idle TTL).
+const WINDOW_INDEX_MAX_ENTRIES: usize = 16;
+const WINDOW_INDEX_MAX_BYTES: usize = 4 * 1024 * 1024;
+const WINDOW_INDEX_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const WINDOW_INDEX_MAX_SNAPSHOTS: usize = 16;
+const PROBE_FULL_THRESHOLD: u64 = 128 * 1024;
+const PROBE_CHUNK_BYTES: usize = 4 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    id: Option<String>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    parent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    active_leaf_id: Option<Option<String>>,
+    timestamp: Option<String>,
+    message: Option<WindowMessage>,
+    custom_type: Option<String>,
+    display: Option<bool>,
+    details: Option<WindowDetails>,
+}
+
+fn present_nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(de).map(Some)
+}
+
+#[derive(Deserialize)]
+struct WindowDetails {
+    #[serde(default, deserialize_with = "is_string")]
+    prompt: bool,
+}
+
+fn is_string<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    struct IsString;
+    impl<'de> Visitor<'de> for IsString {
+        type Value = bool;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a JSON value")
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(true)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+    }
+    de.deserialize_any(IsString)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowMessage {
+    role: Option<String>,
+    #[serde(default, deserialize_with = "window_tool_calls")]
+    content: Vec<TranscriptStatsToolCall>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    tool_call_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    tool_name: Option<Option<IgnoredAny>>,
+    stop_reason: Option<String>,
+    #[serde(default, deserialize_with = "present_nullable")]
+    usage: Option<Option<Value>>,
+    duration: Option<Value>,
+    completed_at: Option<Value>,
+    ttft: Option<Value>,
+    error_message: Option<String>,
+}
+
+fn window_tool_calls<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<TranscriptStatsToolCall>, D::Error> {
+    #[derive(Deserialize)]
+    struct Block {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        id: Option<String>,
+    }
+
+    struct ToolCalls;
+    impl<'de> Visitor<'de> for ToolCalls {
+        type Value = Vec<TranscriptStatsToolCall>;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("message content")
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut calls = Vec::new();
+            while let Some(block) = seq.next_element::<Block>()? {
+                if block.kind.as_deref() == Some("toolCall") {
+                    calls.push(TranscriptStatsToolCall {
+                        id: block.id.unwrap_or_default(),
+                    });
+                }
+            }
+            Ok(calls)
+        }
+    }
+    de.deserialize_any(ToolCalls)
+}
+
+impl WindowLine {
+    fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or_default()
+    }
+
+    fn is_entry(&self) -> bool {
+        self.kind.is_some()
+            && (matches!(
+                self.kind(),
+                "message" | "custom_message" | "compaction" | "branch_summary" | "model_change"
+            ) || (self.parent_id.is_some()
+                && self.id.as_ref().is_some_and(|id| !id.is_empty())))
+    }
+
+    fn into_stats(self) -> Option<TranscriptStatsItem> {
+        let kind = self.kind();
+        let is_message = kind == "message";
+        let skill_prompt = kind == "custom_message"
+            && self.custom_type.as_deref() == Some("skill-prompt")
+            && self.display == Some(true)
+            && self.details.is_some_and(|details| details.prompt);
+        let mut item = TranscriptStatsItem {
+            id: self.id.unwrap_or_default(),
+            ts: self.timestamp.unwrap_or_default(),
+            ..Default::default()
+        };
+        if skill_prompt {
+            item.kind = TranscriptKind::User;
+            return Some(item);
+        }
+        if !is_message {
+            return None;
+        }
+        let msg = self.message?;
+        match msg.role.as_deref()? {
+            "assistant" => {
+                item.kind = TranscriptKind::Assistant;
+                item.stop_reason = msg.stop_reason;
+                item.usage = msg
+                    .usage
+                    .map(|usage| parse_usage(usage.as_ref().unwrap_or(&Value::Null)));
+                item.duration = num_u64(msg.duration.as_ref());
+                item.ttft = num_u64(msg.ttft.as_ref());
+                item.completed_at = num_i64(msg.completed_at.as_ref());
+                item.error_message = msg
+                    .error_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string);
+                item.tool_calls = msg.content;
+            }
+            "user" if msg.tool_call_id.is_none() && msg.tool_name.is_none() => {
+                item.kind = TranscriptKind::User;
+            }
+            "toolResult" | "user" => {
+                item.kind = TranscriptKind::ToolResult;
+                item.tool_result = Some(TranscriptStatsToolResult {
+                    tool_call_id: msg.tool_call_id.flatten().unwrap_or_default(),
+                });
+            }
+            _ => return None,
+        }
+        Some(item)
+    }
+
+    fn can_follow(&self, previous_id: Option<&String>, ids: &mut HashSet<String>) -> bool {
+        self.id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| {
+                self.parent_id.as_ref().and_then(Option::as_ref) == previous_id
+                    && ids.insert(id.clone())
+                    && !matches!(self.kind(), "branch_summary" | "reset_boundary")
+                    && self
+                        .active_leaf_id
+                        .as_ref()
+                        .is_none_or(|leaf| leaf.as_ref() == Some(id))
+                    && (self.kind() != "message" || self.message.is_some())
+            })
+    }
+
+    fn can_follow_indexed(
+        &self,
+        previous_id: Option<&String>,
+        row_pos_by_id: &HashMap<String, usize>,
+        side_ids: &HashSet<String>,
+    ) -> bool {
+        self.id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| {
+                self.parent_id.as_ref().and_then(Option::as_ref) == previous_id
+                    && !row_pos_by_id.contains_key(id)
+                    && !side_ids.contains(id)
+                    && !matches!(self.kind(), "branch_summary" | "reset_boundary")
+                    && self
+                        .active_leaf_id
+                        .as_ref()
+                        .is_none_or(|leaf| leaf.as_ref() == Some(id))
+                    && (self.kind() != "message" || self.message.is_some())
+            })
+    }
+
+    /// Off-spine `model_usage` side-channel bookkeeping recorded by omp when a
+    /// background model call settles after the active leaf has moved on. It
+    /// attaches to an earlier on-spine ancestor and explicitly preserves
+    /// `activeLeafId == previous_id`, creating no conversation branch and no
+    /// display row.
+    fn is_off_spine_model_usage_indexed(
+        &self,
+        previous_id: Option<&String>,
+        row_pos_by_id: &HashMap<String, usize>,
+        side_ids: &HashSet<String>,
+    ) -> bool {
+        if self.kind() != "model_usage" {
+            return false;
+        }
+        let Some(id) = self.id.as_ref().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if row_pos_by_id.contains_key(id) || side_ids.contains(id) {
+            return false;
+        }
+        let Some(active_leaf) = self.active_leaf_id.as_ref() else {
+            return false;
+        };
+        if active_leaf.as_ref() != previous_id || active_leaf.as_ref() == Some(id) {
+            return false;
+        }
+        match self.parent_id.as_ref() {
+            Some(None) => true,
+            Some(Some(parent)) => row_pos_by_id.contains_key(parent),
+            None => false,
+        }
+    }
+
+    fn is_off_spine_model_usage_with_prev(
+        &self,
+        previous_id: Option<&String>,
+        ids: &mut HashSet<String>,
+        side_ids: &mut HashSet<String>,
+    ) -> bool {
+        if self.kind() != "model_usage" || self.parent_id.is_none() {
+            return false;
+        }
+        let Some(id) = self.id.as_ref().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if let Some(Some(parent)) = self.parent_id.as_ref() {
+            if parent == id || side_ids.contains(parent) {
+                return false;
+            }
+        }
+        let Some(active_leaf) = self.active_leaf_id.as_ref() else {
+            return false;
+        };
+        if active_leaf.as_ref() != previous_id || active_leaf.as_ref() == Some(id) {
+            return false;
+        }
+        if !ids.insert(id.clone()) {
+            return false;
+        }
+        side_ids.insert(id.clone());
+        true
+    }
+
+    /// Recognize an off-spine `model_usage` side-entry at the start of a
+    /// fast-tail slice and return the spine leaf (`activeLeafId`) that the next
+    /// physical row must follow.
+    fn off_spine_model_usage_tail_start_leaf(
+        &self,
+        ids: &mut HashSet<String>,
+        side_ids: &mut HashSet<String>,
+    ) -> Option<Option<String>> {
+        if self.kind() != "model_usage" || self.parent_id.is_none() {
+            return None;
+        }
+        let id = self.id.as_ref().filter(|id| !id.is_empty())?;
+        if let Some(Some(parent)) = self.parent_id.as_ref() {
+            if parent == id || side_ids.contains(parent) {
+                return None;
+            }
+        }
+        let active_leaf = self.active_leaf_id.as_ref()?;
+        if active_leaf.as_ref() == Some(id) {
+            return None;
+        }
+        let leaf = match active_leaf {
+            Some(leaf) if !leaf.is_empty() => Some(leaf.clone()),
+            Some(_) => return None,
+            None => None,
+        };
+        if !ids.insert(id.clone()) {
+            return None;
+        }
+        side_ids.insert(id.clone());
+        if let Some(ref leaf_id) = leaf {
+            ids.insert(leaf_id.clone());
+        }
+        Some(leaf)
+    }
+
+    /// Resolve the active spine head after a verified physical tail row in
+    /// `read_window_delta`. For an off-spine `model_usage` side-entry, the
+    /// spine head is its explicit `activeLeafId`, not its own id.
+    fn delta_tail_spine_id(&self) -> Option<String> {
+        if !self.is_entry() {
+            return None;
+        }
+        let id = self.id.as_ref().filter(|id| !id.is_empty())?;
+        if self.kind() == "model_usage" && self.parent_id.is_some() {
+            if let Some(active_leaf) = self.active_leaf_id.as_ref() {
+                return active_leaf
+                    .as_ref()
+                    .filter(|leaf| !leaf.is_empty() && *leaf != id)
+                    .cloned();
+            }
+        }
+        if self
+            .active_leaf_id
+            .as_ref()
+            .is_none_or(|leaf| leaf.as_ref() == Some(id))
+        {
+            Some(id.clone())
+        } else {
+            None
+        }
+    }
+
+    fn can_start_tail_slice(&self, ids: &mut HashSet<String>) -> bool {
+        self.id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| {
+                ids.insert(id.clone())
+                    && !matches!(self.kind(), "branch_summary" | "reset_boundary")
+                    && self
+                        .active_leaf_id
+                        .as_ref()
+                        .is_none_or(|leaf| leaf.as_ref() == Some(id))
+                    && (self.kind() != "message" || self.message.is_some())
+            })
+    }
+}
+
+#[derive(Clone)]
+struct WindowRow {
+    start: u64,
+    end: u64,
+    id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileIdentity {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            }
+        }
+    }
+
+    fn same_node(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.dev == other.dev && self.ino == other.ino
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
+struct WindowIndex {
+    path: PathBuf,
+    identity: FileIdentity,
+    scanned_offset: u64,
+    prefix_probe: [u8; 32],
+    prefix_hash: Sha256,
+    stamp: String,
+    snapshots: VecDeque<(u64, String)>,
+    rows: Vec<WindowRow>,
+    row_pos_by_id: HashMap<String, usize>,
+    side_ids: HashSet<String>,
+    previous_id: Option<String>,
+    tail_id: Option<String>,
+    stats: Vec<TranscriptStatsItem>,
+    requires_full: bool,
+    last_accessed: Instant,
+    access_seq: u64,
+    approx_bytes: usize,
+}
+
+impl WindowIndex {
+    fn record_snapshot(&mut self, offset: u64, stamp: String) {
+        if let Some((_, existing)) = self.snapshots.iter_mut().find(|(o, _)| *o == offset) {
+            *existing = stamp;
+            return;
+        }
+        if self.snapshots.len() >= WINDOW_INDEX_MAX_SNAPSHOTS {
+            self.snapshots.pop_front();
+        }
+        self.snapshots.push_back((offset, stamp));
+    }
+
+    fn snapshot_stamp(&self, offset: u64) -> Option<&str> {
+        if offset == self.scanned_offset {
+            return Some(self.stamp.as_str());
+        }
+        self.snapshots
+            .iter()
+            .rev()
+            .find(|(o, _)| *o == offset)
+            .map(|(_, s)| s.as_str())
+    }
+
+    fn recompute_approx_bytes(&mut self) {
+        let rows_bytes = self.rows.capacity() * std::mem::size_of::<WindowRow>()
+            + self.rows.iter().map(|r| r.id.capacity()).sum::<usize>();
+        let map_bytes = self.row_pos_by_id.capacity()
+            * (std::mem::size_of::<String>() + std::mem::size_of::<usize>() + 8)
+            + self
+                .row_pos_by_id
+                .keys()
+                .map(String::capacity)
+                .sum::<usize>();
+        let side_bytes = self.side_ids.capacity() * (std::mem::size_of::<String>() + 8)
+            + self.side_ids.iter().map(String::capacity).sum::<usize>();
+        let snapshot_bytes = self.snapshots.capacity() * std::mem::size_of::<(u64, String)>()
+            + self
+                .snapshots
+                .iter()
+                .map(|(_, s)| s.capacity())
+                .sum::<usize>();
+        let stats_bytes = self.stats.capacity() * std::mem::size_of::<TranscriptStatsItem>()
+            + self
+                .stats
+                .iter()
+                .map(|s| {
+                    s.id.capacity()
+                        + s.ts.capacity()
+                        + s.stop_reason.as_ref().map_or(0, String::capacity)
+                        + s.error_message.as_ref().map_or(0, String::capacity)
+                        + s.tool_calls.capacity() * std::mem::size_of::<TranscriptStatsToolCall>()
+                        + s.tool_calls.iter().map(|c| c.id.capacity()).sum::<usize>()
+                        + s.tool_result
+                            .as_ref()
+                            .map_or(0, |r| r.tool_call_id.capacity())
+                })
+                .sum::<usize>();
+        let path_bytes = self.path.as_os_str().len()
+            + self.stamp.capacity()
+            + self.previous_id.as_ref().map_or(0, String::capacity)
+            + self.tail_id.as_ref().map_or(0, String::capacity);
+        self.approx_bytes =
+            rows_bytes + map_bytes + side_bytes + snapshot_bytes + stats_bytes + path_bytes + 512;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WindowIndexBudget {
+    max_entries: usize,
+    max_bytes: usize,
+    idle_ttl: Duration,
+}
+
+const DEFAULT_INDEX_BUDGET: WindowIndexBudget = WindowIndexBudget {
+    max_entries: WINDOW_INDEX_MAX_ENTRIES,
+    max_bytes: WINDOW_INDEX_MAX_BYTES,
+    idle_ttl: WINDOW_INDEX_IDLE_TTL,
+};
+
+#[derive(Default)]
+struct WindowIndexCache {
+    entries: HashMap<String, WindowIndex>,
+    evict_gen: HashMap<String, u64>,
+    total_bytes: usize,
+    next_seq: u64,
+}
+
+impl WindowIndexCache {
+    fn generation(&self, session_id: &str) -> u64 {
+        self.evict_gen.get(session_id).copied().unwrap_or(0)
+    }
+
+    fn take(&mut self, session_id: &str, now: Instant) -> Option<WindowIndex> {
+        self.sweep_idle(now, WINDOW_INDEX_IDLE_TTL);
+        let entry = self.entries.remove(session_id)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.approx_bytes);
+        Some(entry)
+    }
+
+    fn insert(
+        &mut self,
+        session_id: String,
+        mut index: WindowIndex,
+        expected_gen: u64,
+        now: Instant,
+        budget: WindowIndexBudget,
+    ) {
+        self.sweep_idle(now, budget.idle_ttl);
+        if self.generation(&session_id) != expected_gen {
+            return;
+        }
+        index.last_accessed = now;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        index.access_seq = self.next_seq;
+        index.recompute_approx_bytes();
+        if let Some(old) = self.entries.remove(&session_id) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        }
+        if index.approx_bytes > budget.max_bytes || budget.max_entries == 0 {
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(index.approx_bytes);
+        self.entries.insert(session_id.clone(), index);
+        self.evict_to_budget(budget.max_entries, budget.max_bytes, Some(&session_id));
+    }
+
+    fn evict_session(&mut self, session_id: &str) {
+        if let Some(old) = self.entries.remove(session_id) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
+        }
+        let next = self.generation(session_id).wrapping_add(1);
+        self.evict_gen.insert(session_id.to_string(), next);
+        if self.evict_gen.len() > 256 {
+            self.evict_gen
+                .retain(|k, _| self.entries.contains_key(k) || k == session_id);
+        }
+    }
+
+    fn sweep_idle(&mut self, now: Instant, idle_ttl: Duration) {
+        let mut removed_bytes = 0usize;
+        self.entries.retain(|_, entry| {
+            let keep = now.saturating_duration_since(entry.last_accessed) <= idle_ttl;
+            if !keep {
+                removed_bytes = removed_bytes.saturating_add(entry.approx_bytes);
+            }
+            keep
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+
+    fn evict_to_budget(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        protect_session: Option<&str>,
+    ) {
+        while self.entries.len() > max_entries || self.total_bytes > max_bytes {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(k, _)| {
+                    self.entries.len() <= 1 || protect_session.is_none_or(|p| k.as_str() != p)
+                })
+                .min_by_key(|(_, entry)| (entry.last_accessed, entry.access_seq))
+                .map(|(k, _)| k.clone());
+            let Some(victim) = victim else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+            }
+        }
+    }
+}
+
+static WINDOW_INDEX_CACHE: LazyLock<Mutex<WindowIndexCache>> =
+    LazyLock::new(|| Mutex::new(WindowIndexCache::default()));
+static WINDOW_SESSION_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn session_window_lock(session_id: &str) -> Arc<Mutex<()>> {
+    let mut map = WINDOW_SESSION_LOCKS.lock();
+    if map.len() > 64 {
+        map.retain(|k, lock| k == session_id || Arc::strong_count(lock) > 1);
+    }
+    map.entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// Remove any cached transcript window index for a deleted session.
+pub fn evict_window_index(session_id: &str) {
+    WINDOW_INDEX_CACHE.lock().evict_session(session_id);
+    let mut locks = WINDOW_SESSION_LOCKS.lock();
+    if let Some(lock) = locks.get(session_id) {
+        if Arc::strong_count(lock) == 1 {
+            locks.remove(session_id);
+        }
+    }
+}
+
+/// Pre-build and cache the full line-offset index and whole-session stats for a
+/// session in the background after a fast-tail cold open.
+pub fn warm_window_index(path: &Path, session_id: &str) -> std::io::Result<()> {
+    let lock = session_window_lock(session_id);
+    let _guard = lock.lock();
+    let expected_gen = WINDOW_INDEX_CACHE.lock().generation(session_id);
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_window_index(session_id);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let initial_meta = file.metadata()?;
+    let index = ensure_window_index(path, session_id, &mut file, &initial_meta, None)?;
+    let final_meta = file.metadata()?;
+    if file_changed_unsafely(&initial_meta, &final_meta)? {
+        return Ok(());
+    }
+    WINDOW_INDEX_CACHE.lock().insert(
+        session_id.to_string(),
+        index,
+        expected_gen,
+        Instant::now(),
+        DEFAULT_INDEX_BUDGET,
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct CountBytes(usize);
+impl Write for CountBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn empty_sha256_hex() -> String {
+    format!("{:x}", Sha256::new().finalize())
+}
+
+fn file_changed_unsafely(
+    initial: &std::fs::Metadata,
+    final_meta: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    Ok(final_meta.len() < initial.len()
+        || (final_meta.len() == initial.len() && final_meta.modified()? != initial.modified()?))
+}
+
+fn is_line_boundary(file: &mut File, offset: u64) -> std::io::Result<bool> {
+    if offset == 0 {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(offset - 1))?;
+    let mut byte = [0u8; 1];
+    file.read_exact(&mut byte)?;
+    Ok(byte[0] == b'\n')
+}
+
+/// Fast content fingerprint for verifying whether a cached prefix `0..prefix_len`
+/// was rewritten in place. Small files are hashed completely; large files sample
+/// 5 distributed 4 KiB slices (< 50 us).
+fn probe_prefix(file: &mut File, prefix_len: u64) -> std::io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    hasher.update(prefix_len.to_le_bytes());
+    if prefix_len == 0 {
+        return Ok(hasher.finalize().into());
+    }
+    if prefix_len <= PROBE_FULL_THRESHOLD {
+        file.seek(SeekFrom::Start(0))?;
+        let mut buf = [0u8; 16 * 1024];
+        let mut remaining = prefix_len as usize;
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len());
+            file.read_exact(&mut buf[..to_read])?;
+            hasher.update(&buf[..to_read]);
+            remaining -= to_read;
+        }
+        return Ok(hasher.finalize().into());
+    }
+    let offsets = [
+        0u64,
+        prefix_len / 4,
+        prefix_len / 2,
+        (prefix_len / 4) * 3,
+        prefix_len.saturating_sub(PROBE_CHUNK_BYTES as u64),
+    ];
+    let mut buf = [0u8; PROBE_CHUNK_BYTES];
+    for start in offsets {
+        let len = (prefix_len - start).min(PROBE_CHUNK_BYTES as u64) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..len])?;
+        hasher.update(&buf[..len]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn hash_prefix_only(file: &mut File, prefix_len: u64) -> std::io::Result<String> {
+    if prefix_len == 0 {
+        return Ok(empty_sha256_hex());
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut remaining = prefix_len;
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(buf.len());
+        file.read_exact(&mut buf[..to_read])?;
+        hasher.update(&buf[..to_read]);
+        remaining -= to_read as u64;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn read_window_item(
+    file: &mut File,
+    row: &WindowRow,
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<Option<TranscriptItem>> {
+    file.seek(SeekFrom::Start(row.start))?;
+    let row_bytes = row.end - row.start;
+    let parsed = if row_bytes <= WINDOW_PROJECTION_BUFFER as u64 {
+        scratch.resize(row_bytes as usize, 0);
+        file.read_exact(scratch)?;
+        serde_json::from_slice(scratch)
+    } else {
+        let row_reader = BufReader::with_capacity(64 * 1024, file.take(row_bytes));
+        serde_json::from_reader(row_reader)
+    };
+    match parsed {
+        Ok(value) => Ok(normalize_entry(&value).filter(|item| item.id == row.id)),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(None),
+    }
+}
+
+fn measured_item_bytes(item: &TranscriptItem) -> std::io::Result<usize> {
+    let mut measured = CountBytes::default();
+    serde_json::to_writer(&mut measured, item)?;
+    Ok(measured.0.saturating_add(1))
+}
+
+/// Ordinary rows use the fast slice parser. For a giant row, hash and locate
+/// the boundary with bounded scratch, then seek back and stream the metadata
+/// projection. Unknown fields (including image data) are skipped by serde.
+fn project_window_line(
+    reader: &mut BufReader<&mut File>,
+    start: u64,
+    limit: u64,
+    scratch: &mut Vec<u8>,
+    prefix: &mut Sha256,
+) -> std::io::Result<Option<(u64, serde_json::Result<WindowLine>)>> {
+    project_window_line_opt(reader, start, limit, scratch, Some(prefix))
+}
+
+fn project_window_line_opt(
+    reader: &mut BufReader<&mut File>,
+    start: u64,
+    limit: u64,
+    scratch: &mut Vec<u8>,
+    mut prefix: Option<&mut Sha256>,
+) -> std::io::Result<Option<(u64, serde_json::Result<WindowLine>)>> {
+    let mut position = start;
+    let mut digest = prefix.as_deref().cloned();
+    let mut giant = false;
+    scratch.clear();
+    while position < limit {
+        let buffered = reader.fill_buf()?;
+        if buffered.is_empty() {
+            break;
+        }
+        let available = (limit - position).min(buffered.len() as u64) as usize;
+        let newline = buffered[..available].iter().position(|&b| b == b'\n');
+        let count = newline.map_or(available, |idx| idx + 1);
+        let chunk = &buffered[..count];
+        if let Some(d) = digest.as_mut() {
+            d.update(chunk);
+        }
+        giant |= scratch.len() + count > WINDOW_PROJECTION_BUFFER;
+        if !giant {
+            scratch.extend_from_slice(chunk);
+        }
+        reader.consume(count);
+        position += count as u64;
+        if newline.is_some() {
+            let parsed = if giant {
+                reader.seek(SeekFrom::Start(start))?;
+                serde_json::from_reader(reader.take(position - start))
+            } else {
+                serde_json::from_slice(scratch)
+            };
+            if let (Some(out), Some(done)) = (prefix.as_deref_mut(), digest) {
+                *out = done;
+            }
+            return Ok(Some((position, parsed)));
+        }
+    }
+    // An in-flight final line is never part of the cursor or its fingerprint.
+    Ok(None)
+}
+
+fn scan_index_range(
+    file: &mut File,
+    index: &mut WindowIndex,
+    limit: u64,
+    record_offset: Option<u64>,
+) -> std::io::Result<()> {
+    let mut offset = index.scanned_offset;
+    let mut line = Vec::new();
+    file.seek(SeekFrom::Start(offset))?;
+    let mut reader = BufReader::with_capacity(WINDOW_PROJECTION_BUFFER, file);
+    while let Some((end, projected)) = project_window_line_opt(
+        &mut reader,
+        offset,
+        limit,
+        &mut line,
+        Some(&mut index.prefix_hash),
+    )? {
+        let start = offset;
+        offset = end;
+        if record_offset == Some(offset) {
+            let stamp = format!("{:x}", index.prefix_hash.clone().finalize());
+            index.record_snapshot(offset, stamp);
+        }
+        let Ok(entry) = projected else {
+            index.requires_full = true;
+            index.rows.clear();
+            index.row_pos_by_id.clear();
+            index.side_ids.clear();
+            index.stats.clear();
+            index.scanned_offset = offset;
+            index.stamp = format!("{:x}", index.prefix_hash.clone().finalize());
+            return Ok(());
+        };
+        index.tail_id.clone_from(&entry.id);
+        if entry.is_entry() {
+            if entry.is_off_spine_model_usage_indexed(
+                index.previous_id.as_ref(),
+                &index.row_pos_by_id,
+                &index.side_ids,
+            ) {
+                if let Some(id) = entry.id {
+                    index.side_ids.insert(id);
+                }
+                continue;
+            }
+            if !entry.can_follow_indexed(
+                index.previous_id.as_ref(),
+                &index.row_pos_by_id,
+                &index.side_ids,
+            ) {
+                index.requires_full = true;
+                index.rows.clear();
+                index.row_pos_by_id.clear();
+                index.side_ids.clear();
+                index.stats.clear();
+                index.scanned_offset = offset;
+                index.stamp = format!("{:x}", index.prefix_hash.clone().finalize());
+                return Ok(());
+            }
+            let id = entry.id.clone().unwrap_or_default();
+            index.previous_id = Some(id.clone());
+            let pos = index.rows.len();
+            index.row_pos_by_id.insert(id.clone(), pos);
+            index.rows.push(WindowRow {
+                start,
+                end: offset,
+                id,
+            });
+            index.stats.extend(entry.into_stats());
+        }
+    }
+    index.scanned_offset = offset;
+    index.stamp = format!("{:x}", index.prefix_hash.clone().finalize());
+    index.record_snapshot(offset, index.stamp.clone());
+    Ok(())
+}
+
+fn build_fresh_window_index(
+    path: &Path,
+    file: &mut File,
+    identity: FileIdentity,
+    record_offset: Option<u64>,
+) -> std::io::Result<WindowIndex> {
+    let mut index = WindowIndex {
+        path: path.to_path_buf(),
+        identity,
+        scanned_offset: 0,
+        prefix_probe: [0u8; 32],
+        prefix_hash: Sha256::new(),
+        stamp: empty_sha256_hex(),
+        snapshots: VecDeque::new(),
+        rows: Vec::new(),
+        row_pos_by_id: HashMap::new(),
+        side_ids: HashSet::new(),
+        previous_id: None,
+        tail_id: None,
+        stats: Vec::new(),
+        requires_full: false,
+        last_accessed: Instant::now(),
+        access_seq: 0,
+        approx_bytes: 0,
+    };
+    index.record_snapshot(0, index.stamp.clone());
+    scan_index_range(file, &mut index, identity.len, record_offset)?;
+    index.rows.shrink_to_fit();
+    index.row_pos_by_id.shrink_to_fit();
+    index.side_ids.shrink_to_fit();
+    index.stats.shrink_to_fit();
+    index.prefix_probe = probe_prefix(file, index.scanned_offset)?;
+    index.recompute_approx_bytes();
+    Ok(index)
+}
+
+fn ensure_window_index(
+    path: &Path,
+    session_id: &str,
+    file: &mut File,
+    initial_meta: &std::fs::Metadata,
+    record_offset: Option<u64>,
+) -> std::io::Result<WindowIndex> {
+    let identity = FileIdentity::from_metadata(initial_meta);
+    let now = Instant::now();
+    let cached = WINDOW_INDEX_CACHE.lock().take(session_id, now);
+    if let Some(mut index) = cached {
+        let reusable = index.path == path
+            && identity.same_node(&index.identity)
+            && identity.len >= index.scanned_offset
+            && is_line_boundary(file, index.scanned_offset)?
+            && probe_prefix(file, index.scanned_offset)? == index.prefix_probe;
+        if reusable {
+            if identity.len > index.scanned_offset && !index.requires_full {
+                scan_index_range(file, &mut index, identity.len, record_offset)?;
+                index.prefix_probe = probe_prefix(file, index.scanned_offset)?;
+                index.recompute_approx_bytes();
+            }
+            index.identity = identity;
+            index.last_accessed = now;
+            if let Some(target) = record_offset.filter(|&o| o <= index.scanned_offset) {
+                if index.snapshot_stamp(target).is_none() && is_line_boundary(file, target)? {
+                    let stamp = hash_prefix_only(file, target)?;
+                    index.record_snapshot(target, stamp);
+                }
+            }
+            return Ok(index);
+        }
+    }
+    build_fresh_window_index(path, file, identity, record_offset)
+}
+
+fn verify_index_snapshot(
+    file: &mut File,
+    index: &mut WindowIndex,
+    offset: u64,
+    expected_stamp: &str,
+) -> std::io::Result<bool> {
+    if offset > index.scanned_offset {
+        return Ok(false);
+    }
+    if offset == 0 {
+        return Ok(expected_stamp == empty_sha256_hex());
+    }
+    if let Some(known) = index.snapshot_stamp(offset) {
+        return Ok(known == expected_stamp);
+    }
+    if !is_line_boundary(file, offset)? {
+        return Ok(false);
+    }
+    let computed = hash_prefix_only(file, offset)?;
+    let matches = computed == expected_stamp;
+    index.record_snapshot(offset, computed);
+    Ok(matches)
+}
+
+fn materialize_backward_slice(
+    file: &mut File,
+    slice: &[WindowRow],
+    has_older_outside_slice: bool,
+    target_rows: usize,
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<Option<(Vec<TranscriptItem>, Option<WindowRow>)>> {
+    let mut items = Vec::with_capacity(slice.len().min(target_rows));
+    let mut selected = Vec::with_capacity(items.capacity());
+    let mut bytes = 0usize;
+    let mut taken = 0usize;
+    for row in slice.iter().rev() {
+        if items.len() >= target_rows {
+            break;
+        }
+        if !items.is_empty() && row.end - row.start > WINDOW_RAW_DEFER_BYTES {
+            break;
+        }
+        let Some(item) = read_window_item(file, row, scratch)? else {
+            return Ok(None);
+        };
+        let next = bytes.saturating_add(measured_item_bytes(&item)?);
+        if next > WINDOW_BYTES && !items.is_empty() {
+            break;
+        }
+        bytes = next;
+        items.push(item);
+        selected.push(row.clone());
+        taken += 1;
+        if bytes >= WINDOW_BYTES {
+            break;
+        }
+    }
+    items.reverse();
+    selected.reverse();
+    let has_more_older = has_older_outside_slice || taken < slice.len();
+    // Prefer a whole turn whenever the page boundary lands close to the
+    // next user message. Shift the cursor with the boundary so omitted
+    // rows are still available on the immediately preceding page.
+    if has_more_older {
+        if let Some(boundary) = items
+            .iter()
+            .take(24)
+            .position(|item| item.kind == TranscriptKind::User && !item.hidden)
+            .filter(|&boundary| boundary > 0)
+        {
+            items.drain(..boundary);
+            selected.drain(..boundary);
+        }
+    }
+    let oldest = has_more_older.then(|| selected.first().cloned()).flatten();
+    Ok(Some((items, oldest)))
+}
+
+fn materialize_forward_slice(
+    file: &mut File,
+    slice: &[WindowRow],
+    target_rows: usize,
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<Option<(Vec<TranscriptItem>, Option<WindowRow>)>> {
+    let mut items = Vec::with_capacity(slice.len().min(target_rows));
+    let mut selected = Vec::with_capacity(items.capacity());
+    let mut bytes = 0usize;
+    let mut taken = 0usize;
+    for row in slice {
+        if items.len() >= target_rows {
+            break;
+        }
+        if !items.is_empty() && row.end - row.start > WINDOW_RAW_DEFER_BYTES {
+            break;
+        }
+        let Some(item) = read_window_item(file, row, scratch)? else {
+            return Ok(None);
+        };
+        let next = bytes.saturating_add(measured_item_bytes(&item)?);
+        if next > WINDOW_BYTES && !items.is_empty() {
+            break;
+        }
+        bytes = next;
+        items.push(item);
+        selected.push(row.clone());
+        taken += 1;
+        if bytes >= WINDOW_BYTES {
+            break;
+        }
+    }
+    let has_more_newer = taken < slice.len();
+    if has_more_newer && items.len() > 1 {
+        let search_start = items.len().saturating_sub(24);
+        if let Some(rel) = items[search_start..]
+            .iter()
+            .rposition(|item| item.kind == TranscriptKind::User && !item.hidden)
+        {
+            let boundary = search_start + rel;
+            if boundary > 0 {
+                items.truncate(boundary);
+                selected.truncate(boundary);
+            }
+        }
+    }
+    let newest = has_more_newer.then(|| selected.last().cloned()).flatten();
+    Ok(Some((items, newest)))
+}
+
+fn find_last_complete_line_end(file: &mut File, length: u64) -> std::io::Result<u64> {
+    if length == 0 {
+        return Ok(0);
+    }
+    let mut pos = length;
+    let mut buf = [0u8; 16 * 1024];
+    while pos > 0 {
+        let start = pos.saturating_sub(buf.len() as u64);
+        let len = (pos - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..len])?;
+        if let Some(idx) = buf[..len].iter().rposition(|&b| b == b'\n') {
+            return Ok(start + idx as u64 + 1);
+        }
+        pos = start;
+    }
+    Ok(0)
+}
+
+fn find_next_line_start(file: &mut File, from: u64, limit: u64) -> std::io::Result<Option<u64>> {
+    if from == 0 {
+        return Ok(Some(0));
+    }
+    file.seek(SeekFrom::Start(from))?;
+    let mut buf = [0u8; 16 * 1024];
+    let mut pos = from;
+    while pos < limit {
+        let to_read = ((limit - pos) as usize).min(buf.len());
+        file.read_exact(&mut buf[..to_read])?;
+        if let Some(idx) = buf[..to_read].iter().position(|&b| b == b'\n') {
+            return Ok(Some(pos + idx as u64 + 1));
+        }
+        pos += to_read as u64;
+    }
+    Ok(None)
+}
+
+/// Fast cold-open for large files: read only the tail slice and return
+/// `stats_pending: true` so the UI renders immediately while the full index
+/// builds in the background. Returns `Ok(None)` to fall back to the full index.
+fn try_read_fast_tail(
+    file: &mut File,
+    initial_meta: &std::fs::Metadata,
+    session_id: &str,
+    target_rows: usize,
+) -> std::io::Result<Option<TranscriptWindowPage>> {
+    let length = initial_meta.len();
+    let tail_end = find_last_complete_line_end(file, length)?;
+    if tail_end == 0 {
+        return Ok(None);
+    }
+    let mut chunk_size = FAST_TAIL_INITIAL_CHUNK;
+    let mut rows = Vec::new();
+    let mut tail_id;
+    let mut scan_start;
+    let mut scratch = Vec::new();
+
+    loop {
+        let raw_start = tail_end.saturating_sub(chunk_size);
+        let Some(aligned_start) = find_next_line_start(file, raw_start, tail_end)? else {
+            if raw_start == 0 || chunk_size >= FAST_TAIL_MAX_SCAN_BYTES {
+                return Ok(None);
+            }
+            chunk_size = (chunk_size * 2).min(FAST_TAIL_MAX_SCAN_BYTES);
+            continue;
+        };
+        if aligned_start == 0 {
+            // Reached the start of the file: build the full index instead so
+            // we get exact stats and populate the cache in one pass.
+            return Ok(None);
+        }
+        if aligned_start >= tail_end {
+            if chunk_size >= FAST_TAIL_MAX_SCAN_BYTES {
+                return Ok(None);
+            }
+            chunk_size = (chunk_size * 2).min(FAST_TAIL_MAX_SCAN_BYTES);
+            continue;
+        }
+        scan_start = aligned_start;
+        rows.clear();
+        tail_id = None;
+        let mut ids = HashSet::new();
+        let mut side_ids = HashSet::new();
+        let mut previous_id: Option<String> = None;
+        let mut seeded_from_side = false;
+        let mut has_user_row = false;
+        let mut offset = scan_start;
+        let mut valid_slice = true;
+        {
+            file.seek(SeekFrom::Start(scan_start))?;
+            let mut reader = BufReader::with_capacity(WINDOW_PROJECTION_BUFFER, &mut *file);
+            while let Some((end, projected)) =
+                project_window_line_opt(&mut reader, offset, tail_end, &mut scratch, None)?
+            {
+                let start = offset;
+                offset = end;
+                let Ok(entry) = projected else {
+                    valid_slice = false;
+                    break;
+                };
+                tail_id.clone_from(&entry.id);
+                if entry.is_entry() {
+                    if previous_id.is_none() && !seeded_from_side {
+                        if let Some(leaf) =
+                            entry.off_spine_model_usage_tail_start_leaf(&mut ids, &mut side_ids)
+                        {
+                            previous_id = leaf;
+                            seeded_from_side = true;
+                            continue;
+                        }
+                        if !entry.can_start_tail_slice(&mut ids) {
+                            valid_slice = false;
+                            break;
+                        }
+                    } else {
+                        if entry.is_off_spine_model_usage_with_prev(
+                            previous_id.as_ref(),
+                            &mut ids,
+                            &mut side_ids,
+                        ) {
+                            continue;
+                        }
+                        if !entry.can_follow(previous_id.as_ref(), &mut ids) {
+                            valid_slice = false;
+                            break;
+                        }
+                    }
+                    if entry.kind() == "message"
+                        && entry.message.as_ref().is_some_and(|m| {
+                            m.role.as_deref() == Some("user")
+                                && m.tool_call_id.is_none()
+                                && m.tool_name.is_none()
+                        })
+                    {
+                        has_user_row = true;
+                    }
+                    let id = entry.id.clone().unwrap_or_default();
+                    previous_id = Some(id.clone());
+                    rows.push(WindowRow {
+                        start,
+                        end: offset,
+                        id,
+                    });
+                }
+            }
+        }
+        if !valid_slice {
+            return Ok(None);
+        }
+        // Stop on the first tail chunk once we have enough rows to fill the
+        // initial viewport cleanly, avoiding a redundant 2 MiB -> 4 MiB re-scan
+        // on tool-heavy large transcripts.
+        let enough_for_cold_open = (rows.len() >= target_rows.min(48) && has_user_row)
+            || (!rows.is_empty()
+                && tail_end - scan_start >= FAST_TAIL_INITIAL_CHUNK
+                && rows.len() >= 16);
+        if rows.len() > target_rows
+            || chunk_size >= FAST_TAIL_MAX_SCAN_BYTES
+            || enough_for_cold_open
+        {
+            break;
+        }
+        chunk_size = (chunk_size * 2).min(FAST_TAIL_MAX_SCAN_BYTES);
+    }
+
+    if rows.is_empty() || scan_start == 0 {
+        return Ok(None);
+    }
+
+    let Some((items, oldest)) =
+        materialize_backward_slice(file, &rows, true, target_rows, &mut scratch)?
+    else {
+        return Ok(None);
+    };
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let final_meta = file.metadata()?;
+    if file_changed_unsafely(initial_meta, &final_meta)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "transcript changed while loading fast tail window",
+        ));
+    }
+    let older_cursor = oldest.map(|row| TranscriptWindowCursor {
+        before_offset: row.start,
+        before_id: Some(row.id),
+        snapshot_offset: tail_end,
+        stamp: String::new(),
+    });
+    Ok(Some(TranscriptWindowPage {
+        session_id: session_id.to_string(),
+        items,
+        next_offset: tail_end,
+        tail_id,
+        older_cursor,
+        newer_cursor: None,
+        snapshot: None,
+        reset: false,
+        requires_full: false,
+        delta: false,
+        stats_pending: true,
+        stats_items: None,
+    }))
+}
+
+/// Verify physical append order is the same as the sole ancestor chain. Uses a
+/// bounded in-memory line-offset index so repeated page turns avoid re-scanning
+/// the file; only selected rows are materialized by the usual display normalizer.
+#[cfg(test)]
+pub fn read_window(
+    path: &Path,
+    session_id: &str,
+    before: Option<&TranscriptWindowCursor>,
+    known_snapshot: Option<&TranscriptWindowSnapshot>,
+) -> std::io::Result<TranscriptWindowPage> {
+    read_window_with_options(path, session_id, before, None, known_snapshot, None, false)
+}
+
+/// Bidirectional windowed transcript reader with optional row cap and fast-tail
+/// cold-open for large files.
+pub fn read_window_with_options(
+    path: &Path,
+    session_id: &str,
+    before: Option<&TranscriptWindowCursor>,
+    after: Option<&TranscriptWindowAfterCursor>,
+    known_snapshot: Option<&TranscriptWindowSnapshot>,
+    max_rows: Option<usize>,
+    allow_fast_tail: bool,
+) -> std::io::Result<TranscriptWindowPage> {
+    match read_window_once(
+        path,
+        session_id,
+        before,
+        after,
+        known_snapshot,
+        max_rows,
+        allow_fast_tail,
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => read_window_once(
+            path,
+            session_id,
+            before,
+            after,
+            known_snapshot,
+            max_rows,
+            allow_fast_tail,
+        ),
+        result => result,
+    }
+}
+
+fn read_window_once(
+    path: &Path,
+    session_id: &str,
+    before: Option<&TranscriptWindowCursor>,
+    after: Option<&TranscriptWindowAfterCursor>,
+    known_snapshot: Option<&TranscriptWindowSnapshot>,
+    max_rows: Option<usize>,
+    allow_fast_tail: bool,
+) -> std::io::Result<TranscriptWindowPage> {
+    let empty = || TranscriptWindowPage {
+        session_id: session_id.to_string(),
+        ..Default::default()
+    };
+    let reset = || TranscriptWindowPage {
+        reset: true,
+        ..empty()
+    };
+    let requires_full = || TranscriptWindowPage {
+        requires_full: true,
+        ..empty()
+    };
+    if before.is_some() && after.is_some() {
+        return Ok(reset());
+    }
+
+    let target_rows = max_rows.unwrap_or(WINDOW_ROWS).clamp(1, WINDOW_ROWS);
+    let lock = session_window_lock(session_id);
+    let _guard = lock.lock();
+    let expected_gen = WINDOW_INDEX_CACHE.lock().generation(session_id);
+
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            evict_window_index(session_id);
+            return Ok(TranscriptWindowPage {
+                reset: before.is_some()
+                    || after.is_some()
+                    || known_snapshot.is_some_and(|known| known.offset > 0),
+                stats_items: (before.is_none() && after.is_none()).then(Vec::new),
+                ..empty()
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let initial_metadata = file.metadata()?;
+    let length = initial_metadata.len();
+
+    // Fast pre-checks for clearly invalid cursors before touching the index.
+    if let Some(cursor) = before {
+        if !cursor.stamp.is_empty() && cursor.snapshot_offset > length {
+            return Ok(reset());
+        }
+        if cursor.before_id.is_none()
+            && (cursor.before_offset == 0
+                || cursor.before_offset > cursor.snapshot_offset
+                || cursor.snapshot_offset > length)
+        {
+            return Ok(reset());
+        }
+    }
+    if let Some(cursor) = after {
+        if !cursor.stamp.is_empty() && cursor.snapshot_offset > length {
+            return Ok(reset());
+        }
+        if cursor.after_id.is_none() && cursor.after_offset > length {
+            return Ok(reset());
+        }
+    }
+
+    // Fast-tail cold open for large files when no warm index is cached yet.
+    if allow_fast_tail
+        && before.is_none()
+        && after.is_none()
+        && known_snapshot.is_none()
+        && length >= FAST_TAIL_MIN_BYTES
+    {
+        let has_cached = {
+            let mut cache = WINDOW_INDEX_CACHE.lock();
+            cache.sweep_idle(Instant::now(), WINDOW_INDEX_IDLE_TTL);
+            cache.entries.contains_key(session_id)
+        };
+        if !has_cached {
+            if let Some(fast_page) =
+                try_read_fast_tail(&mut file, &initial_metadata, session_id, target_rows)?
+            {
+                return Ok(fast_page);
+            }
+        }
+    }
+
+    let record_offset = known_snapshot
+        .map(|s| s.offset)
+        .or_else(|| {
+            before
+                .filter(|c| !c.stamp.is_empty())
+                .map(|c| c.snapshot_offset)
+        })
+        .or_else(|| {
+            after
+                .filter(|c| !c.stamp.is_empty())
+                .map(|c| c.snapshot_offset)
+        });
+    let mut index = ensure_window_index(
+        path,
+        session_id,
+        &mut file,
+        &initial_metadata,
+        record_offset,
+    )?;
+
+    let mut display_scratch = Vec::new();
+    let page = if index.requires_full {
+        requires_full()
+    } else if let Some(cursor) = before {
+        let stamp_ok = if cursor.stamp.is_empty() {
+            true
+        } else {
+            verify_index_snapshot(&mut file, &mut index, cursor.snapshot_offset, &cursor.stamp)?
+        };
+        if !stamp_ok {
+            reset()
+        } else {
+            let resolved_end = if let Some(ref before_id) = cursor.before_id {
+                index.row_pos_by_id.get(before_id).copied().filter(|&idx| {
+                    cursor.before_offset == 0 || index.rows[idx].start == cursor.before_offset
+                })
+            } else if cursor.before_offset > 0
+                && cursor.before_offset <= cursor.snapshot_offset
+                && is_line_boundary(&mut file, cursor.before_offset)?
+            {
+                Some(
+                    index
+                        .rows
+                        .partition_point(|r| r.end <= cursor.before_offset),
+                )
+            } else {
+                None
+            };
+            let Some(end_idx) = resolved_end else {
+                let final_metadata = file.metadata()?;
+                if !file_changed_unsafely(&initial_metadata, &final_metadata)? {
+                    WINDOW_INDEX_CACHE.lock().insert(
+                        session_id.to_string(),
+                        index,
+                        expected_gen,
+                        Instant::now(),
+                        DEFAULT_INDEX_BUDGET,
+                    );
+                }
+                return Ok(reset());
+            };
+            let slice = &index.rows[..end_idx];
+            match materialize_backward_slice(
+                &mut file,
+                slice,
+                false,
+                target_rows,
+                &mut display_scratch,
+            )? {
+                None => reset(),
+                Some((items, oldest)) => {
+                    let preserve_cursor_snap = !cursor.stamp.is_empty()
+                        && cursor.before_offset > 0
+                        && cursor.before_offset <= cursor.snapshot_offset;
+                    let (snap_offset, snap_stamp) = if preserve_cursor_snap {
+                        (cursor.snapshot_offset, cursor.stamp.clone())
+                    } else {
+                        (index.scanned_offset, index.stamp.clone())
+                    };
+                    let older_cursor = oldest.map(|row| TranscriptWindowCursor {
+                        before_offset: row.start,
+                        before_id: Some(row.id),
+                        snapshot_offset: snap_offset,
+                        stamp: snap_stamp.clone(),
+                    });
+                    TranscriptWindowPage {
+                        session_id: session_id.to_string(),
+                        items,
+                        next_offset: snap_offset,
+                        tail_id: index.tail_id.clone(),
+                        older_cursor,
+                        newer_cursor: None,
+                        snapshot: Some(TranscriptWindowSnapshot {
+                            offset: snap_offset,
+                            stamp: snap_stamp,
+                        }),
+                        reset: false,
+                        requires_full: false,
+                        delta: false,
+                        stats_pending: false,
+                        stats_items: None,
+                    }
+                }
+            }
+        }
+    } else if let Some(cursor) = after {
+        let stamp_ok = if cursor.stamp.is_empty() {
+            true
+        } else {
+            verify_index_snapshot(&mut file, &mut index, cursor.snapshot_offset, &cursor.stamp)?
+        };
+        if !stamp_ok {
+            reset()
+        } else {
+            let resolved_start = if let Some(ref after_id) = cursor.after_id {
+                index
+                    .row_pos_by_id
+                    .get(after_id)
+                    .copied()
+                    .filter(|&idx| {
+                        cursor.after_offset == 0 || index.rows[idx].end == cursor.after_offset
+                    })
+                    .map(|idx| idx + 1)
+            } else if cursor.after_offset <= index.scanned_offset
+                && is_line_boundary(&mut file, cursor.after_offset)?
+            {
+                Some(index.rows.partition_point(|r| r.end <= cursor.after_offset))
+            } else {
+                None
+            };
+            let Some(start_idx) = resolved_start else {
+                let final_metadata = file.metadata()?;
+                if !file_changed_unsafely(&initial_metadata, &final_metadata)? {
+                    WINDOW_INDEX_CACHE.lock().insert(
+                        session_id.to_string(),
+                        index,
+                        expected_gen,
+                        Instant::now(),
+                        DEFAULT_INDEX_BUDGET,
+                    );
+                }
+                return Ok(reset());
+            };
+            let slice = &index.rows[start_idx..];
+            match materialize_forward_slice(&mut file, slice, target_rows, &mut display_scratch)? {
+                None => reset(),
+                Some((items, newest)) => {
+                    let newer_cursor = newest.map(|row| TranscriptWindowAfterCursor {
+                        after_offset: row.end,
+                        after_id: Some(row.id),
+                        snapshot_offset: index.scanned_offset,
+                        stamp: index.stamp.clone(),
+                    });
+                    let reached_tail = newer_cursor.is_none();
+                    TranscriptWindowPage {
+                        session_id: session_id.to_string(),
+                        items,
+                        next_offset: index.scanned_offset,
+                        tail_id: index.tail_id.clone(),
+                        older_cursor: None,
+                        newer_cursor,
+                        snapshot: Some(TranscriptWindowSnapshot {
+                            offset: index.scanned_offset,
+                            stamp: index.stamp.clone(),
+                        }),
+                        reset: false,
+                        requires_full: false,
+                        delta: false,
+                        stats_pending: false,
+                        stats_items: reached_tail.then(|| index.stats.clone()),
+                    }
+                }
+            }
+        }
+    } else {
+        let known_matches = match known_snapshot {
+            None => true,
+            Some(known) => {
+                verify_index_snapshot(&mut file, &mut index, known.offset, &known.stamp)?
+            }
+        };
+        match materialize_backward_slice(
+            &mut file,
+            &index.rows,
+            false,
+            target_rows,
+            &mut display_scratch,
+        )? {
+            None => reset(),
+            Some((items, oldest)) => {
+                let older_cursor = oldest.map(|row| TranscriptWindowCursor {
+                    before_offset: row.start,
+                    before_id: Some(row.id),
+                    snapshot_offset: index.scanned_offset,
+                    stamp: index.stamp.clone(),
+                });
+                TranscriptWindowPage {
+                    session_id: session_id.to_string(),
+                    items,
+                    next_offset: index.scanned_offset,
+                    tail_id: index.tail_id.clone(),
+                    older_cursor,
+                    newer_cursor: None,
+                    snapshot: Some(TranscriptWindowSnapshot {
+                        offset: index.scanned_offset,
+                        stamp: index.stamp.clone(),
+                    }),
+                    reset: !known_matches,
+                    requires_full: false,
+                    delta: false,
+                    stats_pending: false,
+                    stats_items: Some(index.stats.clone()),
+                }
+            }
+        }
+    };
+
+    let final_metadata = file.metadata()?;
+    if file_changed_unsafely(&initial_metadata, &final_metadata)? {
+        // A concurrent append is safe because the original byte boundary was
+        // captured before scanning. A truncate or in-place rewrite without
+        // growth is not. Retry instead of publishing a mixed page.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "transcript changed while loading its window",
+        ));
+    }
+
+    WINDOW_INDEX_CACHE.lock().insert(
+        session_id.to_string(),
+        index,
+        expected_gen,
+        Instant::now(),
+        DEFAULT_INDEX_BUDGET,
+    );
+    Ok(page)
+}
+
+/// Find the beginning of a complete row without buffering that row's body.
+fn window_line_start(file: &mut File, end: u64) -> std::io::Result<Option<u64>> {
+    if end == 0 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(end - 1))?;
+    let mut scratch = [0u8; 16 * 1024];
+    file.read_exact(&mut scratch[..1])?;
+    if scratch[0] != b'\n' {
+        return Ok(None);
+    }
+    let mut pos = end - 1;
+    while pos > 0 {
+        let start = pos.saturating_sub(scratch.len() as u64);
+        let chunk = &mut scratch[..(pos - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(chunk)?;
+        if let Some(boundary) = chunk.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(Some(start + boundary as u64 + 1));
+        }
+        pos = start;
+    }
+    Ok(Some(0))
+}
+
+/// Normal streaming updates read only the verified tail row and newly
+/// appended bytes. The durable earlier-page cursor uses the stronger prefix
+/// digest; an ambiguous or oversized delta asks the caller to refresh it.
+pub fn read_window_delta(
+    path: &Path,
+    session_id: &str,
+    delta: &TranscriptWindowDelta,
+) -> std::io::Result<TranscriptWindowPage> {
+    let empty = || TranscriptWindowPage {
+        session_id: session_id.to_string(),
+        delta: true,
+        ..Default::default()
+    };
+    let reset = || TranscriptWindowPage {
+        reset: true,
+        ..empty()
+    };
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(reset()),
+        Err(e) => return Err(e),
+    };
+    let initial_metadata = file.metadata()?;
+    let length = initial_metadata.len();
+    if delta.offset == 0 || delta.offset > length {
+        return Ok(reset());
+    }
+    let Some(start) = window_line_start(&mut file, delta.offset)? else {
+        return Ok(reset());
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut offset = delta.offset;
+    let mut entries = Vec::new();
+    let mut stats = Vec::new();
+    let mut ids = HashSet::new();
+    let mut side_ids = HashSet::new();
+    let mut scratch = Vec::new();
+    let mut digest = Sha256::new();
+    let mut tail_id;
+    {
+        let mut reader = BufReader::with_capacity(WINDOW_PROJECTION_BUFFER, &mut file);
+        let Some((end, Ok(tail))) =
+            project_window_line(&mut reader, start, delta.offset, &mut scratch, &mut digest)?
+        else {
+            return Ok(reset());
+        };
+        if end != delta.offset || tail.id != delta.tail_id {
+            return Ok(reset());
+        }
+        let mut previous_id = tail.delta_tail_spine_id();
+        let had_display_tail = previous_id.is_some();
+        ids.extend(previous_id.clone());
+        if let Some(id) = tail.id.as_ref().filter(|id| !id.is_empty()) {
+            ids.insert(id.clone());
+            if previous_id.as_deref() != Some(id.as_str()) {
+                side_ids.insert(id.clone());
+            }
+        }
+        tail_id = tail.id;
+        while let Some((end, projected)) =
+            project_window_line(&mut reader, offset, length, &mut scratch, &mut digest)?
+        {
+            let Ok(entry) = projected else {
+                return Ok(reset());
+            };
+            tail_id.clone_from(&entry.id);
+            if entry.is_entry() {
+                // If the last physical row had no ancestry, don't guess
+                // which displayed row was the head. Refresh the whole window.
+                if !had_display_tail {
+                    return Ok(reset());
+                }
+                if entry.is_off_spine_model_usage_with_prev(
+                    previous_id.as_ref(),
+                    &mut ids,
+                    &mut side_ids,
+                ) {
+                    offset = end;
+                    continue;
+                }
+                if end - offset > WINDOW_RAW_DEFER_BYTES
+                    || entries.len() >= WINDOW_ROWS
+                    || !entry.can_follow(previous_id.as_ref(), &mut ids)
+                {
+                    return Ok(reset());
+                }
+                previous_id.clone_from(&entry.id);
+                entries.push(WindowRow {
+                    start: offset,
+                    end,
+                    id: entry.id.clone().unwrap_or_default(),
+                });
+                stats.extend(entry.into_stats());
+            }
+            offset = end;
+        }
+    }
+    let mut items = Vec::with_capacity(entries.len());
+    let mut bytes = 0usize;
+    for row in &entries {
+        let Some(item) = read_window_item(&mut file, row, &mut scratch)? else {
+            return Ok(reset());
+        };
+        bytes = bytes.saturating_add(measured_item_bytes(&item)?);
+        if bytes > WINDOW_BYTES {
+            return Ok(reset());
+        }
+        items.push(item);
+    }
+    let final_metadata = file.metadata()?;
+    if final_metadata.len() < length
+        || (final_metadata.len() == length
+            && final_metadata.modified()? != initial_metadata.modified()?)
+    {
+        return Ok(reset());
+    }
+    Ok(TranscriptWindowPage {
+        items,
+        stats_items: Some(stats),
+        next_offset: offset,
+        tail_id,
+        ..empty()
+    })
+}
 
 /// Read complete lines from `from_offset` and normalize them.
 ///
@@ -1353,6 +3233,1122 @@ fn opt(s: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct WindowFixture(std::path::PathBuf);
+
+    impl WindowFixture {
+        fn new(entries: &[Value]) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("vecway-window-{}.jsonl", uuid::Uuid::new_v4()));
+            let fixture = Self(path);
+            fixture.write(entries);
+            fixture
+        }
+
+        fn write(&self, entries: &[Value]) {
+            let mut f = std::io::BufWriter::new(File::create(&self.0).unwrap());
+            writeln!(f, r#"{{"type":"session","id":"s"}}"#).unwrap();
+            for entry in entries {
+                writeln!(f, "{entry}").unwrap();
+            }
+            f.flush().unwrap();
+        }
+
+        fn append(&self, bytes: &[u8]) {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&self.0)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+
+        fn window(
+            &self,
+            before: Option<&TranscriptWindowCursor>,
+            known: Option<&TranscriptWindowSnapshot>,
+        ) -> TranscriptWindowPage {
+            read_window(&self.0, "s", before, known).unwrap()
+        }
+    }
+
+    impl Drop for WindowFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn window_entry(index: usize, body: &str) -> Value {
+        serde_json::json!({
+            "type": "message",
+            "id": format!("entry-{index}"),
+            "parentId": index.checked_sub(1).map(|n| format!("entry-{n}")),
+            "timestamp": "2026-01-01T00:01:00.000Z",
+            "message": {"role": "user", "content": [{"type":"text", "text":body}]},
+        })
+    }
+
+    #[test]
+    fn window_pages_keep_physical_order_and_full_totals_on_append() {
+        let rows = (0..601)
+            .map(|index| window_entry(index, "one ordinary prompt"))
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let first = fixture.window(None, None);
+        assert!(!first.requires_full);
+        assert!(!first.reset);
+        assert_eq!(first.items.len(), WINDOW_ROWS);
+        assert_eq!(first.items.first().unwrap().id, "entry-351");
+        assert_eq!(first.items.last().unwrap().id, "entry-600");
+        assert_eq!(first.tail_id.as_deref(), Some("entry-600"));
+        assert_eq!(first.stats_items.unwrap().len(), 601);
+
+        let new_row = window_entry(601, "last complete row").to_string();
+        fixture.append(new_row.as_bytes());
+        let partial = fixture.window(None, first.snapshot.as_ref());
+        assert!(!partial.reset);
+        assert_eq!(partial.next_offset, first.next_offset);
+        fixture.append(b"\n");
+        let appended = fixture.window(None, first.snapshot.as_ref());
+        assert!(!appended.reset);
+        assert_eq!(appended.items.last().unwrap().id, "entry-601");
+        assert_eq!(appended.stats_items.unwrap().len(), 602);
+
+        let second = fixture.window(first.older_cursor.as_ref(), None);
+        assert!(!second.reset);
+        assert!(!second.requires_full);
+        assert_eq!(second.items.len(), WINDOW_ROWS);
+        assert_eq!(second.items.first().unwrap().id, "entry-101");
+        assert_eq!(second.items.last().unwrap().id, "entry-350");
+        assert_eq!(second.next_offset, first.next_offset);
+        assert!(second.stats_items.is_none());
+        let third = fixture.window(second.older_cursor.as_ref(), None);
+        assert!(!third.reset);
+        assert_eq!(third.items.first().unwrap().id, "entry-0");
+        assert_eq!(third.items.last().unwrap().id, "entry-100");
+        assert!(third.older_cursor.is_none());
+    }
+
+    #[test]
+    fn window_reduces_first_open_payload_for_long_chat() {
+        let prompt = "A concrete request to review the open work. ".repeat(28);
+        let reply = "I checked the change and its regression coverage. ".repeat(42);
+        let thinking = "Check ownership, inputs, and the existing behavior. ".repeat(15);
+        let rows = (0..5000)
+            .map(|index| {
+                let mut row = window_entry(index, &prompt);
+                if index % 2 == 1 {
+                    row["message"] = serde_json::json!({
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": thinking},
+                            {"type": "text", "text": reply},
+                        ],
+                    });
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let full = read_page(&fixture.0, "s", 0, None).unwrap();
+        let latest = fixture.window(None, None);
+        let full_bytes = serde_json::to_vec(&full).unwrap().len();
+        let latest_bytes = serde_json::to_vec(&latest).unwrap().len();
+        println!("First open, synthetic chat: full {} rows / {full_bytes} B; window {} rows / {latest_bytes} B (including whole-chat stats)", full.items.len(), latest.items.len());
+        assert_eq!(full.items.len(), 5_000);
+        assert_eq!(latest.items.len(), WINDOW_ROWS);
+        assert_eq!(
+            serde_json::to_vec(&latest.items).unwrap(),
+            serde_json::to_vec(&full.items[5_000 - WINDOW_ROWS..]).unwrap(),
+        );
+        assert!(latest_bytes < full_bytes / 10);
+    }
+
+    #[test]
+    fn window_detects_same_size_rewrites_truncation_and_removed_files() {
+        let mut rows = (0..255)
+            .map(|index| window_entry(index, "original"))
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let first = fixture.window(None, None);
+        rows[10] = window_entry(10, "modified"); // Same length, same tail ID.
+        fixture.write(&rows);
+        let replaced = fixture.window(None, first.snapshot.as_ref());
+        assert!(replaced.reset);
+        assert_eq!(replaced.next_offset, first.next_offset);
+        assert_eq!(replaced.tail_id, first.tail_id);
+        assert_eq!(replaced.items.len(), WINDOW_ROWS);
+        let old = fixture.window(first.older_cursor.as_ref(), None);
+        assert!(old.reset);
+        assert!(old.items.is_empty());
+        fixture.write(&rows[..7]);
+        assert!(fixture.window(None, replaced.snapshot.as_ref()).reset);
+        assert!(fixture.window(replaced.older_cursor.as_ref(), None).reset);
+        std::fs::remove_file(&fixture.0).unwrap();
+        let missing = fixture.window(None, replaced.snapshot.as_ref());
+        assert!(missing.reset);
+        assert!(missing.items.is_empty());
+    }
+
+    #[test]
+    fn window_delta_keeps_live_append_narrow_and_rejects_unsafe_deltas() {
+        let rows = (0..300)
+            .map(|index| window_entry(index, "body"))
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let first = fixture.window(None, None);
+        let marker = TranscriptWindowDelta {
+            offset: first.next_offset,
+            tail_id: first.tail_id,
+        };
+        let delta = || read_window_delta(&fixture.0, "s", &marker).unwrap();
+        let unchanged = delta();
+        assert!(unchanged.delta);
+        assert!(!unchanged.reset);
+        assert!(unchanged.items.is_empty());
+        assert_eq!(unchanged.next_offset, marker.offset);
+        assert_eq!(unchanged.stats_items.unwrap().len(), 0);
+
+        let next_row = window_entry(300, "new").to_string();
+        fixture.append(next_row.as_bytes());
+        assert_eq!(delta().next_offset, marker.offset);
+        fixture.append(b"\n");
+        let append = delta();
+        assert!(append.delta);
+        assert!(!append.reset);
+        assert_eq!(append.items.len(), 1);
+        assert_eq!(append.items[0].id, "entry-300");
+        assert_eq!(append.stats_items.unwrap()[0].id, "entry-300");
+        assert_eq!(append.tail_id.as_deref(), Some("entry-300"));
+        assert!(append.snapshot.is_none() && append.older_cursor.is_none());
+
+        let mut fork = window_entry(301, "another branch");
+        fork["parentId"] = serde_json::json!("entry-0");
+        fixture.append(format!("{fork}\n").as_bytes());
+        assert!(delta().reset);
+        assert!(delta().items.is_empty());
+
+        fixture.write(&rows[..rows.len() - 1]);
+        assert!(delta().reset);
+
+        fixture.write(&rows);
+        let too_big = window_entry(300, &"G".repeat(WINDOW_BYTES));
+        fixture.append(format!("{too_big}\n").as_bytes());
+        let over = delta();
+        assert!(over.reset);
+        assert!(over.items.is_empty());
+        let latest = fixture.window(None, first.snapshot.as_ref());
+        assert!(!latest.reset);
+        assert_eq!(latest.items[0].text.as_ref().unwrap().len(), WINDOW_BYTES);
+    }
+
+    #[test]
+    fn window_falls_back_for_branches_duplicates_and_legacy_without_parents() {
+        let make = |parent: Value, id: &str| {
+            serde_json::json!({
+                "type":"message", "id":id, "parentId":parent,
+                "message":{"role":"assistant","content":[]},
+            })
+        };
+        let first = window_entry(0, "root");
+        let second = window_entry(1, "child");
+        let mut parked_leaf = window_entry(2, "later entry did not select itself");
+        parked_leaf["activeLeafId"] = serde_json::json!("entry-0");
+        for third in [
+            make(serde_json::json!("entry-0"), "sibling"),
+            make(serde_json::json!("entry-1"), "entry-0"),
+            serde_json::json!({"type":"message","id":"old","message":{"role":"assistant"}}),
+            parked_leaf,
+        ] {
+            let fixture = WindowFixture::new(&[first.clone(), second.clone(), third]);
+            let result = fixture.window(None, None);
+            assert!(result.requires_full);
+            assert!(result.items.is_empty());
+            assert!(result.stats_items.is_none());
+            assert_eq!(read_page(&fixture.0, "s", 0, None).unwrap().items.len(), 3);
+        }
+    }
+
+    #[test]
+    fn window_keeps_a_giant_row_whole_on_its_own_page() {
+        let enormous = "G".repeat(WINDOW_RAW_DEFER_BYTES as usize + 128);
+        let fixture = WindowFixture::new(&[
+            window_entry(0, "old"),
+            window_entry(1, &enormous),
+            window_entry(2, "latest"),
+        ]);
+        let first = fixture.window(None, None);
+        assert!(!first.requires_full);
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].text.as_deref(), Some("latest"));
+        assert_eq!(first.stats_items.unwrap().len(), 3);
+        let oversized = fixture.window(first.older_cursor.as_ref(), None);
+        assert!(!oversized.reset);
+        assert_eq!(oversized.items.len(), 1);
+        assert_eq!(
+            oversized.items[0].text.as_ref().unwrap().len(),
+            enormous.len()
+        );
+        let oldest = fixture.window(oversized.older_cursor.as_ref(), None);
+        assert_eq!(oldest.items.len(), 1);
+        assert_eq!(oldest.items[0].text.as_deref(), Some("old"));
+        assert!(oldest.older_cursor.is_none());
+    }
+
+    #[test]
+    fn window_byte_budget_does_not_drop_rows_and_starts_nearby_at_a_user() {
+        let rows = (0..255)
+            .map(|index| {
+                let mut row = window_entry(index, "turn body");
+                if index % 4 != 0 {
+                    row["message"]["role"] = Value::String("assistant".into());
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let first = fixture.window(None, None);
+        assert_eq!(first.items[0].id, "entry-8");
+        assert_eq!(first.items[0].kind, TranscriptKind::User);
+        let older = fixture.window(first.older_cursor.as_ref(), None);
+        assert_eq!(older.items.last().unwrap().id, "entry-7");
+
+        let medium = "M".repeat(WINDOW_BYTES / 2 + 100);
+        fixture.write(&[window_entry(0, &medium), window_entry(1, &medium)]);
+        let first = fixture.window(None, None);
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].id, "entry-1");
+        let older = fixture.window(first.older_cursor.as_ref(), None);
+        assert_eq!(older.items.len(), 1);
+        assert_eq!(older.items[0].id, "entry-0");
+    }
+
+    #[test]
+    fn window_projects_exact_stat_fields_and_keeps_hidden_ancestors() {
+        let fixture = WindowFixture::new(&[
+            window_entry(0, "prompt body"),
+            serde_json::json!({"type":"custom","id":"hidden","parentId":"entry-0","data":{"anything":[1,2]}}),
+            serde_json::json!({"type":"message","id":"a","parentId":"hidden","timestamp":"T1","message":{
+                "role":"assistant","stopReason":"error","errorMessage":" timeout ",
+                "usage":{"input":2,"output":3,"cacheRead":4,"cacheWrite":5},
+                "duration":123.0,"ttft":31,"completedAt":456,
+                "content":[{"type":"text","text":"large body"},{"type":"thinking","thinking":"reason"},
+                    {"id":"call-1","type":"toolCall","arguments":{"command":"sensitive details"}}]
+            }}),
+            serde_json::json!({"type":"message","id":"r","parentId":"a","timestamp":"T2","message":{
+                "role":"user","toolCallId":"call-1","content":"result body"
+            }}),
+            serde_json::json!({"type":"custom_message","id":"skill","parentId":"r","customType":"skill-prompt","display":true,
+                "details":{"prompt":"skill body"}}),
+        ]);
+        let window = fixture.window(None, None);
+        assert!(!window.requires_full);
+        assert!(window.items[1].hidden);
+        assert_eq!(window.items[2].parent_id.as_deref(), Some("hidden"));
+        let stats = serde_json::to_value(window.stats_items.unwrap()).unwrap();
+        assert_eq!(stats[0]["kind"], "user");
+        assert_eq!(stats[1]["kind"], "assistant");
+        assert_eq!(stats[1]["usage"]["totalTokens"], 14);
+        assert_eq!(stats[1]["stopReason"], "error");
+        assert_eq!(stats[1]["errorMessage"], "timeout");
+        assert_eq!(stats[1]["duration"], 123);
+        assert_eq!(stats[1]["ttft"], 31);
+        assert_eq!(stats[1]["completedAt"], 456);
+        assert_eq!(stats[1]["toolCalls"], serde_json::json!([{"id":"call-1"}]));
+        assert_eq!(
+            stats[2]["toolResult"],
+            serde_json::json!({"toolCallId":"call-1"})
+        );
+        assert_eq!(stats[3]["kind"], "user");
+        let encoded = stats.to_string();
+        for omitted in [
+            "large body",
+            "reason",
+            "prompt body",
+            "skill body",
+            "result body",
+            "sensitive details",
+        ] {
+            assert!(!encoded.contains(omitted));
+        }
+    }
+
+    #[test]
+    fn window_index_caches_pages_extends_incrementally_and_recovers_after_eviction() {
+        let sid = format!("idx-cache-{}", uuid::Uuid::new_v4());
+        let rows = (0..600)
+            .map(|index| window_entry(index, "cached row body"))
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+
+        let first = read_window(&fixture.0, &sid, None, None).unwrap();
+        assert_eq!(first.items.len(), WINDOW_ROWS);
+        assert!(WINDOW_INDEX_CACHE.lock().entries.contains_key(&sid));
+
+        // Append a new row and verify incremental extension keeps the earlier snapshot valid.
+        let extra = window_entry(600, "newly appended");
+        fixture.append(format!("{extra}\n").as_bytes());
+        let after_append = read_window(&fixture.0, &sid, None, first.snapshot.as_ref()).unwrap();
+        assert!(!after_append.reset);
+        assert_eq!(after_append.items.last().unwrap().id, "entry-600");
+        assert_eq!(after_append.stats_items.unwrap().len(), 601);
+
+        // Paging with the older cursor from BEFORE the append still hits the cached snapshot.
+        let older_cached =
+            read_window(&fixture.0, &sid, first.older_cursor.as_ref(), None).unwrap();
+        assert!(!older_cached.reset);
+        assert_eq!(older_cached.items.last().unwrap().id, "entry-349");
+
+        // Evict the cache entry explicitly and verify seamless cold recovery.
+        evict_window_index(&sid);
+        assert!(!WINDOW_INDEX_CACHE.lock().entries.contains_key(&sid));
+        let older_recovered =
+            read_window(&fixture.0, &sid, first.older_cursor.as_ref(), None).unwrap();
+        assert!(!older_recovered.reset);
+        assert_eq!(
+            older_recovered
+                .items
+                .iter()
+                .map(|i| &i.id)
+                .collect::<Vec<_>>(),
+            older_cached.items.iter().map(|i| &i.id).collect::<Vec<_>>(),
+        );
+        evict_window_index(&sid);
+    }
+
+    #[test]
+    fn window_index_cache_enforces_lru_bytes_and_idle_ttl_eviction() {
+        let mut cache = WindowIndexCache::default();
+        let t0 = Instant::now();
+        let make_index = |rows: usize, accessed: Instant| {
+            let mut idx = WindowIndex {
+                path: PathBuf::from("/tmp/s.jsonl"),
+                identity: FileIdentity {
+                    len: 100,
+                    modified: None,
+                    #[cfg(unix)]
+                    dev: 1,
+                    #[cfg(unix)]
+                    ino: 1,
+                },
+                scanned_offset: 100,
+                prefix_probe: [0u8; 32],
+                prefix_hash: Sha256::new(),
+                stamp: "stamp".into(),
+                snapshots: VecDeque::new(),
+                rows: (0..rows)
+                    .map(|i| WindowRow {
+                        start: i as u64,
+                        end: i as u64 + 1,
+                        id: format!("id-{i:08}"),
+                    })
+                    .collect(),
+                row_pos_by_id: HashMap::new(),
+                side_ids: HashSet::new(),
+                previous_id: None,
+                tail_id: None,
+                stats: Vec::new(),
+                requires_full: false,
+                last_accessed: accessed,
+                access_seq: 0,
+                approx_bytes: 0,
+            };
+            idx.recompute_approx_bytes();
+            idx
+        };
+
+        // LRU max-entries eviction (cap = 2).
+        let lru_budget = WindowIndexBudget {
+            max_entries: 2,
+            max_bytes: 1024 * 1024,
+            idle_ttl: Duration::from_secs(60),
+        };
+        cache.insert("s1".into(), make_index(10, t0), 0, t0, lru_budget);
+        cache.insert(
+            "s2".into(),
+            make_index(10, t0),
+            0,
+            t0 + Duration::from_secs(1),
+            lru_budget,
+        );
+        cache.insert(
+            "s3".into(),
+            make_index(10, t0),
+            0,
+            t0 + Duration::from_secs(2),
+            lru_budget,
+        );
+        assert!(!cache.entries.contains_key("s1"));
+        assert!(cache.entries.contains_key("s2"));
+        assert!(cache.entries.contains_key("s3"));
+
+        // Idle TTL sweep removes expired entries.
+        let later = t0 + Duration::from_secs(120);
+        cache.sweep_idle(later, Duration::from_secs(60));
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.total_bytes, 0);
+
+        // Byte-budget eviction trims oldest until within max_bytes.
+        let one_size = make_index(100, later).approx_bytes;
+        let bytes_budget = WindowIndexBudget {
+            max_entries: 10,
+            max_bytes: one_size + 64,
+            idle_ttl: Duration::from_secs(60),
+        };
+        cache.insert("b1".into(), make_index(100, later), 0, later, bytes_budget);
+        cache.insert(
+            "b2".into(),
+            make_index(100, later),
+            0,
+            later + Duration::from_secs(1),
+            bytes_budget,
+        );
+        assert!(!cache.entries.contains_key("b1"));
+        assert!(cache.entries.contains_key("b2"));
+
+        // Generation guard prevents a stale background build from re-inserting an evicted session.
+        let gen_before = cache.generation("b2");
+        cache.evict_session("b2");
+        cache.insert(
+            "b2".into(),
+            make_index(10, later),
+            gen_before,
+            later + Duration::from_secs(2),
+            WindowIndexBudget {
+                max_entries: 10,
+                max_bytes: 1024 * 1024,
+                idle_ttl: Duration::from_secs(60),
+            },
+        );
+        assert!(!cache.entries.contains_key("b2"));
+    }
+
+    #[test]
+    fn window_supports_bidirectional_id_cursors_after_trim() {
+        let sid = format!("bidir-{}", uuid::Uuid::new_v4());
+        let rows = (0..180)
+            .map(|index| {
+                let mut row = window_entry(index, "turn content");
+                if index % 3 != 0 {
+                    row["message"]["role"] = Value::String("assistant".into());
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+
+        let initial =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(60), false).unwrap();
+        let snap = initial.snapshot.clone().unwrap();
+        assert_eq!(initial.items.last().unwrap().id, "entry-179");
+        assert!(initial.newer_cursor.is_none());
+
+        // Simulate top-trim: request older rows using before_id with before_offset == 0.
+        let top_trimmed_cursor = TranscriptWindowCursor {
+            before_offset: 0,
+            before_id: Some("entry-120".into()),
+            snapshot_offset: snap.offset,
+            stamp: snap.stamp.clone(),
+        };
+        let older = read_window_with_options(
+            &fixture.0,
+            &sid,
+            Some(&top_trimmed_cursor),
+            None,
+            None,
+            Some(50),
+            false,
+        )
+        .unwrap();
+        assert!(!older.reset);
+        assert_eq!(older.items.last().unwrap().id, "entry-119");
+        assert!(older.older_cursor.is_some());
+
+        // Simulate bottom-trim: request newer rows forward using after_id with after_offset == 0.
+        let bottom_trimmed_cursor = TranscriptWindowAfterCursor {
+            after_offset: 0,
+            after_id: Some("entry-89".into()),
+            snapshot_offset: snap.offset,
+            stamp: snap.stamp.clone(),
+        };
+        let newer1 = read_window_with_options(
+            &fixture.0,
+            &sid,
+            None,
+            Some(&bottom_trimmed_cursor),
+            None,
+            Some(50),
+            false,
+        )
+        .unwrap();
+        assert!(!newer1.reset);
+        assert_eq!(newer1.items.first().unwrap().id, "entry-90");
+        assert!(newer1.newer_cursor.is_some());
+        // Forward page aligned so the next page begins cleanly at a User entry (multiple of 3).
+        let next_after = newer1.newer_cursor.as_ref().unwrap();
+        let last_id_num: usize = newer1
+            .items
+            .last()
+            .unwrap()
+            .id
+            .strip_prefix("entry-")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!((last_id_num + 1) % 3, 0);
+
+        let newer2 = read_window_with_options(
+            &fixture.0,
+            &sid,
+            None,
+            Some(next_after),
+            None,
+            Some(100),
+            false,
+        )
+        .unwrap();
+        assert!(!newer2.reset);
+        assert_eq!(
+            newer2.items.first().unwrap().id,
+            format!("entry-{}", last_id_num + 1)
+        );
+        assert_eq!(newer2.items.last().unwrap().id, "entry-179");
+        assert!(newer2.newer_cursor.is_none());
+        assert_eq!(newer2.stats_items.unwrap().len(), 180);
+
+        // Rewriting the file invalidates the after cursor with reset = true.
+        let mut modified = rows.clone();
+        modified[0] = window_entry(0, "rewritten!");
+        fixture.write(&modified);
+        let stale = read_window_with_options(
+            &fixture.0,
+            &sid,
+            None,
+            Some(&bottom_trimmed_cursor),
+            None,
+            Some(50),
+            false,
+        )
+        .unwrap();
+        assert!(stale.reset);
+        assert!(stale.items.is_empty());
+        evict_window_index(&sid);
+    }
+
+    #[test]
+    fn window_fast_tail_cold_open_returns_pending_stats_and_hydrates_via_warm_index() {
+        let sid = format!("fast-tail-{}", uuid::Uuid::new_v4());
+        // Build a ~5.5 MiB tool-heavy transcript exceeding FAST_TAIL_MIN_BYTES (4 MiB).
+        let tool_blob = "output line for benchmark testing 0123456789abcdef\n".repeat(640);
+        let mut rows = Vec::with_capacity(340);
+        for index in 0..340 {
+            let entry = if index % 2 == 0 {
+                window_entry(index, "check this file")
+            } else {
+                serde_json::json!({
+                    "type": "message",
+                    "id": format!("entry-{index}"),
+                    "parentId": format!("entry-{}", index - 1),
+                    "timestamp": "2026-01-01T00:01:00.000Z",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": format!("call-{index}"),
+                        "toolName": "bash",
+                        "content": [{"type": "text", "text": tool_blob}]
+                    }
+                })
+            };
+            rows.push(entry);
+        }
+        let fixture = WindowFixture::new(&rows);
+        assert!(std::fs::metadata(&fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
+
+        // Fast-tail cold open returns immediately with stats_pending = true and provisional cursor.
+        let fast =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), true).unwrap();
+        assert!(!fast.reset);
+        assert!(!fast.requires_full);
+        assert!(fast.stats_pending);
+        assert!(fast.stats_items.is_none());
+        assert!(fast.snapshot.is_none());
+        assert_eq!(fast.items.last().unwrap().id, "entry-339");
+        let provisional_cursor = fast.older_cursor.clone().unwrap();
+        assert_eq!(provisional_cursor.stamp, "");
+        assert_eq!(
+            provisional_cursor.before_id.as_deref(),
+            Some(fast.items.first().unwrap().id.as_str())
+        );
+
+        // Paging with the provisional cursor before hydration still works seamlessly.
+        let older_from_provisional = read_window_with_options(
+            &fixture.0,
+            &sid,
+            Some(&provisional_cursor),
+            None,
+            None,
+            Some(60),
+            false,
+        )
+        .unwrap();
+        assert!(!older_from_provisional.reset);
+        assert!(!older_from_provisional.items.is_empty());
+        assert!(!older_from_provisional
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .stamp
+            .is_empty());
+
+        // Reset cache, warm in background, then verify hydrated read returns full stats & snapshot.
+        evict_window_index(&sid);
+        warm_window_index(&fixture.0, &sid).unwrap();
+        assert!(WINDOW_INDEX_CACHE.lock().entries.contains_key(&sid));
+        let hydrated =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), true).unwrap();
+        assert!(!hydrated.stats_pending);
+        assert!(hydrated.snapshot.is_some());
+        assert_eq!(hydrated.stats_items.unwrap().len(), 340);
+        assert_eq!(hydrated.items.len(), 1);
+        assert_eq!(hydrated.items.last().unwrap().id, "entry-339");
+        evict_window_index(&sid);
+    }
+
+    #[test]
+    fn window_fast_tail_cold_open_detects_earlier_branch_during_background_warm() {
+        let sid = format!("fast-tail-branch-{}", uuid::Uuid::new_v4());
+        let tool_blob = "branch detection payload 0123456789abcdef\n".repeat(900);
+        let mut rows = Vec::with_capacity(260);
+        for index in 0..260 {
+            let parent_id = if index == 0 {
+                Value::Null
+            } else if index == 20 {
+                // Inject a branch in the early half (well before the 2 MiB linear tail).
+                Value::String("entry-5".into())
+            } else {
+                Value::String(format!("entry-{}", index - 1))
+            };
+            let entry = if index % 2 == 0 {
+                serde_json::json!({
+                    "type": "message",
+                    "id": format!("entry-{index}"),
+                    "parentId": parent_id,
+                    "timestamp": "2026-01-01T00:01:00.000Z",
+                    "message": { "role": "user", "content": format!("turn {index}") }
+                })
+            } else {
+                serde_json::json!({
+                    "type": "message",
+                    "id": format!("entry-{index}"),
+                    "parentId": parent_id,
+                    "timestamp": "2026-01-01T00:01:00.000Z",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": format!("call-{index}"),
+                        "toolName": "bash",
+                        "content": [{"type": "text", "text": tool_blob}]
+                    }
+                })
+            };
+            rows.push(entry);
+        }
+        let fixture = WindowFixture::new(&rows);
+        assert!(std::fs::metadata(&fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
+
+        // Cold open from the linear tail succeeds immediately with stats_pending = true.
+        let fast =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), true).unwrap();
+        assert!(fast.stats_pending);
+        assert!(!fast.requires_full);
+
+        // Background warm scans the full file and records requires_full = true;
+        // subsequent hydration probe transitions cleanly to the full transcript reader.
+        warm_window_index(&fixture.0, &sid).unwrap();
+        let hydrated =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), false).unwrap();
+        assert!(hydrated.requires_full);
+        assert!(hydrated.items.is_empty());
+        evict_window_index(&sid);
+    }
+
+    #[test]
+    fn window_tolerates_off_spine_model_usage_side_entries_across_index_fast_tail_and_delta() {
+        let sid = format!("mu-side-{}", uuid::Uuid::new_v4());
+        // Mirrors real omp sessions: one on-spine `model_usage` followed by
+        // concurrent off-spine `model_usage` side-entries with `activeLeafId`
+        // preserving the spine head, and subsequent real messages parenting off
+        // the on-spine `model_usage`.
+        let rows = vec![
+            serde_json::json!({
+                "type": "session", "id": "sess-mu", "cwd": "/tmp"
+            }),
+            serde_json::json!({
+                "type": "message", "id": "u0", "parentId": null, "timestamp": "2026-11-24T10:00:00Z",
+                "message": {"role": "user", "content": "first turn"}
+            }),
+            serde_json::json!({
+                "type": "message", "id": "a0", "parentId": "u0", "timestamp": "2026-11-24T10:00:01Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "reply 0"}]}
+            }),
+            serde_json::json!({
+                "type": "model_usage", "id": "mu-spine", "parentId": "a0", "timestamp": "2026-11-24T10:00:02Z",
+                "purpose": "task-label", "model": "smol"
+            }),
+            serde_json::json!({
+                "type": "model_usage", "id": "mu-side-1", "parentId": "a0", "activeLeafId": "mu-spine",
+                "timestamp": "2026-11-24T10:00:03Z", "purpose": "task-label", "model": "smol"
+            }),
+            serde_json::json!({
+                "type": "model_usage", "id": "mu-side-2", "parentId": "u0", "activeLeafId": "mu-spine",
+                "timestamp": "2026-11-24T10:00:04Z", "purpose": "skill-description", "model": "smol"
+            }),
+            serde_json::json!({
+                "type": "message", "id": "u1", "parentId": "mu-spine", "timestamp": "2026-11-24T10:00:05Z",
+                "message": {"role": "user", "content": "second turn"}
+            }),
+            serde_json::json!({
+                "type": "message", "id": "a1", "parentId": "u1", "timestamp": "2026-11-24T10:00:06Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "reply 1"}]}
+            }),
+        ];
+        let fixture = WindowFixture::new(&rows);
+
+        // Full indexed read stays windowed, keeps on-spine `mu-spine` as a hidden
+        // ancestor, and omits off-spine side-entries from display items and stats.
+        let latest =
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(3), false).unwrap();
+        assert!(!latest.requires_full);
+        assert!(!latest.reset);
+        let latest_ids: Vec<&str> = latest.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(latest_ids, vec!["u1", "a1"]);
+        assert_eq!(latest.stats_items.as_ref().unwrap().len(), 4);
+
+        // Older page includes on-spine `mu-spine` (preserving parentId chain) and
+        // omits `mu-side-1` / `mu-side-2`.
+        let older = read_window_with_options(
+            &fixture.0,
+            &sid,
+            latest.older_cursor.as_ref(),
+            None,
+            None,
+            Some(10),
+            false,
+        )
+        .unwrap();
+        assert!(!older.requires_full);
+        assert!(!older.reset);
+        let older_ids: Vec<&str> = older.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(older_ids, vec!["u0", "a0", "mu-spine"]);
+        assert!(older.items[2].hidden);
+
+        // Live delta 1: appending an off-spine `model_usage` side-entry succeeds
+        // without reset, advances next_offset/tail_id, and emits no display rows.
+        let side_tail = serde_json::json!({
+            "type": "model_usage", "id": "mu-side-tail", "parentId": "u1", "activeLeafId": "a1",
+            "timestamp": "2026-11-24T10:00:07Z", "purpose": "task-label", "model": "smol"
+        });
+        fixture.append(format!("{side_tail}\n").as_bytes());
+        let delta1 = read_window_delta(
+            &fixture.0,
+            &sid,
+            &TranscriptWindowDelta {
+                offset: latest.next_offset,
+                tail_id: latest.tail_id.clone(),
+            },
+        )
+        .unwrap();
+        assert!(!delta1.reset);
+        assert!(delta1.items.is_empty());
+        assert_eq!(delta1.tail_id.as_deref(), Some("mu-side-tail"));
+        assert!(delta1.next_offset > latest.next_offset);
+
+        // Live delta 2: when the previous physical tail IS an off-spine `model_usage`,
+        // a subsequent real message whose parentId is the spine head (`a1`) still
+        // validates cleanly without resetting.
+        let next_user = serde_json::json!({
+            "type": "message", "id": "u2", "parentId": "a1", "timestamp": "2026-11-24T10:00:08Z",
+            "message": {"role": "user", "content": "third turn"}
+        });
+        fixture.append(format!("{next_user}\n").as_bytes());
+        let delta2 = read_window_delta(
+            &fixture.0,
+            &sid,
+            &TranscriptWindowDelta {
+                offset: delta1.next_offset,
+                tail_id: delta1.tail_id.clone(),
+            },
+        )
+        .unwrap();
+        assert!(!delta2.reset);
+        assert_eq!(delta2.items.len(), 1);
+        assert_eq!(delta2.items[0].id, "u2");
+        assert_eq!(delta2.tail_id.as_deref(), Some("u2"));
+
+        // Incremental index refresh after those appends also stays windowed.
+        let refreshed = read_window_with_options(
+            &fixture.0,
+            &sid,
+            None,
+            None,
+            latest.snapshot.as_ref(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!refreshed.requires_full);
+        assert!(!refreshed.reset);
+        assert_eq!(refreshed.items.last().unwrap().id, "u2");
+        assert!(!refreshed.items.iter().any(|i| i.id.starts_with("mu-side-")));
+        evict_window_index(&sid);
+
+        // Fast-tail cold open + background warm on a >= 4 MiB file containing
+        // off-spine `model_usage` side-entries stays windowed end-to-end.
+        let fast_sid = format!("mu-fast-{}", uuid::Uuid::new_v4());
+        let blob = "T".repeat(64 * 1024);
+        let mut big_rows = Vec::with_capacity(200);
+        let mut spine_head: Option<String> = None;
+        for i in 0..160usize {
+            let id = format!("row-{i}");
+            let entry = if i % 2 == 0 {
+                serde_json::json!({
+                    "type": "message", "id": id, "parentId": spine_head,
+                    "timestamp": format!("2026-11-24T10:{:02}:{:02}Z", i / 60, i % 60),
+                    "message": {"role": "user", "content": format!("prompt {i}")}
+                })
+            } else {
+                serde_json::json!({
+                    "type": "message", "id": id, "parentId": spine_head,
+                    "timestamp": format!("2026-11-24T10:{:02}:{:02}Z", i / 60, i % 60),
+                    "message": {
+                        "role": "toolResult", "toolCallId": format!("tc-{i}"), "toolName": "bash",
+                        "content": [{"type": "text", "text": blob}]
+                    }
+                })
+            };
+            let prev_ancestor = spine_head.clone();
+            spine_head = Some(id);
+            big_rows.push(entry);
+            if i % 10 == 5 {
+                big_rows.push(serde_json::json!({
+                    "type": "model_usage",
+                    "id": format!("mu-side-{i}"),
+                    "parentId": prev_ancestor,
+                    "activeLeafId": spine_head,
+                    "timestamp": "2026-11-24T10:30:00Z",
+                    "purpose": "task-label",
+                    "model": "smol"
+                }));
+            }
+        }
+        // Also place an off-spine side-entry at the very end of the file.
+        big_rows.push(serde_json::json!({
+            "type": "model_usage",
+            "id": "mu-side-eof",
+            "parentId": "row-158",
+            "activeLeafId": spine_head,
+            "timestamp": "2026-11-24T10:31:00Z",
+            "purpose": "task-label",
+            "model": "smol"
+        }));
+        let big_fixture = WindowFixture::new(&big_rows);
+        assert!(std::fs::metadata(&big_fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
+
+        let fast =
+            read_window_with_options(&big_fixture.0, &fast_sid, None, None, None, Some(80), true)
+                .unwrap();
+        assert!(!fast.requires_full);
+        assert!(fast.stats_pending);
+        assert_eq!(fast.items.last().unwrap().id, "row-159");
+        assert_eq!(fast.tail_id.as_deref(), Some("mu-side-eof"));
+
+        warm_window_index(&big_fixture.0, &fast_sid).unwrap();
+        let hydrated =
+            read_window_with_options(&big_fixture.0, &fast_sid, None, None, None, Some(1), false)
+                .unwrap();
+        assert!(!hydrated.requires_full);
+        assert!(!hydrated.stats_pending);
+        assert_eq!(hydrated.stats_items.as_ref().unwrap().len(), 160);
+        evict_window_index(&fast_sid);
+    }
+
+    #[test]
+    fn window_still_rejects_real_branches_and_active_leaf_rewinds_with_model_usage() {
+        let base = vec![window_entry(0, "root"), window_entry(1, "child")];
+
+        // 1. Real message with `activeLeafId == previous_id` (off-branch message) -> requires_full.
+        let mut off_branch_msg = window_entry(2, "off branch message");
+        off_branch_msg["parentId"] = serde_json::json!("entry-0");
+        off_branch_msg["activeLeafId"] = serde_json::json!("entry-1");
+
+        // 2. `model_usage` with `activeLeafId` rewinding to an older entry -> requires_full.
+        let rewound_mu = serde_json::json!({
+            "type": "model_usage", "id": "mu-rewind", "parentId": "entry-1", "activeLeafId": "entry-0",
+            "timestamp": "2026-11-24T10:00:00Z", "purpose": "skill-description"
+        });
+
+        // 3. `model_usage` branching from older parent WITHOUT `activeLeafId` -> requires_full.
+        let branched_mu = serde_json::json!({
+            "type": "model_usage", "id": "mu-branch", "parentId": "entry-0",
+            "timestamp": "2026-11-24T10:00:00Z", "purpose": "compaction:soft"
+        });
+
+        // 4. `model_usage` side-entry with unknown `parentId` -> requires_full.
+        let orphan_mu = serde_json::json!({
+            "type": "model_usage", "id": "mu-orphan", "parentId": "nonexistent", "activeLeafId": "entry-1",
+            "timestamp": "2026-11-24T10:00:00Z", "purpose": "task-label"
+        });
+
+        for bad in [
+            off_branch_msg.clone(),
+            rewound_mu.clone(),
+            branched_mu,
+            orphan_mu,
+        ] {
+            let mut rows = base.clone();
+            rows.push(bad);
+            let fixture = WindowFixture::new(&rows);
+            let res = fixture.window(None, None);
+            assert!(res.requires_full, "expected requires_full for {rows:?}");
+            assert!(res.items.is_empty());
+        }
+
+        // 5. A real entry parenting off an off-spine `model_usage` -> requires_full.
+        let valid_side_mu = serde_json::json!({
+            "type": "model_usage", "id": "mu-side", "parentId": "entry-0", "activeLeafId": "entry-1",
+            "timestamp": "2026-11-24T10:00:00Z", "purpose": "task-label"
+        });
+        let child_of_side = serde_json::json!({
+            "type": "message", "id": "m-child", "parentId": "mu-side",
+            "message": {"role": "user", "content": "branched off side entry"}
+        });
+        let fixture_child = WindowFixture::new(&[
+            base[0].clone(),
+            base[1].clone(),
+            valid_side_mu.clone(),
+            child_of_side.clone(),
+        ]);
+        assert!(fixture_child.window(None, None).requires_full);
+
+        // 6. Duplicate id reusing an off-spine `model_usage` id -> requires_full.
+        let dup_side_id = serde_json::json!({
+            "type": "message", "id": "mu-side", "parentId": "entry-1",
+            "message": {"role": "user", "content": "duplicate id"}
+        });
+        let fixture_dup = WindowFixture::new(&[
+            base[0].clone(),
+            base[1].clone(),
+            valid_side_mu.clone(),
+            dup_side_id,
+        ]);
+        assert!(fixture_dup.window(None, None).requires_full);
+
+        // 7. Delta path also rejects real off-branch messages, rewound `model_usage`,
+        // entries parenting off an off-spine `model_usage`, self-parenting `model_usage`,
+        // and `model_usage` parenting off an off-spine `model_usage`.
+        let self_parent_mu = serde_json::json!({
+            "type": "model_usage", "id": "mu-self", "parentId": "mu-self", "activeLeafId": "entry-1",
+            "timestamp": "2026-11-24T10:00:05Z", "provider": "p", "model": "m"
+        });
+        let mu_child_of_side = serde_json::json!({
+            "type": "model_usage", "id": "mu-on-side", "parentId": "mu-side", "activeLeafId": "entry-1",
+            "timestamp": "2026-11-24T10:00:05Z", "provider": "p", "model": "m"
+        });
+        for appended in [
+            vec![off_branch_msg],
+            vec![rewound_mu],
+            vec![valid_side_mu.clone(), child_of_side],
+            vec![self_parent_mu],
+            vec![valid_side_mu, mu_child_of_side],
+        ] {
+            let fixture = WindowFixture::new(&base);
+            let first = fixture.window(None, None);
+            assert!(!first.requires_full);
+            for row in appended {
+                fixture.append(format!("{row}\n").as_bytes());
+            }
+            let delta = read_window_delta(
+                &fixture.0,
+                "s",
+                &TranscriptWindowDelta {
+                    offset: first.next_offset,
+                    tail_id: first.tail_id.clone(),
+                },
+            )
+            .unwrap();
+            assert!(delta.reset);
+            assert!(delta.items.is_empty());
+        }
+
+        // 8. Fast-tail slice starting on an off-spine `model_usage` enforces its
+        // `activeLeafId` on the immediately following entry (rejecting a branch).
+        let mut ids = HashSet::new();
+        let mut side_ids = HashSet::new();
+        let start_mu: WindowLine = serde_json::from_value(serde_json::json!({
+            "type": "model_usage", "id": "mu-start", "parentId": "old-0", "activeLeafId": "spine-5",
+            "timestamp": "2026-11-24T10:00:05Z"
+        }))
+        .unwrap();
+        let seeded_leaf = start_mu
+            .off_spine_model_usage_tail_start_leaf(&mut ids, &mut side_ids)
+            .expect("valid off-spine start");
+        assert_eq!(seeded_leaf.as_deref(), Some("spine-5"));
+        let branched_next: WindowLine = serde_json::from_value(serde_json::json!({
+            "type": "message", "id": "u-branch", "parentId": "spine-3",
+            "timestamp": "2026-11-24T10:00:06Z", "message": {"role": "user", "content": "branch"}
+        }))
+        .unwrap();
+        assert!(!branched_next.can_follow(seeded_leaf.as_ref(), &mut ids));
+        let valid_next: WindowLine = serde_json::from_value(serde_json::json!({
+            "type": "message", "id": "u-ok", "parentId": "spine-5",
+            "timestamp": "2026-11-24T10:00:06Z", "message": {"role": "user", "content": "ok"}
+        }))
+        .unwrap();
+        assert!(valid_next.can_follow(seeded_leaf.as_ref(), &mut ids));
+    }
+
+    #[test]
+    fn window_index_default_budget_is_bounded_tightly() {
+        assert_eq!(WINDOW_INDEX_MAX_ENTRIES, 16);
+        assert_eq!(WINDOW_INDEX_MAX_BYTES, 4 * 1024 * 1024);
+        assert_eq!(DEFAULT_INDEX_BUDGET.max_entries, 16);
+        assert_eq!(DEFAULT_INDEX_BUDGET.max_bytes, 4 * 1024 * 1024);
+
+        // Same-Instant insertions preserve strict LRU and never evict the newly
+        // inserted entry while older entries exist, keeping total_bytes <= cap.
+        let mut cache = WindowIndexCache::default();
+        let same_now = Instant::now();
+        let fixture = WindowFixture::new(&[
+            serde_json::json!({"type":"session","id":"s"}),
+            serde_json::json!({"type":"message","id":"u0","parentId":null,"timestamp":"2026-11-24T10:00:00Z","message":{"role":"user","content":"hi"}}),
+            serde_json::json!({"type":"message","id":"a0","parentId":"u0","timestamp":"2026-11-24T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}),
+        ]);
+        let make_index = || {
+            let mut file = File::open(&fixture.0).unwrap();
+            let meta = file.metadata().unwrap();
+            build_fresh_window_index(
+                &fixture.0,
+                &mut file,
+                FileIdentity::from_metadata(&meta),
+                None,
+            )
+            .unwrap()
+        };
+        let one_bytes = make_index().approx_bytes;
+        let budget = WindowIndexBudget {
+            max_entries: 3,
+            max_bytes: one_bytes * 2 + 64,
+            idle_ttl: Duration::from_secs(60),
+        };
+        for sid in ["s1", "s2", "s3", "s4"] {
+            cache.insert(sid.to_string(), make_index(), 0, same_now, budget);
+            assert!(cache.entries.contains_key(sid));
+            assert!(cache.total_bytes <= budget.max_bytes);
+            assert!(cache.entries.len() <= 2);
+        }
+        assert!(!cache.entries.contains_key("s1"));
+        assert!(!cache.entries.contains_key("s2"));
+        assert!(cache.entries.contains_key("s3"));
+        assert!(cache.entries.contains_key("s4"));
+    }
 
     #[test]
     fn metadata_preserves_message_ancestry_without_exposing_payloads() {

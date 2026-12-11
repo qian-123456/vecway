@@ -397,8 +397,43 @@ describe("SubagentSheet", () => {
 		const renderedRows = container.querySelectorAll("[data-index]");
 		expect(renderedRows.length).toBeGreaterThan(0);
 		expect(renderedRows.length).toBeLessThan(60);
+		expect(container.style.height).toBe("");
+		expect(Number.parseFloat(container.style.paddingBottom || "0")).toBeGreaterThan(0);
 		expect(screen.getByText("Inspect file 0")).toBeTruthy();
 		expect(screen.queryByText("Inspect file 179")).toBeNull();
+	});
+
+	it("uses natural flow height with zero paddingBottom when the tail process row is mounted", async () => {
+		const shortItems = Array.from({ length: 3 }, (_, idx) => ({
+			id: `short-${idx}`,
+			kind: "assistant" as const,
+			ts: "2026-10-26T22:16:54.000Z",
+			text: null,
+			toolCalls: [
+				{
+					id: `tc-short-${idx}`,
+					name: "read",
+					args: { path: `src/short_${idx}.ts` },
+					intent: `Inspect short ${idx}`,
+				},
+			],
+		}));
+		subagentTranscript.mockImplementation(
+			async (_file: string, _id: string, _fromByte: number, opts?: { includeItems?: boolean }) => ({
+				...transcript(""),
+				items: opts?.includeItems ? shortItems : [],
+				nextByte: opts?.includeItems ? 300 : 0,
+			}),
+		);
+
+		render(<SubagentSheet parentFile="/s/parent.jsonl" row={row("short-virt")} onClose={() => {}} />);
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+
+		const container = await screen.findByTestId("subagent-process-virtual-list");
+		expect(screen.getByText("Inspect short 0")).toBeTruthy();
+		expect(screen.getByText("Inspect short 2")).toBeTruthy();
+		expect(container.style.height).toBe("");
+		expect(container.style.paddingBottom).toBe("0px");
 	});
 
 	it("hydrates omitted tool row details on demand via subagentToolDetail with error retry", async () => {

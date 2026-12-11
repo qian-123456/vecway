@@ -4,7 +4,9 @@ use super::{session_index, store, transcript, usage};
 use crate::contracts::{
     Model, SessionBootstrapPage, SessionCatalogSummary, SessionGroup, SessionHeatmapEntry,
     SessionMeta, SessionMetaPatch, SessionPage, SessionPageQuery, SessionSnapshot, SessionStatus,
-    SpaceMode, ThreadFindMatch, ToolDetail, TranscriptPage, UsageSummary, Workspace,
+    SpaceMode, ThreadFindMatch, ToolDetail, TranscriptPage, TranscriptWindowAfterCursor,
+    TranscriptWindowCursor, TranscriptWindowDelta, TranscriptWindowPage, TranscriptWindowSnapshot,
+    UsageSummary, Workspace,
 };
 use crate::state::AppState;
 use tauri::Emitter as _;
@@ -77,6 +79,55 @@ pub async fn get_transcript(
     })
     .await
     .map_err(|e| format!("read transcript {session_id}: {e}"))?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn get_transcript_window(
+    _state: tauri::State<'_, AppState>,
+    session_id: String,
+    before: Option<TranscriptWindowCursor>,
+    after: Option<TranscriptWindowAfterCursor>,
+    known_snapshot: Option<TranscriptWindowSnapshot>,
+    delta_from: Option<TranscriptWindowDelta>,
+    max_rows: Option<usize>,
+    fast_tail: Option<bool>,
+) -> Result<TranscriptWindowPage, String> {
+    let file = crate::catalog::file_of(&session_id)
+        .ok_or_else(|| format!("session not found: {session_id}"))?;
+    let error_session = session_id.clone();
+    let warm_file = file.clone();
+    let warm_session = session_id.clone();
+    let allow_fast_tail = fast_tail == Some(true);
+    let page = tokio::task::spawn_blocking(move || {
+        let read = if let Some(delta) = delta_from
+            .as_ref()
+            .filter(|_| before.is_none() && after.is_none())
+        {
+            transcript::read_window_delta(&file, &session_id, delta)
+        } else {
+            transcript::read_window_with_options(
+                &file,
+                &session_id,
+                before.as_ref(),
+                after.as_ref(),
+                known_snapshot.as_ref(),
+                max_rows,
+                allow_fast_tail,
+            )
+        };
+        read.map_err(|e| format!("read transcript window {session_id}: {e}"))
+    })
+    .await
+    .map_err(|e| format!("read transcript window {error_session}: {e}"))??;
+    if page.stats_pending {
+        // Warm the full line-offset index in the background immediately after the
+        // fast tail response renders, so whole-session stats and paging hit cache.
+        tokio::task::spawn_blocking(move || {
+            let _ = transcript::warm_window_index(&warm_file, &warm_session);
+        });
+    }
+    Ok(page)
 }
 
 /// Fetch full un-filtered args, output text, diff details, and images for one

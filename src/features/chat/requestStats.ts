@@ -1,4 +1,4 @@
-import type { TranscriptItem, Usage } from "../../lib/contracts";
+import type { TranscriptItem, TranscriptStatItem, Usage } from "../../lib/contracts";
 import {
 	REQUEST_STAT_FIELD_IDS,
 	type RequestStatField,
@@ -167,14 +167,16 @@ function buildStat(
 }
 
 /** Stats for an assistant transcript item; null for every other kind. */
-export function requestStatFromItem(item: TranscriptItem): RequestStat | null {
+export function requestStatFromItem(
+	item: TranscriptStatItem & Partial<Pick<TranscriptItem, "text">>,
+): RequestStat | null {
 	if (item.kind !== "assistant") return null;
 	const parsedTs = Date.parse(item.ts);
 	return buildStat(
 		item.completedAt ?? (Number.isNaN(parsedTs) ? null : parsedTs),
 		item.duration ?? null,
 		item.ttft ?? null,
-		item.usage,
+		item.usage ?? null,
 		item.stopReason === "error"
 			? item.errorMessage?.trim() || item.text?.trim() || tNow("chatView.stats.fallbackError")
 			: null,

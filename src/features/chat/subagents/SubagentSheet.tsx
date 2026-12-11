@@ -668,6 +668,14 @@ export function SubagentSheet({
 		getItemKey: (index) => processRows[index]?.key ?? index,
 	});
 	const virtualProcessRows = processVirtualizer.getVirtualItems();
+	const processTotalSize = processVirtualizer.getTotalSize();
+	const firstVirtualProcessRow = virtualProcessRows[0];
+	const lastVirtualProcessRow = virtualProcessRows[virtualProcessRows.length - 1];
+	const processPaddingTop = firstVirtualProcessRow?.start ?? 0;
+	const processPaddingBottom =
+		!lastVirtualProcessRow || lastVirtualProcessRow.index >= processRows.length - 1
+			? 0
+			: Math.max(0, processTotalSize - lastVirtualProcessRow.end);
 
 	// Prefer full verbatim prompt from transcript (`data.prompt`); fall back to row summary while loading.
 	const taskPrompt = data?.prompt ?? row.task ?? row.assignment ?? undefined;
@@ -1158,8 +1166,8 @@ export function SubagentSheet({
 								<div
 									data-testid="subagent-process-virtual-list"
 									style={{
-										height: processVirtualizer.getTotalSize(),
-										paddingTop: virtualProcessRows[0]?.start ?? 0,
+										paddingTop: processPaddingTop,
+										paddingBottom: processPaddingBottom,
 									}}
 									className="relative w-full"
 								>

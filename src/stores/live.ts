@@ -60,6 +60,10 @@ import type {
 	PendingUiRequest,
 	ToolOutputImage,
 	TranscriptItem,
+	TranscriptStatItem,
+	TranscriptWindowAfterCursor,
+	TranscriptWindowCursor,
+	TranscriptWindowSnapshot,
 } from "../lib/contracts";
 import type {
 	AgentProgress,
@@ -278,6 +282,23 @@ export interface TailPreviewScrollAnchor {
 	anchorItemId?: string | null;
 }
 
+export interface HistoryWindow {
+	olderCursor: TranscriptWindowCursor | null;
+	newerCursor?: TranscriptWindowAfterCursor | null;
+	snapshot: TranscriptWindowSnapshot | null;
+	/** The whole journal's metric fields, without its message bodies. */
+	statsItems: TranscriptStatItem[];
+	/** True right after a fast-tail cold open until background indexing completes. */
+	statsPending?: boolean;
+	/** Monotonic counter bumped on prepend or top-trim so MessageList anchors the viewport. */
+	prependVersion: number;
+}
+
+/** True when `items` omits either older or newer persisted entries. */
+export function isPartialHistoryWindow(window: HistoryWindow | undefined | null): boolean {
+	return Boolean(window && (window.olderCursor || window.newerCursor));
+}
+
 export interface SessionLive {
 	/** A turn is in flight. */
 	streaming: boolean;
@@ -322,6 +343,7 @@ export interface SessionLive {
 	tools: Record<string, LiveTool>;
 	/** Transcript cache filled by SessionView; shared with HeatmapPanel. */
 	items: TranscriptItem[];
+	historyWindow?: HistoryWindow;
 	/** Read-only bottom ~15–20 human-visible items retained after `items` is evicted
 	 * so revisiting renders immediately without white flash. Never treated as full `items`. */
 	tailPreviewItems?: readonly TranscriptItem[];
@@ -1822,8 +1844,8 @@ export interface LiveState {
 	setPendingUi(sessionId: string, list: PendingUiRequest[]): void;
 	/** Replace/extend the transcript cache for a session. Pending user echoes
 	 * are reconciled against the incoming page (FIFO per user item). */
-	setItems(sessionId: string, items: TranscriptItem[], nextOffset: number, tailId?: string | null): void;
-	appendItems(sessionId: string, items: TranscriptItem[], nextOffset: number, tailId?: string | null): void;
+	setItems(sessionId: string, items: TranscriptItem[], nextOffset: number, tailId?: string | null, window?: HistoryWindow): void;
+	appendItems(sessionId: string, items: TranscriptItem[], nextOffset: number, tailId?: string | null, window?: HistoryWindow): void;
 	/** Optimistically append a user bubble after rpc_send accepts a prompt;
 	 * dropped once a transcript page confirms a matching user item. */
 	addUserEcho(
@@ -2141,7 +2163,7 @@ export const useLive = create<LiveState>((set) => ({
 				},
 			};
 		}),
-	setItems: (sessionId, items, nextOffset, tailId) => {
+	setItems: (sessionId, items, nextOffset, tailId, historyWindow) => {
 		tailPreviewOrder = tailPreviewOrder.filter((id) => id !== sessionId);
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
@@ -2152,6 +2174,7 @@ export const useLive = create<LiveState>((set) => ({
 					[sessionId]: {
 						...live,
 						items,
+						historyWindow,
 						tailPreviewItems: undefined,
 						nextOffset,
 						tailId: tailId ?? null,
@@ -2163,7 +2186,7 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		trackHiddenTranscript(sessionId);
 	},
-	appendItems: (sessionId, items, nextOffset, tailId) => {
+	appendItems: (sessionId, items, nextOffset, tailId, historyWindow) => {
 		set((s) => {
 			const live = s.sessions[sessionId] ?? emptySessionLive();
 			const known = new Set(live.items.map((i) => i.id));
@@ -2172,7 +2195,7 @@ export const useLive = create<LiveState>((set) => ({
 				known.add(i.id);
 				return true;
 			});
-			const merged = [...live.items, ...fresh];
+			const merged = fresh.length ? [...live.items, ...fresh] : live.items;
 			const confirmation = echoConfirmationItems(sessionId, merged, live.sideChatInheritedIds);
 			return {
 				sessions: {
@@ -2180,6 +2203,7 @@ export const useLive = create<LiveState>((set) => ({
 					[sessionId]: {
 						...live,
 						items: merged,
+					historyWindow: historyWindow ?? live.historyWindow,
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
@@ -2869,7 +2893,7 @@ function hasUnfinishedStreamSnapshot(id: string, live: SessionLive): boolean {
 	return live.restoredUnfinished != null || snapshotTimers.has(id) || loadSnapshot(id) !== null;
 }
 
-function isTreeNavigatedSession(id: string): boolean {
+export function isTreeNavigatedSession(id: string): boolean {
 	return treeNavigatedSessions.has(id) || treeResendSessions.has(id);
 }
 
@@ -2986,6 +3010,7 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			sessions[id] = {
 				...live,
 				items: [],
+				historyWindow: undefined,
 				nextOffset: 0,
 				tailId: null,
 				streamingMessage: null,

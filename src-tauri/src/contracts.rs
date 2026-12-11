@@ -551,6 +551,106 @@ pub struct TranscriptPage {
     pub tail_id: Option<String>,
 }
 
+/// Identity of a complete journal prefix. Appends do not invalidate it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWindowSnapshot {
+    pub offset: u64,
+    pub stamp: String,
+}
+
+/// A physical row boundary inside a previously observed complete prefix.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWindowCursor {
+    pub before_offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_id: Option<String>,
+    pub snapshot_offset: u64,
+    pub stamp: String,
+}
+
+/// Forward pagination cursor for loading newer rows after the tail was trimmed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWindowAfterCursor {
+    pub after_offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
+    pub snapshot_offset: u64,
+    pub stamp: String,
+}
+
+/// Lightweight live-append guard. The full snapshot token remains required
+/// when loading older pages.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWindowDelta {
+    pub offset: u64,
+    pub tail_id: Option<String>,
+}
+
+/// Only the fields consumed by whole-session statistics; no message bodies,
+/// reasoning, attachments, tool arguments, or tool result bodies.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptStatsItem {
+    pub id: String,
+    pub kind: TranscriptKind,
+    pub ts: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<TranscriptStatsToolCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<TranscriptStatsToolResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptStatsToolCall {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptStatsToolResult {
+    pub tool_call_id: String,
+}
+
+/// A desktop-only, bounded display page. Branching or ambiguous journals use
+/// the traditional full transcript reader instead.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWindowPage {
+    pub session_id: String,
+    pub items: Vec<TranscriptItem>,
+    pub next_offset: u64,
+    pub tail_id: Option<String>,
+    pub older_cursor: Option<TranscriptWindowCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer_cursor: Option<TranscriptWindowAfterCursor>,
+    pub snapshot: Option<TranscriptWindowSnapshot>,
+    pub reset: bool,
+    pub requires_full: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub delta: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub stats_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats_items: Option<Vec<TranscriptStatsItem>>,
+}
+
 /// Inferred lifecycle of a subagent session file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

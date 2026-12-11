@@ -405,6 +405,54 @@ export interface TranscriptPage {
 	tailId?: string | null;
 }
 
+export interface TranscriptWindowSnapshot {
+	offset: number;
+	stamp: string;
+}
+
+export interface TranscriptWindowCursor {
+	beforeOffset: number;
+	beforeId?: string | null;
+	snapshotOffset: number;
+	stamp: string;
+}
+
+export interface TranscriptWindowAfterCursor {
+	afterOffset: number;
+	afterId?: string | null;
+	snapshotOffset: number;
+	stamp: string;
+}
+
+export interface TranscriptWindowDelta {
+	offset: number;
+	tailId: string | null;
+}
+
+export interface TranscriptStatItem {
+	id: string;
+	kind: TranscriptKind;
+	ts: string;
+	stopReason?: string | null;
+	usage?: Usage | null;
+	duration?: number | null;
+	completedAt?: number | null;
+	ttft?: number | null;
+	errorMessage?: string | null;
+	toolCalls?: { id: string }[];
+	toolResult?: { toolCallId: string } | null;
+}
+
+export interface TranscriptWindowPage extends TranscriptPage {
+	olderCursor: TranscriptWindowCursor | null;
+	newerCursor?: TranscriptWindowAfterCursor | null;
+	snapshot: TranscriptWindowSnapshot | null;
+	requiresFull: boolean;
+	delta?: boolean;
+	statsPending?: boolean;
+	statsItems?: TranscriptStatItem[];
+}
+
 export type SubagentStatus =
 	| "pending"
 	| "running"

@@ -9,7 +9,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useChatUi } from "../features/chat/chatUi";
 import { PerfPopover } from "../features/chat/PerfPopover";
 import { SessionStatsPopover } from "../features/chat/SessionStatsPopover";
-import { computeSessionStats, formatTokens } from "../features/chat/sessionStats";
+import { computeSessionStats, EMPTY_SESSION_STATS, formatTokens } from "../features/chat/sessionStats";
 import { usePendingSession } from "../features/sessions/pendingSession";
 import type { GitBadge, PerfBreakdown } from "../lib/contracts";
 import { formatMemoryBytes } from "../lib/format";
@@ -17,7 +17,7 @@ import { getAppMemoryUsage, gitBadge, perfBreakdown, type ProcessMemoryInfo } fr
 import { useZoom } from "../lib/zoom";
 import { useDisplayPrefs } from "../stores/displayPrefs";
 import { useT } from "../stores/language";
-import { useLive } from "../stores/live";
+import { isPartialHistoryWindow, useLive } from "../stores/live";
 import { useSessions } from "../stores/sessions";
 import { useUi } from "../stores/ui";
 import { useBottomBarFit } from "./useBottomBarFit";
@@ -61,10 +61,46 @@ export function BottomBar() {
 	const activeSession = useSessions((s) =>
 		selectedSessionId ? s.sessions[selectedSessionId] : undefined,
 	);
-	const live = useLive((s) =>
-		selectedSessionId ? s.sessions[selectedSessionId] : undefined,
+	const streaming = useLive((s) =>
+		bottomBarVisible && selectedSessionId
+			? s.sessions[selectedSessionId]?.streaming === true
+			: false,
 	);
-	const streaming = live?.streaming === true;
+	const transcriptItems = useLive((s) => {
+		if (!bottomBarVisible || !selectedSessionId) return undefined;
+		const session = s.sessions[selectedSessionId];
+		const hw = session?.historyWindow;
+		return isPartialHistoryWindow(hw) && !hw?.statsPending
+			? hw!.statsItems
+			: session?.items;
+	});
+	const pendingUserEchoes = useLive((s) =>
+		bottomBarVisible && selectedSessionId
+			? s.sessions[selectedSessionId]?.pendingUserEchoes
+			: undefined,
+	);
+	const liveRequests = useLive((s) =>
+		bottomBarVisible && selectedSessionId
+			? s.sessions[selectedSessionId]?.liveRequests
+			: undefined,
+	);
+	// Signature of live tool ids + completed timings only: ignores streaming tool
+	// stdout updates (`tool_execution_update`) that do not change session stats.
+	const liveToolTimingKey = useLive((s) => {
+		if (!bottomBarVisible || !selectedSessionId) return "";
+		const tools = s.sessions[selectedSessionId]?.tools;
+		if (!tools) return "";
+		let key = "";
+		for (const id in tools) {
+			const tool = tools[id];
+			const dur =
+				tool.startedAt && tool.endedAt && tool.endedAt >= tool.startedAt
+					? tool.endedAt - tool.startedAt
+					: -1;
+			key += `${id}:${dur};`;
+		}
+		return key;
+	});
 
 	const draftCwd = usePendingSession((s) =>
 		!selectedSessionId && s.selectedId ? (s.drafts[s.selectedId]?.cwd ?? "") : "",
@@ -101,11 +137,24 @@ export function BottomBar() {
 
 	const statsOpen = useChatUi((s) => s.statsOpen);
 	const setStatsOpen = useChatUi((s) => s.setStatsOpen);
-	const transcriptItems = live?.items ?? [];
-	const stats = useMemo(
-		() => computeSessionStats(transcriptItems, live),
-		[transcriptItems, live],
-	);
+	const stats = useMemo(() => {
+		if (!bottomBarVisible || !selectedSessionId) return EMPTY_SESSION_STATS;
+		const tools = liveToolTimingKey
+			? useLive.getState().sessions[selectedSessionId]?.tools
+			: undefined;
+		const liveInput =
+			pendingUserEchoes || liveRequests || tools
+				? { pendingUserEchoes, liveRequests, tools }
+				: undefined;
+		return computeSessionStats(transcriptItems, liveInput);
+	}, [
+		bottomBarVisible,
+		selectedSessionId,
+		transcriptItems,
+		pendingUserEchoes,
+		liveRequests,
+		liveToolTimingKey,
+	]);
 
 	const [memoryInfo, setMemoryInfo] = useState<Pick<ProcessMemoryInfo, "formatted" | "processes"> | null>(null);
 	const [perfData, setPerfData] = useState<PerfBreakdown | null>(null);

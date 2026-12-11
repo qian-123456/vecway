@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TranscriptItem, TranscriptPage } from "../lib/contracts";
+import type { TranscriptItem, TranscriptPage, TranscriptWindowPage } from "../lib/contracts";
 import type * as IpcModule from "../lib/ipc";
 
-const h = vi.hoisted(() => ({ getTranscript: vi.fn(), localRowsGet: vi.fn() }));
+const h = vi.hoisted(() => ({ getTranscript: vi.fn(), getTranscriptWindow: vi.fn(), localRowsGet: vi.fn() }));
 vi.mock("../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof IpcModule>()),
 	getTranscript: h.getTranscript,
+	getTranscriptWindow: h.getTranscriptWindow,
 	localRowsGet: h.localRowsGet,
 }));
 
@@ -19,7 +20,15 @@ import {
 	useLive,
 	WARM_IDLE_TRANSCRIPT_MS,
 } from "./live";
-import { prepareSideChatFirstPrompt, refreshTranscriptCache } from "./transcript";
+import {
+	loadCompleteTranscript,
+	loadNewerTranscript,
+	loadOlderTranscript,
+	openTranscriptWindow,
+	prepareSideChatFirstPrompt,
+	refreshTranscriptCache,
+	trimTranscriptWindow,
+} from "./transcript";
 import { useSessions } from "./sessions";
 import { useTree } from "./tree";
 
@@ -41,11 +50,294 @@ const page = (sid: string, items: TranscriptItem[], nextOffset = 10): Transcript
 
 beforeEach(() => {
 	h.getTranscript.mockReset();
+	h.getTranscriptWindow.mockReset();
 	h.localRowsGet.mockReset();
 	resetTranscriptRetentionForTest();
 	useLive.setState({ sessions: {} });
 	useSessions.setState({ sessions: {} });
 	useTree.setState({ leaf: {}, resend: {} });
+});
+
+describe("desktop history window", () => {
+	const sid = "windowed-history";
+	const snapshot = { offset: 100, stamp: "original" };
+	const cursor = { beforeOffset: 60, snapshotOffset: snapshot.offset, stamp: snapshot.stamp };
+	const stats = [item("earlier"), item("recent")].map(({ id, kind, ts }) => ({ id, kind, ts }));
+	const latest: TranscriptWindowPage = {
+		...page(sid, [item("recent")], 100), olderCursor: cursor, snapshot, requiresFull: false, statsItems: stats,
+	};
+	const older: TranscriptWindowPage = {
+		...page(sid, [item("earlier")], 100), olderCursor: null, snapshot, requiresFull: false,
+	};
+	const delta = (id: string): TranscriptWindowPage => ({
+		...page(sid, [item(id)], 120), olderCursor: null, snapshot: null, requiresFull: false, delta: true,
+		statsItems: [{ id, kind: "user", ts: item(id).ts }],
+	});
+	const current = () => useLive.getState().sessions[sid];
+	const ids = () => current().items.map(({ id }) => id);
+	const open = async () => {
+		h.getTranscriptWindow.mockResolvedValueOnce(latest);
+		expect(await openTranscriptWindow(sid)).toBe(true);
+	};
+
+	it("opens on the latest page and keeps complete sparse statistics until the oldest page is loaded", async () => {
+		await open();
+		expect(ids()).toEqual(["recent"]);
+		expect(current().historyWindow).toMatchObject({ olderCursor: cursor, statsItems: stats });
+		expect(h.getTranscript).not.toHaveBeenCalled();
+		h.getTranscriptWindow.mockResolvedValueOnce(older);
+		const beforeApply = vi.fn(() => expect(ids()).toEqual(["recent"]));
+		expect(await loadOlderTranscript(sid, beforeApply)).toBe(true);
+		expect(beforeApply).toHaveBeenCalledTimes(1);
+		expect(ids()).toEqual(["earlier", "recent"]);
+		expect(current()).toMatchObject({ nextOffset: 100, tailId: "recent", historyWindow: { olderCursor: null, statsItems: [], prependVersion: 1 } });
+	});
+
+	it.each([true, false])("combines append and prepend in either order (append first: %s)", async (appendFirst) => {
+		await open();
+		const previous = deferred<TranscriptWindowPage>();
+		const incoming = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(previous.promise).mockReturnValueOnce(incoming.promise);
+		const prepend = loadOlderTranscript(sid, vi.fn());
+		const append = refreshTranscriptCache(sid, true);
+		expect(h.getTranscriptWindow).toHaveBeenNthCalledWith(2, sid, cursor);
+		expect(h.getTranscriptWindow).toHaveBeenNthCalledWith(3, sid, null, null, { offset: 100, tailId: "recent" });
+		if (appendFirst) {
+			incoming.resolve(delta("new"));
+			expect(await append).toBe(true);
+			expect(current().historyWindow?.statsItems.map(({ id }) => id)).toEqual(["earlier", "recent", "new"]);
+			previous.resolve(older);
+		} else {
+			previous.resolve(older);
+			expect(await prepend).toBe(true);
+			incoming.resolve(delta("new"));
+		}
+		expect(await Promise.all([prepend, append])).toEqual([true, true]);
+		expect(ids()).toEqual(["earlier", "recent", "new"]);
+		expect(current()).toMatchObject({ nextOffset: 120, tailId: "new", historyWindow: { olderCursor: null, statsItems: [] } });
+	});
+
+	it("discards pending older and append results after removal", async () => {
+		await open();
+		const previous = deferred<TranscriptWindowPage>();
+		const incoming = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(previous.promise).mockReturnValueOnce(incoming.promise);
+		const beforeApply = vi.fn();
+		const prepend = loadOlderTranscript(sid, beforeApply);
+		const append = refreshTranscriptCache(sid, true);
+		pruneRemovedSessions([sid]);
+		previous.resolve(older);
+		incoming.resolve(delta("stale"));
+		expect(await Promise.all([prepend, append])).toEqual([false, false]);
+		expect(beforeApply).not.toHaveBeenCalled();
+		expect(current()).toBeUndefined();
+	});
+
+	it("reopens a rewritten journal and rejects a late page from the old snapshot", async () => {
+		await open();
+		const previous = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(previous.promise)
+			.mockResolvedValueOnce({ ...delta("ignored"), reset: true })
+			.mockResolvedValueOnce({ ...older, ...page(sid, [item("replacement")], 30), reset: true });
+		const prepend = loadOlderTranscript(sid, vi.fn());
+		expect(await refreshTranscriptCache(sid, true)).toBe(true);
+		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot);
+		previous.resolve(older);
+		expect(await prepend).toBe(false);
+		expect(ids()).toEqual(["replacement"]);
+	});
+
+	it.each(["branched", "off-window restore", "explicit jump"])("uses the full reader for %s", async (mode) => {
+		h.getTranscript.mockResolvedValueOnce(page(sid, [item("earlier"), item("recent")], 100));
+		if (mode === "explicit jump") {
+			await open();
+			expect(await loadCompleteTranscript(sid)).toBe(true);
+		} else {
+			if (mode === "off-window restore") {
+				useLive.setState({ sessions: { [sid]: { ...emptySessionLive(), tailScrollAnchor: { atBottom: false, distanceFromBottom: 40, anchorItemId: "earlier" } } } });
+			}
+			h.getTranscriptWindow.mockResolvedValueOnce(mode === "branched" ? { ...latest, requiresFull: true } : latest);
+			expect(await openTranscriptWindow(sid)).toBe(true);
+		}
+		expect(h.getTranscript).toHaveBeenCalledTimes(1);
+		expect(ids()).toEqual(["earlier", "recent"]);
+		expect(current().historyWindow).toBeUndefined();
+	});
+
+	it("hydrates fast-tail cold open in the background without shifting resident items", async () => {
+		const provisionalCursor = { beforeOffset: 60, beforeId: "recent", snapshotOffset: 100, stamp: "" };
+		const hydrated = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow
+			.mockResolvedValueOnce({
+				...page(sid, [item("recent")], 100),
+				olderCursor: provisionalCursor,
+				snapshot: null,
+				requiresFull: false,
+				statsPending: true,
+			})
+			.mockReturnValueOnce(hydrated.promise);
+
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(ids()).toEqual(["recent"]);
+		expect(current().historyWindow).toMatchObject({
+			olderCursor: provisionalCursor,
+			snapshot: null,
+			statsPending: true,
+			statsItems: [],
+		});
+
+		hydrated.resolve(latest);
+		await vi.waitFor(() => expect(current().historyWindow?.statsPending).toBe(false));
+		expect(ids()).toEqual(["recent"]);
+		expect(h.getTranscriptWindow).toHaveBeenNthCalledWith(2, sid, null, null, null, { maxRows: 1 });
+		expect(current().historyWindow).toMatchObject({
+			olderCursor: cursor,
+			snapshot,
+			statsItems: stats,
+			statsPending: false,
+		});
+	});
+
+	it("preserves provisional olderCursor when hydration probe returns olderCursor=null for a tool-heavy session with <=250 rows", async () => {
+		const provisionalCursor = { beforeOffset: 24_000_000, beforeId: "row-172", snapshotOffset: 28_800_000, stamp: "" };
+		const fullStats = [item("row-0"), item("row-172"), item("row-199")].map(({ id, kind, ts }) => ({ id, kind, ts }));
+		const hydrated = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow
+			.mockResolvedValueOnce({
+				...page(sid, [item("row-172"), item("row-199")], 28_800_000),
+				olderCursor: provisionalCursor,
+				snapshot: null,
+				requiresFull: false,
+				statsPending: true,
+			})
+			.mockReturnValueOnce(hydrated.promise);
+
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		// Simulate hydrated response returning olderCursor: null (or a maxRows=1 probe whose head != row-172)
+		hydrated.resolve({
+			...page(sid, [item("row-0"), item("row-172"), item("row-199")], 28_800_000),
+			olderCursor: null,
+			snapshot: { offset: 28_800_000, stamp: "full-sha" },
+			requiresFull: false,
+			statsItems: fullStats,
+		});
+		await vi.waitFor(() => expect(current().historyWindow?.statsPending).toBe(false));
+		expect(ids()).toEqual(["row-172", "row-199"]);
+		// Must NOT wipe olderCursor to null because cur.items[0] ("row-172") is not the session head ("row-0")!
+		expect(current().historyWindow?.olderCursor).toEqual({
+			beforeOffset: 24_000_000,
+			beforeId: "row-172",
+			snapshotOffset: 28_800_000,
+			stamp: "full-sha",
+		});
+		expect(current().historyWindow?.statsItems.map((s) => s.id)).toEqual(["row-0", "row-172", "row-199"]);
+	});
+
+	it("falls back to full transcript when fast-tail background hydration discovers an earlier branch", async () => {
+		const provisionalCursor = { beforeOffset: 2_000_000, beforeId: "tail-1", snapshotOffset: 5_000_000, stamp: "" };
+		const hydrated = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow
+			.mockResolvedValueOnce({
+				...page(sid, [item("tail-1")], 5_000_000),
+				olderCursor: provisionalCursor,
+				snapshot: null,
+				requiresFull: false,
+				statsPending: true,
+			})
+			.mockReturnValueOnce(hydrated.promise);
+		h.getTranscript.mockResolvedValueOnce(page(sid, [item("branch-a"), item("tail-1")], 5_000_000));
+
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(current().historyWindow?.statsPending).toBe(true);
+
+		hydrated.resolve({
+			...page(sid, [], 0),
+			olderCursor: null,
+			snapshot: null,
+			requiresFull: true,
+		});
+		await vi.waitFor(() => expect(current().historyWindow).toBeUndefined());
+		expect(ids()).toEqual(["branch-a", "tail-1"]);
+		expect(h.getTranscript).toHaveBeenCalledTimes(1);
+	});
+
+	it("trims top/bottom while preserving whole-session stats and reloads forward to tail", async () => {
+		// Start with a complete session (no olderCursor) that grows past the window budget.
+		const fullItems = [item("u0"), item("a0"), item("u1"), item("a1"), item("u2"), item("a2")];
+		h.getTranscriptWindow.mockResolvedValueOnce({
+			...page(sid, fullItems, 300),
+			olderCursor: null,
+			snapshot: { offset: 300, stamp: "full-stamp" },
+			requiresFull: false,
+			statsItems: fullItems.map(({ id, kind, ts }) => ({ id, kind, ts })),
+		});
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(current().historyWindow?.statsItems).toEqual([]);
+
+		// Top-trim slices front items, constructs beforeId cursor, and projects whole-session stats.
+		const beforeApply = vi.fn();
+		expect(
+			trimTranscriptWindow(
+				sid,
+				{ side: "top", keepItemStart: 2, firstKeptItemId: "u1", trimmedPx: 2000 },
+				beforeApply,
+			),
+		).toBe(true);
+		expect(beforeApply).toHaveBeenCalledTimes(1);
+		expect(ids()).toEqual(["u1", "a1", "u2", "a2"]);
+		expect(current().historyWindow?.olderCursor).toEqual({
+			beforeOffset: 0,
+			beforeId: "u1",
+			snapshotOffset: 300,
+			stamp: "full-stamp",
+		});
+		expect(current().historyWindow?.statsItems.map((s) => s.id)).toEqual(
+			fullItems.map((i) => i.id),
+		);
+
+		// Bottom-trim slices back items and constructs afterId cursor.
+		expect(
+			trimTranscriptWindow(sid, { side: "bottom", keepItemEnd: 2, lastKeptItemId: "a1", trimmedPx: 2000 }),
+		).toBe(true);
+		expect(ids()).toEqual(["u1", "a1"]);
+		expect(current().historyWindow?.newerCursor).toEqual({
+			afterOffset: 0,
+			afterId: "a1",
+			snapshotOffset: 300,
+			stamp: "full-stamp",
+		});
+
+		// A live append while bottom-trimmed advances offset + stats without splicing across the gap.
+		h.getTranscriptWindow.mockResolvedValueOnce({
+			...page(sid, [item("u3")], 340),
+			olderCursor: null,
+			snapshot: null,
+			requiresFull: false,
+			delta: true,
+			statsItems: [{ id: "u3", kind: "user", ts: item("u3").ts }],
+		});
+		expect(await refreshTranscriptCache(sid, true)).toBe(true);
+		expect(ids()).toEqual(["u1", "a1"]);
+		expect(current().nextOffset).toBe(340);
+		expect(current().historyWindow?.statsItems.map((s) => s.id)).toContain("u3");
+
+		// Forward load via newerCursor restores tail and clears newerCursor.
+		const refreshedStats = [...fullItems, item("u3")].map(({ id, kind, ts }) => ({ id, kind, ts }));
+		h.getTranscriptWindow.mockResolvedValueOnce({
+			...page(sid, [item("u2"), item("a2"), item("u3")], 340),
+			olderCursor: null,
+			newerCursor: null,
+			snapshot: { offset: 340, stamp: "tail-stamp" },
+			requiresFull: false,
+			statsItems: refreshedStats,
+		});
+		expect(await loadNewerTranscript(sid, 80)).toBe(true);
+		expect(ids()).toEqual(["u1", "a1", "u2", "a2", "u3"]);
+		expect(current().historyWindow?.newerCursor).toBeNull();
+		expect(current().historyWindow?.statsItems.map((s) => s.id)).toEqual(
+			refreshedStats.map((s) => s.id),
+		);
+	});
 });
 
 describe("idle history budget", () => {

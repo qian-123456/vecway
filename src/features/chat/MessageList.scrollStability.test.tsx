@@ -502,4 +502,321 @@ describe("MessageList streaming scroll stability", () => {
 		expect(ctl.getScrollTop()).toBe(detached ? 950 : 2400);
 		if (detached) expect(onScrollState).toHaveBeenLastCalledWith(expect.objectContaining({ nearBottom: false }));
 	});
+
+	it("keeps #msg-live flush beneath TurnBlockRow with zero paddingBottom and no false scroll-down pill when earlier turn shrinks", () => {
+		let roCallbacks: Array<{ el: Element; cb: ResizeObserverCallback }> = [];
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				private cb: ResizeObserverCallback;
+				constructor(cb: ResizeObserverCallback) {
+					this.cb = cb;
+				}
+				observe(el: Element) {
+					roCallbacks.push({ el, cb: this.cb });
+				}
+				unobserve() {}
+				disconnect() {
+					roCallbacks = roCallbacks.filter((item) => item.cb !== this.cb);
+				}
+			},
+		);
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(220);
+
+		useLive.setState({
+			sessions: {
+				s1: {
+					...emptySessionLive(),
+					alive: true,
+					streaming: true,
+					items: [
+						makeItem({ id: "u1", kind: "user", text: "第一轮长对话" }),
+						makeItem({ id: "a1", kind: "assistant", text: "第一轮长回复结果。", stopReason: "stop" }),
+						makeItem({ id: "u2", kind: "user", text: "WLFI" }),
+						makeItem({
+							id: "a2-step1",
+							kind: "assistant",
+							toolCalls: [{ id: "c-grep", name: "grep", args: { pattern: "WLFI" }, intent: null }],
+							stopReason: "toolUse",
+						}),
+						makeItem({
+							id: "r2-step1",
+							kind: "tool_result",
+							toolResult: { toolCallId: "c-grep", toolName: "grep", text: "matched", isError: false, details: null },
+						}),
+					],
+					streamingMessage: {
+						role: "assistant",
+						content: [
+							{ type: "thinking", thinking: "正在继续联网检索 WLFI" },
+							{ type: "toolCall", id: "c-web-1", name: "web_search", arguments: { query: "WLFI" } },
+						],
+					} as never,
+				},
+			},
+		});
+
+		const scrollRef = createRef<HTMLDivElement>();
+		const onScrollState = vi.fn();
+		const view = render(
+			<div ref={scrollRef}>
+				<MessageList sessionId="s1" scrollRef={scrollRef} onScrollState={onScrollState} />
+			</div>,
+		);
+		const scroller = scrollRef.current!;
+		const ctl = attachScrollMetrics(scroller, {
+			scrollHeight: 1600,
+			clientHeight: 600,
+			initialScrollTop: 1000,
+		});
+
+		// Inflate Turn 1 cached height far above its real DOM height (simulating collapsed long Turn 1)
+		const v = virtualizerCapture.current!;
+		act(() => {
+			v.resizeItem(0, 2400);
+		});
+
+		const firstRow = view.container.querySelector<HTMLElement>("[data-index]");
+		const listBox = firstRow?.parentElement as HTMLElement;
+		const liveRow = view.container.querySelector<HTMLElement>("#msg-live");
+		expect(listBox).toBeTruthy();
+		expect(liveRow).toBeTruthy();
+		// Natural flow height: no fixed height and zero bottom spacer when tail row is mounted
+		expect(listBox.style.height).toBe("");
+		expect(listBox.style.minHeight).toBe("");
+		expect(listBox.style.paddingBottom).toBe("0px");
+		expect(listBox.nextElementSibling).toBe(liveRow);
+		const vItems = v.getVirtualItems();
+		expect(vItems[vItems.length - 1]?.index).toBe(1);
+
+		// As #msg-live grows, ResizeObserver pins to bottom and never falsely flips nearBottom=false
+		act(() => {
+			ctl.setScrollHeight(1950);
+			for (const { el, cb } of [...roCallbacks]) {
+				cb([{ target: el } as ResizeObserverEntry], {} as ResizeObserver);
+			}
+		});
+		expect(ctl.getScrollTop()).toBe(1350);
+		expect(onScrollState).not.toHaveBeenCalledWith(expect.objectContaining({ nearBottom: false }));
+	});
+
+	it("applies a temporary minHeight floor on detached handoff and clears it once a new streaming turn starts or user scrolls", () => {
+		let nowMs = 10_000;
+		vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+		const longReply = Array.from(
+			{ length: 40 },
+			(_, i) => `第 ${i + 1} 段流式正文，脱离阅读后交接。`,
+		).join("\n\n");
+
+		useLive.setState({
+			sessions: {
+				s1: {
+					...emptySessionLive(),
+					alive: true,
+					streaming: true,
+					items: [makeItem({ id: "u1", kind: "user", text: "第一轮问题" })],
+					streamingMessage: {
+						role: "assistant",
+						content: [{ type: "text", text: longReply }],
+					} as never,
+				},
+			},
+		});
+
+		const scrollRef = createRef<HTMLDivElement>();
+		const view = render(
+			<div ref={scrollRef}>
+				<MessageList sessionId="s1" scrollRef={scrollRef} />
+			</div>,
+		);
+		const scroller = scrollRef.current!;
+		const ctl = attachScrollMetrics(scroller, {
+			scrollHeight: 3000,
+			clientHeight: 600,
+			initialScrollTop: 2400,
+		});
+
+		// User detaches mid-stream at scrollTop = 1800
+		nowMs += 500;
+		act(() => {
+			fireEvent.wheel(scroller, { deltaY: -180 });
+			scroller.scrollTop = 1800;
+			fireEvent.scroll(scroller);
+		});
+		expect(ctl.getScrollTop()).toBe(1800);
+
+		// Turn 1 finishes while natural scrollHeight temporarily drops below targetTop + clientHeight (2400)
+		act(() => {
+			ctl.setScrollHeight(1500);
+			useLive.setState((state) => ({
+				sessions: {
+					...state.sessions,
+					s1: {
+						...state.sessions.s1,
+						streaming: false,
+						streamingMessage: null,
+						items: [
+							makeItem({ id: "u1", kind: "user", text: "第一轮问题" }),
+							makeItem({ id: "a1", kind: "assistant", text: longReply, stopReason: "stop" }),
+						],
+					},
+				},
+			}));
+		});
+
+		const listBox = view.container.querySelector<HTMLElement>("[data-index]")!.parentElement as HTMLElement;
+		expect(listBox.style.height).toBe("");
+		expect(Number.parseFloat(listBox.style.minHeight)).toBeGreaterThanOrEqual(2400);
+
+		// Turn 2 begins streaming -> temporary minHeight floor must be cleared immediately
+		nowMs += 500;
+		act(() => {
+			useLive.setState((state) => ({
+				sessions: {
+					...state.sessions,
+					s1: {
+						...state.sessions.s1,
+						streaming: true,
+						items: [
+							...state.sessions.s1.items,
+							makeItem({ id: "u2", kind: "user", text: "第二轮追问" }),
+						],
+						streamingMessage: {
+							role: "assistant",
+							content: [{ type: "thinking", thinking: "思考第二轮" }],
+						} as never,
+					},
+				},
+			}));
+		});
+
+		expect(listBox.style.minHeight).toBe("");
+		expect(listBox.style.height).toBe("");
+
+		// Also verify user-driven scroll clears a detached handoff floor without starting a new turn
+		nowMs += 500;
+		act(() => {
+			ctl.setScrollHeight(3000);
+			fireEvent.wheel(scroller, { deltaY: -180 });
+			scroller.scrollTop = 1700;
+			fireEvent.scroll(scroller);
+		});
+		act(() => {
+			ctl.setScrollHeight(1400);
+			useLive.setState((state) => ({
+				sessions: {
+					...state.sessions,
+					s1: {
+						...state.sessions.s1,
+						streaming: false,
+						streamingMessage: null,
+						items: [
+							...state.sessions.s1.items,
+							makeItem({ id: "a2", kind: "assistant", text: "第二轮完成", stopReason: "stop" }),
+						],
+					},
+				},
+			}));
+		});
+		expect(Number.parseFloat(listBox.style.minHeight)).toBeGreaterThanOrEqual(2300);
+
+		nowMs += 500;
+		act(() => {
+			fireEvent.wheel(scroller, { deltaY: -60 });
+			scroller.scrollTop = 800;
+			fireEvent.scroll(scroller);
+		});
+		expect(listBox.style.minHeight).toBe("");
+	});
+
+	it("preserves scrollbar total height with paddingTop + paddingBottom in mid-history and settles cleanly on return to bottom", () => {
+		let nowMs = 10_000;
+		vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(240);
+
+		const items: TranscriptItem[] = [];
+		for (let i = 0; i < 30; i++) {
+			items.push(makeItem({ id: `u-${i}`, kind: "user", text: `历史提问 ${i + 1}` }));
+			items.push(
+				makeItem({
+					id: `a-${i}`,
+					kind: "assistant",
+					text: `历史回复 ${i + 1}：` + "详细分析内容。".repeat(12),
+					stopReason: "stop",
+				}),
+			);
+		}
+
+		useLive.setState({
+			sessions: {
+				s1: {
+					...emptySessionLive(),
+					alive: true,
+					streaming: false,
+					items,
+				},
+			},
+		});
+
+		const scrollRef = createRef<HTMLDivElement>();
+		const onScrollState = vi.fn();
+		const view = render(
+			<div ref={scrollRef}>
+				<MessageList sessionId="s1" scrollRef={scrollRef} onScrollState={onScrollState} />
+			</div>,
+		);
+		const scroller = scrollRef.current!;
+		const v = virtualizerCapture.current!;
+		const totalBefore = v.getTotalSize();
+		const ctl = attachScrollMetrics(scroller, {
+			scrollHeight: totalBefore,
+			clientHeight: 600,
+			initialScrollTop: Math.max(0, totalBefore - 600),
+		});
+
+		// Advance past settle window, then scroll up into the middle of the long transcript
+		nowMs += 1500;
+		const midOffset = Math.round(totalBefore * 0.45);
+		act(() => {
+			fireEvent.wheel(scroller, { deltaY: -400 });
+			scroller.scrollTop = midOffset;
+			v.scrollRect = { width: 800, height: 600 };
+			v.scrollOffset = midOffset;
+			fireEvent.scroll(scroller);
+			v.measure();
+		});
+
+		const midRows = v.getVirtualItems();
+		const first = midRows[0];
+		const last = midRows[midRows.length - 1];
+		expect(first.index).toBeGreaterThan(0);
+		expect(last.index).toBeLessThan(29);
+
+		const listBox = view.container.querySelector<HTMLElement>("[data-index]")!.parentElement as HTMLElement;
+		const padTop = Number.parseFloat(listBox.style.paddingTop || "0");
+		const padBottom = Number.parseFloat(listBox.style.paddingBottom || "0");
+		expect(listBox.style.height).toBe("");
+		expect(padTop).toBeCloseTo(first.start, 1);
+		expect(padBottom).toBeCloseTo(Math.max(0, v.getTotalSize() - last.end), 1);
+		expect(padBottom).toBeGreaterThan(0);
+		expect(padTop + (last.end - first.start) + padBottom).toBeCloseTo(v.getTotalSize(), 1);
+		expect(onScrollState).toHaveBeenLastCalledWith(expect.objectContaining({ nearBottom: false }));
+
+		// Simulate clicking the scroll-to-bottom pill (programmatic jump to bottom)
+		nowMs += 500;
+		const bottomTop = Math.max(0, v.getTotalSize() - 600);
+		act(() => {
+			ctl.setScrollHeight(v.getTotalSize());
+			scroller.scrollTop = bottomTop;
+			v.scrollOffset = bottomTop;
+			fireEvent.scroll(scroller);
+			v.measure();
+		});
+
+		expect(onScrollState).toHaveBeenLastCalledWith(expect.objectContaining({ nearBottom: true, hasNewMessages: false }));
+		const tailItems = v.getVirtualItems();
+		expect(tailItems[tailItems.length - 1]?.index).toBe(29);
+		expect(listBox.style.paddingBottom).toBe("0px");
+		expect(ctl.getScrollTop()).toBe(bottomTop);
+	});
 });

@@ -18,8 +18,9 @@ vi.mock("../settings/store", async () => {
  return { useSettings: create(() => ({ settings: {} })) };
 });
 import { useSessions } from "../../stores/sessions";
+import { useLive } from "../../stores/live";
 import { useSettings } from "../settings/store";
-import { useDoctor, useDoctorAutoScheduler } from "./doctorStore";
+import { getSkeleton, useDoctor, useDoctorAutoScheduler } from "./doctorStore";
 
 const meta = (id: string, ageHours: number) => ({ id, updatedAt: new Date(Date.now() - ageHours * 3_600_000).toISOString(), status: "idle", attention: "none" });
 beforeEach(() => {
@@ -27,12 +28,36 @@ beforeEach(() => {
  vi.setSystemTime(new Date("2026-10-29T12:00:00Z"));
  localStorage.clear();
  useDoctor.setState({ bySession: {}, history: [], attemptedActivity: {} });
+ useLive.setState({ sessions: {} });
  useSessions.setState({ sessions: { newer: meta("newer", 3), older: meta("older", 5) } as never });
  useSettings.setState({ settings: { doctorAutoMode: "idle", doctorIdleMinutes: 30 } as never });
  mocks.transcript.mockReset().mockRejectedValue(new Error("transcript unavailable"));
  mocks.diagnose.mockReset();
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+describe("doctor history loading", () => {
+ it("reads complete history for an on-demand diagnosis without filling the live cache", async () => {
+  const tail = { kind: "user", text: "Recent question" };
+  const older = { kind: "user", text: "Original question" };
+  useLive.setState({ sessions: { newer: { items: [tail], historyWindow: { olderCursor: {} } } } as never });
+  mocks.transcript.mockResolvedValueOnce({ items: [older, tail] });
+  expect((await getSkeleton("newer")).userGoals).toEqual(["Original question", "Recent question"]);
+  expect(mocks.transcript).toHaveBeenCalledExactlyOnceWith("newer");
+  expect(useLive.getState().sessions.newer.items).toEqual([tail]);
+ });
+
+ it("drops a diagnosis whose transcript arrives after the diagnosis was cleared", async () => {
+  let finish!: (page: { items: [] }) => void;
+  mocks.transcript.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const diagnosis = useDoctor.getState().runDiagnosis("newer", "cost");
+  useDoctor.getState().clear("newer");
+  finish({ items: [] });
+  await diagnosis;
+  expect(mocks.diagnose).not.toHaveBeenCalled();
+  expect(useDoctor.getState().bySession.newer).toBeUndefined();
+ });
+});
 
 describe("automatic doctor failure lifecycle", () => {
  it("attempts each unchanged session once and reaches older sessions after a failure", async () => {

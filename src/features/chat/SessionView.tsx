@@ -18,8 +18,9 @@ import {
 import { onTreeNavigated } from "../../lib/events";
 import { useTree } from "../../stores/tree";
 import { TreeResendBanner } from "./TreeResendBanner";
-import { holdTranscript, markTreeNavigated, useLive } from "../../stores/live";
-import { refreshTranscriptCache } from "../../stores/transcript";
+import { holdTranscript, isPartialHistoryWindow, markTreeNavigated, useLive } from "../../stores/live";
+import { loadCompleteTranscript, loadNewerTranscript, loadOlderTranscript, openTranscriptWindow, refreshTranscriptCache, trimTranscriptWindow } from "../../stores/transcript";
+import type { TrimPlan } from "./historyWindowPolicy";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { toast } from "../../lib/toast";
@@ -108,6 +109,7 @@ export function SessionView({
 	const hideComposer = (askActive && !canUseAside) || otherPendingUi.length > 0;
 
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const scrollToBottomRef = useRef<(() => void) | null>(null);
 	useGutterSelection(scrollRef);
 	const [scrollPill, setScrollPill] = useState({
 		nearBottom: true,
@@ -118,6 +120,7 @@ export function SessionView({
 			? "working"
 			: (meta?.status ?? (alive ? "working" : "idle"));
 	const external = status === "external";
+	const usePagedHistory = Boolean(!compact && meta?.file && !meta.forkDepth && meta.kind !== "side" && !external);
 	// Per-turn checkpoint chips (empty outside git worktrees / when the
 	// checkpoints extension is disabled; fetch failures are silent).
 	const [turns, setTurns] = useState<TurnCheckpoint[]>([]);
@@ -156,10 +159,10 @@ export function SessionView({
 	const [transcriptError, setTranscriptError] = useState<string | null>(null);
 
 	const transcriptReq = useRef(0);
-	const refreshTranscript = useCallback(async (incremental = false) => {
+	const refreshTranscript = useCallback(async (incremental = false, openWindow = false) => {
 		const req = ++transcriptReq.current;
 		try {
-			const applied = await refreshTranscriptCache(sessionId, incremental);
+			const applied = openWindow ? await openTranscriptWindow(sessionId) : await refreshTranscriptCache(sessionId, incremental);
 			if (!applied || req !== transcriptReq.current) return;
 			setTranscriptError(null);
 			void useTree.getState().refreshLeaf(sessionId);
@@ -171,16 +174,43 @@ export function SessionView({
 			if (req === transcriptReq.current) setIsLoadingTranscript(false);
 		}
 	}, [sessionId]);
+	const handleHistoryLoadError = useCallback((error: unknown) => {
+		toast.error(tNow("chatView.sessionView.refreshHistoryFailed", { error: errMsg(error) }));
+		return false;
+	}, []);
+	const loadOlderHistory = useCallback((beforeApply: () => void, maxRows?: number) =>
+		loadOlderTranscript(sessionId, beforeApply, maxRows).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
+	const loadNewerHistory = useCallback((maxRows?: number) =>
+		loadNewerTranscript(sessionId, maxRows).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
+	const trimHistoryWindow = useCallback((plan: TrimPlan, beforeApply?: () => void) =>
+		trimTranscriptWindow(sessionId, plan, beforeApply), [sessionId]);
+	const jumpToLatestHistory = useCallback(() =>
+		openTranscriptWindow(sessionId, { fastTail: false }).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
+	const loadAllHistory = useCallback(() =>
+		loadCompleteTranscript(sessionId).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
+	const pagedAtOpen = useRef(usePagedHistory);
+	pagedAtOpen.current = usePagedHistory;
 
 	const loadTranscript = useCallback(() => {
 		setIsLoadingTranscript(true);
 		setTranscriptError(null);
-		return refreshTranscript();
+		return refreshTranscript(false, pagedAtOpen.current);
 	}, [refreshTranscript]);
 
 	const handleHoldTimeout = useCallback(() => {
-		void refreshTranscript(false);
-	}, [refreshTranscript]);
+		void refreshTranscript(useLive.getState().sessions[sessionId]?.historyWindow != null);
+	}, [refreshTranscript, sessionId]);
+
+	// A live leaf can have been rewound without appending a sibling. The disk
+	// proof still sees a linear journal; the live leaf is authoritative.
+	const leafOutsideWindow = useTree((s) => {
+		const leaf = s.leaf[sessionId];
+		const live = useLive.getState().sessions[sessionId];
+		return Boolean(leaf && isPartialHistoryWindow(live?.historyWindow) && !live?.items.some((item) => item.id === leaf));
+	});
+	useEffect(() => {
+		if (leafOutsideWindow) void loadAllHistory();
+	}, [leafOutsideWindow, loadAllHistory]);
 
 	// Initial transcript + pending UI load.
 	useEffect(() => {
@@ -338,6 +368,12 @@ export function SessionView({
 								transcriptError={transcriptError}
 								onRetryTranscript={loadTranscript}
 								onHoldTimeout={handleHoldTimeout}
+								onLoadOlderHistory={loadOlderHistory}
+								onLoadNewerHistory={loadNewerHistory}
+								onTrimHistoryWindow={trimHistoryWindow}
+								onJumpToLatestHistory={jumpToLatestHistory}
+								onLoadAllHistory={loadAllHistory}
+								scrollToBottomRef={scrollToBottomRef}
 								turns={turns}
 								sessionCwd={meta?.cwd ?? ""}
 								sessionFile={sessionFile}
@@ -360,6 +396,10 @@ export function SessionView({
 								aria-label={t("chatView.sessionView.scrollToBottom")}
 								title={t("chatView.sessionView.scrollToBottom")}
 								onClick={() => {
+									if (scrollToBottomRef.current) {
+										scrollToBottomRef.current();
+										return;
+									}
 									const el = scrollRef.current;
 									if (el)
 										el.scrollTo({

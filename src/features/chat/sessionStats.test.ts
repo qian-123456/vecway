@@ -383,4 +383,55 @@ describe("computeSessionStats", () => {
 		// live.tools has 850ms; transcript has 1000ms; should use live's 850 (no double count)
 		expect(stats.toolDurationMs).toBe(850);
 	});
+
+	it("matches full recomputation across incremental appends and live request updates", () => {
+		const t0 = Date.parse("2026-04-12T10:00:00.000Z");
+		const firstItems = [
+			makeItem({ id: "u1", kind: "user", ts: new Date(t0).toISOString() }),
+			makeItem({
+				id: "a1",
+				kind: "assistant",
+				ts: new Date(t0 + 100).toISOString(),
+				toolCalls: [{ id: "tc-inc", name: "read", args: {}, intent: null }],
+				usage: { input: 100, output: 40, cacheRead: 200, cacheWrite: 0, totalTokens: 340, cost: null },
+				duration: 1000,
+				ttft: 120,
+			}),
+		];
+		const firstStats = computeSessionStats(firstItems);
+		expect(firstStats.rounds).toBe(1);
+		expect(firstStats.steps).toBe(2);
+		expect(firstStats.toolDurationMs).toBe(0);
+
+		const appended = [
+			...firstItems,
+			makeItem({
+				id: "tr1",
+				kind: "tool_result",
+				ts: new Date(t0 + 600).toISOString(),
+				toolResult: {
+					toolCallId: "tc-inc",
+					toolName: "read",
+					text: "ok",
+					isError: false,
+					details: null,
+				},
+			}),
+			makeItem({
+				id: "a2",
+				kind: "assistant",
+				ts: new Date(t0 + 1600).toISOString(),
+				usage: { input: 150, output: 60, cacheRead: 300, cacheWrite: 50, totalTokens: 560, cost: null },
+				duration: 2000,
+				ttft: 180,
+			}),
+		];
+		// Fresh array reference with the same items must yield identical stats to the incremental path.
+		const incrementalStats = computeSessionStats(appended);
+		const freshCopyStats = computeSessionStats(appended.map((item) => ({ ...item })));
+		expect(incrementalStats).toEqual(freshCopyStats);
+		expect(incrementalStats.toolDurationMs).toBe(500);
+		expect(incrementalStats.totalTokens).toBe(900);
+		expect(incrementalStats.steps).toBe(3);
+	});
 });

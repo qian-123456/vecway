@@ -245,6 +245,8 @@ export default defineMessages({
 		sessionView: {
 			draftExpired: "这个草稿的后台会话已失效，已从列表移除",
 			refreshHistoryFailed: "刷新会话记录失败: {error}",
+			loadOlderHistory: "加载更早的消息",
+			loadingOlderHistory: "正在加载更早的消息",
 			generationAborted: "已终止对话生成",
 			abortFailed: "终止失败: {error}",
 			scrollToBottom: "滚动到底部",
@@ -537,6 +539,8 @@ export default defineMessages({
 		sessionView: {
 			draftExpired: "The background session for this draft has expired and was removed from the list",
 			refreshHistoryFailed: "Failed to refresh session history: {error}",
+			loadOlderHistory: "Load older messages",
+			loadingOlderHistory: "Loading older messages",
 			generationAborted: "Generation aborted",
 			abortFailed: "Failed to abort: {error}",
 			scrollToBottom: "Scroll to bottom",

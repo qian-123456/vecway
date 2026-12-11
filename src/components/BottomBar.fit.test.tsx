@@ -6,6 +6,7 @@ import type * as StatsModule from "../features/chat/sessionStats";
 import { getAppMemoryUsage, perfBreakdown } from "../lib/ipc";
 
 const H = vi.hoisted(() => ({
+	computeSessionStats: vi.fn(),
 	stats: {
 		rounds: 1, steps: 2, totalTokens: 3500, inputTokens: 1000, outputTokens: 500,
 		cacheRead: 2000, cacheWrite: 0, cacheHitRate: 66.7, modelDurationMs: 10000,
@@ -20,7 +21,7 @@ vi.mock("../lib/ipc", async (importOriginal) => ({
 }));
 vi.mock("../features/chat/sessionStats", async (importOriginal) => ({
 	...await importOriginal<typeof StatsModule>(),
-	computeSessionStats: () => H.stats,
+	computeSessionStats: H.computeSessionStats,
 }));
 
 import { BottomBar } from "./BottomBar";
@@ -62,6 +63,7 @@ beforeEach(() => {
 	H.stats.totalTokens = 3500;
 	H.stats.cacheHitRate = 66.7;
 	H.stats.tps = 50;
+	H.computeSessionStats.mockReset().mockReturnValue(H.stats);
 	useLanguageStore.getState().setLocale("zh-CN");
 	useDisplayPrefs.setState({ bottomBar: true });
 	useChatUi.setState({ statsOpen: false });
@@ -127,6 +129,99 @@ afterEach(() => {
 });
 
 describe("BottomBar content fitting", () => {
+	it("uses whole-session statistics rather than the loaded chat window", () => {
+		const statsItems = [{ id: "earlier", kind: "user" as const, ts: "" }];
+		const live = {
+			...useLive.getState().sessions.fit,
+			historyWindow: {
+				statsItems, olderCursor: { beforeOffset: 10, snapshotOffset: 20, stamp: "file" },
+				snapshot: null, prependVersion: 1,
+			},
+		};
+		useLive.setState({ sessions: { fit: live } });
+		render(<BottomBar />);
+		expect(H.computeSessionStats).toHaveBeenCalledWith(statsItems, undefined);
+
+		const complete = { ...live, historyWindow: { ...live.historyWindow, olderCursor: null, statsItems: [] } };
+		act(() => { useLive.setState({ sessions: { fit: complete } }); });
+		expect(H.computeSessionStats).toHaveBeenLastCalledWith(complete.items, undefined);
+	});
+
+	it("skips stats recomputation during text streaming, tool stdout updates, and when hidden", () => {
+		const base = {
+			...useLive.getState().sessions.fit,
+			streaming: true,
+			streamingMessage: { role: "assistant", content: "hel" },
+			tools: {
+				t1: {
+					toolCallId: "t1",
+					toolName: "bash",
+					args: {},
+					intent: null,
+					status: "running" as const,
+					text: "line 1",
+					details: null,
+					startedAt: 1000,
+				},
+			},
+		};
+		useLive.setState({ sessions: { fit: base } });
+		render(<BottomBar />);
+		expect(H.computeSessionStats).toHaveBeenCalledTimes(1);
+
+		// Streaming assistant deltas must not re-run bottom-bar statistics.
+		act(() => {
+			useLive.setState({
+				sessions: {
+					fit: { ...base, streamingMessage: { role: "assistant", content: "hello world" } },
+				},
+			});
+		});
+		expect(H.computeSessionStats).toHaveBeenCalledTimes(1);
+
+		// Streaming tool output updates before the tool ends must not re-run statistics either.
+		act(() => {
+			useLive.setState({
+				sessions: {
+					fit: {
+						...base,
+						tools: {
+							t1: { ...base.tools.t1, text: "line 1\nline 2", detailRevision: 2 },
+						},
+					},
+				},
+			});
+		});
+		expect(H.computeSessionStats).toHaveBeenCalledTimes(1);
+
+		// Completing a tool changes timing and must recompute.
+		act(() => {
+			useLive.setState({
+				sessions: {
+					fit: {
+						...base,
+						tools: {
+							t1: { ...base.tools.t1, status: "done" as const, endedAt: 1450 },
+						},
+					},
+				},
+			});
+		});
+		expect(H.computeSessionStats).toHaveBeenCalledTimes(2);
+
+		// Hidden bar must not compute statistics even when items change.
+		act(() => { useDisplayPrefs.setState({ bottomBar: false }); });
+		const callsWhenHidden = H.computeSessionStats.mock.calls.length;
+		act(() => {
+			useLive.setState({
+				sessions: {
+					fit: { ...base, items: [{ id: "u1", kind: "user", ts: "" }] as never },
+				},
+			});
+		});
+		expect(H.computeSessionStats).toHaveBeenCalledTimes(callsWhenHidden);
+	});
+
 	it("does not sample the hidden bar and uses the panel's sample for the visible memory badge", async () => {
 		useDisplayPrefs.setState({ bottomBar: false });
 		vi.mocked(getAppMemoryUsage).mockClear();

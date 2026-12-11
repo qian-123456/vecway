@@ -114,6 +114,11 @@ import type {
 	Todo,
 	TodoCounts,
 	TranscriptPage,
+	TranscriptWindowAfterCursor,
+	TranscriptWindowCursor,
+	TranscriptWindowDelta,
+	TranscriptWindowPage,
+	TranscriptWindowSnapshot,
 	ToolDetail,
 	ThreadFindMatch,
 	SessionHeatmapEntry,
@@ -191,6 +196,29 @@ export const getTranscript = (
 		fromOffset: fromOffset ?? null,
 		tailId: tailId ?? null,
 		full: full ?? null,
+	});
+
+export interface TranscriptWindowOptions {
+	after?: TranscriptWindowAfterCursor | null;
+	maxRows?: number | null;
+	fastTail?: boolean;
+}
+
+export const getTranscriptWindow = (
+	sessionId: string,
+	before: TranscriptWindowCursor | null = null,
+	knownSnapshot: TranscriptWindowSnapshot | null = null,
+	deltaFrom: TranscriptWindowDelta | null = null,
+	options?: TranscriptWindowOptions,
+) =>
+	invoke<TranscriptWindowPage>("get_transcript_window", {
+		sessionId,
+		before,
+		after: options?.after ?? null,
+		knownSnapshot,
+		deltaFrom,
+		maxRows: options?.maxRows ?? null,
+		fastTail: options?.fastTail ?? null,
 	});
 
 /** Fetch full args, output text, diff details, and images for one expanded tool call. */

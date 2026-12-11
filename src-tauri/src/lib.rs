@@ -630,6 +630,7 @@ pub fn run() {
             catalog::commands::get_session_summary,
             catalog::commands::get_session_meta,
             catalog::commands::get_transcript,
+            catalog::commands::get_transcript_window,
             catalog::commands::update_session_meta,
             catalog::commands::mark_seen,
             catalog::commands::mark_unread,

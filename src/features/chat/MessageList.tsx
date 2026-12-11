@@ -138,6 +138,15 @@ import { estimateBlockHeight } from "./blockEstimate";
 import { clearEditDraft, getEditDraft, hasEditDraft, setEditDraft } from "./editDrafts";
 import { buildHistoryRows, findRowIndexByItemId } from "./historyRows";
 import {
+	computePreloadMaxRows,
+	planWindowTrim,
+	shouldPreloadDirection,
+	TRIM_IDLE_MS,
+	TRIM_TRIGGER_TOTAL_SCREENS,
+	type TrimPlan,
+} from "./historyWindowPolicy";
+import { useThreadFind } from "./find/threadFindStore";
+import {
 	calculateBlockCost,
 	rowStaticMetrics,
 	selectRenderIndexes,
@@ -2179,6 +2188,12 @@ export function MessageList({
 	transcriptError = null,
 	onRetryTranscript,
 	onHoldTimeout,
+	onLoadOlderHistory,
+	onLoadNewerHistory,
+	onTrimHistoryWindow,
+	onJumpToLatestHistory,
+	onLoadAllHistory,
+	scrollToBottomRef,
 	turns = [],
 	sessionCwd = "",
 	sessionFile = "",
@@ -2195,6 +2210,12 @@ export function MessageList({
 	transcriptError?: string | null;
 	onRetryTranscript?: () => void;
 	onHoldTimeout?: () => void;
+	onLoadOlderHistory?: (beforeApply: () => void, maxRows?: number) => Promise<boolean>;
+	onLoadNewerHistory?: (maxRows?: number) => Promise<boolean>;
+	onTrimHistoryWindow?: (plan: TrimPlan, beforeApply?: () => void) => boolean;
+	onJumpToLatestHistory?: () => Promise<boolean>;
+	onLoadAllHistory?: () => Promise<boolean>;
+	scrollToBottomRef?: React.MutableRefObject<(() => void) | null>;
 	turns?: TurnCheckpoint[];
 	sessionCwd?: string;
 	sessionFile?: string;
@@ -2207,6 +2228,55 @@ export function MessageList({
 	const { t } = useT();
 	// Narrow subscriptions — NOT subscribing to whole session object!
 	const rawItems = useLive((s) => s.sessions[sessionId]?.items ?? EMPTY_ITEMS);
+	const liveTailId = useLive((s) => s.sessions[sessionId]?.tailId ?? null);
+	const hasOlderHistory = useLive((s) => !!s.sessions[sessionId]?.historyWindow?.olderCursor);
+	const hasNewerHistory = useLive((s) => !!s.sessions[sessionId]?.historyWindow?.newerCursor);
+	const statsPending = useLive((s) => Boolean(s.sessions[sessionId]?.historyWindow?.statsPending));
+	const prependVersion = useLive((s) => s.sessions[sessionId]?.historyWindow?.prependVersion ?? 0);
+	const [loadingOlderFor, setLoadingOlderFor] = useState<string | null>(null);
+	const [loadingNewerFor, setLoadingNewerFor] = useState<string | null>(null);
+	const olderHistoryRequestRef = useRef<{ sessionId: string } | null>(null);
+	const newerHistoryRequestRef = useRef<{ sessionId: string } | null>(null);
+	const preloadCooldownUntilRef = useRef(0);
+	const preloadChainCountRef = useRef(0);
+	const preloadChainTimerRef = useRef(0);
+	const lastUserScrollAtRef = useRef(0);
+	const pointerDownRef = useRef(false);
+	const trimTimerRef = useRef(0);
+	const prependAnchorRef = useRef<{
+		sessionId: string;
+		version: number;
+		firstItemId: string;
+		rowKey: string | number | bigint;
+		anchorItemId: string | null;
+		answerItemId: string | null;
+		answerSliceIndex: number | undefined;
+		innerAnchorId: string | null;
+		viewportOffset: number;
+		visualTop: number | null;
+		mode: "prepend" | "top-trim";
+	} | null>(null);
+	const pendingDomSnapRef = useRef<{
+		sessionId: string;
+		rowKey: string | number | bigint;
+		innerAnchorId: string | null;
+		visualTop: number;
+		expiresAt: number;
+		settled: boolean;
+		expectedScrollTop: number;
+	} | null>(null);
+	const [prependRenderTick, rerenderAfterPrepend] = useState(0);
+	useLayoutEffect(() => () => {
+		if (olderHistoryRequestRef.current?.sessionId === sessionId) olderHistoryRequestRef.current = null;
+		if (newerHistoryRequestRef.current?.sessionId === sessionId) newerHistoryRequestRef.current = null;
+		if (prependAnchorRef.current?.sessionId === sessionId) prependAnchorRef.current = null;
+		if (pendingDomSnapRef.current?.sessionId === sessionId) pendingDomSnapRef.current = null;
+		window.clearTimeout(trimTimerRef.current);
+		trimTimerRef.current = 0;
+		window.clearTimeout(preloadChainTimerRef.current);
+		preloadChainTimerRef.current = 0;
+		preloadChainCountRef.current = 0;
+	}, [sessionId]);
 	const tailPreviewItems = useLive((s) => s.sessions[sessionId]?.tailPreviewItems ?? EMPTY_ITEMS);
 	const isStreamingActive = useLive(
 		(s) => Boolean(s.sessions[sessionId]?.streaming || s.sessions[sessionId]?.streamingMessage),
@@ -2341,9 +2411,22 @@ export function MessageList({
 	const lastHandledScrollReq = useRef<number>(0);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const listBoxRef = useRef<HTMLDivElement>(null);
+	const handoffMinHeightRef = useRef<{ sessionId: string; height: number } | null>(null);
+	const clearHandoffMinHeight = useCallback(() => {
+		handoffMinHeightRef.current = null;
+		if (listBoxRef.current) {
+			listBoxRef.current.style.minHeight = "";
+		}
+	}, []);
 	const liveVisibleRef = useRef(false);
 	const recentTailFollowUntilRef = useRef(0);
 	const suppressInvoluntaryScrollUntilRef = useRef(0);
+	const inputSeqRef = useRef(0);
+	const suppressedInputSeqRef = useRef(0);
+	const markProgrammaticScroll = useCallback((now: number) => {
+		suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+		suppressedInputSeqRef.current = inputSeqRef.current;
+	}, []);
 	const liveViewportRef = useRef<{
 		sessionId: string;
 		scrollTop: number;
@@ -2445,11 +2528,14 @@ export function MessageList({
 			scrollTimerRef.current = 0;
 			const el = scrollRef.current;
 			if (el && shouldFollow(followRef.current) && !isAnnotating(el)) {
+				clearHandoffMinHeight();
 				el.scrollTop = el.scrollHeight;
 				followRef.current = onWroteBottom(followRef.current, Date.now());
+				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+				emitScrollState({ nearBottom, hasNewMessages: nearBottom ? false : undefined });
 			}
 		}, 0);
-	}, [scrollRef]);
+	}, [scrollRef, clearHandoffMinHeight]);
 
 	// Viewport pin state, mirrored to the host for the scroll-to-bottom pill.
 	const scrollStateRef = useRef({ nearBottom: true, hasNewMessages: false });
@@ -2514,8 +2600,34 @@ export function MessageList({
 	const blocks = useMemo(() => groupTurnBlocks(visible), [visible]);
 	// Virtualizer rows: long turns are split so no single row is huge.
 	const rows = useMemo(() => buildHistoryRows(blocks), [blocks]);
+	const showOlderHistory = Boolean(onLoadOlderHistory && hasOlderHistory && rows.length > 0);
+	const olderHistoryHeight = showOlderHistory ? 40 : 0;
+	const loadingOlder = loadingOlderFor === sessionId && olderHistoryRequestRef.current?.sessionId === sessionId;
+	const loadingNewer = loadingNewerFor === sessionId && newerHistoryRequestRef.current?.sessionId === sessionId;
+	const rowsRef = useRef(rows);
+	rowsRef.current = rows;
+	const rawItemsRef = useRef(rawItems);
+	rawItemsRef.current = rawItems;
 	const rowsLenRef = useRef(rows.length);
 	rowsLenRef.current = rows.length;
+	const hasOlderRef = useRef(hasOlderHistory);
+	hasOlderRef.current = hasOlderHistory;
+	const hasNewerRef = useRef(hasNewerHistory);
+	hasNewerRef.current = hasNewerHistory;
+	const onLoadOlderRef = useRef(onLoadOlderHistory);
+	onLoadOlderRef.current = onLoadOlderHistory;
+	const onLoadNewerRef = useRef(onLoadNewerHistory);
+	onLoadNewerRef.current = onLoadNewerHistory;
+	const onTrimHistoryRef = useRef(onTrimHistoryWindow);
+	onTrimHistoryRef.current = onTrimHistoryWindow;
+	const onJumpToLatestRef = useRef(onJumpToLatestHistory);
+	onJumpToLatestRef.current = onJumpToLatestHistory;
+	const isLoadingTranscriptRef = useRef(isLoadingTranscript);
+	isLoadingTranscriptRef.current = isLoadingTranscript;
+	const holdingRef = useRef(holding);
+	holdingRef.current = holding;
+	const pendingEchoesLenRef = useRef(pendingEchoes.length);
+	pendingEchoesLenRef.current = pendingEchoes.length;
 	const blankHealCountRef = useRef(0);
 	useLayoutEffect(() => {
 		blankHealCountRef.current = 0;
@@ -2566,6 +2678,8 @@ export function MessageList({
 
 	const lastTurnIdRef = useRef<unknown>(null);
 	const liveSeenAtRef = useRef(0);
+	const liveVisible = isStreamingActive || holding;
+	if (liveVisible) liveSeenAtRef.current = Date.now();
 	const jumpTimerRef = useRef(0);
 	const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
 	// Row height as the virtualizer will lay it out: measured when mounted
@@ -2582,6 +2696,7 @@ export function MessageList({
 	};
 	const virtualizer = useVirtualizer({
 		count: rows.length,
+		paddingStart: olderHistoryHeight,
 		getScrollElement: () => scrollRef.current,
 		estimateSize: (index) => estimateBlockHeight(rows[index]),
 		// The render budget (not a fixed row count) decides how many neighbours mount.
@@ -2604,6 +2719,7 @@ export function MessageList({
 			const pinTailRange =
 				shouldFollow(followRef.current) &&
 				(followRef.current.phase === "opening" ||
+					liveVisible ||
 					liveVisibleRef.current ||
 					Date.now() < recentTailFollowUntilRef.current ||
 					dist < NEAR_BOTTOM_PX * 2);
@@ -2622,6 +2738,426 @@ export function MessageList({
 		getItemKey: (index) => rows[index]?.id ?? index,
 	});
 	virtualizerRef.current = virtualizer;
+
+	const captureWindowShiftAnchor = useCallback(
+		(mode: "prepend" | "top-trim") => {
+			const el = scrollRef.current;
+			const currentVirtualizer = virtualizerRef.current;
+			const live = useLive.getState().sessions[sessionId];
+			const history = live?.historyWindow;
+			const firstItemId = live?.items[0]?.id;
+			if (!el || !currentVirtualizer || !history || !firstItemId) return;
+			if (mode === "prepend" && !history.olderCursor) return;
+
+			let rowKey: string | number | bigint | null = null;
+			let anchorItemId: string | null = null;
+			let answerItemId: string | null = null;
+			let answerSliceIndex: number | undefined;
+			let innerAnchorId: string | null = null;
+			let visualTop: number | null = null;
+			let viewportOffset = 0;
+
+			// Prefer the exact visual DOM position of the top visible mounted row so
+			// newly prepended unmeasured rows above the fold cannot introduce a 20–40 px jump.
+			// When the top visible row is a headless partial boundary turn (user bubble
+			// not loaded yet), prepending older items inserts its user bubble above the
+			// answer inside the same row; anchor to its stable inner `#msg-<answerId>`
+			// node (or the next complete visible row) so reading position stays at 0 px drift.
+			const box = listBoxRef.current;
+			if (box) {
+				const vpRect = el.getBoundingClientRect();
+				const mountedNodes = Array.from(box.querySelectorAll<HTMLElement>("[data-row-key]"));
+				let fallbackCandidate: {
+					rowKey: string;
+					anchorItemId: string | null;
+					answerItemId: string | null;
+					answerSliceIndex: number | undefined;
+					visualTop: number;
+					viewportOffset: number;
+				} | null = null;
+				for (const node of mountedNodes) {
+					const rect = node.getBoundingClientRect();
+					if (rect.height <= 0 || rect.bottom <= vpRect.top + 1) continue;
+					if (fallbackCandidate && rect.top >= vpRect.bottom - 1) break;
+					const keyAttr = node.dataset.rowKey;
+					if (!keyAttr) continue;
+					const idxAttr = Number(node.dataset.index);
+					const block =
+						Number.isInteger(idxAttr) && idxAttr >= 0 ? rowsRef.current[idxAttr] : undefined;
+					const vRow = currentVirtualizer.measurementsCache.find(
+						(item) => String(item.key) === keyAttr,
+					);
+					const vOffset = vRow ? el.scrollTop - vRow.start : 0;
+					const blockAnswerId = block?.type === "turn" ? (block.answerItem?.id ?? null) : null;
+					const blockAnswerSliceIndex =
+						block?.type === "turn" ? block.answerSliceIndex : undefined;
+					const blockFallbackItemId =
+						block?.allItemIds[0] ??
+						(block?.type === "turn"
+							? (block.answerItem?.id ??
+								block.turn.answerItem?.id ??
+								block.turn.userItem?.id ??
+								block.turn.allItemIds[0] ??
+								null)
+							: null);
+					const isHeadlessPartialTurn =
+						mode === "prepend" &&
+						block?.type === "turn" &&
+						!block.turn.userItem &&
+						block.isFirstTurnPart;
+					if (isHeadlessPartialTurn) {
+						let innerHit = false;
+						const innerCandidates: Array<{
+							el: HTMLElement;
+							itemId: string;
+							ansId: string | null;
+							sliceIdx: number | undefined;
+						}> = [];
+						if (blockAnswerId) {
+							const ansDomId = answerPartAnchorId(blockAnswerId, blockAnswerSliceIndex);
+							const ansEl = node.querySelector<HTMLElement>(`#${CSS.escape(ansDomId)}`);
+							if (ansEl) {
+								innerCandidates.push({
+									el: ansEl,
+									itemId: blockAnswerId,
+									ansId: blockAnswerId,
+									sliceIdx: blockAnswerSliceIndex,
+								});
+							}
+						}
+						for (const msgEl of node.querySelectorAll<HTMLElement>("[id^='msg-']")) {
+							if (innerCandidates.some((c) => c.el === msgEl)) continue;
+							const itemId = msgEl.dataset.messageItemId ?? msgEl.id.slice(4);
+							if (itemId) {
+								const partAttr = msgEl.dataset.answerPart;
+								const parsedPart =
+									partAttr !== undefined && partAttr !== "" ? Number(partAttr) : undefined;
+								innerCandidates.push({
+									el: msgEl,
+									itemId,
+									ansId: msgEl.dataset.messageItemId ?? null,
+									sliceIdx: Number.isInteger(parsedPart) ? parsedPart : undefined,
+								});
+							}
+						}
+						for (const cand of innerCandidates) {
+							const candRect = cand.el.getBoundingClientRect();
+							if (
+								candRect.height > 0 &&
+								candRect.bottom > vpRect.top + 1 &&
+								candRect.top < vpRect.bottom
+							) {
+								rowKey = keyAttr;
+								anchorItemId = cand.itemId;
+								answerItemId = cand.ansId;
+								answerSliceIndex = cand.sliceIdx;
+								innerAnchorId = cand.el.id;
+								visualTop = candRect.top - vpRect.top;
+								viewportOffset = vOffset;
+								innerHit = true;
+								break;
+							}
+						}
+						if (innerHit) break;
+						if (!fallbackCandidate) {
+							fallbackCandidate = {
+								rowKey: keyAttr,
+								anchorItemId:
+									block.answerItem?.id ??
+									block.intermediateSteps[0]?.item.id ??
+									blockFallbackItemId,
+								answerItemId: blockAnswerId,
+								answerSliceIndex: blockAnswerSliceIndex,
+								visualTop: rect.top - vpRect.top,
+								viewportOffset: vOffset,
+							};
+						}
+						continue;
+					}
+					rowKey = keyAttr;
+					anchorItemId = blockFallbackItemId;
+					answerItemId = blockAnswerId;
+					answerSliceIndex = blockAnswerSliceIndex;
+					if (mode === "prepend" && block?.type === "turn" && !block.turn.userItem && blockAnswerId) {
+						const partDomId = answerPartAnchorId(blockAnswerId, blockAnswerSliceIndex);
+						const partEl = node.querySelector<HTMLElement>(`#${CSS.escape(partDomId)}`);
+						if (partEl) {
+							const partRect = partEl.getBoundingClientRect();
+							if (partRect.height > 0 && partRect.bottom > vpRect.top + 1) {
+								innerAnchorId = partDomId;
+								visualTop = partRect.top - vpRect.top;
+								viewportOffset = vOffset;
+								break;
+							}
+						}
+					}
+					visualTop = rect.top - vpRect.top;
+					viewportOffset = vOffset;
+					break;
+				}
+				if (rowKey === null && fallbackCandidate) {
+					rowKey = fallbackCandidate.rowKey;
+					anchorItemId = fallbackCandidate.anchorItemId;
+					answerItemId = fallbackCandidate.answerItemId;
+					answerSliceIndex = fallbackCandidate.answerSliceIndex;
+					visualTop = fallbackCandidate.visualTop;
+					viewportOffset = fallbackCandidate.viewportOffset;
+				}
+			}
+
+			if (rowKey === null) {
+				const row = currentVirtualizer.getVirtualItemForOffset(el.scrollTop);
+				if (!row) return;
+				const block = rowsRef.current[row.index];
+				rowKey = row.key;
+				anchorItemId =
+					block?.allItemIds[0] ??
+					(block?.type === "turn"
+						? (block.answerItem?.id ?? block.turn.answerItem?.id ?? block.turn.userItem?.id ?? null)
+						: null);
+				answerItemId = block?.type === "turn" ? (block.answerItem?.id ?? null) : null;
+				answerSliceIndex = block?.type === "turn" ? block.answerSliceIndex : undefined;
+				viewportOffset = el.scrollTop - row.start;
+			}
+
+			prependAnchorRef.current = {
+				sessionId,
+				version: history.prependVersion + 1,
+				firstItemId,
+				rowKey,
+				anchorItemId,
+				answerItemId,
+				answerSliceIndex,
+				innerAnchorId,
+				viewportOffset,
+				visualTop,
+				mode,
+			};
+		},
+		[scrollRef, sessionId],
+	);
+
+	const snapToPendingDomAnchor = useCallback(
+		(el: HTMLDivElement, v: Virtualizer<HTMLDivElement, Element>): boolean => {
+			const snap = pendingDomSnapRef.current;
+			if (!snap || snap.sessionId !== sessionId) return false;
+			if (Date.now() > snap.expiresAt) {
+				pendingDomSnapRef.current = null;
+				return false;
+			}
+			// Once the initial post-mount settle has run, if scrollTop has moved away
+			// (e.g. momentum scroll or scrollbar drag), cancel immediately so we never
+			// yank the user backward.
+			if (snap.settled && Math.abs(el.scrollTop - snap.expectedScrollTop) > 2) {
+				pendingDomSnapRef.current = null;
+				return false;
+			}
+			const anchorEl = snap.innerAnchorId
+				? listBoxRef.current?.querySelector<HTMLElement>(
+						`#${CSS.escape(snap.innerAnchorId)}`,
+					)
+				: listBoxRef.current?.querySelector<HTMLElement>(
+						`[data-row-key="${CSS.escape(String(snap.rowKey))}"]`,
+					);
+			if (!anchorEl) return false;
+			const rect = anchorEl.getBoundingClientRect();
+			const vpRect = el.getBoundingClientRect();
+			if (rect.height <= 0) {
+				pendingDomSnapRef.current = null;
+				return false;
+			}
+			const drift = rect.top - vpRect.top - snap.visualTop;
+			if (Math.abs(drift) >= 0.5) {
+				markProgrammaticScroll(Date.now());
+				el.scrollTop = Math.max(0, el.scrollTop + drift);
+				v.scrollOffset = el.scrollTop;
+			}
+			snap.settled = true;
+			snap.expectedScrollTop = el.scrollTop;
+			return true;
+		},
+		[markProgrammaticScroll, sessionId],
+	);
+
+	const maybePreloadRef = useRef<() => void>(() => {});
+	const scheduleChainedPreload = useCallback(
+		(prevRawItems: readonly TranscriptItem[]) => {
+			if (preloadChainCountRef.current >= 2) return;
+			const curRaw = rawItemsRef.current;
+			if (curRaw === prevRawItems || curRaw.length <= prevRawItems.length) return;
+			window.clearTimeout(preloadChainTimerRef.current);
+			const run = (attempts: number) => {
+				preloadChainTimerRef.current = 0;
+				const el = scrollRef.current;
+				const v = virtualizerRef.current;
+				if (!el || !v || shouldFollow(followRef.current)) return;
+				const anchorBusy =
+					prependAnchorRef.current?.sessionId === sessionId ||
+					(pendingDomSnapRef.current?.sessionId === sessionId &&
+						!pendingDomSnapRef.current.settled);
+				if (anchorBusy) {
+					if (attempts < 8) {
+						preloadChainTimerRef.current = window.setTimeout(() => run(attempts + 1), 32);
+					}
+					return;
+				}
+				const viewport = Math.max(320, el.clientHeight || DEFAULT_VIEWPORT_PX);
+				if (v.getTotalSize() >= TRIM_TRIGGER_TOTAL_SCREENS * viewport) return;
+				preloadChainCountRef.current += 1;
+				maybePreloadRef.current();
+			};
+			preloadChainTimerRef.current = window.setTimeout(() => run(0), 48);
+		},
+		[scrollRef, sessionId],
+	);
+
+	const loadOlderHistory = useCallback(
+		(maxRows?: number) => {
+			const handler = onLoadOlderRef.current;
+			if (!handler || olderHistoryRequestRef.current?.sessionId === sessionId) return;
+			const request = { sessionId };
+			const prevRawItems = rawItemsRef.current;
+			olderHistoryRequestRef.current = request;
+			setLoadingOlderFor(sessionId);
+			const finish = (applied: boolean) => {
+				if (olderHistoryRequestRef.current !== request) return;
+				olderHistoryRequestRef.current = null;
+				if (!applied) {
+					if (prependAnchorRef.current?.sessionId === sessionId) prependAnchorRef.current = null;
+					preloadCooldownUntilRef.current = Date.now() + 1200;
+				} else {
+					scheduleChainedPreload(prevRawItems);
+				}
+				setLoadingOlderFor(null);
+			};
+			const beforeApply = () => {
+				if (olderHistoryRequestRef.current !== request) return;
+				captureWindowShiftAnchor("prepend");
+			};
+			const req = maxRows !== undefined ? handler(beforeApply, maxRows) : handler(beforeApply);
+			void req.then(finish, () => finish(false));
+		},
+		[captureWindowShiftAnchor, scheduleChainedPreload, sessionId],
+	);
+
+	const loadNewerHistory = useCallback(
+		(maxRows?: number) => {
+			const handler = onLoadNewerRef.current;
+			if (!handler || newerHistoryRequestRef.current?.sessionId === sessionId) return;
+			const request = { sessionId };
+			const prevRawItems = rawItemsRef.current;
+			newerHistoryRequestRef.current = request;
+			setLoadingNewerFor(sessionId);
+			const finish = (applied: boolean) => {
+				if (newerHistoryRequestRef.current !== request) return;
+				newerHistoryRequestRef.current = null;
+				if (!applied) {
+					preloadCooldownUntilRef.current = Date.now() + 1200;
+				} else {
+					scheduleChainedPreload(prevRawItems);
+				}
+				setLoadingNewerFor(null);
+			};
+			void handler(maxRows).then(finish, () => finish(false));
+		},
+		[scheduleChainedPreload, sessionId],
+	);
+
+	const maybePreloadAroundViewport = useCallback(() => {
+		const el = scrollRef.current;
+		const v = virtualizerRef.current;
+		if (!el || !v || isLoadingTranscriptRef.current || usingTailPreviewRef.current) return;
+		if (
+			prependAnchorRef.current?.sessionId === sessionId ||
+			(pendingDomSnapRef.current?.sessionId === sessionId && !pendingDomSnapRef.current.settled)
+		) {
+			return;
+		}
+		if (Date.now() < preloadCooldownUntilRef.current) return;
+		const direction = shouldPreloadDirection({
+			scrollTop: el.scrollTop,
+			clientHeight: el.clientHeight,
+			scrollHeight: el.scrollHeight,
+			hasOlder: hasOlderRef.current,
+			hasNewer: hasNewerRef.current,
+			following: shouldFollow(followRef.current),
+		});
+		if (!direction) return;
+		const maxRows = computePreloadMaxRows({
+			itemCount: rawItemsRef.current.length,
+			totalHeightPx: v.getTotalSize(),
+			viewportPx: el.clientHeight || DEFAULT_VIEWPORT_PX,
+		});
+		if (direction === "older") {
+			loadOlderHistory(maxRows);
+		} else {
+			loadNewerHistory(maxRows);
+		}
+	}, [loadNewerHistory, loadOlderHistory, scrollRef]);
+	maybePreloadRef.current = maybePreloadAroundViewport;
+
+	const scheduleIdleTrim = useCallback(() => {
+		window.clearTimeout(trimTimerRef.current);
+		if (!onTrimHistoryRef.current) return;
+		trimTimerRef.current = window.setTimeout(() => {
+			trimTimerRef.current = 0;
+			const trimHandler = onTrimHistoryRef.current;
+			const el = scrollRef.current;
+			const v = virtualizerRef.current;
+			if (!trimHandler || !el || !v) return;
+			if (
+				liveVisibleRef.current ||
+				holdingRef.current ||
+				pendingEchoesLenRef.current > 0 ||
+				isLoadingTranscriptRef.current ||
+				usingTailPreviewRef.current ||
+				olderHistoryRequestRef.current?.sessionId === sessionId ||
+				newerHistoryRequestRef.current?.sessionId === sessionId ||
+				pointerDownRef.current ||
+				Date.now() - lastUserScrollAtRef.current < TRIM_IDLE_MS ||
+				isAnnotating(el)
+			) {
+				return;
+			}
+			const selection = window.getSelection?.();
+			if (
+				selection &&
+				!selection.isCollapsed &&
+				selection.anchorNode &&
+				el.contains(selection.anchorNode)
+			) {
+				return;
+			}
+			const findState = useThreadFind.getState();
+			if (findState.open && findState.sessionId === sessionId) return;
+			if (useShareSelection.getState().sessionId === sessionId) return;
+
+			const live = useLive.getState().sessions[sessionId];
+			if (!live?.historyWindow || live.historyWindow.statsPending) return;
+			const curRows = rowsRef.current;
+			const curItems = rawItemsRef.current;
+			const cache = v.measurementsCache;
+			if (curRows.length < 3 || cache.length < curRows.length) return;
+			const rowSpans = curRows.map((_, i) => ({
+				start: cache[i].start,
+				end: cache[i].end,
+			}));
+			const plan = planWindowTrim({
+				rows: curRows,
+				rowSpans,
+				totalHeightPx: v.getTotalSize(),
+				scrollTop: el.scrollTop,
+				clientHeight: el.clientHeight || DEFAULT_VIEWPORT_PX,
+				following: shouldFollow(followRef.current),
+				rawItems: curItems,
+			});
+			if (!plan) return;
+			trimHandler(
+				plan,
+				plan.side === "top" ? () => captureWindowShiftAnchor("top-trim") : undefined,
+			);
+		}, TRIM_IDLE_MS);
+	}, [captureWindowShiftAnchor, scrollRef, sessionId]);
 
 	const remeasureMountedRows = (v: Virtualizer<HTMLDivElement, Element>) => {
 		for (const node of listBoxRef.current?.querySelectorAll<HTMLElement>("[data-index]") ?? []) {
@@ -2682,20 +3218,23 @@ export function MessageList({
 		}
 		if (shouldFollow(followRef.current)) {
 			recentTailFollowUntilRef.current = Date.now() + TAIL_SETTLE_FOLLOW_MS;
+			clearHandoffMinHeight();
 			v.measure();
 			remeasureMountedRows(v);
-			box.style.height = `${v.getTotalSize()}px`;
 			if (!isAnnotating(el)) {
 				el.scrollTop = el.scrollHeight;
 				followRef.current = onWroteBottom(followRef.current, Date.now());
+				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+				emitScrollState({ nearBottom, hasNewMessages: nearBottom ? false : undefined });
 			}
 		} else {
 			remeasureMountedRows(v);
-			box.style.height = `${v.getTotalSize()}px`;
 			el.scrollTop = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
 			v.scrollOffset = el.scrollTop;
 			v.measure();
-			emitScrollState({ nearBottom: el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX });
+			emitScrollState({
+				nearBottom: !hasNewerRef.current && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX,
+			});
 		}
 	};
 	// Above-fold size changes must be compensated in every scroll direction.
@@ -2797,29 +3336,51 @@ export function MessageList({
 		let lastInputAt = 0;
 		let pointerDown = false;
 		const markInput = () => {
+			inputSeqRef.current += 1;
 			lastInputAt = Date.now();
+			lastUserScrollAtRef.current = lastInputAt;
+			pendingDomSnapRef.current = null;
+			preloadChainCountRef.current = 0;
 			blankHealCountRef.current = 0;
 		};
 		const handleScroll = () => {
+			const now = Date.now();
+			const hasFreshInput = inputSeqRef.current > suppressedInputSeqRef.current;
+			const userActive = pointerDown || (hasFreshInput && now - lastInputAt < USER_INPUT_WINDOW_MS);
+			if (userActive) {
+				lastUserScrollAtRef.current = now;
+				pendingDomSnapRef.current = null;
+				blankHealCountRef.current = 0;
+				clearHandoffMinHeight();
+			} else if (
+				now >= suppressInvoluntaryScrollUntilRef.current &&
+				pendingDomSnapRef.current?.settled &&
+				Math.abs(el.scrollTop - pendingDomSnapRef.current.expectedScrollTop) > 2
+			) {
+				pendingDomSnapRef.current = null;
+			}
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 			const movedUp = el.scrollTop < prevTop;
 			prevTop = el.scrollTop;
-			const now = Date.now();
-			const userActive = pointerDown || now - lastInputAt < USER_INPUT_WINDOW_MS;
-			if (userActive) blankHealCountRef.current = 0;
 			if (!userActive && now < suppressInvoluntaryScrollUntilRef.current) {
 				captureLiveViewport();
 				capturePreviewViewport();
 				return;
 			}
 			const r = onScrollPosition(followRef.current, dist, now, movedUp, userActive);
-			followRef.current = r.state;
+			followRef.current = hasNewerRef.current ? detach(r.state) : r.state;
 			if (r.trusted) {
+				if (followRef.current.phase === "following") clearHandoffMinHeight();
+				const nearBottom = !hasNewerRef.current && followRef.current.phase === "following";
 				emitScrollState({
-					nearBottom: r.state.phase === "following",
-					hasNewMessages: r.state.phase === "following" ? false : undefined,
+					nearBottom,
+					hasNewMessages: nearBottom ? false : undefined,
 				});
 			}
+			if (userActive || !shouldFollow(followRef.current)) {
+				maybePreloadAroundViewport();
+			}
+			scheduleIdleTrim();
 			captureLiveViewport();
 			capturePreviewViewport();
 		};
@@ -2871,12 +3432,15 @@ export function MessageList({
 				}
 			}
 			pointerDown = true;
+			pointerDownRef.current = true;
 			markInput();
 		};
 		const onPointerUp = () => {
 			if (!pointerDown) return;
 			pointerDown = false;
+			pointerDownRef.current = false;
 			markInput();
+			scheduleIdleTrim();
 		};
 		el.addEventListener("scroll", handleScroll, { passive: true });
 		el.addEventListener("wheel", onWheel, { passive: true });
@@ -2896,7 +3460,7 @@ export function MessageList({
 			window.removeEventListener("pointerup", onPointerUp, true);
 			window.removeEventListener("pointercancel", onPointerUp, true);
 		};
-	}, [scrollRef, captureLiveViewport, capturePreviewViewport]);
+	}, [scrollRef, captureLiveViewport, capturePreviewViewport, maybePreloadAroundViewport, scheduleIdleTrim]);
 
 	// ResizeObserver for dynamic content expansion during streaming and initial settle.
 	// In an idle chat (after TAIL_SETTLE_FOLLOW_MS), expanding a diff card or
@@ -2934,15 +3498,24 @@ export function MessageList({
 				}
 			}
 			const allowAutoPin =
-				liveVisibleRef.current ||
-				followRef.current.phase === "opening" ||
-				now < recentTailFollowUntilRef.current;
+				!hasNewerRef.current &&
+				(liveVisibleRef.current ||
+					followRef.current.phase === "opening" ||
+					now < recentTailFollowUntilRef.current);
+			if (el2 && v && pendingDomSnapRef.current?.sessionId === sessionId) {
+				snapToPendingDomAnchor(el2, v);
+				captureLiveViewport();
+				return;
+			}
 			// Pin in the same frame the content grew (before paint). A deferred
 			// write lets one frame paint at the old offset, which reads as the
 			// output block jittering on every streamed line.
 			if (el2 && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el2)) {
+				clearHandoffMinHeight();
 				el2.scrollTop = el2.scrollHeight;
 				followRef.current = onWroteBottom(followRef.current, now);
+				const nearBottom = el2.scrollHeight - el2.scrollTop - el2.clientHeight < NEAR_BOTTOM_PX;
+				emitScrollState({ nearBottom, hasNewMessages: nearBottom ? false : undefined });
 			} else if (el2) {
 				// Detached or idle expansion: report real distance so the
 				// scroll-to-bottom pill reflects the new height.
@@ -2950,7 +3523,7 @@ export function MessageList({
 				if (!allowAutoPin && shouldFollow(followRef.current) && dist >= NEAR_BOTTOM_PX) {
 					followRef.current = detach(followRef.current);
 				}
-				emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+				emitScrollState({ nearBottom: !hasNewerRef.current && dist < NEAR_BOTTOM_PX });
 			}
 			captureLiveViewport();
 		});
@@ -2964,7 +3537,62 @@ export function MessageList({
 				scrollTimerRef.current = 0;
 			}
 		};
-	}, [scrollRef, scrollToBottomThrottled, captureLiveViewport]);
+	}, [scrollRef, scrollToBottomThrottled, captureLiveViewport, sessionId, snapToPendingDomAnchor]);
+
+	// Schedule quiet idle trimming after turns settle or new content lands
+	// (same unified sliding-window policy when chatting at the bottom or browsing history).
+	useEffect(() => {
+		if (liveVisible || holding || statsPending) return;
+		scheduleIdleTrim();
+	}, [sessionId, rows.length, liveVisible, holding, statsPending, scheduleIdleTrim]);
+
+	// Imperative "scroll to bottom" handler exposed to SessionView's floating ↓ button.
+	// Re-arms follow-bottom so both bottom-trimmed jumps and tall virtualized threads
+	// settle cleanly at the true bottom instead of stopping short as unmeasured rows expand.
+	useEffect(() => {
+		if (!scrollToBottomRef) return;
+		scrollToBottomRef.current = () => {
+			const el = scrollRef.current;
+			const now = Date.now();
+			clearHandoffMinHeight();
+			pendingDomSnapRef.current = null;
+			followRef.current = initialFollowScroll(now);
+			recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+			if (hasNewerRef.current) {
+				const jump = onJumpToLatestRef.current;
+				if (jump) {
+					void jump().then((ok) => {
+						if (!ok && hasNewerRef.current) {
+							followRef.current = detach(followRef.current);
+							emitScrollState({ nearBottom: false });
+						}
+					});
+				}
+				return;
+			}
+			emitScrollState({ nearBottom: true, hasNewMessages: false });
+			if (!el) return;
+			const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+			const viewport = Math.max(320, el.clientHeight || DEFAULT_VIEWPORT_PX);
+			if (dist > viewport * 3) {
+				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
+				el.scrollTop = el.scrollHeight;
+				if (virtualizerRef.current) {
+					virtualizerRef.current.scrollOffset = el.scrollTop;
+				}
+				followRef.current = onWroteBottom(followRef.current, now);
+				rerenderAfterPrepend((value) => value + 1);
+			} else {
+				el.scrollTo({
+					top: el.scrollHeight,
+					behavior: scrollBehavior(),
+				});
+			}
+		};
+		return () => {
+			scrollToBottomRef.current = null;
+		};
+	}, [scrollToBottomRef, scrollRef, clearHandoffMinHeight]);
 
 	// Reopen = follow-bottom, no matter how the previous session was left:
 	// switching sessions reuses this component (and the scroll element), so
@@ -2976,6 +3604,7 @@ export function MessageList({
 	useLayoutEffect(() => {
 		const now = Date.now();
 		const savedAnchor = useLive.getState().sessions[sessionId]?.tailScrollAnchor ?? null;
+		clearHandoffMinHeight();
 		liveViewportRef.current = null;
 		setLiveAnswerFolded(false);
 		if (savedAnchor && !savedAnchor.atBottom) {
@@ -3022,29 +3651,38 @@ export function MessageList({
 		};
 	}, [sessionId, scrollRef]);
 
-	const liveVisible = isStreamingActive || holding;
-	if (liveVisible) liveSeenAtRef.current = Date.now();
 	const totalSize = virtualizer.getTotalSize();
 	const virtualRows = virtualizer.getVirtualItems();
-	const firstVirtualStart = virtualRows[0]?.start ?? -1;
+	const firstVirtualRow = virtualRows[0];
+	const lastVirtualRow = virtualRows[virtualRows.length - 1];
+	const firstVirtualStart = firstVirtualRow?.start ?? -1;
+	const listPaddingTop = firstVirtualRow?.start ?? 0;
+	const listPaddingBottom =
+		!lastVirtualRow || lastVirtualRow.index >= rows.length - 1
+			? 0
+			: Math.max(0, totalSize - lastVirtualRow.end);
 	const isDetachedHandoffRender =
 		prevLiveStateRef.current.sessionId === sessionId &&
 		prevLiveStateRef.current.liveVisible &&
 		!liveVisible &&
 		!shouldFollow(followRef.current);
-	const renderedListHeight =
-		isDetachedHandoffRender && liveViewportRef.current?.sessionId === sessionId
-			? Math.max(totalSize, liveViewportRef.current.scrollHeight)
-			: totalSize;
+	const activeHandoffMinHeight =
+		!liveVisible && !shouldFollow(followRef.current)
+			? isDetachedHandoffRender && liveViewportRef.current?.sessionId === sessionId
+				? Math.max(totalSize, liveViewportRef.current.scrollHeight)
+				: handoffMinHeightRef.current?.sessionId === sessionId
+					? handoffMinHeightRef.current.height
+					: 0
+			: 0;
 
-	// Synchronously settle virtualizer container height and viewport scrollTop
-	// before paint:
-	// 1. When following: sync listBoxRef to the freshly measured totalSize so
-	//    el.scrollTop = el.scrollHeight lands at the true bottom on frame 0
-	//    (never jumping back to the turn start).
+	// Synchronously settle viewport scrollTop before paint:
+	// 1. When following: listBoxRef uses natural flow height with paddingBottom=0
+	//    on the mounted tail, so el.scrollTop = el.scrollHeight lands at the true
+	//    bottom on frame 0 (never jumping back to the turn start).
 	// 2. When detached mid-reply (`liveVisible: true -> false`): restore the
 	//    exact reading offset (anchored to the committed answer's top when
-	//    available, else the pre-commit scrollTop) without any upward clamp.
+	//    available, else the pre-commit scrollTop) using a temporary minHeight
+	//    floor only when needed to prevent an upward clamp.
 	const lastAnswerId = lastTurnBlock?.answerItem?.id ?? null;
 	useLayoutEffect(() => {
 		const now = Date.now();
@@ -3053,6 +3691,7 @@ export function MessageList({
 			prevLive.sessionId === sessionId && prevLive.liveVisible && !liveVisible;
 		prevLiveStateRef.current = { sessionId, liveVisible };
 		liveVisibleRef.current = liveVisible;
+		if (liveVisible) clearHandoffMinHeight();
 
 		const prevPreview = prevPreviewStateRef.current;
 		const isPreviewSwap =
@@ -3061,8 +3700,118 @@ export function MessageList({
 
 		const el = scrollRef.current;
 		const measuredTotal = virtualizer.getTotalSize();
-		if (listBoxRef.current) {
-			listBoxRef.current.style.height = `${measuredTotal}px`;
+		const prepend = prependAnchorRef.current;
+		let restoredPrepend = false;
+		let awaitingPrependMount = false;
+		if (el && !holding && prepend?.sessionId === sessionId && prepend.version === prependVersion) {
+			prependAnchorRef.current = null;
+			const shifted =
+				prepend.mode === "prepend"
+					? rawItems.findIndex((item) => item.id === prepend.firstItemId) > 0
+					: rawItems[0]?.id !== prepend.firstItemId;
+			if (shifted && prepend.mode === "top-trim" && shouldFollow(followRef.current) && !hasNewerHistory) {
+				// Top-trimming while pinned at the bottom simply re-pins to the bottom with 0 visual shift.
+				pendingDomSnapRef.current = null;
+				clearHandoffMinHeight();
+				markProgrammaticScroll(now);
+				el.scrollTop = el.scrollHeight;
+				virtualizer.scrollOffset = el.scrollTop;
+				followRef.current = onWroteBottom(followRef.current, now);
+				rerenderAfterPrepend((value) => value + 1);
+				restoredPrepend = true;
+			} else {
+				// The key usually survives reindexing; if a boundary turn merged with
+				// prepended items and changed its turnId or split part indices, fall
+				// back to its exact answer slice or persisted item id.
+				let anchorRow =
+					shifted
+						? virtualizer.measurementsCache.find((row) => String(row.key) === String(prepend.rowKey))
+						: undefined;
+				if (!anchorRow && shifted && prepend.answerItemId) {
+					let sliceIdx = rows.findIndex(
+						(r) =>
+							r.type === "turn" &&
+							r.answerItem?.id === prepend.answerItemId &&
+							r.answerSliceIndex === prepend.answerSliceIndex,
+					);
+					if (sliceIdx < 0) {
+						sliceIdx = rows.findIndex(
+							(r) => r.type === "turn" && r.answerItem?.id === prepend.answerItemId,
+						);
+					}
+					if (sliceIdx >= 0) {
+						anchorRow = virtualizer.measurementsCache[sliceIdx];
+					}
+				}
+				if (!anchorRow && shifted && prepend.anchorItemId) {
+					const fallbackIdx = findRowIndexByItemId(rows, prepend.anchorItemId);
+					if (fallbackIdx >= 0) {
+						anchorRow = virtualizer.measurementsCache[fallbackIdx];
+					}
+				}
+				if (anchorRow) {
+					const resolvedKey = anchorRow.key;
+					followRef.current = detach(followRef.current);
+					recentTailFollowUntilRef.current = 0;
+					markProgrammaticScroll(now);
+					let snappedDirectly = false;
+					if (prepend.visualTop !== null) {
+						const mountedAnchor = listBoxRef.current?.querySelector<HTMLElement>(
+							`[data-row-key="${CSS.escape(String(resolvedKey))}"]`,
+						);
+						const targetEl = prepend.innerAnchorId
+							? listBoxRef.current?.querySelector<HTMLElement>(
+									`#${CSS.escape(prepend.innerAnchorId)}`,
+								)
+							: mountedAnchor && Number(mountedAnchor.dataset.index) === anchorRow.index
+								? mountedAnchor
+								: null;
+						if (targetEl) {
+							const rect = targetEl.getBoundingClientRect();
+							const vpRect = el.getBoundingClientRect();
+							if (rect.height > 0) {
+								const drift = rect.top - vpRect.top - prepend.visualTop;
+								if (Math.abs(drift) >= 0.5) {
+									el.scrollTop = Math.max(0, el.scrollTop + drift);
+								}
+								virtualizer.scrollOffset = el.scrollTop;
+								pendingDomSnapRef.current = {
+									sessionId,
+									rowKey: resolvedKey,
+									innerAnchorId: prepend.innerAnchorId,
+									visualTop: prepend.visualTop,
+									expiresAt: now + 400,
+									settled: true,
+									expectedScrollTop: el.scrollTop,
+								};
+								snappedDirectly = true;
+							}
+						}
+					}
+					if (!snappedDirectly) {
+						el.scrollTop = Math.max(0, anchorRow.start + prepend.viewportOffset);
+						virtualizer.scrollOffset = el.scrollTop;
+						if (prepend.visualTop !== null) {
+							pendingDomSnapRef.current = {
+								sessionId,
+								rowKey: resolvedKey,
+								innerAnchorId: prepend.innerAnchorId,
+								visualTop: prepend.visualTop,
+								expiresAt: now + 400,
+								settled: false,
+								expectedScrollTop: el.scrollTop,
+							};
+						}
+						awaitingPrependMount = true;
+						rerenderAfterPrepend((value) => value + 1);
+					}
+					restoredPrepend = true;
+				}
+			}
+		} else if (el && !holding && pendingDomSnapRef.current?.sessionId === sessionId) {
+			if (snapToPendingDomAnchor(el, virtualizer)) {
+				restoredPrepend = true;
+			}
 		}
 
 		const prevTail = prevTailRef.current;
@@ -3101,15 +3850,23 @@ export function MessageList({
 						: null
 				: null;
 
-		if (el && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
+		if (el && restoredPrepend) {
+			emitScrollState({
+				nearBottom:
+					!hasNewerHistory && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX,
+			});
+		} else if (el && !hasNewerHistory && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
 			if (tailChanged || liveVisible || isPreviewSwap) {
 				recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
 			}
 			if (isPreviewSwap) {
 				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
 			}
+			clearHandoffMinHeight();
 			el.scrollTop = el.scrollHeight;
 			followRef.current = onWroteBottom(followRef.current, now);
+			const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
+			emitScrollState({ nearBottom, hasNewMessages: nearBottom ? false : undefined });
 		} else if (el && restoreSnap) {
 			let targetTop = Math.max(0, el.scrollHeight - el.clientHeight - restoreSnap.distFromBottom);
 			if (restoreSnap.anchorTurnId && restoreSnap.anchorTopOffset !== null) {
@@ -3126,7 +3883,7 @@ export function MessageList({
 			el.scrollTop = targetTop;
 			virtualizer.scrollOffset = targetTop;
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-			emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+			emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
 			if (!usingTailPreview) {
 				pendingRestoreAnchorRef.current = null;
 			}
@@ -3150,20 +3907,29 @@ export function MessageList({
 						targetTop = Math.max(0, rect.top - contentTop + snap.answerOffsetPx);
 					}
 				}
-				if (listBoxRef.current && el.clientHeight > 0 && el.scrollHeight < targetTop + el.clientHeight) {
-					listBoxRef.current.style.height = `${Math.max(measuredTotal, targetTop + el.clientHeight)}px`;
+				if (listBoxRef.current) {
+					listBoxRef.current.style.minHeight = "";
+					if (el.clientHeight > 0 && el.scrollHeight < targetTop + el.clientHeight) {
+						const floor = Math.max(measuredTotal, targetTop + el.clientHeight);
+						handoffMinHeightRef.current = { sessionId, height: floor };
+						listBoxRef.current.style.minHeight = `${floor}px`;
+					} else {
+						handoffMinHeightRef.current = null;
+					}
 				}
 				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
 				el.scrollTop = targetTop;
 				const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-				emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+				emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
+			} else {
+				clearHandoffMinHeight();
 			}
 		} else if (el) {
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 			if (!allowAutoPin && shouldFollow(followRef.current) && dist >= NEAR_BOTTOM_PX) {
 				followRef.current = detach(followRef.current);
 			}
-			emitScrollState({ nearBottom: dist < NEAR_BOTTOM_PX });
+			emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
 		}
 
 		if (liveVisible) {
@@ -3176,7 +3942,7 @@ export function MessageList({
 		} else if (isPreviewSwap) {
 			previewViewportRef.current = null;
 		}
-		if (!isHandoffCommit) healBlankViewport();
+		if (!isHandoffCommit && !awaitingPrependMount) healBlankViewport();
 	}, [
 		sessionId,
 		rows.length,
@@ -3186,37 +3952,80 @@ export function MessageList({
 		totalSize,
 		virtualRows.length,
 		firstVirtualStart,
+		listPaddingBottom,
 		lastAnswerId,
+		prependVersion,
+		prependRenderTick,
+		holding,
 		virtualizer,
 		scrollRef,
 		captureLiveViewport,
 		capturePreviewViewport,
+		clearHandoffMinHeight,
+		hasNewerHistory,
+		markProgrammaticScroll,
+		snapToPendingDomAnchor,
 	]);
 
 	// Sending a message re-arms follow-bottom even after the viewport was left
-	// above the stream (the user scrolling away).
+	// above the stream (the user scrolling away). If the bottom was trimmed,
+	// jump straight back to the latest window so the new prompt sits at the tail.
 	const echoCountRef = useRef(0);
 	useLayoutEffect(() => {
 		const n = pendingEchoes.length;
-		if (n > echoCountRef.current && !shouldFollow(followRef.current)) {
-			const now = Date.now();
-			followRef.current = initialFollowScroll(now);
-			recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
-			emitScrollState({ nearBottom: true, hasNewMessages: false });
+		if (n > echoCountRef.current) {
+			clearHandoffMinHeight();
+			if (hasNewerRef.current) {
+				void onJumpToLatestRef.current?.();
+			}
+			if (!shouldFollow(followRef.current)) {
+				const now = Date.now();
+				followRef.current = initialFollowScroll(now);
+				recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
+				emitScrollState({ nearBottom: true, hasNewMessages: false });
+			}
 		}
 		echoCountRef.current = n;
-	}, [pendingEchoes.length]);
+	}, [pendingEchoes.length, clearHandoffMinHeight]);
 
 	// Auto-scroll when new blocks arrive: the pin already ran pre-paint; this
 	// passive pass coalesces the trailing write (handles heights that settle
 	// after commit) and flags "new messages" while detached.
+	const committedTailId = rawItems[rawItems.length - 1]?.id;
+	const tailMarker = liveTailId ?? committedTailId;
+	const previousActivity = useRef({ sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length });
 	useEffect(() => {
-		if (shouldFollow(followRef.current)) {
+		const prev = previousActivity.current;
+		const windowSlideOnly =
+			prev.sessionId === sessionId &&
+			prev.tailMarker === tailMarker &&
+			prev.echoes === pendingEchoes.length &&
+			(prependVersion > prev.prependVersion || hasNewerHistory || prev.tailMarker != null);
+		// The held frame still owns the old page. Observe the prepended rows
+		// only when the hold gives that viewport back to persisted history.
+		if (windowSlideOnly && holding) return;
+		previousActivity.current = { sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length };
+		if (windowSlideOnly) return;
+		if (shouldFollow(followRef.current) && !hasNewerHistory) {
 			scrollToBottomThrottled();
 		} else if (blocks.length > 0 || pendingEchoes.length > 0) {
 			emitScrollState({ hasNewMessages: true });
 		}
-	}, [blocks.length, pendingEchoes.length, scrollToBottomThrottled]);
+	}, [sessionId, blocks.length, pendingEchoes.length, tailMarker, prependVersion, hasNewerHistory, holding, scrollToBottomThrottled]);
+
+	const historyJumpAttempts = useRef<Partial<Record<"message" | "turn" | "tool", { sessionId: string; nonce: number }>>>({});
+	const deferHistoryJump = useCallback((kind: "message" | "turn" | "tool", nonce: number): boolean => {
+		const last = historyJumpAttempts.current[kind];
+		const attempted = last?.sessionId === sessionId && last.nonce === nonce;
+		if ((!hasOlderHistory && !hasNewerHistory) || !onLoadAllHistory) return attempted && holding;
+		if (!attempted) {
+			historyJumpAttempts.current[kind] = { sessionId, nonce };
+			// The reader updates the store. A render with the new rows, not this
+			// callback, will consume the jump. A later click can retry a failed read.
+			void onLoadAllHistory().catch(() => {});
+		}
+		return true;
+	}, [hasOlderHistory, hasNewerHistory, holding, onLoadAllHistory, sessionId]);
 
 	// Handle scrollToIndex and highlight from live.scrollRequest
 	useEffect(() => {
@@ -3285,14 +4094,17 @@ export function MessageList({
 			const el =
 				document.getElementById(`msg-${targetId}`) ||
 				document.querySelector(`[data-tool-id="${targetId}"]`);
-			if (!el) return;
+			if (!el) {
+				deferHistoryJump("message", scrollRequest.timestamp);
+				return;
+			}
 			lastHandledScrollReq.current = scrollRequest.timestamp;
 			followRef.current = detach(followRef.current);
 			el.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 			flashHighlight(targetId, 3000);
 			useLive.getState().clearScrollRequest(sessionId);
 		}
-	}, [scrollRequest, rows, pendingEchoes, ompQueue, isStreamingActive, virtualizer, sessionId, flashHighlight]);
+	}, [scrollRequest, rows, pendingEchoes, ompQueue, isStreamingActive, virtualizer, sessionId, flashHighlight, deferHistoryJump]);
 	useEffect(() => () => window.clearTimeout(jumpTimerRef.current), []);
 
 	// Consume cross-feature "jump to chat turn" requests (git timeline → chat)
@@ -3304,6 +4116,7 @@ export function MessageList({
 		if (isLoadingTranscript) return;
 
 		const idx = findRowIndexByItemId(rows, revealTurn.userItemId);
+		if (idx < 0 && deferHistoryJump("turn", revealTurn.nonce)) return;
 		// Transcript not materialised yet (load not started): keep the target
 		// pending instead of consuming it against an empty list.
 		if (idx < 0 && rows.length === 0) return;
@@ -3327,7 +4140,7 @@ export function MessageList({
 				}, delay);
 			}
 		}
-	}, [revealTurn, rows, virtualizer, sessionId, isLoadingTranscript, flashHighlight]);
+	}, [revealTurn, rows, virtualizer, sessionId, isLoadingTranscript, flashHighlight, deferHistoryJump]);
 
 	// Consume Token-panel "locate this tool call" targets: scroll to the call's
 	// turn, flash it (the turn's fold / group / card mount or force open while
@@ -3339,7 +4152,6 @@ export function MessageList({
 		if (isLoadingTranscript) return;
 		const callId = currentLocateId(locateTarget);
 		if (!callId) return;
-		lastHandledLocate.current = locateTarget.nonce;
 		const idx = rows.findIndex(
 			(b) =>
 				b.type === "turn" &&
@@ -3349,6 +4161,8 @@ export function MessageList({
 						(s.call.id === callId || s.result?.toolCallId === callId),
 				),
 		);
+		if (idx < 0 && deferHistoryJump("tool", locateTarget.nonce)) return;
+		lastHandledLocate.current = locateTarget.nonce;
 		if (idx < 0) {
 			toast.info(t("chat.message.callNotFoundInChat"));
 			return;
@@ -3363,7 +4177,7 @@ export function MessageList({
 					?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 			}, delay);
 		}
-	}, [locateTarget, rows, virtualizer, isLoadingTranscript, flashHighlight, t]);
+	}, [locateTarget, rows, virtualizer, isLoadingTranscript, flashHighlight, t, deferHistoryJump]);
 	// Anchor the pill to the (non-scrolling) scroll container, not the list root
 	// that moves with scrollTop.
 	const [locateHost, setLocateHost] = useState<HTMLElement | null>(null);
@@ -3412,15 +4226,31 @@ export function MessageList({
 					ref={containerRef}
 					className="relative mx-auto w-full pb-8 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
 				>
-					{/* The selected range is contiguous. Position its first row using
-					    the virtualizer, then let actual heights place the rest even
-					    while a row measurement is pending. */}
+					{/* The selected range is contiguous. Position mounted rows with
+					    paddingTop/paddingBottom in normal flow so actual DOM heights
+					    never leave a trailing gap or overlap #msg-live. */}
 					{rows.length > 0 && (
 						<div
 							ref={listBoxRef}
-							style={{ height: renderedListHeight, paddingTop: virtualRows[0]?.start }}
+							style={{
+								paddingTop: listPaddingTop,
+								paddingBottom: listPaddingBottom,
+								minHeight: activeHandoffMinHeight || undefined,
+							}}
 							className="relative w-full"
 						>
+								{showOlderHistory && (
+									<div className="absolute inset-x-0 top-0 flex items-center justify-center" style={{ height: olderHistoryHeight }}>
+										<button
+											type="button"
+											className="whitespace-nowrap rounded px-2 py-1 text-[12px] text-[var(--text-40)] hover:bg-[var(--ghost-hover)] disabled:cursor-default"
+											onClick={() => loadOlderHistory()}
+											disabled={loadingOlder}
+										>
+											{t(loadingOlder ? "chatView.sessionView.loadingOlderHistory" : "chatView.sessionView.loadOlderHistory")}
+										</button>
+									</div>
+								)}
 							{virtualRows.map((row) => {
 								const block = rows[row.index];
 								if (!block) return null;
@@ -3437,6 +4267,7 @@ export function MessageList({
 									<div
 										key={row.key}
 										data-index={row.index}
+										data-row-key={String(row.key)}
 										data-turn-id={block.type === "turn" ? block.turnId : block.id}
 										ref={virtualizer.measureElement}
 										className={clsx(
@@ -3477,13 +4308,20 @@ export function MessageList({
 						</div>
 					)}
 
+					{loadingNewer && hasNewerHistory && (
+						<div className="flex items-center justify-center py-2 text-[12px] text-[var(--text-40)]">
+							<Loader2 size={12} className="mr-1.5 animate-spin" />
+							<span className="whitespace-nowrap">{t("common.loading")}</span>
+						</div>
+					)}
+
 					{/* Restored half-answer of an interrupted run. Only while idle:
 						during streaming (and the live→committed hold) the frames own
 						the thread, so the row must not duplicate the live turn. */}
-					{!liveVisible && <UnfinishedAnswerRow sessionId={sessionId} />}
+					{!hasNewerHistory && !liveVisible && <UnfinishedAnswerRow sessionId={sessionId} />}
 
 					{/* In-flight / pending user bubbles */}
-					{bottomEchoes.length > 0 && (
+					{!hasNewerHistory && bottomEchoes.length > 0 && (
 						<div className="w-full">
 							{bottomEchoes.map((echo) => (
 								<div
@@ -3501,7 +4339,7 @@ export function MessageList({
 					)}
 
 					{/* In-flight assistant streaming row */}
-					{liveVisible && (
+					{!hasNewerHistory && liveVisible && (
 						<div
 							id="msg-live"
 							className={clsx(
@@ -3526,10 +4364,12 @@ export function MessageList({
 					)}
 
 					{/* Queued user messages: not yet sent into a model request */}
-					<QueuedBubbles
-						sessionId={sessionId}
-						className={clsx("w-full", traceGutter ? TRACE_GUTTER_PAD : "px-3")}
-					/>
+					{!hasNewerHistory && (
+						<QueuedBubbles
+							sessionId={sessionId}
+							className={clsx("w-full", traceGutter ? TRACE_GUTTER_PAD : "px-3")}
+						/>
+					)}
 
 					{/* Inline slash-command output (omp command_output / app-local results) */}
 					<div
@@ -3538,7 +4378,7 @@ export function MessageList({
 							traceGutter ? TRACE_GUTTER_PAD : "px-3",
 						)}
 					>
-						{!liveVisible && <RetryNoticeList sessionId={sessionId} />}
+						{!hasNewerHistory && !liveVisible && <RetryNoticeList sessionId={sessionId} />}
 					</div>
 				</div>
 			</div>

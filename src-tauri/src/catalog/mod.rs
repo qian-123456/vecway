@@ -1420,6 +1420,9 @@ fn emit_changes(
         let _ = state.app.emit("sessions:updated", &changed);
     }
     if !removed.is_empty() {
+        for session_id in &removed {
+            transcript::evict_window_index(session_id);
+        }
         let _ = state.app.emit("sessions:removed", &removed);
     }
     for (session_id, old, new) in status_changes {

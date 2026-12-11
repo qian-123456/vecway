@@ -1,17 +1,17 @@
 import clsx from "clsx";
-import { hasLiveUserActivity } from "../../stores/live";
+import { hasLiveUserActivity, isPartialHistoryWindow, useLive } from "../../stores/live";
 import { ArchiveRestore, ChevronRight, Loader2, X } from "lucide-react";
 import { compactTokens } from "./contextOverflow";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import type { PromptComposition } from "../../lib/contracts";
-import { sessionPromptComposition } from "../../lib/ipc";
+import { getTranscript, sessionPromptComposition } from "../../lib/ipc";
 import { openPromptComposition } from "../../stores/promptComposition";
-import { useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import {
 	buildContextSegments,
+	type ChatEstimate,
 	type ContextSegment,
 	computeRingArcs,
 	estimateConversation,
@@ -313,13 +313,41 @@ export function ContextRing({
 		};
 	}, [wantComposition, prefetchTick, sessionCwd, selectedSessionId]);
 
-	// Conversation estimates only while the popover is open (walks the whole live transcript).
-	const items = useLive((s) => (open && selectedSessionId ? s.sessions[selectedSessionId]?.items : undefined));
-	const chatEstimate = useMemo(() => (items ? estimateConversation(liveContextItems(items)) : null), [items]);
+	// Only the details popover needs the complete conversation. Keep the result
+	// as a breakdown, not a second copy of the transcript.
+	const historySource = useLive((s) => {
+		const live = open && selectedSessionId ? s.sessions[selectedSessionId] : undefined;
+		const window = live?.historyWindow;
+		if (!live || !isPartialHistoryWindow(window)) return null;
+		return JSON.stringify([selectedSessionId, live.nextOffset, live.tailId, window?.snapshot?.stamp]);
+	});
+	const partialHistory = historySource !== null;
+	const items = useLive((s) => (
+		open && !partialHistory && selectedSessionId ? s.sessions[selectedSessionId]?.items : undefined
+	));
+	const cachedEstimate = useMemo(() => items ? estimateConversation(liveContextItems(items)) : null, [items]);
+	const [fullEstimate, setFullEstimate] = useState<{ source: string; value: ChatEstimate[] } | null>(null);
+	useEffect(() => {
+		if (!historySource || !selectedSessionId) {
+			setFullEstimate(null);
+			return;
+		}
+		let active = true;
+		void getTranscript(selectedSessionId).then((page) => {
+			if (active) {
+				setFullEstimate({ source: historySource, value: estimateConversation(liveContextItems(page.items)) });
+			}
+		}).catch(() => {
+			if (active) setFullEstimate(null);
+		});
+		return () => { active = false; };
+	}, [historySource, selectedSessionId]);
+	const historyEstimate = fullEstimate && fullEstimate.source === historySource ? fullEstimate.value : null;
+	const chatEstimate = partialHistory ? historyEstimate : cachedEstimate;
 	// A session without any user activity has no conversation: the gap between the
 	// prompt estimate and the reported usage must not show up as a 对话消息 row.
 	const sessionBlank = useLive((s) => !hasLiveUserActivity(selectedSessionId ? s.sessions[selectedSessionId] : undefined));
-	const segments = buildContextSegments(rawTokens ?? 0, rawWindow ?? 0, probe, chatEstimate, sessionBlank);
+	const segments = buildContextSegments(rawTokens ?? 0, rawWindow ?? 0, probe, chatEstimate, sessionBlank && !partialHistory);
 	const strokeDashoffset = circumference * (1 - Math.min(1, fraction));
 
 	return (

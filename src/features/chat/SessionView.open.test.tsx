@@ -8,11 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as IpcModule from "../../lib/ipc";
 import type * as SendModule from "./send";
 import { emptySessionLive, useLive } from "../../stores/live";
+import { useSessions } from "../../stores/sessions";
 
 const SID = "s1";
 
 const h = vi.hoisted(() => ({
 	getTranscript: vi.fn(),
+	getTranscriptWindow: vi.fn(),
 	rpcPendingUi: vi.fn(),
 	abortTurn: vi.fn(async () => {}),
 }));
@@ -22,6 +24,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => {
 	return {
 		...orig,
 		getTranscript: h.getTranscript,
+		getTranscriptWindow: h.getTranscriptWindow,
 		gitSessionTurns: vi.fn(async () => []),
 		rpcPendingUi: h.rpcPendingUi,
 		rpcSend: vi.fn(async () => ({})),
@@ -60,14 +63,31 @@ const userItem = (id: string, text: string) =>
 
 beforeEach(() => {
 	h.getTranscript.mockReset();
+	h.getTranscriptWindow.mockReset();
 	h.rpcPendingUi.mockReset().mockResolvedValue([]);
 	h.abortTurn.mockClear();
 	useLive.setState({ sessions: {} });
+	useSessions.setState({ sessions: {} });
 });
 
 afterEach(cleanup);
 
 describe("SessionView open", () => {
+	it("uses the latest history window for a persisted regular desktop conversation", async () => {
+		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/conversation.jsonl", status: "idle" } as never } });
+		const recent = userItem("recent", "latest visible message");
+		const olderCursor = { beforeOffset: 20, snapshotOffset: 40, stamp: "hash" };
+		h.getTranscriptWindow.mockResolvedValue({
+			items: [recent], nextOffset: 40, tailId: "recent", olderCursor, snapshot: { offset: 40, stamp: "hash" },
+			reset: false, requiresFull: false, statsItems: [],
+		});
+		render(<SessionView sessionId={SID} />);
+		await waitFor(() => expect(useLive.getState().sessions[SID]?.items).toEqual([recent]));
+		expect(h.getTranscriptWindow).toHaveBeenCalledWith(SID, null, null, null, { fastTail: true });
+		expect(h.getTranscript).not.toHaveBeenCalled();
+		expect(useLive.getState().sessions[SID]?.historyWindow?.olderCursor).toEqual(olderCursor);
+	});
+
 	it("keeps existing items and a pending echo when stale history arrives", async () => {
 		const old = userItem("u0", "请继续完成这个任务");
 		useLive.setState({

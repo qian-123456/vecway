@@ -9,7 +9,7 @@ import { openThreadFind } from "./openThreadFind";
 import { ThreadFindBar } from "./ThreadFindBar";
 import { useThreadFind } from "./threadFindStore";
 import { sessionFind } from "../../../lib/ipc";
-import { useLive } from "../../../stores/live";
+import { emptySessionLive, useLive } from "../../../stores/live";
 import type * as Ipc from "../../../lib/ipc";
 
 vi.mock("../../../lib/ipc", async (original) => {
@@ -104,6 +104,20 @@ describe("ThreadFindBar", () => {
 		await waitFor(() => expect(useThreadFind.getState().matches).toEqual([{ itemId: "new", occurrence: 0 }]));
 		await act(async () => { finishOld([{ itemId: "old", occurrence: 0 }]); });
 		expect(useThreadFind.getState().matches).toEqual([{ itemId: "new", occurrence: 0 }]);
+	});
+	it("keeps the active disk match when older rows are loaded into view", async () => {
+		const matches = [{ itemId: "old", occurrence: 0 }, { itemId: "recent", occurrence: 0 }];
+		vi.mocked(sessionFind).mockResolvedValueOnce(matches);
+		const recent = item("recent", "assistant", "needle");
+		const live = { ...emptySessionLive(), items: [recent], nextOffset: 90, tailId: recent.id };
+		useLive.setState({ sessions: { s1: live } });
+		render(<ThreadFindBar sessionId="s1" />);
+		act(() => useThreadFind.getState().show("s1", "needle"));
+		await waitFor(() => expect(useThreadFind.getState().matches).toEqual(matches));
+		act(() => useThreadFind.getState().step(1));
+		act(() => useLive.setState({ sessions: { s1: { ...live, items: [item("old", "user", "needle"), recent] } } }));
+		expect(useThreadFind.getState()).toMatchObject({ matches, index: 1 });
+		expect(sessionFind).toHaveBeenCalledTimes(1);
 	});
 	it("claims Esc, closes and returns focus to the composer", () => {
 		render(
