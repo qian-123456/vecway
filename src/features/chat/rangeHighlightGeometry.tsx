@@ -7,7 +7,6 @@ export interface HighlightRect {
 	height: number;
 }
 
-const INLINE_GAP = 12;
 const RECT_EPSILON = 0.05;
 
 function rectsEqual(a: readonly HighlightRect[], b: readonly HighlightRect[]): boolean {
@@ -49,39 +48,36 @@ function isPastEnd(node: Node, endContainer: Node, endStopNode: Node | null): bo
 	return (endContainer.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
-/** Merge glyph/padding rectangles into non-overlapping selected visual line segments. */
-export function mergeHighlightRects(rects: readonly HighlightRect[]): HighlightRect[] {
-	const sorted = rects
-		.filter((rect) => rect.width > 0 && rect.height > 0)
-		.sort((a, b) => a.top - b.top || a.left - b.left);
-	const lines: HighlightRect[][] = [];
-	for (const rect of sorted) {
-		const line = lines[lines.length - 1];
-		const anchor = line?.[0];
-		const overlap = anchor
-			? Math.min(anchor.top + anchor.height, rect.top + rect.height) - Math.max(anchor.top, rect.top)
-			: 0;
-		if (anchor && overlap >= Math.min(anchor.height, rect.height) / 2) line.push(rect);
-		else lines.push([rect]);
-	}
-	const out: HighlightRect[] = [];
-	for (const line of lines) {
-		line.sort((a, b) => a.left - b.left);
-		let previous: HighlightRect | undefined;
-		for (const rect of line) {
-			if (previous && rect.left <= previous.left + previous.width + INLINE_GAP) {
-				const right = Math.max(previous.left + previous.width, rect.left + rect.width);
-				const bottom = Math.max(previous.top + previous.height, rect.top + rect.height);
-				previous.top = Math.min(previous.top, rect.top);
-				previous.width = right - previous.left;
-				previous.height = bottom - previous.top;
-			} else {
-				previous = { ...rect };
-				out.push(previous);
-			}
+interface ClipInfo {
+	x: boolean;
+	y: boolean;
+	box: DOMRect | null;
+}
+
+function clipTextRect(text: Text, rect: DOMRect, root: HTMLElement, cache: Map<Element, ClipInfo>) {
+	let { left, right, top, bottom } = rect;
+	for (let el = text.parentElement; el && el !== root; el = el.parentElement) {
+		let clip = cache.get(el);
+		if (!clip) {
+			const { overflowX, overflowY } = getComputedStyle(el);
+			const x = overflowX !== "" && overflowX !== "visible";
+			const y = overflowY !== "" && overflowY !== "visible";
+			clip = { x, y, box: x || y ? el.getBoundingClientRect() : null };
+			cache.set(el, clip);
 		}
+		if (!clip.box) continue;
+		if (clip.x) {
+			left = Math.max(left, clip.box.left);
+			right = Math.min(right, clip.box.right);
+		}
+		if (clip.y) {
+			top = Math.max(top, clip.box.top);
+			bottom = Math.min(bottom, clip.box.bottom);
+		}
+		if (right <= left || bottom <= top) return null;
 	}
-	return out;
+	if (left === rect.left && top === rect.top && right === rect.right && bottom === rect.bottom) return rect;
+	return new DOMRect(left, top, right - left, bottom - top);
 }
 
 /** Element range rects include full-width paragraphs/lists; measure clipped text runs instead. */
@@ -89,6 +85,7 @@ export function rangeHighlightRects(
 	range: Range,
 	root: HTMLElement,
 	cachedRootRect?: DOMRect,
+	clipCache = new Map<Element, ClipInfo>(),
 ): HighlightRect[] {
 	const ancestor = range.commonAncestorContainer;
 	if (range.collapsed || !root.contains(ancestor)) return [];
@@ -96,43 +93,34 @@ export function rangeHighlightRects(
 	const offsetLeft = root.scrollLeft - rootRect.left;
 	const offsetTop = root.scrollTop - rootRect.top;
 	const raw: HighlightRect[] = [];
-	const textRange = document.createRange();
+	const textRange = ancestor.nodeType === Node.TEXT_NODE ? range : document.createRange();
 
 	const measureText = (text: Text) => {
 		const start = range.startContainer === text ? range.startOffset : 0;
 		const end = range.endContainer === text ? range.endOffset : text.length;
 		if (end <= start) return;
-		textRange.setStart(text, start);
-		textRange.setEnd(text, end);
-		const fragments = textRange.getClientRects();
-		if (fragments.length === 0) return;
-		const visible: DOMRect[] = [];
-		for (let i = 0; i < fragments.length; i++) {
-			const r = fragments[i];
-			if (r.width > 0 && r.height > 0) visible.push(r);
+		if (textRange !== range) {
+			textRange.setStart(text, start);
+			textRange.setEnd(text, end);
 		}
-		if (visible.length === 0) return;
-		const parent = text.parentElement;
-		const style = parent?.matches("a,code,strong") ? getComputedStyle(parent) : null;
-		const leftPadding = start === 0 && style ? Number.parseFloat(style.paddingLeft) || 0 : 0;
-		const rightPadding = end === text.length && style ? Number.parseFloat(style.paddingRight) || 0 : 0;
-		const fullText = start === 0 && end === text.length;
-		for (let index = 0; index < visible.length; index++) {
-			const rect = visible[index];
-			const left = fullText || index === 0 ? leftPadding : 0;
-			const right = fullText || index === visible.length - 1 ? rightPadding : 0;
+		const fragments = textRange.getClientRects();
+		for (let i = 0; i < fragments.length; i++) {
+			const rect = fragments[i];
+			if (rect.width <= 0 || rect.height <= 0) continue;
+			const visible = clipTextRect(text, rect, root, clipCache);
+			if (!visible) continue;
 			raw.push({
-				left: rect.left + offsetLeft - left,
-				top: rect.top + offsetTop,
-				width: rect.width + left + right,
-				height: rect.height,
+				left: visible.left + offsetLeft,
+				top: visible.top + offsetTop,
+				width: visible.width,
+				height: visible.height,
 			});
 		}
 	};
 
 	if (ancestor.nodeType === Node.TEXT_NODE) {
 		measureText(ancestor as Text);
-		return mergeHighlightRects(raw);
+		return raw;
 	}
 
 	const startNode = firstNodeAtStart(range, ancestor);
@@ -155,7 +143,7 @@ export function rangeHighlightRects(
 		}
 		if (endIsText && text === range.endContainer) break;
 	}
-	return mergeHighlightRects(raw);
+	return raw;
 }
 
 export const RangeHighlightOverlay = memo(function RangeHighlightOverlay({
@@ -165,7 +153,29 @@ export const RangeHighlightOverlay = memo(function RangeHighlightOverlay({
 }: {
 	rootRef: RefObject<HTMLElement | null>;
 	ranges: readonly Range[];
-	tone: "native" | "pending" | "saved";
+	tone: "pending" | "saved";
+}) {
+	const registry = typeof CSS !== "undefined" && typeof Highlight !== "undefined" ? CSS.highlights : undefined;
+	useLayoutEffect(() => {
+		if (!registry || ranges.length === 0) return;
+		const name = `annotation-${tone}`;
+		const highlight = registry.get(name) ?? new Highlight();
+		for (const range of ranges) highlight.add(range);
+		registry.set(name, highlight);
+		return () => {
+			for (const range of ranges) highlight.delete(range);
+			if (highlight.size === 0 && registry.get(name) === highlight) registry.delete(name);
+		};
+	}, [ranges, registry, tone]);
+
+	return registry ? null : <RangeHighlightFallback rootRef={rootRef} ranges={ranges} tone={tone} />;
+});
+
+/** Older desktop WebViews do not implement CSS Custom Highlight. */
+function RangeHighlightFallback({ rootRef, ranges, tone }: {
+	rootRef: RefObject<HTMLElement | null>;
+	ranges: readonly Range[];
+	tone: "pending" | "saved";
 }) {
 	const [rects, setRects] = useState<HighlightRect[]>([]);
 	const rangesRef = useRef(ranges);
@@ -185,8 +195,9 @@ export const RangeHighlightOverlay = memo(function RangeHighlightOverlay({
 		}
 		const rootRect = root.getBoundingClientRect();
 		const next: HighlightRect[] = [];
+		const clipCache = new Map<Element, ClipInfo>();
 		for (const range of currentRanges) {
-			const part = rangeHighlightRects(range, root, rootRect);
+			const part = rangeHighlightRects(range, root, rootRect, clipCache);
 			for (let i = 0; i < part.length; i++) next.push(part[i]);
 		}
 		setRects((prev) => (rectsEqual(prev, next) ? prev : next));
@@ -212,21 +223,16 @@ export const RangeHighlightOverlay = memo(function RangeHighlightOverlay({
 		};
 		const resize = new ResizeObserver(schedule);
 		resize.observe(root);
-		root.addEventListener("scroll", schedule, { passive: true });
+		root.addEventListener("scroll", schedule, { capture: true, passive: true });
 		return () => {
 			if (raf) cancelAnimationFrame(raf);
 			resize.disconnect();
-			root.removeEventListener("scroll", schedule);
+			root.removeEventListener("scroll", schedule, true);
 		};
 	}, [rootRef, hasRanges, measure]);
 
 	if (rects.length === 0) return null;
-	const backgroundColor =
-		tone === "native"
-			? "rgba(56, 189, 248, 0.32)"
-			: tone === "pending"
-				? "rgba(56, 189, 248, 0.32)"
-				: "rgba(251, 191, 36, 0.3)";
+	const backgroundColor = `var(--annotation-${tone}-bg)`;
 	return (
 		<div
 			aria-hidden
@@ -248,4 +254,4 @@ export const RangeHighlightOverlay = memo(function RangeHighlightOverlay({
 			))}
 		</div>
 	);
-});
+}

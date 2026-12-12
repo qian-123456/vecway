@@ -1,9 +1,7 @@
 //! [D] Tauri commands: backlog (docs/ARCHITECTURE.md §7).
 
 use super::{export, notify_changed, store};
-use crate::contracts::{
-    BacklogExportAsset, BacklogExportResult, BacklogItem, BacklogKind, BacklogPatch, BacklogRef,
-};
+use crate::contracts::{BacklogExportAsset, BacklogItem, BacklogKind, BacklogPatch, BacklogRef};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -87,12 +85,9 @@ pub async fn backlog_build_prompt(
 pub async fn backlog_export_markdown(
     path: String,
     content: String,
-    overwrite: bool,
     assets: Vec<BacklogExportAsset>,
-) -> Result<BacklogExportResult, String> {
-    tokio::task::spawn_blocking(move || {
-        export::export_markdown(&path, &content, overwrite, &assets)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || export::export_markdown(&path, &content, &assets))
+        .await
+        .map_err(|e| e.to_string())?
 }

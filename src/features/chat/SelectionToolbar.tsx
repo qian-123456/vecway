@@ -23,7 +23,7 @@ import { showSendToMainBubbleAction } from "../sidechat/handbackLogic";
 import { stageInParent } from "../sidechat/sideChatActions";
 import { useDisplayPrefs } from "../../stores/displayPrefs";
 import { claimEscape } from "../../lib/escapeClaim";
-import { collectTextSegments, quoteOccurrence, segmentOffset } from "./annotationAnchor";
+import { annotationRangeResolver, collectTextSegments, normalizeWithMap, quoteOccurrence, sameRangeEndpoints, segmentOffset } from "./annotationAnchor";
 
 import { useT } from "../../stores/language";
 import { RangeHighlightOverlay } from "./rangeHighlightGeometry";
@@ -54,15 +54,18 @@ function isSelectionInsideContainer(s: Selection | null, container: HTMLElement 
 
 interface Sel {
 	text: string;
+	anchorText?: string;
 	itemId?: string;
 	answerPart?: number;
+	annotationTurnId?: string;
 	/** Optional free-form source label (e.g. an automation draft card name). */
 	label?: string;
 	/** Which repeated match of `text` inside the message was selected (see quoteOccurrence). */
 	occurrence?: number;
 	/** Viewport-space bounding rect of the selection; re-measured on scroll while commenting. */
 	rect: DOMRect;
-	/** Detached copy of the selected range: the browser selection moves into the comment input. */
+	anchorMissing?: boolean;
+	/** Rebuilt from the stable message/turn anchor when Markdown is replaced. */
 	range: Range;
 }
 
@@ -141,13 +144,6 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 	const activeFiles = (doc.files ?? []).flatMap((path, i) => activeFileSlots.has(i + 1) ? [{ path, index: i + 1 }] : []);
 	const pendingActionRef = useRef<"submit" | "stage" | null>(null);
 	const needsInitialFocusRef = useRef(false);
-	const nativeRangeRef = useRef<Range | null>(null);
-	const [nativeRangeVersion, setNativeRangeVersion] = useState(0);
-	const clearNativeRange = useCallback(() => {
-		if (!nativeRangeRef.current) return;
-		nativeRangeRef.current = null;
-		setNativeRangeVersion((version) => version + 1);
-	}, []);
 	const idleRef = useRef<() => void>(() => {});
 	const attach = useAnnotationAttachments((added) => {
 		const result = insertAttachments(docRef.current, editorRef.current?.caret() ?? docRef.current.text.length, added);
@@ -187,16 +183,19 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 	const quoteSource = useCallback(
 		(s: Sel) =>
 			docFile
-				? { source: "doc" as const, file: docFile, text: s.text }
+				? { source: "doc" as const, file: docFile, text: s.text, anchorText: s.anchorText, occurrence: s.occurrence }
 				: {
 						source: "message" as const,
 						text: s.text,
+						anchorText: s.anchorText,
 						itemId: s.itemId,
 						answerPart: s.answerPart,
+						annotationTurnId: s.annotationTurnId,
+						anchorSessionId: sessionId,
 						occurrence: s.occurrence,
 						...(s.label ? { label: s.label } : {}),
 					},
-		[docFile],
+		[docFile, sessionId],
 	);
 
 	/** Quote + typed comment staged into the composer (no focus side-effects). */
@@ -231,13 +230,12 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 			}
 			if (mode === "stage") stageDraft();
 			clearSel();
-			clearNativeRange();
 			const cur = window.getSelection();
 			if (isSelectionInsideContainer(cur, containerRef.current)) {
 				cur?.removeAllRanges();
 			}
 		},
-		[clearSel, clearNativeRange, stageDraft, containerRef, pendingRef],
+		[clearSel, stageDraft, containerRef, pendingRef],
 	);
 
 	const startComment = (chosenTarget: AnnotationTarget) => {
@@ -246,7 +244,8 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 		if (!inSideChat) setAnnotationTarget(effective);
 		needsInitialFocusRef.current = true;
 		setDocSynced({ text: "", images: [], files: [] });
-		editorRef.current?.focus();
+		const selection = window.getSelection();
+		if (isSelectionInsideContainer(selection, containerRef.current)) selection?.removeAllRanges();
 		setCommenting(true);
 	};
 
@@ -297,40 +296,67 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 		editorRef.current.focus();
 	}, [commenting]);
 
-	const pendingRange = commenting ? (sel?.range ?? null) : null;
+	const pendingRange = commenting && !sel?.anchorMissing ? (sel?.range ?? null) : null;
+
 	useEffect(() => {
-		let raf = 0;
-		const syncSelection = () => {
-			raf = 0;
-			const root = containerRef.current;
-			const selection = window.getSelection();
-			if (commenting || !root || !selection || selection.isCollapsed || selection.rangeCount === 0) {
-				clearNativeRange();
+		if (!commenting) return;
+		const root = containerRef.current;
+		if (!root) return;
+		let frame = 0;
+		// Scrolling and layout changes move a live Range without invalidating its text.
+		let contentChanged = true;
+		const measure = () => {
+			frame = 0;
+			const current = selRef.current;
+			if (!current) return;
+			const reanchor = (contentChanged || current.anchorMissing) && (current.itemId || current.annotationTurnId || docFile);
+			contentChanged = false;
+			const match = reanchor ? annotationRangeResolver(root)({ ...current, docFile, quote: current.anchorText ?? current.text }) : null;
+			const range = reanchor ? match?.range : current.range;
+			if (!range || range.collapsed || !root.contains(range.commonAncestorContainer)) {
+				if (!current.anchorMissing) setSel({ ...current, anchorMissing: true });
 				return;
 			}
-			const range = selection.getRangeAt(0);
-			if (!root.contains(range.commonAncestorContainer)) {
-				clearNativeRange();
-				return;
-			}
-			nativeRangeRef.current = range.cloneRange();
-			setNativeRangeVersion((version) => version + 1);
+			const rect = range.getBoundingClientRect();
+			if (rect.width === 0 && rect.height === 0) return;
+			const itemId = current.itemId ?? match?.root.dataset.messageItemId;
+			const answerPart = current.itemId ? current.answerPart : itemId ? Number(match?.root.dataset.answerPart ?? 0) : current.answerPart;
+			if (!current.anchorMissing && sameRangeEndpoints(current.range, range) &&
+				current.rect.left === rect.left && current.rect.top === rect.top &&
+				current.rect.width === rect.width && current.rect.height === rect.height && itemId === current.itemId) return;
+			const next = { ...current, itemId, answerPart, annotationTurnId: itemId ? undefined : current.annotationTurnId, range, rect, anchorMissing: false };
+			selRef.current = next;
+			setSel(next);
 		};
-		const onSelectionChange = () => {
-			if (raf) return;
-			raf = requestAnimationFrame(syncSelection);
+		const schedule = () => {
+			if (!frame) frame = requestAnimationFrame(measure);
 		};
-		document.addEventListener("selectionchange", onSelectionChange);
+		const mutations = new MutationObserver((records) => {
+			if (records.every(({ target }) => (target instanceof Element ? target : target.parentElement)?.closest("[data-annotation-overlay]"))) return;
+			contentChanged ||= records.some((r) => r.type !== "attributes" || r.attributeName === "id" || r.attributeName === "data-annotation-turn-id");
+			schedule();
+		});
+		mutations.observe(root, { childList: true, subtree: true, characterData: true, attributes: true,
+			attributeFilter: ["class", "style", "id", "data-annotation-turn-id"] });
+		const resize = new ResizeObserver(schedule);
+		resize.observe(root);
+		const content = root.firstElementChild;
+		if (content) resize.observe(content);
+		window.addEventListener("scroll", schedule, true);
+		window.addEventListener("resize", schedule);
+		schedule();
 		return () => {
-			if (raf) cancelAnimationFrame(raf);
-			document.removeEventListener("selectionchange", onSelectionChange);
+			if (frame) cancelAnimationFrame(frame);
+			mutations.disconnect();
+			resize.disconnect();
+			window.removeEventListener("scroll", schedule, true);
+			window.removeEventListener("resize", schedule);
 		};
-	}, [clearNativeRange, commenting, containerRef]);
-
-
+	}, [commenting, containerRef, docFile]);
 	useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;
+		container.setAttribute("data-annotation-selectable", "");
 		let pressStartedOutside = false;
 		const onUp = (e: MouseEvent) => {
 			if (isInteractiveInput(e.target)) {
@@ -352,40 +378,50 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 				if (isSelectionInsideContainer(cur, container)) {
 					cur?.removeAllRanges();
 				}
-				if (selRef.current || nativeRangeRef.current) dismiss("stage");
+				if (selRef.current) dismiss("stage");
 				return;
 			}
 			const s = window.getSelection();
 			const text = s?.toString().trim() ?? "";
 			if (!text || !s || s.rangeCount === 0) {
-				if (selRef.current || nativeRangeRef.current) dismiss("stage");
+				if (selRef.current) dismiss("stage");
 				return;
 			}
 			const range = s.getRangeAt(0);
 			if (!container.contains(range.commonAncestorContainer)) {
-				if (selRef.current || nativeRangeRef.current) dismiss("stage");
+				if (selRef.current) dismiss("stage");
 				return;
 			}
 			const rect = range.getBoundingClientRect();
 			const node = range.commonAncestorContainer;
 			const anchorEl = node instanceof Element ? node : node.parentElement;
 			if (isInteractiveInput(anchorEl)) {
-				if (selRef.current || nativeRangeRef.current) dismiss("stage");
+				if (selRef.current) dismiss("stage");
 				return;
 			}
 			const msgEl = anchorEl?.closest<HTMLElement>('[data-message-item-id], [id^="msg-"]');
 			const rawItemId = msgEl?.dataset.messageItemId ?? (msgEl?.id.startsWith("msg-") ? msgEl.id.slice(4) : undefined);
 			const itemId = rawItemId && rawItemId !== "live" && rawItemId !== "live-answer" ? rawItemId : undefined;
 			const answerPart = msgEl?.dataset.answerPart === undefined ? undefined : Number(msgEl.dataset.answerPart);
+			const annotationTurnId = itemId ? undefined : msgEl?.dataset.annotationTurnId;
 			const label = anchorEl?.closest<HTMLElement>("[data-annotation-label]")?.dataset.annotationLabel || undefined;
 			// Remember which repeated match was selected so the marker/locate land on it.
+			let anchorText: string | undefined;
 			let occurrence: number | undefined;
-			if (msgEl && itemId) {
-				const { text: full, segments } = collectTextSegments(msgEl);
+			const quoteRoot = docFile ? container : itemId || annotationTurnId ? msgEl : null;
+			if (quoteRoot) {
+				const { text: full, segments } = collectTextSegments(quoteRoot);
 				const start = segmentOffset(segments, range.startContainer, range.startOffset);
-				if (start !== null) occurrence = quoteOccurrence(full, text, start);
+				if (start !== null) {
+					const end = segmentOffset(segments, range.endContainer, range.endOffset, true);
+					const rendered = end === null ? "" : full.slice(start, end).trim();
+					if (rendered && rendered !== text && normalizeWithMap(rendered).text !== normalizeWithMap(text).text) {
+						anchorText = rendered;
+					}
+					occurrence = quoteOccurrence(full, anchorText ?? text, start);
+				}
 			}
-			setSel({ text, itemId, answerPart, label, occurrence, rect, range: range.cloneRange() });
+			setSel({ text, anchorText, itemId, answerPart, annotationTurnId, label, occurrence, rect, range: range.cloneRange() });
 		};
 		const onDown = (e: Event) => {
 			if (e.target instanceof Element && e.target.closest(LIGHTBOX_SELECTOR)) return;
@@ -400,38 +436,15 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 			if (isSelectionInsideContainer(s, container)) {
 				s?.removeAllRanges();
 			}
-			if (selRef.current || nativeRangeRef.current) {
+			if (selRef.current) {
 				dismiss("stage");
 			}
-		};
-		let scrollRaf = 0;
-		const syncScrollRect = () => {
-			scrollRaf = 0;
-			const cur = selRef.current;
-			if (!cur) return;
-			if (!boxRef.current?.contains(document.activeElement)) return;
-			// The virtualizer may have unmounted the row: the live range then collapses
-			// into the list and measures as an empty rect. Keep the last good position.
-			const rect = cur.range.getBoundingClientRect();
-			if (cur.range.collapsed || (rect.width === 0 && rect.height === 0)) return;
-			if (
-				rect.left === cur.rect.left &&
-				rect.top === cur.rect.top &&
-				rect.width === cur.rect.width &&
-				rect.height === cur.rect.height
-			) {
-				return;
-			}
-			setSel((prev) => (prev === cur ? { ...cur, rect } : prev));
 		};
 		const onScroll = () => {
 			const cur = selRef.current;
 			if (!cur) return;
-			// Never close while the comment is being typed: re-anchor to the moved text.
-			if (boxRef.current?.contains(document.activeElement)) {
-				if (!scrollRaf) scrollRaf = requestAnimationFrame(syncScrollRect);
-				return;
-			}
+			// The geometry observer follows the draft independently of input focus.
+			if (commentingRef.current) return;
 			dismiss("stage");
 		};
 		// Capture on window: runs before any element (or React handler) can stop
@@ -440,12 +453,12 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 		window.addEventListener("mousedown", onDown, true);
 		container.addEventListener("scroll", onScroll, { passive: true });
 		return () => {
-			if (scrollRaf) cancelAnimationFrame(scrollRaf);
+			container.removeAttribute("data-annotation-selectable");
 			document.removeEventListener("mouseup", onUp);
 			window.removeEventListener("mousedown", onDown, true);
 			container.removeEventListener("scroll", onScroll);
 		};
-	}, [containerRef, dismiss]);
+	}, [containerRef, dismiss, docFile]);
 
 	const hasSel = sel !== null;
 	useLayoutEffect(() => {
@@ -499,29 +512,16 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 		window.addEventListener("keydown", onKey, true);
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [hasSel, dismiss]);
-	const nativeRange = !commenting && nativeRangeVersion > 0 ? nativeRangeRef.current : null;
-	const hasNativeRange = Boolean(nativeRange);
-	const nativeRanges = useMemo(
-		() => (nativeRange ? [nativeRange] : EMPTY_RANGES),
-		[nativeRange, nativeRangeVersion],
-	);
 	const pendingRanges = useMemo(
 		() => (pendingRange ? [pendingRange] : EMPTY_RANGES),
 		[pendingRange],
 	);
-	useEffect(() => {
-		const root = containerRef.current;
-		if (!root || !hasNativeRange) return;
-		root.setAttribute("data-native-overlay-active", "");
-		return () => root.removeAttribute("data-native-overlay-active");
-	}, [containerRef, hasNativeRange]);
 
 	return (
 		<>
-			<RangeHighlightOverlay rootRef={containerRef} ranges={nativeRanges} tone="native" />
 			<RangeHighlightOverlay rootRef={containerRef} ranges={pendingRanges} tone="pending" />
-            {sel && (
-                <SelectionBubble anchor={sel.rect} ref={boxRef} className={commenting ? "!rounded-[20px] !p-1.5" : undefined}>
+			{sel && (
+				<SelectionBubble anchor={sel.rect} ref={boxRef} className={clsx(commenting && "!rounded-[20px] !p-1.5", sel.anchorMissing && "!invisible")}>
 			{/* Read by MessageList: no auto-scroll while the annotation bubble is open. */}
 			<div data-selection-toolbar-active="true" className="contents">
 			{commenting ? (
@@ -608,7 +608,7 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 			)}
 			</div>
 		</SelectionBubble>
-            )}
-        </>
+			)}
+		</>
 	);
 });

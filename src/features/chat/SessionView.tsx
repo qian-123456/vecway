@@ -248,13 +248,14 @@ export function SessionView({
 			const live = state.sessions[sessionId];
 			const prev = previous.sessions[sessionId];
 			if (!live || live === prev) return;
-			if (live.alive !== prev?.alive || live.streaming !== prev?.streaming) {
-				void useTree.getState().refreshLeaf(sessionId);
-			}
+			// Settlement reads the leaf after the transcript, not twice in parallel.
 			if (prev?.streaming && !live.streaming) {
+				if (!live.alive) void useTree.getState().refreshLeaf(sessionId);
 				void refreshTranscript(true).then(() => {
 					if (!cancelled) loadTurns();
 				});
+			} else if (live.alive !== prev?.alive || live.streaming !== prev?.streaming) {
+				void useTree.getState().refreshLeaf(sessionId);
 			}
 		});
 		return () => {

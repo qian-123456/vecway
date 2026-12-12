@@ -19,7 +19,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 	gitSessionTurns: vi.fn(async () => []),
 	rpcPendingUi: vi.fn(async () => []),
 	rpcSend: vi.fn(async (_sessionId: string, command: { type: string }) =>
-		command.type === "get_entries" ? { data: await h.getEntries() } : {}),
+		command.type === "get_entry_ids" ? { data: await h.getEntries() } : {}),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 }));
 vi.mock("../../lib/ensureLive", () => ({ ensureLive: h.ensureLive, isResumeCancelled: () => false }));
@@ -154,12 +154,15 @@ describe("SessionView conversation tree history", () => {
 		await waitFor(() => expect(useTree.getState().leaf[SID]).toBe(model.id));
 		await waitFor(() => expect(useLive.getState().sessions[SID].items).toHaveLength(2));
 
+		h.getEntries.mockClear();
 		act(() => setLive({ streaming: true }));
 		leaf = answer.id; // Upstream advances its current leaf on append, without a navigation event.
 		act(() => setLive({ streaming: false }));
 
 		expect(await screen.findByText(user.text!)).toBeTruthy();
 		expect(await screen.findByText(answer.text!)).toBeTruthy();
+		await waitFor(() => expect(useTree.getState().leaf[SID]).toBe(answer.id));
+		expect(h.getEntries).toHaveBeenCalledOnce();
 	});
 
 	it("commits a turn whose start and end arrive before the next render", async () => {

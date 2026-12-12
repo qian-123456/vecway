@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useRef } from "react";
+import { createRef, useRef } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposer } from "../../stores/composer";
 import { SelectionToolbar } from "./SelectionToolbar";
@@ -603,30 +603,101 @@ describe("annotation typing & drag performance regressions", () => {
 		spy.mockRestore();
 	});
 
-	it("keeps data-native-overlay-active steady across selectionchange ticks without toggling off/on", async () => {
+	it("keeps native selection while dragging, then retains only the draft highlight", () => {
 		render(<Host />);
-		const stream = screen.getByTestId("stream");
-		const removeSpy = vi.spyOn(stream, "removeAttribute");
-		const node = screen.getByText(STREAM_TEXT).firstChild!;
-		const sel = window.getSelection()!;
+		selectRange(6, 11);
+		expect(window.getSelection()?.toString()).toBe("world");
+		expect(document.querySelector("[data-annotation-overlay]")).toBeNull();
 
-		const updateSel = (end: number) => {
-			const range = document.createRange();
-			range.setStart(node, 0);
-			range.setEnd(node, end);
-			sel.removeAllRanges();
-			sel.addRange(range);
-			fireEvent(document, new Event("selectionchange"));
-		};
-
-		updateSel(4);
-		await waitFor(() => expect(stream.hasAttribute("data-native-overlay-active")).toBe(true));
-		removeSpy.mockClear();
-
-		updateSel(8);
-		updateSel(12);
-		await waitFor(() => expect(stream.hasAttribute("data-native-overlay-active")).toBe(true));
-		expect(removeSpy).not.toHaveBeenCalledWith("data-native-overlay-active");
-		removeSpy.mockRestore();
+		fireEvent.click(screen.getByRole("button", { name: "批注" }));
+		expect(window.getSelection()?.isCollapsed).toBe(true);
+		expect(document.querySelector('[data-annotation-overlay="pending"]')).not.toBeNull();
+		fireEvent.keyDown(screen.getByRole("textbox", { name: "添加批注" }), { key: "Escape" });
+		expect(document.querySelector("[data-annotation-overlay]")).toBeNull();
 	});
+});
+
+it("keeps the platform quote but anchors a streaming selection across inline code and paragraphs", () => {
+	const ref = createRef<HTMLDivElement>();
+	const { container } = render(
+		<div ref={ref}>
+			<div id="msg-live-answer" data-annotation-turn-id="user-item">
+				<p>try <code>myCommand</code></p>
+				<p>next line ends here</p>
+			</div>
+			<SelectionToolbar sessionId="sess-1" containerRef={ref} />
+		</div>,
+	);
+	const code = container.querySelector("code")!;
+	fireEvent.mouseDown(code);
+	const range = document.createRange();
+	range.setStart(code.firstChild!, 0);
+	range.setEnd(container.querySelectorAll("p")[1].firstChild!, "next line".length);
+	const selection = window.getSelection()!;
+	selection.removeAllRanges();
+	selection.addRange(range);
+	const copied = selection.toString();
+	fireEvent.mouseUp(code);
+	fireEvent.click(screen.getByRole("button", { name: "批注" }));
+	fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
+	expect(annsOf("sess-1")[0]).toMatchObject({
+		text: copied,
+		anchorText: "myCommand\nnext line",
+		annotationTurnId: "user-item",
+	});
+});
+
+it("reattaches an in-progress table-cell note on live handoff and follows later scroll without replacing its input", async () => {
+	const rectSpy = vi.spyOn(Range.prototype, "getBoundingClientRect");
+	let top = 160;
+	rectSpy.mockImplementation(() => new DOMRect(80, top, 90, 20));
+	vi.stubGlobal("CSS", { highlights: new Map() });
+	vi.stubGlobal("Highlight", Set);
+	const ref = createRef<HTMLDivElement>();
+	const host = (live: boolean) => (
+		<div ref={ref}>
+			<div id="msg-unrelated" data-annotation-turn-id="other"><p>picked</p></div>
+			<div key={String(live)} id={live ? "msg-live-answer" : "msg-answer"}
+				data-message-item-id={live ? undefined : "answer"} data-answer-part={live ? undefined : "0"}
+				data-annotation-turn-id="user-item">
+				<table><tbody><tr><td>before</td><td><code>picked</code></td><td>after</td></tr></tbody></table>
+			</div>
+			<SelectionToolbar sessionId="sess-1" containerRef={ref} />
+		</div>
+	);
+	try {
+		const { container, rerender } = render(host(true));
+		const code = container.querySelector("code")!;
+		fireEvent.mouseDown(code);
+		const range = document.createRange();
+		range.selectNodeContents(code);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges(); selection.addRange(range);
+		fireEvent.mouseUp(code);
+		fireEvent.click(screen.getByRole("button", { name: "批注" }));
+		const input = screen.getByRole("textbox", { name: "添加批注" });
+		fireEvent.change(input, { target: { value: "unfinished note" } });
+		const bubble = input.closest<HTMLElement>('[data-layer="menu"]')!;
+		const oldTop = bubble.style.top;
+		top = 240;
+		rerender(host(false));
+		await waitFor(() => {
+			expect(bubble.style.top).not.toBe(oldTop);
+			const ranges = Array.from(CSS.highlights.get("annotation-pending") ?? []);
+			expect(ranges[0]?.startContainer).toBe(container.querySelector("code")!.firstChild);
+		});
+		expect(screen.getByRole("textbox", { name: "添加批注" })).toBe(input);
+		expect(document.activeElement).toBe(input);
+		expect((input as HTMLTextAreaElement).value).toBe("unfinished note");
+		const handoffTop = bubble.style.top;
+		top = 200;
+		fireEvent.scroll(ref.current!);
+		await waitFor(() => expect(bubble.style.top).not.toBe(handoffTop));
+		fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
+		expect(annsOf("sess-1")[0]).toMatchObject({ itemId: "answer", answerPart: 0, comment: "unfinished note", text: "picked" });
+	} finally {
+		cleanup();
+		rectSpy.mockRestore();
+		vi.unstubAllGlobals();
+	}
 });

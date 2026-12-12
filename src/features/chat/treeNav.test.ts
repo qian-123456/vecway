@@ -75,7 +75,7 @@ describe("startTreeResend", () => {
 		expect(useComposer.getState().drafts[SID]).toBe("original text");
 		expect(useTreeEditPending.getState().entries[SID]).toBeUndefined();
 		await vi.waitFor(() => expect(useTree.getState().leaf[SID]).toBe("root"));
-		expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "get_entries" });
+		expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "get_entry_ids" });
 	});
 
 	it("uses the transcript text when upstream sends no editorText", async () => {
@@ -198,9 +198,9 @@ describe("flat tree snapshot", () => {
 			id: `entry-${index}`, parentId: index === 0 ? null : `entry-${index - 1}`,
 		}));
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true, items: entries as never } } });
-		h.rpcSend.mockResolvedValue({ data: { entries, leafId: "entry-599" } });
+		h.rpcSend.mockResolvedValue({ data: { entries: entries.map(({ id }) => ({ id })), leafId: "entry-599" } });
 		await useTree.getState().refreshLeaf(SID);
-		expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "get_entries" });
+		expect(h.rpcSend).toHaveBeenCalledWith(SID, { type: "get_entry_ids" });
 		expect(h.rpcSend).toHaveBeenCalledOnce();
 		expect(useTree.getState().leaf[SID]).toBe("entry-599");
 	});

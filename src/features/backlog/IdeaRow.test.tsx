@@ -78,7 +78,7 @@ describe("IdeaRow overflow menu and multi-selecting", () => {
 		expect(p.onStartEdit).toHaveBeenCalledTimes(1);
 		expect(p.onToggle).not.toHaveBeenCalled();
 		expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
-		expect(screen.queryByRole("menuitem", { name: "导出为 Markdown" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: "导出" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
 	});
 
@@ -98,8 +98,10 @@ describe("IdeaRow overflow menu and multi-selecting", () => {
 
 		fireEvent.click(moreBtn);
 		expect(screen.queryByRole("menuitem", { name: "编辑" })).toBeNull();
-		fireEvent.click(screen.getByRole("menuitem", { name: "导出为 Markdown" }));
-		expect(p.onExport).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("menuitem", { name: "导出" }));
+		expect(screen.getByRole("menuitem", { name: "导出为 Markdown" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitem", { name: "直接复制" }));
+		expect(p.onExport).toHaveBeenCalledWith("copy");
 		expect(p.onToggle).not.toHaveBeenCalled();
 
 		fireEvent.click(moreBtn);

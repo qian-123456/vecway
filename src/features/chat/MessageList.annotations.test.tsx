@@ -55,6 +55,7 @@ describe("split answer annotation anchors", () => {
 			<MessageList sessionId="annotation-slices" scrollRef={ref} />
 			<SelectionToolbar sessionId="annotation-slices" containerRef={ref} />
 		</div>);
+		expect(ref.current?.hasAttribute("data-annotation-selectable")).toBe(true);
 		const roots = Array.from(container.querySelectorAll<HTMLElement>('[data-message-item-id="answer"]'));
 		const root = roots.find((el) => Number(el.dataset.answerPart) === 2 && el.textContent?.includes(quote));
 		expect(root).toBeDefined();

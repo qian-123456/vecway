@@ -669,6 +669,29 @@ fn slim_subagent_progress_frame(frame: &mut Value) {
     }
 }
 
+/// Desktop renders cumulative messages. Serialize without the duplicate event
+/// snapshot, borrowing the original so the bus still receives the full frame.
+#[derive(Clone, Copy)]
+pub(crate) struct DesktopFrame<'a>(pub &'a Value);
+
+impl serde::Serialize for DesktopFrame<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let frame = self.0;
+        if frame.get("type").and_then(Value::as_str) == Some("message_update")
+            && frame.pointer("/message/content").is_some()
+        {
+            if let Some(fields) = frame.as_object() {
+                return serializer.collect_map(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "assistantMessageEvent"),
+                );
+            }
+        }
+        frame.serialize(serializer)
+    }
+}
+
 /// True when `slim_rpc_frame` transforms `frame` for the desktop webview.
 /// Allows the production sink to avoid cloning high-frequency non-tool frames
 /// (e.g. `message_update`) when splitting desktop vs. bus delivery.
@@ -998,6 +1021,26 @@ mod tests {
                 OutEvent::Process { session_id, .. } => (session_id.as_str(), "process"),
             })
             .collect()
+    }
+
+    #[test]
+    fn desktop_stream_sends_one_snapshot_but_preserves_delta_only_frames() {
+        let message = json!({"role":"assistant", "content":[{
+            "type":"text", "text":"Streaming response. ".repeat(1024)
+        }]});
+        let mut update = json!({
+            "type":"message_update", "messageId":"m1", "message":message,
+            "assistantMessageEvent":{"type":"text_delta", "delta":"e. ", "partial":message}
+        });
+        let wire = serde_json::to_vec(&DesktopFrame(&update)).unwrap();
+        let desktop: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(
+            desktop,
+            json!({"type":"message_update", "messageId":"m1", "message":message})
+        );
+        assert_eq!(update["assistantMessageEvent"]["partial"], message);
+        update["message"] = json!({"role":"assistant"});
+        assert_eq!(serde_json::to_value(DesktopFrame(&update)).unwrap(), update);
     }
 
     #[test]

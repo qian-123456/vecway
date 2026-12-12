@@ -22,8 +22,9 @@ const BUILTIN_ROLE_IDS: ReadonlySet<string> = new Set(BUILTIN_ROLES.map((r) => r
 /** Limits and character sets mirror backend `validate_value` / `validate_name`; `is_alphanumeric` is \p{Alphabetic} or \p{N}. */
 const MAX_VALUE_CHARS = 256;
 const MAX_NAME_CHARS = 128;
-const VALUE_CHARS_RE = /^[\p{Alphabetic}\p{N}\-_.\/:+@]+$/u;
+const VALUE_CHARS_RE = /^[\p{Alphabetic}\p{N}\-_.\/:+@ ]+$/u;
 const NAME_CHARS_RE = /^[\p{Alphabetic}\p{N}\-_.]+$/u;
+const PROVIDER_CHARS_RE = /^[\p{Alphabetic}\p{N}\-_. ]+$/u;
 /** Model part of a literal selector: backend `validate_value` allows alphanumerics and - _ . / : +. */
 const MODEL_CHARS_RE = /^[\p{Alphabetic}\p{N}\-_.\/:+]+$/u;
 
@@ -203,7 +204,11 @@ export type ValueCheck = { ok: true; value: string } | { ok: false; error: strin
 export function checkAssignmentValue(raw: string): ValueCheck {
 	const value = raw.trim();
 	if (!value) return { ok: false, error: tNow("settingsModels.errValueEmpty") };
-	if (/\s/.test(value)) return { ok: false, error: tNow("settingsModels.errValueSpace") };
+	// OMP keeps interior spaces in custom provider keys. No other selector part allows them.
+	const slash = value.startsWith("@") ? -1 : value.indexOf("/");
+	if (/[^\S ]/.test(value) || value[slash - 1] === " " || value.indexOf(" ", slash + 1) !== -1) {
+		return { ok: false, error: tNow("settingsModels.errValueSpace") };
+	}
 	if (Array.from(value).length > MAX_VALUE_CHARS) {
 		return { ok: false, error: tNow("settingsModels.errValueTooLong", { max: MAX_VALUE_CHARS }) };
 	}
@@ -222,10 +227,8 @@ export function checkAssignmentValue(raw: string): ValueCheck {
 		}
 	} else {
 		// Literal `provider/model[:level]`: split at the first slash, as backend `validate_value` does.
-		const slash = value.indexOf("/");
-		if (slash < 0) return { ok: false, error: tNow("settingsModels.errModelFormatHelp") };
-		if (!NAME_CHARS_RE.test(value.slice(0, slash))) {
-			return { ok: false, error: tNow("settingsModels.errProviderChars") };
+		if (slash < 0 || !PROVIDER_CHARS_RE.test(value.slice(0, slash))) {
+			return { ok: false, error: tNow("settingsModels.errModelFormatHelp") };
 		}
 		if (!MODEL_CHARS_RE.test(value.slice(slash + 1))) {
 			return { ok: false, error: tNow("settingsModels.errModelNameChars") };

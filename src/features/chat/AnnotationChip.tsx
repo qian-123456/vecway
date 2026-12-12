@@ -195,8 +195,9 @@ function AnnotationEntry({
 						aria-label={t("chat.annotation.locateOriginal")}
 						title={t("chat.annotation.locateOriginal")}
 						onClick={() => {
-							setQuoteOccurrenceHint(a.itemId!, a.text, a.occurrence, a.answerPart);
-							scrollToItem(anchorSessionId, a.itemId!, a.text);
+							const quote = a.anchorText ?? a.text;
+							setQuoteOccurrenceHint(a.itemId!, quote, a.occurrence, a.answerPart);
+							scrollToItem(a.anchorSessionId ?? anchorSessionId, a.itemId!, quote);
 						}}
 						className={iconBtn}
 					>

@@ -4,7 +4,7 @@
  * reads and writes, so switching scope must re-read that layer, and 项目 must be
  * unreachable when there is no project to configure.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelRoleLayer, ModelRoleSnapshot } from "../../lib/contracts";
 
@@ -49,9 +49,22 @@ beforeEach(() => {
 	rolesSet.mockReset().mockRejectedValue(new Error("unused"));
 	useUi.setState({ selectedSessionId: null, lastSessionId: null });
 	useSessions.setState({ sessions: {}, workspaces: [] });
+	// The model picker's FloatingLayer measures its anchor with ResizeObserver, which jsdom lacks.
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	);
+	useModelCatalog.setState({ models: [], unavailable: [], warnings: [], status: "unverified", loading: false, error: null, refresh: () => Promise.resolve() });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
 
 describe("模型角色 scope row", () => {
 	it("disables the project scope and explains it once when there is no project", async () => {
@@ -138,6 +151,40 @@ describe("模型角色 scope row", () => {
 		await waitFor(() => expect(defaultRow.textContent).toContain("openai/gpt-5.1"));
 	});
 
+	it("saves the selected model under its spaced provider key in the project slow role", async () => {
+		const provider = "聪明 AI-散户";
+		const old = `${provider}/gpt-6-astra`;
+		const next = `${provider}/gpt-6.3-astra`;
+		const project = {
+			path: "/repo/alpha/.omp/config.yml",
+			exists: true,
+			modelRoles: { slow: old },
+			agentModelOverrides: {},
+		};
+		rolesRead.mockImplementation(async (cwd) => (cwd ? { ...SNAPSHOT, project } : SNAPSHOT));
+		rolesSet.mockResolvedValue({ ...SNAPSHOT, project: { ...project, modelRoles: { slow: next } } });
+		useSessions.setState({
+			workspaces: [{ id: "w1", name: "alpha", path: "/repo/alpha", kind: "project", sort: 0, mode: "code" }],
+		});
+		useModelCatalog.setState({
+			models: [{ provider, id: "gpt-6.3-astra", name: "gpt-6.3-astra" }],
+		});
+		render(<Harness />);
+		await waitFor(() => expect(rolesRead).toHaveBeenCalledWith("/repo/alpha", null));
+		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
+		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
+
+		const row = screen.getByTestId("role-table").querySelector('[data-row-kind="role"][data-row-name="slow"]') as HTMLElement;
+		fireEvent.click(within(row).getByRole("button"));
+		fireEvent.click(within(row).getByRole("button", { name: old }));
+		const search = screen.getByPlaceholderText("搜索模型，或直接输入模型标识…");
+		fireEvent.change(search, { target: { value: "gpt-6.3-astra" } });
+		fireEvent.click(screen.getByTitle(next));
+
+		await waitFor(() => expect(rolesSet).toHaveBeenCalledWith("/repo/alpha", "project", "modelRoles", "slow", next, null));
+		await waitFor(() => expect(within(row).getByRole("button", { name: next })).toBeTruthy());
+	});
+
 	it("re-reads the current scope from the header action", async () => {
 		render(<Harness />);
 		await waitFor(() => expect(screen.getByTestId("role-table")).toBeTruthy());
@@ -177,19 +224,6 @@ describe("模型角色 scope row", () => {
 });
 
 describe("模型角色 添加角色", () => {
-	beforeEach(() => {
-		// The model picker's FloatingLayer measures its anchor with ResizeObserver, which jsdom lacks.
-		vi.stubGlobal(
-			"ResizeObserver",
-			class {
-				observe() {}
-				unobserve() {}
-				disconnect() {}
-			},
-		);
-		useModelCatalog.setState({ models: [], unavailable: [], warnings: [], status: "unverified", loading: false, error: null, refresh: () => Promise.resolve() });
-	});
-
 	it("writes a new custom role into the shown scope and lists it", async () => {
 		rolesSet.mockResolvedValue({
 			...SNAPSHOT,

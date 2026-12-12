@@ -152,7 +152,7 @@ pub async fn rpc_send(
                 }
                 response
             } else {
-                crate::rpc::process::send_command(&handle, command).await?
+                crate::rpc::process::send_desktop_command(&handle, command).await?
             };
             if is_prompt {
                 state.emit(AppEvent::PromptSent {

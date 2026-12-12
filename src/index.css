@@ -1131,10 +1131,11 @@ pre::selection {
     text-shadow: none !important;
 }
 
-/* The geometry overlay owns the selected root while it has a valid range; other roots keep native selection paint. */
-[data-native-overlay-active]::selection,
-[data-native-overlay-active] *::selection {
-    background: transparent !important;
+/* Chat and file-preview selection is painted only by the platform. */
+[data-annotation-selectable]::selection,
+[data-annotation-selectable] *::selection {
+	background: Highlight !important;
+	color: HighlightText !important;
 }
 
 /* Global accessible focus ring for keyboard navigation, excluding text inputs. */
@@ -2220,6 +2221,22 @@ html[data-theme="lavender"] {
 }
 ::highlight(find-current) {
 	background-color: rgba(249, 115, 22, 0.62);
+}
+
+/* Range paint follows glyphs, wrapping and clipping without adding DOM to Markdown. */
+::highlight(annotation-saved) {
+	background-color: var(--annotation-saved-bg);
+}
+::highlight(annotation-pending) {
+	background-color: var(--annotation-pending-bg);
+}
+:root {
+	--annotation-saved-bg: rgb(245 158 11 / 0.28);
+	--annotation-pending-bg: rgb(14 165 233 / 0.22);
+}
+html[data-mode="dark"] {
+	--annotation-saved-bg: rgb(251 191 36 / 0.30);
+	--annotation-pending-bg: rgb(56 189 248 / 0.30);
 }
 
 /* Transient "定位到原消息" flash over the exact annotated text. */

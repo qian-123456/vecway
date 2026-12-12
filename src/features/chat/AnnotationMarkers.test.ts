@@ -56,6 +56,13 @@ describe("markerSources", () => {
 		};
 		expect(markerSources([diff, msg("m1", "q")], [])).toHaveLength(1);
 	});
+
+	it("leaves a real side-chat annotation on its original main stream", () => {
+		const other = { ...msg("side-owned", "same words"), anchorSessionId: "child" };
+		const parent = { ...msg("parent-owned", "same words"), anchorSessionId: "parent" };
+		expect(markerSources([], [other, parent], undefined, "parent").map(({ id, n }) => [id, n]))
+			.toEqual([["parent-owned", 2]]);
+	});
 });
 
 describe("document marker sources", () => {
@@ -95,6 +102,25 @@ describe("slice marker measurement", () => {
 		}
 	});
 
+	it("does not use the first document-wide result when a separate pane has the same anchor id", () => {
+		const other = document.createElement("div");
+		const container = document.createElement("div");
+		other.innerHTML = '<div id="msg-same-quote">quoted text</div>';
+		container.innerHTML = other.innerHTML;
+		document.body.append(other, container);
+		const previousRects = Range.prototype.getClientRects;
+		Range.prototype.getClientRects = () => [new DOMRect(60, 100, 80, 20)] as unknown as DOMRectList;
+		try {
+			const ranges: Range[] = [];
+			measureMarkers(container, markerSources([{ ...msg("note", "quoted text"), itemId: "same-quote" }], []), ranges);
+			expect(ranges[0]?.startContainer).toBe(container.firstElementChild!.firstChild);
+		} finally {
+			Range.prototype.getClientRects = previousRects;
+			other.remove();
+			container.remove();
+		}
+	});
+
 	it.each([
 		{ name: "syntax-highlighted line with its first token scrolled offscreen", rects: [new DOMRect(40, 100, 20, 20), new DOMRect(60, 100, 600, 20)], left: 90, top: 84 },
 		{ name: "single text fragment extending beyond both scroller edges", rects: [new DOMRect(40, 100, 600, 20)], left: 90, top: 84 },
@@ -113,12 +139,12 @@ describe("slice marker measurement", () => {
 			const sources = markerSources([{ ...msg("overflow", "1. whole long line"), itemId: "overflow" }], []);
 			const ranges: Range[] = [];
 			expect(measureMarkers(container, sources, ranges)).toMatchObject([{ left, top }]);
-			// Keep the entire quote for CSS Highlight, not only its visible token.
+			// The text paint persists even where a badge cannot be positioned.
 			expect(ranges.map((range) => range.toString())).toEqual(["1. whole long line"]);
 			Range.prototype.getClientRects = () => [new DOMRect(40, 100, 20, 20)] as unknown as DOMRectList;
 			const hiddenRanges: Range[] = [];
 			expect(measureMarkers(container, sources, hiddenRanges)).toEqual([]);
-			expect(hiddenRanges).toEqual([]);
+			expect(hiddenRanges.map((range) => range.toString())).toEqual(["1. whole long line"]);
 		} finally {
 			Range.prototype.getClientRects = previousRects;
 			boxes.mockRestore();

@@ -901,22 +901,12 @@ pub struct BacklogItem {
     pub deleted_at: Option<String>,
 }
 
-/// One image asset to copy into `<stem>-assets/` during Markdown export (§7 `backlog_export_markdown`).
+/// One image asset to copy into `<stem>.assets/` during Markdown export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BacklogExportAsset {
     pub placeholder: String,
     pub source_path: String,
-    pub file_name: String,
-}
-
-/// Result of exporting backlog items to a Markdown file (§7 `backlog_export_markdown`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BacklogExportResult {
-    pub path: String,
-    pub copied_images: usize,
-    pub missing_images: usize,
 }
 
 /// Patch for `backlog_update` (§7 D).

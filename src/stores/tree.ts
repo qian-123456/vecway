@@ -1,6 +1,6 @@
 /**
  * Per-session conversation-tree state (phase 1): the cached current leaf id
- * from `get_entries` plus the "edit & resend" draft banner state. The full entry
+ * from `get_entry_ids` plus the "edit & resend" draft banner state. The full entry
  * tree is not cached — siblings and parent chains are already in the
  * transcript items (`parentId`, §4), only `leafId` is missing there.
  * Entry identities from the confirmed tree guard against filtering newer
@@ -85,10 +85,10 @@ interface EntrySnapshot {
 	leafId: string | null;
 }
 
-/** Canonical current branch, read directly after resume and before a leaf move. */
+/** Canonical append history and current leaf, read after resume and before a leaf move. */
 export async function readEntrySnapshot(sessionId: string): Promise<EntrySnapshot> {
-	// The recursive `get_tree` exceeds the RPC JSON depth limit on long histories.
-	const response = await rpcSend(sessionId, { type: "get_entries" }) as { data: EntrySnapshot };
+	// Desktop projects flat `get_entries` in Rust, avoiding both recursive trees and full history IPC.
+	const response = await rpcSend(sessionId, { type: "get_entry_ids" }) as { data: EntrySnapshot };
 	return response.data;
 }
 

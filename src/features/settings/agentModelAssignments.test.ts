@@ -158,6 +158,7 @@ describe("checkAssignmentValue", () => {
 			"@smol:high",
 			"anthropic/claude-opus-4-5:high",
 			"openai/gpt-4o",
+			"聪明 AI-散户/gpt-6.3-astra:high",
 			"pi/smol",
 			"@image:high",
 			"openai/gpt-image-1:high",
@@ -173,6 +174,12 @@ describe("checkAssignmentValue", () => {
 	it("refuses what the backend write check refuses", () => {
 		for (const value of ["", "   ", "@smol, @slow", "*", "*:high", "a b", "x@y", "@", "@:high", "a/b$"]) {
 			expect(checkAssignmentValue(value).ok).toBe(false);
+		}
+	});
+
+	it("rejects spaces outside the provider key and other whitespace inside it", () => {
+		for (const value of ["a /b", "a/ b", "a/b c", "@a b", "@a:high low", "a\tb/c", "a\nb/c", "a\u00a0b/c"]) {
+			expect(checkAssignmentValue(value).ok, value).toBe(false);
 		}
 	});
 

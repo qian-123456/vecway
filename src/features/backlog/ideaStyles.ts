@@ -1,6 +1,9 @@
 import { Bug, Lightbulb } from "lucide-react";
 import type { BacklogKind } from "../../lib/contracts";
 
+export const IDEA_MENU_ITEM =
+	"flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap";
+
 /** Solid accent-filled pill action; `--accent` is the theme's primary fill. */
 export const PILL_PRIMARY =
 	"inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] shadow-sm transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:cursor-not-allowed disabled:bg-[var(--bg-hover)] disabled:text-[var(--text-dim)] disabled:shadow-none disabled:active:scale-100";

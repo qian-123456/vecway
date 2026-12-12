@@ -1229,20 +1229,6 @@ export function splitAroundSteers<T extends { kind: string }>(
 }
 
 /**
- * Layout of an in-flight turn once its final answer has started streaming —
- * the same shape a committed turn renders: activity folded behind the
- * disclosure, interim prose on the thread column, then the answer.
- */
-export interface LiveTurnLayout<T> {
-	/** Everything except assistant prose: thinking, tools, notices, steers. */
-	activity: T[];
-	/** Assistant prose written before the answer. */
-	prose: T[];
-	/** The answer being written; null while the turn is still working. */
-	answer: T | null;
-}
-
-/**
  * The step the model is writing as its (possible) final answer: the turn's
  * trailing step when it is non-empty assistant prose. A tool call or reasoning
  * arriving after it proves it was interim prose, so it stops being a candidate.
@@ -1254,22 +1240,3 @@ export function liveAnswerCandidate<T extends { kind: string; text?: string }>(
 	return last && last.kind === "text" && (last.text ?? "").trim() !== "" ? last : null;
 }
 
-/**
- * Splits live steps into the committed-turn layout. Before the answer starts
- * (`answerStarted` false) everything stays in `activity` in arrival order.
- */
-export function splitLiveTurn<T extends { kind: string; text?: string }>(
-	steps: T[],
-	answerStarted: boolean,
-): LiveTurnLayout<T> {
-	const answer = answerStarted ? liveAnswerCandidate(steps) : null;
-	if (!answer) return { activity: steps, prose: [], answer: null };
-	const activity: T[] = [];
-	const prose: T[] = [];
-	for (const step of steps) {
-		if (step === answer) continue;
-		if (step.kind === "text" || step.kind === "narration") prose.push(step);
-		else activity.push(step);
-	}
-	return { activity, prose, answer };
-}

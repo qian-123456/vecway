@@ -21,7 +21,6 @@ import {
 	splitInterimProse,
 	splitInterimProseBySteer,
 	liveAnswerCandidate,
-	splitLiveTurn,
 	turnRequestItems,
 	type TurnBlock,
 	type TurnStep,
@@ -880,11 +879,9 @@ describe("think tags inside assistant text", () => {
 	});
 });
 
-describe("splitLiveTurn", () => {
+describe("liveAnswerCandidate", () => {
 	const think = { id: "t", kind: "thinking" };
 	const tool = { id: "c", kind: "tool" };
-	const steer = { id: "s", kind: "steer", text: "also" };
-	const interim = { id: "p", kind: "text", text: "Looking at the files." };
 	const answer = { id: "a", kind: "text", text: "Done: it works." };
 
 	it("treats the trailing non-empty text step as the answer candidate", () => {
@@ -893,28 +890,6 @@ describe("splitLiveTurn", () => {
 		expect(liveAnswerCandidate([think])).toBeNull();
 		expect(liveAnswerCandidate([{ id: "e", kind: "text", text: "  \n" }])).toBeNull();
 		expect(liveAnswerCandidate([])).toBeNull();
-	});
-
-	it("keeps every step in arrival order until the answer starts", () => {
-		const steps = [think, interim, tool, answer];
-		const out = splitLiveTurn(steps, false);
-		expect(out.activity).toBe(steps);
-		expect(out.prose).toEqual([]);
-		expect(out.answer).toBeNull();
-	});
-
-	it("folds activity and lifts interim prose once the answer starts", () => {
-		const out = splitLiveTurn([think, interim, tool, steer, answer], true);
-		expect(out.activity).toEqual([think, tool, steer]);
-		expect(out.prose).toEqual([interim]);
-		expect(out.answer).toBe(answer);
-	});
-
-	it("stays unfolded when the turn does not end in prose", () => {
-		const steps = [answer, tool];
-		const out = splitLiveTurn(steps, true);
-		expect(out.answer).toBeNull();
-		expect(out.activity).toBe(steps);
 	});
 });
 

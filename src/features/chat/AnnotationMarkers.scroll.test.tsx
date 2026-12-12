@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposer } from "../../stores/composer";
@@ -33,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	useComposer.setState({ annotations: {} });
 });
 
@@ -77,5 +78,71 @@ describe("AnnotationMarkers nested scrolling", () => {
 		useComposer.getState().updateAnnotation("s1", "a", "edited comment");
 		await waitFor(() => expect(badge()!.getAttribute("aria-label")).toContain("edited comment"));
 		expect(rectsSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe("saved quote painting", () => {
+	function highlightedRanges() {
+		return Array.from(CSS.highlights.get("annotation-saved") ?? []);
+	}
+	beforeEach(() => {
+		vi.stubGlobal("CSS", { highlights: new Map() });
+		vi.stubGlobal("Highlight", Set);
+	});
+
+	it("keeps only saved text ranges through additions, removal, and a replaced Markdown tree", async () => {
+		const ref = createRef<HTMLDivElement>();
+		const host = (version: number) => (
+			<div ref={ref}>
+				<div id="msg-m1" key={version}>
+					<p>some needle text here</p>
+					<p>second quote</p>
+					<p>try <code>myCommand</code></p><p>next line ends here</p>
+				</div>
+				<AnnotationMarkers sessionId="s1" containerRef={ref} />
+			</div>
+		);
+		const { container, rerender, unmount } = render(host(1));
+		await waitFor(() => expect(highlightedRanges().map(String)).toEqual(["needle text"]));
+		act(() => {
+			useComposer.getState().addAnnotation("s1", { source: "message", itemId: "m1", text: "second quote" });
+			useComposer.getState().addAnnotation("s1", { source: "message", itemId: "m1", text: "myCommand\n\nnext line" });
+		});
+		await waitFor(() => expect(highlightedRanges().map(String)).toEqual(["needle text", "second quote", "myCommandnext line"]));
+		expect(highlightedRanges()[2].startContainer).toBe(container.querySelector("code")!.firstChild);
+		expect(highlightedRanges()[2].endOffset).toBe("next line".length);
+
+		act(() => useComposer.getState().removeAnnotation("s1", "a"));
+		rerender(host(2));
+		await waitFor(() => {
+			expect(highlightedRanges().map(String)).toEqual(["second quote", "myCommandnext line"]);
+			expect(highlightedRanges()[1].startContainer).toBe(container.querySelector("code")!.firstChild);
+		});
+		unmount();
+		expect(highlightedRanges()).toEqual([]);
+	});
+
+	it("moves a streaming mark only to the persisted answer of the same turn", async () => {
+		useComposer.setState({ annotations: { s1: [{
+			id: "live-note", source: "message", annotationTurnId: "turn-a", text: "needle text",
+		}] } });
+		const ref = createRef<HTMLDivElement>();
+		const host = (live: boolean) => (
+			<div ref={ref}>
+				<div id="msg-unrelated" data-message-item-id="unrelated" data-annotation-turn-id="turn-b">needle text</div>
+				{live ? <div key="live" id="msg-live-answer" data-annotation-turn-id="turn-a">some needle text here</div> : (
+					<div key="saved" id="msg-answer-answer-part-2" data-message-item-id="answer" data-answer-part="2" data-annotation-turn-id="turn-a">some needle text here</div>
+				)}
+				<AnnotationMarkers sessionId="s1" containerRef={ref} />
+			</div>
+		);
+		const { container, rerender } = render(host(true));
+		await waitFor(() => expect(highlightedRanges()[0]?.startContainer).toBe(container.querySelector("#msg-live-answer")!.firstChild));
+		rerender(host(false));
+		await waitFor(() => {
+			expect(highlightedRanges().map(String)).toEqual(["needle text"]);
+			expect(highlightedRanges()[0].startContainer).toBe(container.querySelector("#msg-answer-answer-part-2")!.firstChild);
+			expect(useComposer.getState().annotations.s1[0]).toMatchObject({ itemId: "answer", answerPart: 2 });
+		});
 	});
 });

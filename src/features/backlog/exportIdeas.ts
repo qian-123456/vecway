@@ -1,6 +1,7 @@
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { BacklogExportAsset, BacklogItem, SessionMeta, Settings } from "../../lib/contracts";
-import { copyText, errMsg } from "../../lib/dialogs";
+import { errMsg } from "../../lib/dialogs";
 import { backlogExportMarkdown } from "../../lib/ipc";
 import { sessionDisplayName } from "../../lib/sessionName";
 import { toast } from "../../lib/toast";
@@ -10,7 +11,7 @@ import { groupIdeasByProject, projectDisplayName, projectRoot } from "./ideasLog
 import { refImagePaths } from "./ideaTokens";
 
 const EXPORT_TOAST_TTL_MS = 6000;
-const STORED_IMAGE_TAG = /\[图片:\s*([^\]]+?)\s*\]/g;
+const STORED_ATTACHMENT_TAG = /\[图片:\s*([^\]]+?)\s*\]|\[(?:文件|File)(?:\s*#\d+)?:\s*([^\]]+?)\s*\]/gu;
 
 export interface IdeasExportTarget {
 	/** Resolved target directory, or null when no project or custom directory is available. */
@@ -18,13 +19,8 @@ export interface IdeasExportTarget {
 	fileName: string;
 	/** Default path passed to the save dialog or used directly when `directSave` is true. */
 	defaultPath: string;
-	/** True when a custom export directory is configured and "ask before saving" is off. */
+	/** Use the configured export directory without prompting for each file. */
 	directSave: boolean;
-}
-
-export interface BuiltIdeasMarkdown {
-	markdown: string;
-	assets: BacklogExportAsset[];
 }
 
 function formatDateStamp(now: Date): string {
@@ -55,12 +51,14 @@ function joinPath(dir: string, fileName: string): string {
 }
 
 function markdownTarget(path: string): string {
-	return /[\s()]/.test(path) ? `<${path}>` : path;
+	const escaped = path.replace(/[%#?<>&\\\u0000-\u001f\u007f]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+	return /[\s()]/.test(escaped) ? `<${escaped}>` : escaped;
 }
 
-function baseFileName(path: string, fallback: string): string {
-	const seg = path.split(/[/\\]/).filter(Boolean).pop() ?? "";
-	return seg || fallback;
+function localImageTarget(path: string): string {
+	if (path.startsWith("/")) return markdownTarget(path);
+	if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)) return markdownTarget(path.replaceAll("\\", "/"));
+	throw new Error(tNow("backlog.exportImagePathNotAbsolute", { path }));
 }
 
 /**
@@ -92,40 +90,40 @@ export function resolveIdeasExportTarget(
 
 /**
  * Render one or more backlog items into an agent-ready Markdown document.
- * Image tags resolve inline to their local disk paths so local coding agents can read them directly.
+ * By default images link to their original local paths; file export supplies bundle placeholders.
  */
 export function buildIdeasMarkdown(
 	items: readonly BacklogItem[],
 	sessions: Record<string, SessionMeta>,
 	now: Date = new Date(),
-): BuiltIdeasMarkdown {
-	const assets: BacklogExportAsset[] = [];
+	imageTarget: (path: string) => string = localImageTarget,
+): string {
 	let imgIndex = 0;
 
-	const resolveImageLink = (rawPath: string): string => {
-		const path = rawPath.trim();
+	const resolveImageLink = (path: string): string => {
 		imgIndex += 1;
 		const label = tNow("backlog.imageMarker", { index: imgIndex });
-		return `![${label}](${markdownTarget(path)})`;
+		return `![${label}](${imageTarget(path)})`;
 	};
 
 	const renderBody = (item: BacklogItem): string => {
 		const seen = new Set<string>();
-		let body = item.text.replace(STORED_IMAGE_TAG, (_m, p: string) => {
-			const clean = p.trim();
-			seen.add(clean);
-			return resolveImageLink(clean);
-		});
-		const legacyImages = refImagePaths(item.refs).filter((p) => !seen.has(p.trim()));
-		if (legacyImages.length > 0) {
-			const tail = legacyImages.map((p) => resolveImageLink(p)).join(" ");
-			body = body.trim().length > 0 ? `${body.trimEnd()} ${tail}` : tail;
-		}
-		return body.replace(/\[(?:文件|File)(?:\s*#\d+)?:\s*([^\]]+?)\s*\]/gu, (_m, raw: string) => {
-			const path = raw.trim();
-			const label = baseFileName(path, path).replace(/[\[\]\\]/g, "\\$&");
+		let body = item.text.replace(STORED_ATTACHMENT_TAG, (_m, image: string | undefined, file: string | undefined) => {
+			if (image !== undefined) {
+				const path = image.trim();
+				seen.add(path);
+				return resolveImageLink(path);
+			}
+			const path = (file ?? "").trim();
+			const label = (path.split(/[/\\]/).pop() || path).replace(/[\[\]\\]/g, "\\$&");
 			return `[${label}](${markdownTarget(path)})`;
-		}).trim();
+		});
+		for (const path of refImagePaths(item.refs)) {
+			if (seen.has(path)) continue;
+			seen.add(path);
+			body = `${body.trimEnd()} ${resolveImageLink(path)}`;
+		}
+		return body.trim();
 	};
 
 	const renderContextLines = (item: BacklogItem, indent: string): string[] => {
@@ -180,7 +178,7 @@ export function buildIdeasMarkdown(
 		if (ctx.length > 0) {
 			lines.push("", `## ${tNow("backlog.exportContextHeading")}`, ...ctx);
 		}
-		return { markdown: `${lines.join("\n").trimEnd()}\n`, assets };
+		return `${lines.join("\n").trimEnd()}\n`;
 	}
 
 	const distinctProjects = [...new Set(items.map((i) => projectRoot(i.projectDir)))];
@@ -223,14 +221,22 @@ export function buildIdeasMarkdown(
 		}
 	}
 
-	return { markdown: `${lines.join("\n").trimEnd()}\n`, assets };
+	return `${lines.join("\n").trimEnd()}\n`;
 }
 
-/**
- * Export one or more backlog items to a Markdown file and surface a toast with
- * a one-click "Copy path" action. Never mutates item status.
- * Returns true when a file was written, false if the user cancelled or failed.
- */
+export async function copyIdeasMarkdown(items: readonly BacklogItem[], sessions: Record<string, SessionMeta>): Promise<boolean> {
+	if (items.length === 0) return false;
+	try {
+		await writeText(buildIdeasMarkdown(items, sessions));
+		toast.success(tNow("backlog.exportBodyCopied"));
+		return true;
+	} catch (err) {
+		toast.error(tNow("backlog.exportBodyCopyFailed", { error: errMsg(err) }));
+		return false;
+	}
+}
+
+/** Returns true once the file is saved, even if copying its path fails. Never mutates item status. */
 export async function exportIdeasToMarkdown(
 	items: readonly BacklogItem[],
 	opts: {
@@ -245,40 +251,32 @@ export async function exportIdeasToMarkdown(
 		}
 		const settings = useSettings.getState().settings;
 		const target = resolveIdeasExportTarget(items, opts.currentProject, settings);
-		const { markdown, assets } = buildIdeasMarkdown(items, opts.sessions);
-
-		let savePath: string | null = null;
-		let overwrite = false;
-		if (target.directSave) {
-			savePath = target.defaultPath;
-			overwrite = false;
-		} else {
-			savePath = await saveDialog({
-				title: tNow("backlog.exportDialogTitle"),
-				defaultPath: target.defaultPath,
-				filters: [{ name: "Markdown", extensions: ["md"] }],
-			});
-			overwrite = true;
-		}
+		const savePath = target.directSave
+			? target.defaultPath
+			: await saveDialog({
+					title: tNow("backlog.exportDialogTitle"),
+					defaultPath: target.defaultPath,
+					filters: [{ name: "Markdown", extensions: ["md"] }],
+				});
 		if (!savePath) return false;
 
-		const result = await backlogExportMarkdown(savePath, markdown, overwrite, assets);
-		const savedName = baseFileName(result.path, target.fileName);
-		const message =
-			result.missingImages > 0
-				? tNow("backlog.exportSuccessMissingImages", { name: savedName, missing: result.missingImages })
-				: result.copiedImages > 0
-					? tNow("backlog.exportSuccessWithImages", { name: savedName, images: result.copiedImages })
-					: tNow("backlog.exportSuccess", { name: savedName });
-
-		toast.success(message, EXPORT_TOAST_TTL_MS, {
-			label: tNow("backlog.copyExportPath"),
-			onClick: () => {
-				void copyText(result.path, { label: tNow("backlog.copiedExportPath") }).catch((e: unknown) => {
-					toast.error(tNow("backlog.exportFailed", { error: errMsg(e) }));
-				});
-			},
+		const assets = new Map<string, BacklogExportAsset>();
+		let namespace: string | undefined;
+		const markdown = buildIdeasMarkdown(items, opts.sessions, undefined, (path) => {
+			const existing = assets.get(path);
+			if (existing) return existing.placeholder;
+			namespace ??= crypto.randomUUID();
+			const placeholder = `__VECWAY_ASSET_${namespace}_${assets.size + 1}__`;
+			assets.set(path, { placeholder, sourcePath: path });
+			return placeholder;
 		});
+		const path = await backlogExportMarkdown(savePath, markdown, [...assets.values()]);
+		try {
+			await writeText(path);
+			toast.success(tNow("backlog.exportSuccess", { path }), EXPORT_TOAST_TTL_MS);
+		} catch (err) {
+			toast.error(tNow("backlog.exportSavedCopyFailed", { path, error: errMsg(err) }), EXPORT_TOAST_TTL_MS);
+		}
 		return true;
 	} catch (err) {
 		toast.error(tNow("backlog.exportFailed", { error: errMsg(err) }));

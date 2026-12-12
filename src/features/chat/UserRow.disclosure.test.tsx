@@ -12,7 +12,7 @@ vi.mock("./imageTokens", async (orig) => ({
 vi.mock("../../lib/ipc", () => ({
 	validatePath: vi.fn(async (): Promise<PathCheck> => ({ exists: true, isDir: false, size: 2048 })),
 	rpcSend: vi.fn(async (_sessionId: string, command: { type: string }) =>
-		command.type === "get_entries" ? { data: { entries: [], leafId: null } } : {}),
+		command.type === "get_entry_ids" ? { data: { entries: [], leafId: null } } : {}),
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 	imageContentsFromPaths: vi.fn(async () => [{ type: "image", mimeType: "image/png", data: "fixture-image-bytes" }]),
 	treeNavigate: vi.fn(async () => ({ cancelled: false, editorText: "" })),

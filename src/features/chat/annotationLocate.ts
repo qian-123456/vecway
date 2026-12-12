@@ -2,7 +2,7 @@
  * Used by "定位到原消息": scroll to the exact quote, flash it, and report whether
  * it was found so callers can fall back to highlighting the whole message. */
 
-import { collectTextSegments, locateQuote, messageQuoteRoot, segmentRange } from "./annotationAnchor";
+import { collectTextSegments, locateExactQuote, locateQuote, messageQuoteRoot, normalizeWithMap, segmentRange } from "./annotationAnchor";
 import { scrollBehavior } from "../../lib/motion";
 
 const LOCATE_HIGHLIGHT = "annotation-locate";
@@ -44,7 +44,8 @@ export function findQuoteRange(itemId: string, quote: string): Range | null {
 	const el = messageQuoteRoot(itemId, hint?.answerPart);
 	if (!el) return null;
 	const { text, segments } = collectTextSegments(el);
-	const hit = locateQuote(text, quote, hint?.occurrence);
+	const normalized = normalizeWithMap(text);
+	const hit = locateExactQuote(normalized, quote, hint?.occurrence) ?? locateQuote(normalized, quote, hint?.occurrence);
 	if (!hit) return null;
 	// One-shot: the hint only serves the click that set it (kept while the text is still rendering).
 	occurrenceHints.delete(key);

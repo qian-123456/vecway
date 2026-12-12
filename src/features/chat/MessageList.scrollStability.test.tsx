@@ -60,6 +60,7 @@ beforeEach(() => {
 			disconnect() {}
 		},
 	);
+	vi.stubGlobal("CSS", { ...globalThis.CSS, escape: (value: string) => value });
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
 	vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
 	useLive.setState({ sessions: {} });
@@ -69,6 +70,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
@@ -109,6 +111,44 @@ function attachScrollMetrics(
 }
 
 describe("MessageList streaming scroll stability", () => {
+	it.each([false, true])("keeps the same reply pixels when the committed footer changes height (detached=%s)", (detached) => {
+		vi.useFakeTimers();
+		const sid = "anchor-handoff";
+		const question = makeItem({ id: "u1", kind: "user", text: "Describe the work" });
+		const text = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} of the answer.`).join("\n\n");
+		const store = useLive.getState();
+		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame });
+		store.setItems(sid, [question], 1);
+		frame({ type: "agent_start" });
+		frame({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text }] } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const { container } = render(<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} /></div>);
+		const el = scrollRef.current!;
+		const ctl = attachScrollMetrics(el, { scrollHeight: 2600, clientHeight: 600, initialScrollTop: 2000 });
+		el.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+		const rect = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this.id === "msg-live-answer") return new DOMRect(0, 1750 - el.scrollTop, 800, 800);
+			if (this.dataset.messageItemId === "a1") return new DOMRect(0, 1768 - el.scrollTop, 800, 850);
+			return rect.call(this);
+		});
+		if (detached) {
+			fireEvent.wheel(el, { deltaY: -180 });
+			el.scrollTop = 1800;
+		}
+		fireEvent.scroll(el);
+		const topBefore = container.querySelector("#msg-live-answer")!.getBoundingClientRect().top;
+		act(() => {
+			ctl.setScrollHeight(2672);
+			frame({ type: "agent_end" });
+			store.appendItems(sid, [makeItem({ id: "a1", kind: "assistant", text, stopReason: "stop" })], 2);
+		});
+		const committed = container.querySelector('[data-message-item-id="a1"]')!;
+		expect(committed.getBoundingClientRect().top).toBe(topBefore);
+		act(() => vi.advanceTimersByTime(1));
+		expect(committed.getBoundingClientRect().top).toBe(topBefore);
+	});
+
 	it("never jumps back to the turn start when a tall streamed reply finishes while following", () => {
 		const longReply = Array.from(
 			{ length: 40 },

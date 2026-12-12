@@ -1,4 +1,4 @@
-import { Check, CornerDownLeft, Download, MessageCircle, MoreHorizontal, Pencil, RotateCcw, Trash2, Undo2 } from "lucide-react";
+import { Check, CornerDownLeft, MessageCircle, MoreHorizontal, Pencil, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import type { BacklogItem, BacklogKind, SessionMeta } from "../../lib/contracts";
@@ -6,11 +6,13 @@ import { sessionDisplayName } from "../../lib/sessionName";
 import { useT } from "../../stores/language";
 import { IdeaEditBox } from "./IdeaEditBox";
 import { IdeaTextView } from "./IdeaEditor";
+import { IdeaExportMenu, type IdeaExportMode } from "./IdeaExportMenu";
 import { refImagePaths } from "./ideaTokens";
 import { deleteIdeas, purgeIdeas, restoreIdeas, setIdeasStatus } from "./ideasActions";
 import { formatAddedTime, type IdeaPhase, trashDaysLeft } from "./ideasLogic";
 import {
 	CHIP,
+	IDEA_MENU_ITEM as MENU_ITEM_BTN,
 	KIND_META,
 	PILL_DANGER,
 	PILL_OUTLINE,
@@ -22,9 +24,6 @@ import {
 /** Compact round controls; the content row reserves their width even when hidden. */
 const ICON_BTN =
 	"inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-dim)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
-
-const MENU_ITEM_BTN =
-	"flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap";
 
 export interface IdeaRowProps {
 	item: BacklogItem;
@@ -48,7 +47,7 @@ export interface IdeaRowProps {
 	onCancelEdit: () => void;
 	onFill: () => void;
 	onOpenInNewSession: () => void;
-	onExport: () => void;
+	onExport: (mode: IdeaExportMode) => void;
 	onOpenSession: (sessionId: string) => void;
 }
 
@@ -184,18 +183,7 @@ export function IdeaRow(p: IdeaRowProps) {
 								className="min-w-[164px] rounded-xl p-1 shadow-apple-modal hairline"
 							>
 								<div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-0.5">
-									<button
-										type="button"
-										role="menuitem"
-										onClick={() => {
-											setMenuOpen(false);
-											p.onExport();
-										}}
-										className={MENU_ITEM_BTN}
-									>
-										<Download className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
-										{t("backlog.exportMarkdown")}
-									</button>
+									<IdeaExportMenu parentOpen={menuOpen} onDismissParent={() => setMenuOpen(false)} onExport={p.onExport} />
 									{(phase === "pending" || phase === "review") && (
 										<button
 											type="button"

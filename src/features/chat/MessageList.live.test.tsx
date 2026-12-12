@@ -69,7 +69,7 @@ const streamingMessage = (thinking: string) =>
 		content: [{ type: "thinking", thinking }],
 	}) as never;
 
-const mount = (sessionId: string, props: { transcriptError?: string; onRetryTranscript?: () => void } = {}) => {
+const mount = (sessionId: string, props: { transcriptError?: string; onRetryTranscript?: () => void; onHoldTimeout?: () => void } = {}) => {
 	const scrollRef = createRef<HTMLDivElement>();
 	return render(
 		<div ref={scrollRef}>
@@ -579,6 +579,17 @@ describe("MessageList live turn", () => {
 			expect(header.textContent).not.toMatch(/已处理/);
 		});
 
+		it("does not add an empty tail disclosure when the bridge still reports streaming with only a child running", () => {
+			setSubagents({ sa1: { status: "running", label: "scout", parentToolCallId: "task1" } });
+			useLive.setState(({ sessions }) => ({ sessions: { s1: { ...sessions.s1, streaming: true } } }));
+			const { container } = mount("s1");
+			const reply = screen.getByText("waiting");
+			const headers = screen.getAllByRole("button", { name: /正在处理|已处理/ });
+			expect(headers).toHaveLength(1);
+			expect(headers[0].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(container.querySelector("#msg-live")).toBeNull();
+		});
+
 		it("settles on a duration covering the subagents once they finish", () => {
 			setSubagents({
 				sa1: {
@@ -696,6 +707,63 @@ describe("new side chat inherited history boundary", () => {
 });
 
 describe("agent_end answer handoff", () => {
+	it("folds real activity and lays out known file changes with the first answer frame, before agent_end", () => {
+		const steps = persisted();
+		steps[1] = { ...steps[1], toolCalls: [{ id: "c1", name: "edit", args: { path: "src/app.ts" }, intent: null }] };
+		steps[2] = { ...steps[2], toolResult: { toolCallId: "c1", toolName: "edit", text: "edited", isError: false, details: null } };
+		const store = useLive.getState();
+		store.setItems("s1", steps, 3);
+		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: "s1", frame });
+		frame({ type: "agent_start" });
+		const { container } = mount("s1");
+		expect(screen.getByRole("button", { name: /正在处理/ }).getAttribute("aria-expanded")).toBe("true");
+		act(() => frame({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Updated the app." }] } }));
+		const liveAnswer = container.querySelector("#msg-live-answer")!;
+		expect(within(liveAnswer as HTMLElement).getByText("Updated the app.")).toBeTruthy();
+		expect(screen.getByRole("button", { name: /正在处理/ }).getAttribute("aria-expanded")).toBe("false");
+		expect(liveAnswer.querySelector("[data-turn-diff-card]")).not.toBeNull();
+		act(() => frame({ type: "agent_end" }));
+		expect(container.querySelector("#msg-live-answer")).toBe(liveAnswer);
+		expect(screen.getByRole("button", { name: /已处理/ }).getAttribute("aria-expanded")).toBe("false");
+		expect(liveAnswer.querySelector("[data-turn-diff-card]")).not.toBeNull();
+		act(() => store.appendItems("s1", [item({ id: "answer", kind: "assistant", text: "Updated the app.", stopReason: "stop" })], 4));
+		expect(container.querySelector("#msg-live")).toBeNull();
+		expect(screen.getAllByText("Updated the app.")).toHaveLength(1);
+		expect(container.querySelectorAll("[data-turn-diff-card]")).toHaveLength(1);
+	});
+
+	it("keeps the selected live reply in place until the annotation toolbar closes", async () => {
+		const sid = "annotated-live-answer";
+		const store = useLive.getState();
+		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame });
+		store.setItems(sid, [item({ id: "u1", kind: "user", text: "Explain the result" })], 1);
+		frame({ type: "agent_start" });
+		frame({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Text being annotated." }] } });
+		const onHoldTimeout = vi.fn();
+		const { container } = mount(sid, { onHoldTimeout });
+		const selected = screen.getByText("Text being annotated.");
+		const toolbar = document.createElement("div");
+		toolbar.dataset.selectionToolbarActive = "true";
+		document.body.appendChild(toolbar);
+		vi.useFakeTimers();
+		try {
+			act(() => {
+				frame({ type: "agent_end" });
+				store.appendItems(sid, [item({ id: "a1", kind: "assistant", text: "Text being annotated.", stopReason: "stop" })], 2);
+			});
+			expect(screen.getByText("Text being annotated.")).toBe(selected);
+			expect(container.querySelector("#msg-live-answer")?.getAttribute("data-annotation-turn-id")).toBe("u1");
+			act(() => { vi.advanceTimersByTime(4600); });
+			expect(onHoldTimeout).not.toHaveBeenCalled();
+		} finally {
+			toolbar.remove();
+			act(() => { vi.advanceTimersByTime(250); });
+			vi.useRealTimers();
+		}
+		await waitFor(() => expect(container.querySelector("#msg-live-answer")).toBeNull());
+		expect(screen.getByText("Text being annotated.").closest('[data-message-item-id="a1"]')?.getAttribute("data-annotation-turn-id")).toBe("u1");
+	});
+
 	it.each(["message_update", "message_end"] as const)("keeps %s prose readable after real agent_end until delayed history arrives", (frameType) => {
 		vi.useFakeTimers();
 		try {
@@ -704,6 +772,8 @@ describe("agent_end answer handoff", () => {
 			useLive.getState().reduceFrame({ sessionId: "s1", frame: { type: frameType, message: { role: "assistant", id: "answer-request", completedAt: 2000, stopReason: "stop", content: [{ type: "text", text: "The final visible answer" }] } } });
 			const { container } = mount("s1");
 			expect(screen.getByText("The final visible answer")).toBeTruthy();
+			expect(container.querySelector("#msg-live-answer")?.textContent).toContain("The final visible answer");
+			expect(screen.queryByRole("button", { name: /正在处理|已处理/ })).toBeNull();
 			const reserve = "[data-answer-footer-placeholder]";
 			const statReserve = "[data-answer-stats-placeholder]";
 			const copy = { name: tNow("chat.undo.copyReply") };

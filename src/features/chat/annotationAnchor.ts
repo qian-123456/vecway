@@ -72,10 +72,10 @@ export function quoteNeedles(quote: string): string[] {
 	return needles;
 }
 
-/** Normalised-text start index of every non-overlapping `needle` match. */
+/** Normalised-text start index of every match, including overlapping repeats. */
 function needleMatches(hayText: string, needle: string): number[] {
 	const out: number[] = [];
-	for (let i = hayText.indexOf(needle); i >= 0; i = hayText.indexOf(needle, i + needle.length)) {
+	for (let i = hayText.indexOf(needle); i >= 0; i = hayText.indexOf(needle, i + 1)) {
 		out.push(i);
 	}
 	return out;
@@ -118,6 +118,24 @@ export function locateQuote(
 	return null;
 }
 
+/** Saved highlights require the whole quote; a prefix is only a navigation hint. */
+export function locateExactQuote(hay: NormalizedText, quote: string, occurrence?: number) {
+	const full = normalizeWithMap(quote).text;
+	if (!full) return null;
+	let start: number;
+	if (occurrence === undefined) {
+		start = hay.text.indexOf(full);
+	} else {
+		const firstLine = quoteNeedles(quote)[0];
+		start = hay.text.indexOf(firstLine);
+		for (let i = 0; i < occurrence && start !== -1; i++) {
+			start = hay.text.indexOf(firstLine, start + 1);
+		}
+	}
+	if (start < 0 || !hay.text.startsWith(full, start)) return null;
+	return { start: hay.map[start], end: hay.map[start + full.length - 1] + 1 };
+}
+
 /**
  * Which repeated match of `quote` the user selected: the number of earlier
  * matches before raw offset `rawStart` of `text`. Undefined when the quote
@@ -144,16 +162,23 @@ export function segmentOffset(
 	segments: readonly TextSegment<Text>[],
 	node: Node,
 	offset: number,
+	end = false,
 ): number | null {
 	const seg = segments.find((s) => s.node === node);
 	if (seg) return seg.start + offset;
 	if (node.nodeType === Node.ELEMENT_NODE) {
-		// Boundary between children: use the first text segment at/after it.
-		const child = node.childNodes[offset];
-		const next = segments.find(
-			(s) => child && (child === s.node || child.contains(s.node)),
-		);
-		if (next) return next.start;
+		// A selection boundary can sit after an inline element or between blocks.
+		const boundary = document.createRange();
+		boundary.setStart(node, offset);
+		boundary.collapse(true);
+		if (end) {
+			for (let i = segments.length - 1; i >= 0; i--) {
+				const segment = segments[i];
+				if (boundary.comparePoint(segment.node, segment.length) <= 0) return segment.start + segment.length;
+			}
+			return null;
+		}
+		return segments.find((s) => boundary.comparePoint(s.node, 0) >= 0)?.start ?? null;
 	}
 	return null;
 }
@@ -266,4 +291,60 @@ export function segmentRange<T extends Node>(
 	range.setStart(ends.startNode, ends.startOffset);
 	range.setEnd(ends.endNode, ends.endOffset);
 	return range;
+}
+
+export interface AnnotationQuoteAnchor {
+	quote: string;
+	itemId?: string;
+	answerPart?: number;
+	annotationTurnId?: string;
+	docFile?: string;
+	occurrence?: number;
+}
+
+/** Reuses collected text within one measurement of the mounted stream. */
+export function annotationRangeResolver(container: HTMLElement) {
+	const items = new Map<HTMLElement, { normalized: NormalizedText; segments: TextSegment<Text>[] }>();
+	let turnRoots: NodeListOf<HTMLElement> | undefined;
+	const quoteIn = (root: HTMLElement, source: AnnotationQuoteAnchor) => {
+		let item = items.get(root);
+		if (!item) {
+			const { text, segments } = collectTextSegments(root);
+			item = { segments, normalized: normalizeWithMap(text) };
+			items.set(root, item);
+		}
+		const hit = locateExactQuote(item.normalized, source.quote, source.occurrence);
+		const range = hit && segmentRange(item.segments, hit.start, hit.end);
+		return range ? { root, range } : null;
+	};
+	return (source: AnnotationQuoteAnchor) => {
+		if (source.docFile) return quoteIn(container, source);
+		if (source.itemId) {
+			const id = answerPartAnchorId(source.itemId, source.answerPart);
+			const first = container.ownerDocument.getElementById(id);
+			if (first && container.contains(first)) return quoteIn(first, source);
+			if (!first && container.isConnected) return null;
+			// A parallel pane can own the first occurrence of the DOM id.
+			for (const root of container.querySelectorAll<HTMLElement>("[id]")) {
+				if (root.id === id) return quoteIn(root, source);
+			}
+			return null;
+		}
+		if (!source.annotationTurnId) return null;
+		turnRoots ??= container.querySelectorAll<HTMLElement>("[data-annotation-turn-id]");
+		let match: { root: HTMLElement; range: Range } | null = null;
+		for (const root of turnRoots) {
+			if (root.dataset.annotationTurnId !== source.annotationTurnId) continue;
+			const candidate = quoteIn(root, source);
+			if (!candidate) continue;
+			if (match) return null;
+			match = candidate;
+		}
+		return match;
+	};
+}
+
+export function sameRangeEndpoints(a: Range, b: Range): boolean {
+	return a.startContainer === b.startContainer && a.startOffset === b.startOffset &&
+		a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 }

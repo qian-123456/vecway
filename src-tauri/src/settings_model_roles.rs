@@ -1500,9 +1500,8 @@ fn valid_level(level: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-fn validate_value(raw: &str) -> Result<String, String> {
-    const INVALID: &str =
-        "模型值只允许 @角色名[:层级] 或 provider/model[:thinking]，不含空白、引号与逗号";
+fn validate_value(raw: &str) -> Result<(), String> {
+    const INVALID: &str = "模型值只允许 @角色名[:层级] 或 provider/model[:thinking]；仅供应商名称内部可含普通空格，不允许引号或逗号";
     if raw.is_empty() || raw != raw.trim() || raw.chars().count() > MAX_VALUE_CHARS {
         return Err(INVALID.to_string());
     }
@@ -1514,7 +1513,7 @@ fn validate_value(raw: &str) -> Result<String, String> {
             None => true,
         };
         return match validate_name(role) {
-            Ok(_) if level_ok => Ok(raw.to_string()),
+            Ok(_) if level_ok => Ok(()),
             _ => Err(INVALID.to_string()),
         };
     }
@@ -1522,15 +1521,16 @@ fn validate_value(raw: &str) -> Result<String, String> {
         return Err(INVALID.to_string());
     };
     let provider_ok = !provider.is_empty()
+        && !provider.ends_with(' ')
         && provider
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '));
     let model_ok = !model.is_empty()
         && model
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '+'));
     if provider_ok && model_ok {
-        Ok(raw.to_string())
+        Ok(())
     } else {
         Err(INVALID.to_string())
     }
@@ -1540,30 +1540,27 @@ fn parse_op(table: &str, name: &str, value: Option<String>) -> Result<EditOp, St
     let table = Table::parse(table)?;
     let name = validate_name(name)?;
     Ok(match value {
-        Some(raw) => EditOp::Set {
-            table,
-            name,
-            value: validate_value(&raw)?,
-        },
+        Some(value) => {
+            validate_value(&value)?;
+            EditOp::Set { table, name, value }
+        }
         None => EditOp::Remove { table, name },
     })
 }
 
-/// Validates one stored selector value: either a single selector, or a comma list of selectors
-/// (`selector_text` joins omp's string arrays with `,`). Whitespace is refused outright: the
-/// stored projection never contains any.
+/// Validates a selector or a comma-separated list (`selector_text` joins omp's string
+/// arrays with `,`). Each entry must already be in its canonical form without padding.
 pub(crate) fn validate_value_list(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("模型值不能为空".to_string());
     }
-    if raw.chars().any(char::is_whitespace) {
-        return Err("模型值不能包含空白；逗号列表请用半角逗号紧邻连接".to_string());
-    }
-    let parts: Vec<&str> = raw.split(',').collect();
-    if parts.iter().any(|part| part.is_empty()) {
-        return Err("模型值列表不能包含空项".to_string());
-    }
-    for part in parts {
+    for part in raw.split(',') {
+        if part.is_empty() {
+            return Err("模型值列表不能包含空项".to_string());
+        }
+        if part != part.trim() {
+            return Err("模型值首尾不能包含空白；逗号列表请用半角逗号紧邻连接".to_string());
+        }
         validate_value(part)?;
     }
     Ok(raw.to_string())
@@ -2460,6 +2457,24 @@ mod tests {
         assert!(validate_value("anthropic/claude-sonnet-4-5:high").is_ok());
         assert!(validate_value("x y").is_err());
         assert!(validate_value("a@b").is_err());
+        let value = "聪明 AI-散户/gpt-6.3-astra:high";
+        let list = format!("@smol,{value}");
+        assert_eq!(validate_value_list(&list).unwrap(), list);
+        for invalid in [
+            " a/b",
+            "a /b",
+            "a/ b",
+            "a/b c",
+            "@a b",
+            "@a:high low",
+            "a\tb/c",
+            "a\nb/c",
+            "a\u{a0}b/c",
+            "a\0b/c",
+            "a\"b/c",
+        ] {
+            assert!(validate_value(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     /// omp reads a role as either a scalar or a list (joined with `,`), so a
@@ -2560,15 +2575,12 @@ mod tests {
             project_dir: Some(project.clone()),
         };
 
-        write_edit(
-            &ctx,
-            Scope::Project,
-            &set(Table::ModelRoles, "smol", "p/fast"),
-        )
-        .expect("project set");
+        let choice = "聪明 AI-散户/gpt-6.3-astra:high";
+        let op = parse_op("modelRoles", "smol", Some(choice.to_string())).expect("valid selector");
+        write_edit(&ctx, Scope::Project, &op).expect("project set");
         assert_eq!(
             fs::read_to_string(project.join(".omp/config.yml")).expect("project file"),
-            "modelRoles:\n  smol: \"p/fast\"\n"
+            "modelRoles:\n  smol: \"聪明 AI-散户/gpt-6.3-astra:high\"\n"
         );
         assert_eq!(
             fs::read_to_string(agent_dir.join("config.yml")).expect("global file"),
@@ -2578,7 +2590,7 @@ mod tests {
         let snapshot = build_snapshot(&ctx, Some("anthropic/session")).expect("snapshot");
         let json = serde_json::to_value(&snapshot).expect("json");
         assert_eq!(json["global"]["modelRoles"]["smol"], "g/fast");
-        assert_eq!(json["project"]["modelRoles"]["smol"], "p/fast");
+        assert_eq!(json["project"]["modelRoles"]["smol"], choice);
         let agents = json["agents"].as_array().expect("agents array");
         let proj = agents
             .iter()
@@ -2586,7 +2598,7 @@ mod tests {
             .expect("project agent discovered");
         assert_eq!(proj["source"], "project");
         assert_eq!(proj["declaredModel"], "@smol");
-        assert_eq!(proj["effectiveModel"], "p/fast");
+        assert_eq!(proj["effectiveModel"], choice);
         assert_eq!(proj["effectiveSource"], "project");
         let scout = agents
             .iter()

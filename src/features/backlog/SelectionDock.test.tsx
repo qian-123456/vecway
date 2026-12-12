@@ -50,8 +50,10 @@ describe("SelectionDock single-row layout and overflow menu", () => {
 
 		const more = screen.getByRole("button", { name: "更多批量操作" });
 		fireEvent.click(more);
+		fireEvent.click(screen.getByRole("menuitem", { name: "导出" }));
+		expect(screen.getByRole("menuitem", { name: "直接复制" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("menuitem", { name: "导出为 Markdown" }));
-		expect(p.onExport).toHaveBeenCalledTimes(1);
+		expect(p.onExport).toHaveBeenCalledWith("markdown");
 
 		fireEvent.click(more);
 		fireEvent.click(screen.getByRole("menuitem", { name: "标记为已完成" }));
@@ -62,15 +64,17 @@ describe("SelectionDock single-row layout and overflow menu", () => {
 		expect(p.onDelete).toHaveBeenCalledTimes(1);
 	});
 
-	it("surfaces direct Export button in finished phase and keeps reopen/delete in overflow menu", () => {
+	it("opens the same export menu from the finished-phase pill and keeps reopen in overflow", () => {
 		const p = makeProps({ phase: "finished", allSelected: true });
 		render(<SelectionDock {...p} />);
 		expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "导出" }));
-		expect(p.onExport).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole("menuitem", { name: "导出为 Markdown" })).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitem", { name: "直接复制" }));
+		expect(p.onExport).toHaveBeenCalledWith("copy");
 
 		fireEvent.click(screen.getByRole("button", { name: "更多批量操作" }));
-		expect(screen.queryByRole("menuitem", { name: "导出为 Markdown" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: "导出" })).toBeNull();
 		fireEvent.click(screen.getByRole("menuitem", { name: "放回待处理" }));
 		expect(p.onReopen).toHaveBeenCalledTimes(1);
 	});

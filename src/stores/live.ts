@@ -2836,6 +2836,9 @@ function slimPreviewItem(item: TranscriptItem): TranscriptItem {
 		...item,
 		text,
 		thinking,
+		// Structured parts carry a second copy of the same full answer. When
+		// truncated, render the preview from the bounded text fields instead.
+		assistantParts: text === item.text && thinking === item.thinking ? item.assistantParts : undefined,
 		toolCalls,
 		toolResult,
 	};
@@ -2877,7 +2880,7 @@ export function extractTailPreviewItems(
 		preview = [slimPreviewItem(scoped[lastUser]), ...preview.slice(-(MAX_TAIL_PREVIEW_ITEMS - 1))];
 	}
 	// Enforce per-session preview byte cap by shedding oldest items first.
-	while (preview.length > 2 && transcriptWeight(preview, MAX_SINGLE_TAIL_PREVIEW_BYTES) > MAX_SINGLE_TAIL_PREVIEW_BYTES) {
+	while (preview.length && transcriptWeight(preview, MAX_SINGLE_TAIL_PREVIEW_BYTES) > MAX_SINGLE_TAIL_PREVIEW_BYTES) {
 		preview = preview.slice(1);
 	}
 	return preview;

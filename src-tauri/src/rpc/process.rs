@@ -20,7 +20,7 @@ use crate::diagnostics::{self, DiagnosticEvent};
 use crate::rpc::frame::{ChunkReassembler, MAX_REASSEMBLED_CEILING};
 use crate::rpc::frame_batch::{
     clear_live_tool_details, needs_desktop_projection, record_live_tool_frame, slim_rpc_frame,
-    slim_rpc_frame_legacy, FrameBatcher, DEFAULT_BATCH_WINDOW,
+    slim_rpc_frame_legacy, DesktopFrame, FrameBatcher, DEFAULT_BATCH_WINDOW,
 };
 use crate::state::{AppEvent, AppState};
 use crate::{paths, rpc};
@@ -57,28 +57,27 @@ pub struct PendingMap {
 
 struct PendingReply {
     sender: oneshot::Sender<Value>,
+    mode: ReplyMode,
+}
+
+enum ReplyMode {
+    Full,
+    EntryIds,
+    IdeaPrompt,
     /// An acknowledged withdrawal invalidates the removed prompt's completion ticket.
-    withdrawal: Option<String>,
+    Withdrawal(String),
 }
 
 impl PendingMap {
     pub fn insert(&self, id: String) -> oneshot::Receiver<Value> {
-        self.insert_with_withdrawal(id, None)
+        self.insert_with_mode(id, ReplyMode::Full)
     }
 
-    fn insert_with_withdrawal(
-        &self,
-        id: String,
-        withdrawal: Option<String>,
-    ) -> oneshot::Receiver<Value> {
+    fn insert_with_mode(&self, id: String, mode: ReplyMode) -> oneshot::Receiver<Value> {
         let (tx, rx) = oneshot::channel();
-        self.map.lock().insert(
-            id,
-            PendingReply {
-                sender: tx,
-                withdrawal,
-            },
-        );
+        self.map
+            .lock()
+            .insert(id, PendingReply { sender: tx, mode });
         rx
     }
 
@@ -90,10 +89,10 @@ impl PendingMap {
 
     /// Resolve a pending request, computing/cloning `value` only if `id` is
     /// actually awaiting a response (and outside the map lock).
-    fn resolve_with(&self, id: &str, make_value: impl FnOnce(Option<String>) -> Value) -> bool {
+    fn resolve_with(&self, id: &str, make_value: impl FnOnce(ReplyMode) -> Value) -> bool {
         let reply = self.map.lock().remove(id);
         if let Some(reply) = reply {
-            let _ = reply.sender.send(make_value(reply.withdrawal));
+            let _ = reply.sender.send(make_value(reply.mode));
             return true;
         }
         false
@@ -590,6 +589,23 @@ pub(crate) fn automation_status_from_frame(frame: &Value) -> Option<Value> {
     }
 }
 
+/// Project from the borrowed OMP frame before the pending reply takes ownership.
+fn entry_ids_response(frame: &Value) -> Value {
+    let Some(entries) = frame["data"]["entries"].as_array() else {
+        return frame.clone();
+    };
+    let ids = entries
+        .iter()
+        .map(|entry| json!({"id": entry["id"]}))
+        .collect();
+    let mut response = json!({
+        "type": "response", "id": frame["id"], "command": frame["command"], "success": true,
+        "data": {"leafId": frame["data"]["leafId"]}
+    });
+    response["data"]["entries"] = Value::Array(ids);
+    response
+}
+
 /// Apply one inbound logical frame to handle state (no emission).
 /// Testable without a running process.
 pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
@@ -612,13 +628,17 @@ pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
     match ty {
         "response" => {
             if let Some(id) = frame.get("id").and_then(Value::as_str) {
-                handle.pending.resolve_with(id, |withdrawal| {
-                    if let Some(request) = withdrawal {
-                        if frame.get("success").and_then(Value::as_bool) == Some(true)
-                            && frame.pointer("/data/removed").and_then(Value::as_bool) == Some(true)
+                handle.pending.resolve_with(id, |mode| {
+                    match mode {
+                        ReplyMode::EntryIds if frame["success"] == true => {
+                            return entry_ids_response(frame);
+                        }
+                        ReplyMode::Withdrawal(request)
+                            if frame["success"] == true && frame["data"]["removed"] == true =>
                         {
                             handle.prompt_results.remove(&request);
                         }
+                        _ => {}
                     }
                     frame.clone()
                 });
@@ -725,26 +745,16 @@ pub(crate) fn sink_from_state(state: &AppState) -> OutSink {
             #[serde(rename_all = "camelCase")]
             struct RpcFrameOut<'a> {
                 session_id: &'a str,
-                frame: &'a Value,
+                frame: DesktopFrame<'a>,
             }
-            if needs_desktop_projection(&frame) {
-                let desktop_frame = slim_rpc_frame(frame.clone());
-                let _ = state.app.emit(
-                    "rpc:frame",
-                    RpcFrameOut {
-                        session_id: &session_id,
-                        frame: &desktop_frame,
-                    },
-                );
-            } else {
-                let _ = state.app.emit(
-                    "rpc:frame",
-                    RpcFrameOut {
-                        session_id: &session_id,
-                        frame: &frame,
-                    },
-                );
-            }
+            let desktop = needs_desktop_projection(&frame).then(|| slim_rpc_frame(frame.clone()));
+            let _ = state.app.emit(
+                "rpc:frame",
+                RpcFrameOut {
+                    session_id: &session_id,
+                    frame: DesktopFrame(desktop.as_ref().unwrap_or(&frame)),
+                },
+            );
             state.emit(AppEvent::RpcFrame {
                 session_id,
                 frame: Arc::new(frame),
@@ -1233,7 +1243,21 @@ impl CommandObservation {
 /// awaiting the response allows concurrent host commands (such as an abort or
 /// model switch) to be dispatched while a long command (e.g. `compact`) runs.
 pub async fn send_command(handle: &Arc<SessionHandle>, command: Value) -> Result<Value, String> {
-    send_command_inner(handle, command, None, None, false)
+    send_command_inner(handle, command, None, None, ReplyMode::Full)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// Desktop-only shorthand. Dispatch and guard checks see only the native command.
+pub(super) async fn send_desktop_command(
+    handle: &Arc<SessionHandle>,
+    mut command: Value,
+) -> Result<Value, String> {
+    if command["type"] != "get_entry_ids" {
+        return send_command(handle, command).await;
+    }
+    command["type"] = json!("get_entries");
+    send_command_inner(handle, command, None, None, ReplyMode::EntryIds)
         .await
         .map(|(response, _)| response)
 }
@@ -1245,7 +1269,7 @@ pub(crate) async fn send_command_with_timeout(
     command: Value,
     timeout: Duration,
 ) -> Result<Value, String> {
-    send_command_inner(handle, command, None, Some(timeout), false)
+    send_command_inner(handle, command, None, Some(timeout), ReplyMode::Full)
         .await
         .map(|(response, _)| response)
 }
@@ -1255,7 +1279,7 @@ pub(crate) async fn send_automation_resume(
     command: Value,
     attempt: &str,
 ) -> Result<Value, String> {
-    send_command_inner(handle, command, Some(attempt), None, false)
+    send_command_inner(handle, command, Some(attempt), None, ReplyMode::Full)
         .await
         .map(|(response, _)| response)
 }
@@ -1265,7 +1289,7 @@ pub(crate) async fn send_idea_prompt(
     handle: &Arc<SessionHandle>,
     command: Value,
 ) -> Result<(Value, Option<oneshot::Receiver<Value>>), String> {
-    send_command_inner(handle, command, None, None, true).await
+    send_command_inner(handle, command, None, None, ReplyMode::IdeaPrompt).await
 }
 
 async fn send_command_inner(
@@ -1273,7 +1297,7 @@ async fn send_command_inner(
     mut command: Value,
     automation_resume: Option<&str>,
     timeout_override: Option<Duration>,
-    track_prompt_result: bool,
+    mut mode: ReplyMode,
 ) -> Result<(Value, Option<oneshot::Receiver<Value>>), String> {
     let mut observation = CommandObservation::new(&command);
     let mut prompt_result = None;
@@ -1303,17 +1327,17 @@ async fn send_command_inner(
             }
             let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
             command["id"] = json!(id);
-            let withdrawal = if command["type"] == "remove_queued_message" {
-                command
+            if command["type"] == "remove_queued_message" {
+                if let Some(request) = command
                     .as_object_mut()
                     .and_then(|fields| fields.remove("withdrawnIdeaPrompt"))
                     .and_then(|value| value.as_str().map(str::to_owned))
-            } else {
-                None
-            };
-            let rx = handle
-                .pending
-                .insert_with_withdrawal(id.clone(), withdrawal);
+                {
+                    mode = ReplyMode::Withdrawal(request);
+                }
+            }
+            let track_prompt_result = matches!(mode, ReplyMode::IdeaPrompt);
+            let rx = handle.pending.insert_with_mode(id.clone(), mode);
             if track_prompt_result {
                 prompt_result = Some((id.clone(), handle.prompt_results.insert(id.clone())));
             }
@@ -2544,7 +2568,7 @@ mod tests {
         let mut receipt = handle.prompt_results.insert("original".into());
         let _withdrawal = handle
             .pending
-            .insert_with_withdrawal("remove".into(), Some("original".into()));
+            .insert_with_mode("remove".into(), ReplyMode::Withdrawal("original".into()));
         apply_frame(
             &handle,
             &json!({"type":"response","id":"other","success":true,"data":{"removed":true}}),
@@ -2600,6 +2624,99 @@ mod tests {
         let resp = json!({"id": "req_1", "type": "response", "success": true, "data": {"x": 1}});
         apply_frame(&h, &resp);
         assert_eq!(rx.blocking_recv().unwrap(), resp);
+    }
+
+    #[test]
+    fn get_entry_ids_tool_history_json_bytes() {
+        let h = test_handle();
+        let rx = h
+            .pending
+            .insert_with_mode("req_1".into(), ReplyMode::EntryIds);
+        let text = "file.ts:44: example entry\n".repeat(160);
+        let entries: Vec<_> = (0..600)
+            .map(|i| {
+                json!({
+                    "id": format!("h{i:04}"), "type": "message",
+                    "message": {"role": "toolResult", "content": [{"type": "text", "text": text}]}
+                })
+            })
+            .collect();
+        let frame = json!({
+            "type": "response", "id": "req_1", "command": "get_entries", "success": true,
+            "data": {"entries": entries, "leafId": "h0599"}
+        });
+        apply_frame(&h, &frame);
+        let projected = rx.blocking_recv().unwrap();
+        let before = serde_json::to_vec(&frame).unwrap().len();
+        let after = serde_json::to_vec(&projected).unwrap().len();
+        println!("600 tool results, total JSON bytes: get_entries={before}, get_entry_ids={after}");
+        assert!(after * 100 < before);
+        let ids: Vec<_> = (0..600)
+            .map(|i| json!({"id": format!("h{i:04}")}))
+            .collect();
+        assert_eq!(
+            projected,
+            json!({
+                "type": "response", "id": "req_1", "command": "get_entries", "success": true,
+                "data": {"entries": ids, "leafId": "h0599"}
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn get_entry_ids_is_scoped_to_the_desktop_request_and_preserves_errors() {
+        let (stdin_tx, mut stdin) = mpsc::unbounded_channel();
+        let h = Arc::new(SessionHandle {
+            stdin_tx,
+            pid: 4_000_000_002,
+            ..SessionHandle::for_test()
+        });
+        rpc::AUTOMATION_RESUME_GUARDS
+            .lock()
+            .insert(h.pid, "entries".into());
+        let full = json!({
+            "entries": [{"id":"b", "type":"label"}, {"id":"a", "type":"message"}], "leafId":null
+        });
+        for (kind, success) in [
+            ("get_entry_ids", true),
+            ("get_entries", true),
+            ("get_entry_ids", false),
+        ] {
+            let send = send_desktop_command(&h, json!({"type":kind, "since":"cursor"}));
+            tokio::pin!(send);
+            let line = tokio::select! {
+                line = stdin.recv() => line.unwrap(),
+                result = &mut send => panic!("read refused before dispatch: {result:?}"),
+            };
+            let sent: Value = serde_json::from_str(&line).unwrap();
+            let id = sent["id"].as_str().unwrap();
+            assert_eq!(
+                sent,
+                json!({"type":"get_entries", "since":"cursor", "id":id})
+            );
+            let mut frame = json!({
+                "type":"response", "command":"get_entries", "id":id, "success":success
+            });
+            if success {
+                frame["data"] = full.clone();
+            } else {
+                frame["code"] = json!("session_busy");
+                frame["error"] = json!("busy");
+            }
+            apply_frame(&h, &frame);
+            let result = send.await;
+            if !success {
+                assert_eq!(result.unwrap_err(), "session_busy: busy");
+            } else if kind == "get_entries" {
+                assert_eq!(result.unwrap(), frame);
+            } else {
+                assert_eq!(
+                    result.unwrap()["data"],
+                    json!({"entries":[{"id":"b"},{"id":"a"}], "leafId":null})
+                );
+            }
+        }
+        rpc::clear_automation_resume_guard(h.pid, "entries");
     }
 
     #[test]

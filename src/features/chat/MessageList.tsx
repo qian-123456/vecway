@@ -1,4 +1,4 @@
-import { isAnnotating } from "./annotationActive";
+import { isAnnotating, useValueFrozenWhileAnnotating } from "./annotationActive";
 import { openImageOrExplain } from "./imageAvailability";
 import { renderUserTextWithChips, stripImageMarkers } from "./userTextChips";
 import { isHandbackPrompt, trimSideChatItems } from "./sideChatView";
@@ -82,7 +82,6 @@ import {
 	ANSWER_TEXT_CLASS,
 	ANSWER_WRAP_CLASS,
 	ExecutionDisclosure,
-	LiveDisclosure,
 	TurnSteps,
 	type StepShape,
 	type TurnStatsPlan,
@@ -116,7 +115,6 @@ import {
 	noticeLabel,
 	noticeSummary,
 	splitInterimProseBySteer,
-	splitLiveTurn,
 	turnRequestItems,
 	type HistoryTurnRow,
 	type TurnBlock,
@@ -162,7 +160,6 @@ import {
 	durationWithSubagents,
 	turnSubagentSpan,
 } from "./turnSubagents";
-import { useAnswerStarted } from "./useAnswerStarted";
 import { captureReadingAnchor, restoreReadingAnchor, useScrollRetention, type ReadingAnchor } from "./useScrollRetention";
 import { subscribePaneResize } from "../../stores/paneResize";
 import { snapshotInItems } from "./streamSnapshot";
@@ -195,6 +192,14 @@ const TAIL_SETTLE_FOLLOW_MS = 800;
 const MAX_BLANK_HEALS = 2;
 /** Ignore passive involuntary scroll events right after detached handoff restoration. */
 const HANDOFF_SCROLL_SUPPRESS_MS = 200;
+
+/** Prose and steering do not own an execution disclosure. */
+function isExecutionStep(step: StepShape): boolean {
+	return step.kind !== "steer" && (
+		(step.kind !== "text" && step.kind !== "narration") ||
+		Boolean(step.item && step.item.kind !== "assistant")
+	);
+}
 
 const asObj = (v: unknown): Record<string, unknown> =>
 	typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
@@ -977,6 +982,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	versions,
 	holdingLiveTurn = false,
 	liveAnswerFolded = false,
+	joinsNextAnswer = false,
 }: {
 	sessionId: string;
 	/** One part of a turn (the whole turn when it is not split). */
@@ -1000,12 +1006,14 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	holdingLiveTurn?: boolean;
 	/** Persisted steps can fold once StreamingRow below begins streaming the final answer. */
 	liveAnswerFolded?: boolean;
+	/** The next virtual slice or the streaming row continues this answer. */
+	joinsNextAnswer?: boolean;
 }) {
 	const { t } = useT();
 	const [forceOpenSteps, setForceOpenSteps] = useState(false);
 	const [retryingTurn, setRetryingTurn] = useState(false);
 	const streamingThisTurn = useLive(
-		(s) => isLatestTurn === true && s.sessions[sessionId]?.streaming === true,
+		(s) => isLatestTurn === true && Boolean(s.sessions[sessionId]?.streaming || s.sessions[sessionId]?.streamingMessage),
 	);
 	const selecting = useShareSelection((s) => s.sessionId === sessionId);
 	const userSelected = useShareSelection(
@@ -1021,7 +1029,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	}, [block.turn.userItem?.ts]);
 	// The parent's turn can end while its subagents keep going; then the title
 	// stays live and the final duration covers the subagents' span.
-	const awaitingSubagents = subagentsRunning === true && !streamingThisTurn;
+	const awaitingSubagents = subagentsRunning === true && (!streamingThisTurn || Boolean(block.turn.answerItem));
 	// The in-flight turn ticks on the live store's clock, the same one the
 	// streaming row used before this header took over.
 	const liveTurnStartedAt = useLive((s) =>
@@ -1069,7 +1077,8 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 		? segments.reduce((acc, s, i) => (s.type === "steps" && s.folded.length > 0 ? i : acc), -1)
 		: -1;
 	const inProgress =
-		streamingThisTurn && !block.turn.answerItem && block.turn.intermediateSteps.length > 0;
+		(streamingThisTurn || holdingLiveTurn) && !block.turn.answerItem && block.turn.intermediateSteps.some(isExecutionStep);
+	const clampBriefProse = useValueFrozenWhileAnnotating(!awaitingSubagents && (!streamingThisTurn || liveAnswerFolded));
 
 	// One model request per assistant message in the turn; the answer's own
 	// request renders under the answer body instead of inside the steps.
@@ -1232,8 +1241,11 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 		}
 	};
 
+	// Consecutive answer slices share the same paragraph gap as a single
+	// streaming Markdown body. Only the outer edges need row padding.
+	const continuesAnswer = (block.answerSliceIndex ?? 0) > 0;
 	return (
-		<div className="flex flex-col py-1">
+		<div className={clsx("flex flex-col", !continuesAnswer && "pt-1", !joinsNextAnswer && "pb-1")}>
 			{/* User query bubble (absent when the turn has no visible user message) */}
 			{block.userItem && (
 				<ShareSelectable
@@ -1271,7 +1283,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								sessionId={sessionId}
 								steps={seg.folded}
 								durationMs={isFirst ? turnDurationMs : undefined}
-								isStreaming={inProgress ? isFirst : isLast && streamingThisTurn && !block.turn.answerItem}
+								isStreaming={streamingThisTurn && !block.turn.answerItem && (inProgress ? isFirst : isLast)}
 								awaitingSubagents={isFirst && awaitingSubagents}
 								liveOpen={inProgress && !liveAnswerFolded}
 								hideHeader={inProgress && !liveAnswerFolded && !isFirst}
@@ -1289,10 +1301,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 						{seg.prose.map((step) => {
 							if (step.kind !== "text" && step.kind !== "narration") return null;
 							const body = <Markdown text={stripImageMarkers(step.text)} sessionId={sessionId} />;
-							const brief =
-								!streamingThisTurn &&
-								!awaitingSubagents &&
-								isBriefToolTransition(step, segments.slice(si + 1));
+							const brief = clampBriefProse && isBriefToolTransition(step, segments.slice(si + 1));
 							return (
 								<div
 									key={step.id}
@@ -1369,6 +1378,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 				<div
 					id={answerPartAnchorId(block.answerItem.id, block.answerSliceIndex)}
 					data-message-item-id={block.answerItem.id}
+					data-annotation-turn-id={block.turn.userItem?.id}
 					data-answer-part={block.answerSliceIndex}
 					className={ANSWER_WRAP_CLASS}
 				>
@@ -1633,6 +1643,10 @@ const StreamingRow = React.memo(function StreamingRow({
 	onScrollRequest,
 	showTimer,
 	holding,
+	joinPreviousRow,
+	traceGutter,
+	annotationTurnId,
+	canWaitForModel,
 	persistedCallIds,
 	persistedSteps = EMPTY_STEPS,
 	persistedRequestTimes,
@@ -1645,6 +1659,10 @@ const StreamingRow = React.memo(function StreamingRow({
 	onScrollRequest?: () => void;
 	/** False when the latest turn's disclosure already shows the live timer. */
 	showTimer: boolean;
+	joinPreviousRow: boolean;
+	traceGutter?: boolean;
+	annotationTurnId?: string;
+	canWaitForModel: boolean;
 	/** The stream ended; the row paints its last snapshot until the committed
 	 * turn replaces it. */
 	holding: boolean;
@@ -1960,7 +1978,7 @@ const StreamingRow = React.memo(function StreamingRow({
 			: undefined;
 		return { visibleSteps, visiblePlan };
 	}, [steps, statsPlan, persistedCallIds, persistedRequestTimes, liveRequests]);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (holding) return;
 		const evidence: LiveHandoffEvidence = [];
 		const proseByRequest = new Map<string | undefined, string[]>();
@@ -1998,61 +2016,55 @@ const StreamingRow = React.memo(function StreamingRow({
 	if (!holding) endedAtRef.current = null;
 	else if (endedAtRef.current === null) endedAtRef.current = Date.now();
 
-	// Final answer start: the activity folds into the disclosure and the turn
-	// takes the committed layout (disclosure, interim prose, answer), so the
-	// commit itself changes nothing but the title and the footer. When
-	// `!showTimer` (persisted intermediate steps already sit in TurnBlockRow
-	// above), also fold as soon as only the final answer candidate remains here.
-	const rawCandidate = liveAnswerCandidate(visibleSteps);
-	// Even a short reply may finish before the disclosure folds. Budget its
-	// action row as soon as the candidate is shown and retain it while held.
-	const reserveAnswerFooter = rawCandidate !== null && !selecting && !isForkDraftId(sessionId);
-	const candidateRequestId = rawCandidate?.kind === "text" ? rawCandidate.requestId : undefined;
+	// Prose enters the same answer slot on its first token. If more work
+	// follows, it becomes interim prose; agent_end alone never reclassifies it.
+	const answer = liveAnswerCandidate(visibleSteps);
+	const reserveAnswerFooter = answer !== null && !selecting && !isForkDraftId(sessionId);
+	const candidateRequestId = answer?.kind === "text" ? answer.requestId : undefined;
 	const candidateStat = candidateRequestId
 		? visiblePlan?.requests.find((r) => r.id === candidateRequestId)?.stat
 		: undefined;
-	const rawAnswerStarted = useAnswerStarted(rawCandidate !== null, holding);
-	const soloLiveAnswer =
-		!showTimer &&
-		rawCandidate !== null &&
-		visibleSteps.length === 1 &&
-		visibleSteps[0] === rawCandidate;
-	const answerStarted = rawAnswerStarted && (showTimer || soloLiveAnswer);
+	const answerStreaming = useValueFrozenWhileAnnotating(!holding && answer?.kind === "text" && Boolean(answer.streaming));
+	const folded = useValueFrozenWhileAnnotating(answer !== null);
 	useLayoutEffect(() => {
-		const folded = !showTimer && answerStarted;
-		onAnswerFoldChange?.(folded);
-		return () => onAnswerFoldChange?.(false);
-	}, [showTimer, answerStarted, onAnswerFoldChange]);
-	const { activity, answer } = useMemo(
-		() => splitLiveTurn(visibleSteps, answerStarted),
-		[visibleSteps, answerStarted],
+		onAnswerFoldChange?.(!showTimer && folded);
+	}, [showTimer, folded, onAnswerFoldChange]);
+	const activity = useMemo(
+		() => answer ? visibleSteps.slice(0, -1) : visibleSteps,
+		[visibleSteps, answer],
 	);
-	const answerRequestId = answer ? candidateRequestId : undefined;
+	const hasAnswer = answer !== null;
 	const stepsPlan = useMemo<TurnStatsPlan | undefined>(
 		() =>
-			visiblePlan && answerRequestId ? { ...visiblePlan, answerRequestId } : visiblePlan,
-		[visiblePlan, answerRequestId],
+			visiblePlan && candidateRequestId ? { ...visiblePlan, answerRequestId: candidateRequestId } : visiblePlan,
+		[visiblePlan, candidateRequestId],
+	);
+	const diffSteps = useMemo(
+		() => {
+			if (!hasAnswer || persistedSteps.length === 0) return activity;
+			return activity.length > 0 ? [...persistedSteps, ...activity] : persistedSteps;
+		},
+		[hasAnswer, persistedSteps, activity],
 	);
 	const heldDurationMs =
 		holding && endedAtRef.current !== null
 			? Math.max(0, endedAtRef.current - streamStartedAt)
 			: undefined;
 
-	// Throttle scroll request to rAF
 	useEffect(() => {
-		onScrollRequest?.();
-	}, [visibleSteps.length, answerStarted, onScrollRequest]);
+		if (!holding) onScrollRequest?.();
+	}, [visibleSteps.length, folded, holding, onScrollRequest]);
 
 	const nodes: React.ReactNode[] = [];
-	if (!answer) {
-		if (showTimer) {
+	if (!folded) {
+		if (showTimer && activity.some(isExecutionStep)) {
 			nodes.push(
-				<LiveDisclosure
+				<ExecutionDisclosure
 					key="live-disclosure"
 					sessionId={sessionId}
 					steps={activity}
-					folded={false}
-					live={!holding}
+					liveOpen
+					isStreaming={!holding}
 					startedAt={streamStartedAt}
 					durationMs={heldDurationMs}
 					toolResultsByCallId={toolResultsByCallId}
@@ -2060,7 +2072,7 @@ const StreamingRow = React.memo(function StreamingRow({
 					turnStats={liveTurnStats}
 				/>,
 			);
-		} else {
+		} else if (activity.length > 0) {
 			nodes.push(
 				<TurnSteps
 					key="live-steps"
@@ -2086,13 +2098,14 @@ const StreamingRow = React.memo(function StreamingRow({
 					!s.result &&
 					(liveTools[s.call.id]?.status === "running" ||
 						(i === activity.length - 1 && !liveTools[s.call.id]))),
-		);
-		if (!busy && !holding) nodes.push(<LiveWaitingRow key="live-waiting" />);
+			);
+		if (!busy && !holding && !answer && (canWaitForModel || activity.length > 0)) {
+			nodes.push(<LiveWaitingRow key="live-waiting" />);
+		}
 	} else {
 		// Per steer-delimited segment: fold, then that stretch's interim prose,
 		// then the steer (same order the committed turn renders).
-		const rest = visibleSteps.filter((s) => s !== answer);
-		const segments = splitInterimProseBySteer(rest);
+		const segments = splitInterimProseBySteer(activity);
 		const firstSteps = segments.findIndex((s) => s.type === "steps" && s.folded.length > 0);
 		segments.forEach((seg, si) => {
 			if (seg.type === "steer") {
@@ -2113,17 +2126,16 @@ const StreamingRow = React.memo(function StreamingRow({
 			if (seg.folded.length > 0) {
 				if (si === firstSteps) {
 					nodes.push(
-						<LiveDisclosure
+						<ExecutionDisclosure
 							key="live-disclosure"
 							sessionId={sessionId}
 							steps={seg.folded}
-							folded
-							live={!holding}
+							isStreaming={showTimer && !holding}
 							startedAt={streamStartedAt}
-							durationMs={heldDurationMs}
+							durationMs={showTimer ? heldDurationMs : undefined}
 							toolResultsByCallId={toolResultsByCallId}
 							statsPlan={stepsPlan}
-							turnStats={liveTurnStats}
+							turnStats={showTimer ? liveTurnStats : undefined}
 						/>,
 					);
 				} else {
@@ -2151,45 +2163,43 @@ const StreamingRow = React.memo(function StreamingRow({
 				);
 			}
 		});
-		if (answer.kind === "text") {
-			const heldDiffSteps =
-				holding && persistedSteps.length > 0
-					? [...persistedSteps, ...visibleSteps]
-					: visibleSteps;
-			nodes.push(
-				<div key="live-answer" id="msg-live-answer" className={ANSWER_WRAP_CLASS}>
-					<div className={ANSWER_TEXT_CLASS}>
-						<Markdown
-							text={stripImageMarkers(answer.text)}
-							sessionId={sessionId}
-							streaming={!holding && answer.streaming}
-						/>
-					</div>
-					{holding && (
-						<TurnDiffCard
-							sessionId={sessionId}
-							steps={heldDiffSteps}
-							toolResultsByCallId={toolResultsByCallId}
-							liveTools={effectiveLiveTools}
-							sessionCwd={sessionCwd}
-							isLatestTurn
-						/>
-					)}
-					{candidateStat && !candidateStat.error && (
-						<RequestStatsLine stat={candidateStat} className="mt-0.5" omitTime />
-					)}
-					{!candidateStat && <AnswerStatsPlaceholder />}
-					{reserveAnswerFooter && <AnswerFooterPlaceholder />}
-				</div>,
-			);
-		}
+	}
+	if (answer?.kind === "text") {
+		nodes.push(
+			<div key="live-answer" id="msg-live-answer" data-annotation-turn-id={annotationTurnId} className={ANSWER_WRAP_CLASS}>
+				<div className={ANSWER_TEXT_CLASS}>
+					<Markdown
+						text={stripImageMarkers(answer.text)}
+						sessionId={sessionId}
+						streaming={answerStreaming}
+					/>
+				</div>
+				{diffSteps.length > 0 && (
+					<TurnDiffCard
+						sessionId={sessionId}
+						steps={diffSteps}
+						toolResultsByCallId={toolResultsByCallId}
+						liveTools={effectiveLiveTools}
+						sessionCwd={sessionCwd}
+						isLatestTurn
+					/>
+				)}
+				{candidateStat && !candidateStat.error && (
+					<RequestStatsLine stat={candidateStat} className="mt-0.5" omitTime />
+				)}
+				{!candidateStat && <AnswerStatsPlaceholder />}
+				{reserveAnswerFooter && <AnswerFooterPlaceholder />}
+			</div>,
+		);
 	}
 
+	if (nodes.length === 0) return null;
 	return (
-		<div className="flex flex-col py-1">
-			{nodes}
-			{!answer && rawCandidate && !candidateStat && <AnswerStatsPlaceholder />}
-			{!answer && reserveAnswerFooter && <AnswerFooterPlaceholder />}
+		<div
+			id="msg-live"
+			className={clsx("w-full pb-1", !joinPreviousRow && "pt-1", traceGutter ? TRACE_GUTTER_PAD : "px-3")}
+		>
+			<div className={clsx("flex flex-col pb-1", !joinPreviousRow && "pt-1")}>{nodes}</div>
 		</div>
 	);
 });
@@ -2370,10 +2380,9 @@ export function MessageList({
 	);
 	// A new page alone is not completion evidence: a short read may carry only
 	// the beginning of the answer. Reuse snapshot coverage for every painted part.
-	const handoffCovered =
-		hold !== null &&
-		hold.page !== rawItems &&
+	const historyReady = hold !== null && hold.page !== rawItems &&
 		liveEvidenceRef.current.every((evidence) => snapshotInItems(evidence, candidateItems));
+	const handoffCovered = useValueFrozenWhileAnnotating(historyReady);
 	const holding = holdSessionId === sessionId && !isStreamingActive && hold !== null && !handoffCovered;
 	useEffect(() => {
 		if (handoffCovered) setHold(null);
@@ -2382,7 +2391,7 @@ export function MessageList({
 	// re-read the committed transcript while NEVER dropping visible live prose
 	// until committed items actually cover `liveEvidenceRef`.
 	useEffect(() => {
-		if (!holding || transcriptError) return;
+		if (!holding || historyReady || transcriptError) return;
 		const t1 = window.setTimeout(() => {
 			onHoldTimeout?.();
 			if (liveEvidenceRef.current.length === 0) {
@@ -2396,7 +2405,7 @@ export function MessageList({
 			window.clearTimeout(t1);
 			window.clearTimeout(t2);
 		};
-	}, [holding, transcriptError, onHoldTimeout]);
+	}, [holding, historyReady, transcriptError, onHoldTimeout]);
 	// Keep the previous committed page while its last visible live frame is held,
 	// avoiding a partial new answer beside a second, complete copy of that answer.
 	const visibleItems = holding && hold ? hold.page : rawItems;
@@ -2466,6 +2475,7 @@ export function MessageList({
 		scrollTop: number;
 		scrollHeight: number;
 		answerOffsetPx: number | null;
+		answerTurnId: string | undefined;
 	} | null>(null);
 	const prevLiveStateRef = useRef<{ sessionId: string; liveVisible: boolean }>({
 		sessionId,
@@ -2529,24 +2539,26 @@ export function MessageList({
 		lastTurnId: null,
 		lastAnswerId: null,
 	});
-	const [liveAnswerFolded, setLiveAnswerFolded] = useState(false);
+	const [foldedSessionId, setFoldedSessionId] = useState<string | null>(null);
+	const setLiveAnswerFolded = useCallback((folded: boolean) => {
+		setFoldedSessionId(folded ? sessionId : null);
+	}, [sessionId]);
 	const captureLiveViewport = useCallback(() => {
 		const el = scrollRef.current;
 		if (!el || !liveVisibleRef.current) return;
 		const liveAnswer = containerRef.current?.querySelector<HTMLElement>("#msg-live-answer");
 		const answerRect = liveAnswer?.getBoundingClientRect();
-		const hasLiveAnswerBox =
-			Boolean(liveAnswer) &&
-			((liveAnswer?.offsetHeight ?? 0) > 0 || (answerRect?.height ?? 0) > 0);
+		const viewport = el.getBoundingClientRect();
 		const answerOffsetPx =
-			hasLiveAnswerBox && answerRect
-				? el.getBoundingClientRect().top - answerRect.top
+			answerRect && answerRect.bottom > viewport.top && answerRect.top < viewport.bottom
+				? viewport.top - answerRect.top
 				: null;
 		liveViewportRef.current = {
 			sessionId,
 			scrollTop: el.scrollTop,
 			scrollHeight: el.scrollHeight,
 			answerOffsetPx,
+			answerTurnId: liveAnswer?.dataset.annotationTurnId,
 		};
 	}, [scrollRef, sessionId]);
 	const paneReadingRef = useRef<PaneReadingPosition | null>(null);
@@ -3322,24 +3334,12 @@ export function MessageList({
 
 	// The latest turn already shows a live "正在处理" disclosure (persisted
 	// steps, no answer yet); StreamingRow must not add a second timer under it.
-	const latestDisclosureLiveNow = useLive((s) => {
-		if (s.sessions[sessionId]?.streaming !== true) return false;
-		for (let i = blocks.length - 1; i >= 0; i--) {
-			const b = blocks[i];
-			if (b.type === "turn") return b.intermediateSteps.length > 0 && !b.answerItem;
-		}
-		return false;
-	});
-	// While the held row waits for the committed turn the store is already
-	// cleared; keep the pre-hold layout so the held row does not switch to a
-	// second disclosure that repeats the committed steps.
-	// (Updated in a layout effect, not during render: React discards the first
-	// render pass of a hold-start, and a render-time write would survive it.)
-	const frozenDisclosureLive = useRef(latestDisclosureLiveNow);
-	useLayoutEffect(() => {
-		if (!holding) frozenDisclosureLive.current = latestDisclosureLiveNow;
-	});
-	const latestDisclosureLive = holding ? frozenDisclosureLive.current : latestDisclosureLiveNow;
+	const liveTurnOwnsTail = liveVisible && bottomEchoes.length === 0 && lastTurnBlock !== null && !lastTurnBlock.answerItem;
+	const latestDisclosureLive = liveTurnOwnsTail && lastTurnBlock.intermediateSteps.some(isExecutionStep);
+	const tailRow = rows[rows.length - 1];
+	const joinedRowId = liveTurnOwnsTail && tailRow?.type === "turn" && tailRow.turnId === lastTurnId && !hasNewerHistory
+		? tailRow.id
+		: null;
 
 	const persistedRequestTimes = useMemo(() => {
 		const times = new Set<number>();
@@ -3353,9 +3353,9 @@ export function MessageList({
 	// Tool-call ids and intermediate steps the committed latest turn already renders.
 	// While that turn shows its own live disclosure, StreamingRow drops whatever these cover.
 	const latestPersistedSteps = useMemo(() => {
-		if (!latestDisclosureLive) return EMPTY_STEPS;
-		return lastTurnBlock?.intermediateSteps ?? EMPTY_STEPS;
-	}, [lastTurnBlock, latestDisclosureLive]);
+		if (!liveTurnOwnsTail) return EMPTY_STEPS;
+		return lastTurnBlock.intermediateSteps;
+	}, [lastTurnBlock, liveTurnOwnsTail]);
 	const persistedCallIds = useMemo(() => {
 		const ids = new Set<string>();
 		for (const st of latestPersistedSteps) {
@@ -3792,7 +3792,6 @@ export function MessageList({
 		const savedAnchor = useLive.getState().sessions[sessionId]?.tailScrollAnchor ?? null;
 		clearHandoffMinHeight();
 		liveViewportRef.current = null;
-		setLiveAnswerFolded(false);
 		if (savedAnchor && !savedAnchor.atBottom) {
 			const seeded = {
 				sessionId,
@@ -3875,10 +3874,10 @@ export function MessageList({
 	// 1. When following: listBoxRef uses natural flow height with paddingBottom=0
 	//    on the mounted tail, so el.scrollTop = el.scrollHeight lands at the true
 	//    bottom on frame 0 (never jumping back to the turn start).
-	// 2. When detached mid-reply (`liveVisible: true -> false`): restore the
-	//    exact reading offset (anchored to the committed answer's top when
-	//    available, else the pre-commit scrollTop) using a temporary minHeight
-	//    floor only when needed to prevent an upward clamp.
+	// 2. At the live → committed replacement preserve a visible answer's
+	//    viewport position instead of pinning to the new footer; detached
+	//    readers outside that answer keep their prior scrollTop. Reserve a
+	//    height floor only when removing the old layout would otherwise clamp.
 	const lastAnswerId = lastTurnBlock?.answerItem?.id ?? null;
 	useLayoutEffect(() => {
 		const now = Date.now();
@@ -3896,6 +3895,20 @@ export function MessageList({
 
 		const el = scrollRef.current;
 		const measuredTotal = virtualizer.getTotalSize();
+		const handoffSnap = isHandoffCommit && liveViewportRef.current?.sessionId === sessionId
+			? liveViewportRef.current
+			: null;
+		let handoffAnswerTop: number | null = null;
+		if (el && handoffSnap?.answerOffsetPx != null && lastAnswerId) {
+			const anchorId = answerPartAnchorId(lastAnswerId);
+			const answer = containerRef.current?.querySelector<HTMLElement>(`#${CSS.escape(anchorId)}`);
+			if (answer && (!handoffSnap.answerTurnId || answer.dataset.annotationTurnId === handoffSnap.answerTurnId)) {
+				const rect = answer.getBoundingClientRect();
+				if (rect.height > 0) {
+					handoffAnswerTop = Math.max(0, el.scrollTop + rect.top - el.getBoundingClientRect().top + handoffSnap.answerOffsetPx);
+				}
+			}
+		}
 		const prepend = prependAnchorRef.current;
 		let restoredPrepend = false;
 		let awaitingPrependMount = false;
@@ -4054,7 +4067,7 @@ export function MessageList({
 			});
 		} else if (el && settlePaneReading()) {
 			// The splitter owns the current scroll position.
-		} else if (el && !hasNewerHistory && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
+		} else if (el && handoffAnswerTop === null && !hasNewerHistory && shouldFollow(followRef.current) && allowAutoPin && !isAnnotating(el)) {
 			if (tailChanged || liveVisible || isPreviewSwap) {
 				recentTailFollowUntilRef.current = now + TAIL_SETTLE_FOLLOW_MS;
 			}
@@ -4086,26 +4099,14 @@ export function MessageList({
 			if (!usingTailPreview) {
 				pendingRestoreAnchorRef.current = null;
 			}
-		} else if (el && isHandoffCommit) {
-			const snap =
-				liveViewportRef.current?.sessionId === sessionId
-					? liveViewportRef.current
-					: null;
-			if (snap) {
-				let targetTop = snap.scrollTop;
-				if (snap.answerOffsetPx !== null && lastAnswerId) {
-					const committedAnswer = containerRef.current?.querySelector<HTMLElement>(
-						`[data-message-item-id="${CSS.escape(lastAnswerId)}"][data-answer-part="0"]`,
-					);
-					const rect = committedAnswer?.getBoundingClientRect();
-					const hasBox =
-						Boolean(committedAnswer) &&
-						((committedAnswer?.offsetHeight ?? 0) > 0 || (rect?.height ?? 0) > 0);
-					if (hasBox && rect) {
-						const contentTop = el.getBoundingClientRect().top - el.scrollTop;
-						targetTop = Math.max(0, rect.top - contentTop + snap.answerOffsetPx);
-					}
-				}
+		} else if (el && isHandoffCommit && !isAnnotating(el)) {
+			if (handoffSnap) {
+				const targetTop = handoffAnswerTop ?? handoffSnap.scrollTop;
+				// The replacement is not new output. Do not let a queued follow
+				// write or the ResizeObserver repin to a newly mounted footer.
+				window.clearTimeout(scrollTimerRef.current);
+				scrollTimerRef.current = 0;
+				recentTailFollowUntilRef.current = 0;
 				if (listBoxRef.current) {
 					listBoxRef.current.style.minHeight = "";
 					if (el.clientHeight > 0 && el.scrollHeight < targetTop + el.clientHeight) {
@@ -4118,6 +4119,7 @@ export function MessageList({
 				}
 				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
 				el.scrollTop = targetTop;
+				virtualizer.scrollOffset = el.scrollTop;
 				const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 				emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
 			} else {
@@ -4194,7 +4196,7 @@ export function MessageList({
 	// after commit) and flags "new messages" while detached.
 	const committedTailId = rawItems[rawItems.length - 1]?.id;
 	const tailMarker = liveTailId ?? committedTailId;
-	const previousActivity = useRef({ sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length });
+	const previousActivity = useRef({ sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length, liveVisible });
 	useEffect(() => {
 		const prev = previousActivity.current;
 		const windowSlideOnly =
@@ -4205,14 +4207,16 @@ export function MessageList({
 		// The held frame still owns the old page. Observe the prepended rows
 		// only when the hold gives that viewport back to persisted history.
 		if (windowSlideOnly && holding) return;
-		previousActivity.current = { sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length };
-		if (windowSlideOnly) return;
+		previousActivity.current = { sessionId, prependVersion, tailMarker, echoes: pendingEchoes.length, liveVisible };
+		// Layout already settled the live-to-transcript replacement against
+		// its answer. The transcript refresh must not enqueue another bottom write.
+		if (windowSlideOnly || (prev.sessionId === sessionId && prev.liveVisible && !liveVisible)) return;
 		if (shouldFollow(followRef.current) && !hasNewerHistory) {
 			scrollToBottomThrottled();
 		} else if (blocks.length > 0 || pendingEchoes.length > 0) {
 			emitScrollState({ hasNewMessages: true });
 		}
-	}, [sessionId, blocks.length, pendingEchoes.length, tailMarker, prependVersion, hasNewerHistory, holding, scrollToBottomThrottled]);
+	}, [sessionId, blocks.length, pendingEchoes.length, tailMarker, prependVersion, hasNewerHistory, holding, liveVisible, scrollToBottomThrottled]);
 
 	const historyJumpAttempts = useRef<Partial<Record<"message" | "turn" | "tool", { sessionId: string; nonce: number }>>>({});
 	const deferHistoryJump = useCallback((kind: "message" | "turn" | "tool", nonce: number): boolean => {
@@ -4462,6 +4466,8 @@ export function MessageList({
 							{virtualRows.map((row) => {
 								const block = rows[row.index];
 								if (!block) return null;
+								const joinsNextAnswer = block.id === joinedRowId ||
+									(block.type === "turn" && !!block.answerItem && !block.isLastTurnPart);
 								const isHighlighted = block.allItemIds.includes(
 									highlightedId ?? "",
 								);
@@ -4480,7 +4486,8 @@ export function MessageList({
 										ref={virtualizer.measureElement}
 										className={clsx(
 											"relative flow-root w-full transition-colors duration-300",
-											block.type === "turn" && block.isContinuation ? "pb-1" : "py-1",
+											block.type === "turn" && block.isContinuation ? "pt-0" : "pt-1",
+											!joinsNextAnswer && "pb-1",
 											traceGutter ? TRACE_GUTTER_PAD : "px-3",
 											isHighlighted &&
 												"rounded-[10px] bg-[var(--ghost-hover)]",
@@ -4500,10 +4507,9 @@ export function MessageList({
 												sessionWorking={sessionWorking}
 												subagentsRunning={subagentSpans.get(block.turnId)?.running}
 												subagentEndedAt={subagentSpans.get(block.turnId)?.endedAt}
-												holdingLiveTurn={block.turnId === lastTurnId && liveVisible}
-												liveAnswerFolded={
-													block.turnId === lastTurnId && liveVisible && liveAnswerFolded
-												}
+												holdingLiveTurn={liveTurnOwnsTail && block.turnId === lastTurnId}
+												joinsNextAnswer={joinsNextAnswer}
+												liveAnswerFolded={latestDisclosureLive && block.turnId === lastTurnId && foldedSessionId === sessionId}
 												onTurnsChange={onTurnsChange}
 												highlightedId={highlightedId}
 											/>
@@ -4548,27 +4554,24 @@ export function MessageList({
 
 					{/* In-flight assistant streaming row */}
 					{!hasNewerHistory && liveVisible && (
-						<div
-							id="msg-live"
-							className={clsx(
-								latestDisclosureLive ? "w-full pb-1" : "w-full py-1",
-								traceGutter ? TRACE_GUTTER_PAD : "px-3",
-							)}
-						>
-							<StreamingRow
-								sessionId={sessionId}
-								sessionCwd={sessionCwd}
-								toolResultsByCallId={toolResultsByCallId}
-								onScrollRequest={scrollToBottomThrottled}
-								showTimer={!latestDisclosureLive}
-								holding={holding}
-								persistedCallIds={persistedCallIds}
-								persistedSteps={latestPersistedSteps}
-								persistedRequestTimes={persistedRequestTimes}
-								onLiveEvidence={rememberLiveEvidence}
-								onAnswerFoldChange={setLiveAnswerFolded}
-							/>
-						</div>
+						<StreamingRow
+							key={sessionId}
+							sessionId={sessionId}
+							sessionCwd={sessionCwd}
+							toolResultsByCallId={toolResultsByCallId}
+							onScrollRequest={scrollToBottomThrottled}
+							showTimer={!latestDisclosureLive}
+							holding={holding}
+							joinPreviousRow={joinedRowId !== null}
+							traceGutter={traceGutter}
+							annotationTurnId={liveTurnOwnsTail ? lastTurnBlock.userItem?.id : undefined}
+							canWaitForModel={!lastTurnBlock?.answerItem || bottomEchoes.length > 0}
+							persistedCallIds={persistedCallIds}
+							persistedSteps={latestPersistedSteps}
+							persistedRequestTimes={persistedRequestTimes}
+							onLiveEvidence={rememberLiveEvidence}
+							onAnswerFoldChange={setLiveAnswerFolded}
+						/>
 					)}
 
 					{/* Queued user messages: not yet sent into a model request */}

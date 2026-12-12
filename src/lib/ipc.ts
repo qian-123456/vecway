@@ -13,7 +13,6 @@ import type {
 	ActivityUsage,
 	AppPaths,
 	BacklogExportAsset,
-	BacklogExportResult,
 	BacklogItem,
 	BacklogKind,
 	BacklogPatch,
@@ -768,13 +767,11 @@ export const backlogBuildPrompt = (ids: string[]) =>
 export const backlogExportMarkdown = (
 	path: string,
 	content: string,
-	overwrite: boolean,
 	assets: BacklogExportAsset[],
 ) =>
-	invoke<BacklogExportResult>("backlog_export_markdown", {
+	invoke<string>("backlog_export_markdown", {
 		path,
 		content,
-		overwrite,
 		assets,
 	});
 

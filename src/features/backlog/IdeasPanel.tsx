@@ -12,10 +12,11 @@ import { useT } from "../../stores/language";
 import { useSchedulePromptFill } from "../../stores/schedulePromptFill";
 import { usePendingSession } from "../sessions/pendingSession";
 import { useBacklog } from "./backlogStore";
-import { exportIdeasToMarkdown } from "./exportIdeas";
+import { copyIdeasMarkdown, exportIdeasToMarkdown } from "./exportIdeas";
 import { bufferDoc } from "./IdeaEditBox";
 import { fillIdeasIntoComposer } from "./fillComposer";
 import { IdeaCaptureBox } from "./IdeaCaptureBox";
+import type { IdeaExportMode } from "./IdeaExportMenu";
 import { IdeaRow } from "./IdeaRow";
 import { IdeaSearchBar } from "./IdeaSearchBar";
 import { focusDeferred, useSlashSearch } from "../shortcuts/searchShortcut";
@@ -240,8 +241,10 @@ export function IdeasPanel({
 		await run();
 		clearSelection();
 	};
-	const exportBatch = async (targets: BacklogItem[], clearAfter = false) => {
-		const ok = await exportIdeasToMarkdown(targets, { currentProject, sessions });
+	const exportBatch = async (mode: IdeaExportMode, targets: BacklogItem[], clearAfter = false) => {
+		const ok = mode === "copy"
+			? await copyIdeasMarkdown(targets, sessions)
+			: await exportIdeasToMarkdown(targets, { currentProject, sessions });
 		if (ok && clearAfter) clearSelection();
 	};
 
@@ -267,7 +270,7 @@ export function IdeasPanel({
 			onCancelEdit={cancelEdit}
 			onFill={() => fill([item])}
 			onOpenInNewSession={() => void onOpenInNewSession([item])}
-			onExport={() => void exportBatch([item])}
+			onExport={(mode) => void exportBatch(mode, [item])}
 			onOpenSession={selectSession}
 		/>
 	);
@@ -375,7 +378,7 @@ export function IdeasPanel({
 							if (ok) clearSelection();
 						});
 					}}
-					onExport={() => void exportBatch(selectedItems, true)}
+					onExport={(mode) => void exportBatch(mode, selectedItems, true)}
 					onRestore={() => void afterBatch(() => restoreIdeas(selectedIds))}
 					onPurge={() =>
 						void purgeIdeas(selectedIds, t("backlog.purge"), t("backlog.purgeConfirmMultiple", { count: selectedIds.length })).then(

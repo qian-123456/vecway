@@ -12,9 +12,15 @@ export interface Annotation {
 	id: string;
 	source: "message" | "diff" | "doc" | "terminal";
 	text: string;
+	/** Rendered quote when DOM separators differ from the platform's copy text. */
+	anchorText?: string;
 	itemId?: string;
 	/** Answer slice index; when present, occurrence is local to this slice. */
 	answerPart?: number;
+	/** Session whose rendered message the user actually selected. */
+	anchorSessionId?: string;
+	/** User item of the turn carrying a still-streaming answer. */
+	annotationTurnId?: string;
 	file?: string;
 	lines?: string;
 	comment?: string;

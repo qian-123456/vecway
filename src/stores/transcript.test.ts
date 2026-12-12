@@ -12,6 +12,7 @@ vi.mock("../lib/ipc", async (importOriginal) => ({
 
 import {
 	emptySessionLive,
+	extractTailPreviewItems,
 	holdTranscript,
 	markTreeNavigated,
 	MAX_TAIL_PREVIEW_SESSIONS,
@@ -341,6 +342,18 @@ describe("desktop history window", () => {
 });
 
 describe("idle history budget", () => {
+	it("bounds the final structured answer without losing the whole preview or changing the full history", () => {
+		const text = "long reply ".repeat(20000);
+		const answer: TranscriptItem = {
+			...item("answer", text), kind: "assistant", assistantParts: [{ kind: "text", text }],
+		};
+		const preview = extractTailPreviewItems([item("question"), answer]);
+		expect(preview.map((row) => row.id)).toEqual(["question", "answer"]);
+		expect(preview[1].text).toMatch(/^long reply .*…$/);
+		expect(JSON.stringify(preview).length).toBeLessThan(128 * 1024);
+		expect(answer.assistantParts?.[0]).toEqual({ kind: "text", text });
+	});
+
 	it("releases a large history only after its last reader leaves and reloads it from the beginning", async () => {
 		const sid = "large-history";
 		useSessions.setState({ sessions: { [sid]: { id: sid, file: "/history.jsonl" } as never } });

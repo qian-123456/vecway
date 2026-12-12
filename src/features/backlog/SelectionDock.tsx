@@ -1,12 +1,10 @@
-import { Check, CornerDownLeft, Download, MessageCircle, MoreHorizontal, RotateCcw, Trash2, Undo2, X } from "lucide-react";
+import { Check, CornerDownLeft, MessageCircle, MoreHorizontal, RotateCcw, Trash2, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import type { IdeaPhase } from "./ideasLogic";
 import { useT } from "../../stores/language";
-import { PILL_ACCENT, PILL_DANGER, PILL_OUTLINE, PILL_SUCCESS } from "./ideaStyles";
-
-const MENU_ITEM_BTN =
-	"flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] whitespace-nowrap";
+import { IdeaExportMenu, type IdeaExportMode } from "./IdeaExportMenu";
+import { IDEA_MENU_ITEM as MENU_ITEM_BTN, PILL_ACCENT, PILL_DANGER, PILL_OUTLINE, PILL_SUCCESS } from "./ideaStyles";
 
 export interface SelectionDockProps {
 	phase: IdeaPhase;
@@ -22,7 +20,7 @@ export interface SelectionDockProps {
 	onDone: () => void;
 	onFill: () => void;
 	onOpenInNewSession: () => void;
-	onExport: () => void;
+	onExport: (mode: IdeaExportMode) => void;
 	onRestore: () => void;
 	onPurge: () => void;
 }
@@ -40,7 +38,7 @@ export function SelectionDock(p: SelectionDockProps) {
 	const isTrash = p.phase === "trash";
 	const isPending = p.phase === "pending";
 	const isReview = p.phase === "review";
-	const showDirectExport = p.phase === "running" || p.phase === "finished";
+	const showExportPill = p.phase === "running" || p.phase === "finished";
 
 	return (
 		<div className="mt-2 flex min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1.5 rounded-2xl border border-[var(--border-divider)] bg-[var(--bg-panel)] px-2 py-1.5 shadow-lg">
@@ -111,12 +109,7 @@ export function SelectionDock(p: SelectionDockProps) {
 								{t("common.finish")}
 							</button>
 						)}
-						{showDirectExport && (
-							<button type="button" onClick={p.onExport} className={`${PILL_ACCENT} whitespace-nowrap`}>
-								<Download className="h-3 w-3" />
-								{t("backlog.exportShort")}
-							</button>
-						)}
+						{showExportPill && <IdeaExportMenu onExport={p.onExport} />}
 						<button
 							ref={moreBtnRef}
 							type="button"
@@ -144,19 +137,8 @@ export function SelectionDock(p: SelectionDockProps) {
 							className="min-w-[164px] rounded-xl p-1 shadow-apple-modal hairline"
 						>
 							<div className="flex flex-col gap-0.5">
-								{!showDirectExport && (
-									<button
-										type="button"
-										role="menuitem"
-										onClick={() => {
-											setMenuOpen(false);
-											p.onExport();
-										}}
-										className={MENU_ITEM_BTN}
-									>
-										<Download className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
-										{t("backlog.exportMarkdown")}
-									</button>
+								{!showExportPill && (
+									<IdeaExportMenu parentOpen={menuOpen} onDismissParent={() => setMenuOpen(false)} onExport={p.onExport} />
 								)}
 								{isPending && (
 									<button
@@ -186,7 +168,7 @@ export function SelectionDock(p: SelectionDockProps) {
 										{t("backlog.putBackToPending")}
 									</button>
 								)}
-								{(!showDirectExport || isPending || isReview || p.phase === "finished") && (
+								{p.phase !== "running" && (
 									<div className="my-1 border-t border-[var(--border-divider)]" />
 								)}
 								<button

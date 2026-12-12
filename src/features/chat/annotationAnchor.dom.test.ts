@@ -47,4 +47,15 @@ describe("annotation DOM occurrence anchors", () => {
 		expect(range.endContainer).toBe(root.lastChild);
 		expect(range.endOffset).toBe(4);
 	});
+
+	it("maps table cell element boundaries without including neighbouring cells", () => {
+		document.body.innerHTML = "<table><tbody><tr><td>before</td><td><code>picked</code> tail</td><td>after</td></tr></tbody></table>";
+		const root = document.querySelector("table")!;
+		const cell = root.querySelectorAll("td")[1];
+		const { text, segments } = collectTextSegments(root);
+		const start = segmentOffset(segments, cell, 0)!;
+		const end = segmentOffset(segments, cell, cell.childNodes.length, true)!;
+		expect(text.slice(start, end)).toBe("picked tail");
+		expect(segmentRange(segments, start, end)?.toString()).toBe("picked tail");
+	});
 });

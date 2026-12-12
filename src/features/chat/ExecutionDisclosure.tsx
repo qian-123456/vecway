@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/contracts";
-import { prefersReducedMotion } from "../../lib/motion";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { AttachmentThumb, FileChip } from "./ImageChips";
 import { parseInlineFiles } from "./fileAttach";
@@ -779,9 +778,13 @@ export function ExecutionDisclosure({
 	const liveOpen = useValueFrozenWhileAnnotating(liveOpenProp);
 	const isStreaming = useValueFrozenWhileAnnotating(isStreamingProp);
 	const awaitingSubagents = useValueFrozenWhileAnnotating(awaitingSubagentsProp);
-	const { open: expanded, toggle } = useDisclosure(
-		forceExpanded || liveOpen ? true : forceExpanded,
-	);
+	// An automatically open activity list must not write "open" into the
+	// user's disclosure state; the first answer frame is already folded.
+	const [choice, setChoice] = useState<{ defaultOpen: boolean; open: boolean } | null>(null);
+	const defaultOpen = forceExpanded ?? Boolean(liveOpen);
+	if (choice && choice.defaultOpen !== defaultOpen) setChoice(null);
+	const expanded = choice?.defaultOpen === defaultOpen ? choice.open : defaultOpen;
+	const toggle = () => setChoice({ defaultOpen, open: !expanded });
 	const live = Boolean(isStreaming) || Boolean(awaitingSubagents);
 	const failedCount = useMemo(
 		() => (turnStats ?? []).filter((s) => Boolean(s.error)).length,
@@ -889,123 +892,3 @@ function DisclosureHeader({
 	);
 }
 
-/** Closing animation length; the body unmounts once it has finished. */
-const FOLD_MS = 240;
-
-/**
- * Height-animated body of a disclosure. Opening is instant; closing eases the
- * height to zero (grid-rows 1fr → 0fr) and unmounts the children afterwards.
- * Reduced motion collapses without the transition.
- */
-function CollapsingRegion({ open, children }: { open: boolean; children: ReactNode }) {
-	const [mounted, setMounted] = useState(open);
-	// Overflow is clipped only while the height animates, so focus rings and
-	// popovers of an open body are never cut off.
-	const [clip, setClip] = useState(false);
-	const wasOpen = useRef(open);
-	useEffect(() => {
-		if (open) {
-			setMounted(true);
-			setClip(false);
-			wasOpen.current = true;
-			return;
-		}
-		if (prefersReducedMotion()) {
-			wasOpen.current = false;
-			setMounted(false);
-			setClip(false);
-			return;
-		}
-		if (wasOpen.current) setClip(true);
-		wasOpen.current = false;
-		const timer = window.setTimeout(() => {
-			setMounted(false);
-			setClip(false);
-		}, FOLD_MS);
-		return () => window.clearTimeout(timer);
-	}, [open]);
-	if (!open && (!mounted || prefersReducedMotion())) return null;
-	return (
-		<div
-			aria-hidden={!open || undefined}
-			inert={!open}
-			className={clsx(
-				"grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] ease-out motion-reduce:transition-none",
-				open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
-			)}
-			style={{ transitionDuration: `${FOLD_MS}ms` }}
-		>
-			<div className={clsx("min-h-0", clip && "overflow-hidden")}>{children}</div>
-		</div>
-	);
-}
-
-/**
- * The in-flight turn's activity fold. While the agent works it is open: a
- * shimmering 「正在处理 5秒…」 title over the live steps. When the final answer
- * starts (`folded`) the steps fold away into the title and a hairline marks
- * the boundary — the exact shape the committed turn renders, so commit only
- * turns the title into 「已处理 …」.
- */
-export function LiveDisclosure({
-	sessionId,
-	steps,
-	folded,
-	live,
-	startedAt,
-	durationMs,
-	forceExpanded,
-	toolResultsByCallId,
-	statsPlan,
-	turnStats,
-}: {
-	sessionId: string;
-	/** Steps the body shows: every live step while working, activity once folded. */
-	steps: StepShape[];
-	folded: boolean;
-	/** The timer is running; false once the stream ended and the title is final. */
-	live: boolean;
-	startedAt: number;
-	durationMs?: number;
-	forceExpanded?: boolean | null;
-	toolResultsByCallId?: Map<string, ToolResultInfo>;
-	statsPlan?: TurnStatsPlan;
-	turnStats?: RequestStat[];
-}) {
-	// null = follow the phase (open while working, folded after); a click pins it.
-	const { t } = useT();
-	const [override, setOverride] = useState<boolean | null>(null);
-	useEffect(() => setOverride(null), [folded]);
-	const open = override ?? !folded;
-	const title: ReactNode = live ? (
-		<ProcessingTitle startedAt={startedAt} />
-	) : durationMs ? (
-		t("chat.execution.processedWithTime", { time: formatDurationCompact(durationMs) })
-	) : (
-		t("chat.execution.processedWithSteps", { count: steps.length })
-	);
-
-	return (
-		<div className="my-1 flex flex-col">
-			<DisclosureHeader
-				title={title}
-				shimmer={live}
-				expanded={open}
-				onToggle={() => setOverride(!open)}
-			/>
-			<CollapsingRegion open={open && steps.length > 0}>
-				<div className={folded ? "pt-1.5 pb-1" : "pt-0.5"}>
-					<TurnSummaryRows stats={turnStats ?? []} durationMs={live ? undefined : durationMs} />
-					<TurnSteps
-						sessionId={sessionId}
-						steps={steps}
-						forceExpanded={forceExpanded}
-						toolResultsByCallId={toolResultsByCallId}
-						statsPlan={statsPlan}
-					/>
-				</div>
-			</CollapsingRegion>
-			{folded && <div className="mt-1 h-px w-full bg-[var(--line)]" />}
-		</div>
-	);
-}

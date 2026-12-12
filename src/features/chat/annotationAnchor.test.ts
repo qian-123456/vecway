@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	locateExactQuote,
 	locateQuote,
 	normalizeWithMap,
 	quoteNeedles,
@@ -182,5 +183,14 @@ describe("occurrence-aware locate", () => {
 		// Selection beginning on the whitespace before the quote still counts that quote.
 		expect(quoteOccurrence(text, "foo bar", text.lastIndexOf("foo bar") - 1)).toBe(2);
 		expect(quoteOccurrence("only foo bar once", "foo bar", 5)).toBeUndefined();
+	});
+});
+
+describe("exact saved quote lookup", () => {
+	it("uses a complete multiline quote instead of a different paragraph with the same first line", () => {
+		const hay = normalizeWithMap("same first\nwrong tail\nsame first\nright tail");
+		const hit = locateExactQuote(hay, "same first\nright tail")!;
+		expect(hit.start).toBe(22);
+		expect(locateExactQuote(hay, "same first\nmissing tail")).toBeNull();
 	});
 });

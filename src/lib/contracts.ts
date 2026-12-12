@@ -609,13 +609,6 @@ export interface BacklogItem {
 export interface BacklogExportAsset {
 	placeholder: string;
 	sourcePath: string;
-	fileName: string;
-}
-
-export interface BacklogExportResult {
-	path: string;
-	copiedImages: number;
-	missingImages: number;
 }
 
 /** Patch for `backlog_update`. */
