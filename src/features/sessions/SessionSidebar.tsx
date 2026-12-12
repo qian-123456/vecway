@@ -31,6 +31,7 @@ import {
 	FolderInput,
 	FolderSearch,
 	GitBranch,
+	Laptop,
 	ListFilter,
 	Loader2,
 	MoreHorizontal,
@@ -58,6 +59,7 @@ import type { Anchor } from "../../components/FloatingLayer";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { TooltipLayer, useHoverTooltip } from "../../components/InfoTip";
 import { openSettingsTarget } from "../settings/settingsTargets";
+import { LID_MODE_SECTION, supportsLidMode } from "../settings/lidModePlatform";
 import { HoverScrollText } from "../../components/HoverScrollText";
 import type {
 	SessionGroup,
@@ -2942,6 +2944,17 @@ export function SessionSidebar() {
 							openSettingsTarget("about");
 						}}
 					/>
+				)}
+				{supportsLidMode && (
+					<button
+						type="button"
+						onClick={() => openSettings(LID_MODE_SECTION)}
+						aria-label={t("settings.nav.lidMode")}
+						title={t("settings.nav.lidMode")}
+						className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg text-neutral-400 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] hover:bg-[var(--bg-hover)] hover:text-neutral-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]"
+					>
+						<Laptop size={15} strokeWidth={1.75} />
+					</button>
 				)}
 
 				<button

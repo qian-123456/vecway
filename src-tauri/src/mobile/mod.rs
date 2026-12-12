@@ -283,11 +283,8 @@ async fn start_internal(state: &AppState) -> Result<(), String> {
             shutdown: rx,
         });
         let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
-        tokio::spawn(server::serve_tls_notifying(
-            listener,
-            acceptor,
-            ctx,
-            Some(unbind_tx),
+        tokio::spawn(server::serve_lan_tls_notifying(
+            listener, acceptor, ctx, unbind_tx, bound_port,
         ));
     }
 
@@ -333,11 +330,8 @@ async fn reload_lan_tls(
         shutdown: rx,
     });
     let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config.clone());
-    tokio::spawn(server::serve_tls_notifying(
-        listener,
-        acceptor,
-        ctx,
-        Some(unbind_tx),
+    tokio::spawn(server::serve_lan_tls_notifying(
+        listener, acceptor, ctx, unbind_tx, bound_port,
     ));
     Ok(())
 }

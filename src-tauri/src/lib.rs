@@ -9,6 +9,7 @@ mod db;
 mod diagnostics;
 mod git;
 mod ime;
+mod lid;
 mod local_rows;
 mod mobile;
 mod model_replace;
@@ -544,6 +545,8 @@ fn fatal_startup(what: &str, err: &dyn std::fmt::Display) -> ! {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    lid::watchdog_entry();
     paths::ensure_dirs().unwrap_or_else(|e| fatal_startup("无法创建数据目录 ~/.omp-workspace", &e));
     schedules::daemon::hold_gui_lock();
     let conn = db::open().unwrap_or_else(|e| fatal_startup("无法打开应用数据库", &e));
@@ -596,6 +599,8 @@ pub fn run() {
             todos::init(state.clone());
             backlog::init(state.clone());
             notify::init(state.clone());
+            #[cfg(target_os = "macos")]
+            lid::init(&state);
             catalog::init(state.clone());
             rpc::init(state.clone());
             git::init(state.clone());
@@ -623,6 +628,7 @@ pub fn run() {
             allowed_tools_list,
             ime::ime_active,
             diagnostics::diagnostics_record,
+            lid::lid_control,
             // A — catalog
             catalog::commands::list_sessions,
             catalog::commands::list_sessions_bootstrap,
@@ -917,6 +923,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                lid::on_exit_requested(app, *code, api);
+            }
             // Cmd+W with nothing left to close hides the window; a Dock click brings it back.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
@@ -928,6 +938,8 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             let _ = app;
             if let tauri::RunEvent::Exit = event {
+                #[cfg(target_os = "macos")]
+                lid::finish_exit();
                 terminal::pty::close_all();
                 mobile::tunnel::stop();
                 // Preserve worktrees and autostart settings; stop only app-owned processes.

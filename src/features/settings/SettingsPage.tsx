@@ -157,9 +157,11 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 			// OMP config rows carry data-omp-key; the key's placement decides the page,
 			// and any nav search is cleared so the row is actually rendered.
 			target = ompSectionFor(pendingFocus).page;
-			setNavQuery("");
 		}
-		if (target) setActiveSection(resolveSection(target));
+		if (target) {
+			setNavQuery("");
+			setActiveSection(resolveSection(target));
+		}
 		if (pendingFocus) {
 			setFocusFlash({ key: pendingFocus, n: pendingRequest, section: target ? resolveSection(target) : activeSection });
 		}

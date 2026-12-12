@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -140,7 +141,12 @@ pub fn router<B: Backend>(ctx: Arc<Ctx<B>>) -> Router {
         .route_layer(middleware::from_fn_with_state(
             ctx.clone(),
             require_auth::<B>,
-        ));
+        ))
+        // The rescue route has its own stricter authentication boundary.
+        .route(
+            "/lid",
+            post(lid_control::<B>).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        );
     Router::new()
         .route("/", get(index))
         .route("/pair", get(pair_page).post(pair::<B>))
@@ -528,6 +534,106 @@ fn pair_error_response(err: ApiError, json: bool) -> Response {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TlsConnection;
+
+#[derive(Clone, Copy)]
+struct LanPeer {
+    peer: SocketAddr,
+    local: SocketAddr,
+}
+
+impl LanPeer {
+    fn is_on_link(self) -> bool {
+        let (IpAddr::V4(peer), IpAddr::V4(local)) = (self.peer.ip(), self.local.ip()) else {
+            return false;
+        };
+        if peer.is_loopback() || local.is_loopback() || peer == local {
+            return false;
+        }
+        lan_interface_contains(local, peer)
+    }
+}
+
+// Only the dedicated LAN TLS listener supplies this metadata. Match the local
+// socket against a live broadcast interface, then verify the actual TCP peer
+// belongs to its subnet. Proxy headers, private address ranges and interface
+// addresses from a VPN alone are not evidence of a LAN connection.
+#[cfg(target_os = "macos")]
+fn lan_interface_contains(local: Ipv4Addr, peer: Ipv4Addr) -> bool {
+    let mut head = std::ptr::null_mut();
+    // SAFETY: libc initializes the list on success; all entries are valid until freed.
+    unsafe {
+        if libc::getifaddrs(&mut head) != 0 || head.is_null() {
+            return false;
+        }
+        let mut found = false;
+        let mut current = head;
+        while let Some(ifa) = current.as_ref() {
+            current = ifa.ifa_next;
+            let flags = ifa.ifa_flags as libc::c_int;
+            if flags & (libc::IFF_UP | libc::IFF_BROADCAST) != (libc::IFF_UP | libc::IFF_BROADCAST)
+                || ifa.ifa_addr.is_null()
+                || ifa.ifa_netmask.is_null()
+                || i32::from((*ifa.ifa_addr).sa_family) != libc::AF_INET
+            {
+                continue;
+            }
+            let addr = &*ifa.ifa_addr.cast::<libc::sockaddr_in>();
+            if Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()) != local {
+                continue;
+            }
+            let mask = &*ifa.ifa_netmask.cast::<libc::sockaddr_in>();
+            let mask = u32::from_be(mask.sin_addr.s_addr);
+            if mask != 0 && (u32::from(peer) & mask) == (u32::from(local) & mask) {
+                found = true;
+                break;
+            }
+        }
+        libc::freeifaddrs(head);
+        found
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lan_interface_contains(_local: Ipv4Addr, _peer: Ipv4Addr) -> bool {
+    false
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LidRequest {
+    action: crate::lid::Action,
+}
+
+async fn lid_control<B: Backend>(State(ctx): State<Arc<Ctx<B>>>, req: Request) -> Response {
+    let headers = req.headers();
+    let Some(auth::AuthSource::Bearer(token)) = auth::auth_from_headers(headers) else {
+        return ApiError(StatusCode::UNAUTHORIZED, "需要已配对 App 的令牌".into()).into_response();
+    };
+    if req.extensions().get::<TlsConnection>().is_none()
+        || headers.contains_key(header::COOKIE)
+        || headers.contains_key(header::ORIGIN)
+        || headers.contains_key("sec-fetch-site")
+    {
+        return ApiError(
+            StatusCode::FORBIDDEN,
+            "合盖救援仅允许 App 通过 TLS 访问".into(),
+        )
+        .into_response();
+    }
+    if auth::authenticate(&ctx.db.lock(), &token, chrono::Utc::now()).is_none() {
+        return ApiError(StatusCode::UNAUTHORIZED, "未配对或已被撤销".into()).into_response();
+    }
+
+    let peer = req.extensions().get::<LanPeer>().copied();
+    let Json(body) = match Json::<LidRequest>::from_request(req, &ctx).await {
+        Ok(body) => body,
+        Err(err) => return ApiError(err.status(), err.body_text()).into_response(),
+    };
+    match crate::lid::remote(body.action, peer.is_some_and(LanPeer::is_on_link)).await {
+        Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
+        Err(err) => bad_gateway(err).into_response(),
+    }
+}
 
 async fn pair<B: Backend>(
     State(ctx): State<Arc<Ctx<B>>>,
@@ -1265,11 +1371,18 @@ async fn serve_conn<S>(
     stream: S,
     app: AppService,
     addr: std::net::SocketAddr,
+    lan_peer: Option<LanPeer>,
     builder: auto::Builder<TokioExecutor>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let app = app.map_request(move |mut req: Request<Incoming>| {
+        if let Some(peer) = lan_peer {
+            req.extensions_mut().insert(peer);
+        }
+        req
+    });
     let service = TowerToHyperService::new(app);
     let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
     if let Err(e) = conn.await {
@@ -1352,7 +1465,7 @@ pub(crate) async fn serve_notifying<B: Backend>(
     {
         let app = app.clone();
         let builder = builder.clone();
-        tasks.spawn(serve_conn(tcp, app, addr, builder, permit));
+        tasks.spawn(serve_conn(tcp, app, addr, None, builder, permit));
     }
     drop(listener);
     if let Some(tx) = on_unbind {
@@ -1382,6 +1495,38 @@ pub(crate) async fn serve_tls_notifying<B: Backend>(
     ctx: Arc<Ctx<B>>,
     on_unbind: Option<tokio::sync::oneshot::Sender<()>>,
 ) {
+    serve_tls_inner(listener, acceptor, ctx, on_unbind, None).await;
+}
+
+pub(super) async fn serve_lan_tls_notifying<B: Backend>(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    ctx: Arc<Ctx<B>>,
+    on_unbind: tokio::sync::oneshot::Sender<()>,
+    port: u16,
+) {
+    serve_tls_inner(listener, acceptor, ctx, Some(on_unbind), Some(port)).await;
+}
+
+struct LanAdvertisement;
+
+impl Drop for LanAdvertisement {
+    fn drop(&mut self) {
+        crate::lid::advertise(0);
+    }
+}
+
+async fn serve_tls_inner<B: Backend>(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    ctx: Arc<Ctx<B>>,
+    on_unbind: Option<tokio::sync::oneshot::Sender<()>>,
+    lan_port: Option<u16>,
+) {
+    let advertisement = lan_port.map(|port| {
+        crate::lid::advertise(port);
+        LanAdvertisement
+    });
     let mut sd = ctx.shutdown.clone();
     let app = app_service(router(ctx).layer(axum::Extension(TlsConnection)));
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -1389,6 +1534,13 @@ pub(crate) async fn serve_tls_notifying<B: Backend>(
     let mut tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     while let Some((tcp, addr, permit)) = next_conn(&listener, &mut sd, &permits, &mut tasks).await
     {
+        let lan_peer = if lan_port.is_some() {
+            tcp.local_addr()
+                .ok()
+                .map(|local| LanPeer { peer: addr, local })
+        } else {
+            None
+        };
         let app = app.clone();
         let acceptor = acceptor.clone();
         let builder = builder.clone();
@@ -1406,10 +1558,11 @@ pub(crate) async fn serve_tls_notifying<B: Backend>(
                         return;
                     }
                 };
-            serve_conn(stream, app, addr, builder, permit).await;
+            serve_conn(stream, app, addr, lan_peer, builder, permit).await;
         });
     }
     drop(listener);
+    drop(advertisement);
     if let Some(tx) = on_unbind {
         let _ = tx.send(());
     }

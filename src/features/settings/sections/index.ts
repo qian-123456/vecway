@@ -1,5 +1,6 @@
 /** Route map: nav section id → lazy section component (ids per `NAV_GROUPS`). */
 import { lazy, type ComponentType } from "react";
+import { LID_MODE_SECTION } from "../lidModePlatform";
 
 const AboutSection = lazy(() => import("./AboutSection").then((m) => ({ default: m.AboutSection })));
 const AdvancedSection = lazy(() => import("./AdvancedSection").then((m) => ({ default: m.AdvancedSection })));
@@ -14,6 +15,7 @@ const DoctorSection = lazy(() => import("./InboxSection").then((m) => ({ default
 const InboxSection = lazy(() => import("./InboxSection").then((m) => ({ default: m.InboxSection })));
 const McpSettingsSection = lazy(() => import("./McpSettingsSection").then((m) => ({ default: m.McpSettingsSection })));
 const MobileSettingsSection = lazy(() => import("./MobileSettingsSection").then((m) => ({ default: m.MobileSettingsSection })));
+const LidModeSection = lazy(() => import("./LidModeSection").then((m) => ({ default: m.LidModeSection })));
 const NotificationsSection = lazy(() => import("./NotificationsSection").then((m) => ({ default: m.NotificationsSection })));
 const FilesSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.FilesSection })));
 const HelperModelsSection = lazy(() => import("./OmpPages").then((m) => ({ default: m.HelperModelsSection })));
@@ -63,6 +65,7 @@ export const SECTION_COMPONENTS: Record<string, ComponentType> = {
 	memory: MemorySection,
 	skills: SkillsSection,
 	mobile: MobileSettingsSection,
+	[LID_MODE_SECTION]: LidModeSection,
 	mcp: McpSettingsSection,
 	plugins: PluginsSettingsSection,
 	web: WebSection,

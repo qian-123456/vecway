@@ -180,6 +180,40 @@ pub fn hash_token(token: &str) -> String {
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn lid_bluetooth_keys(conn: &Connection) -> Vec<[u8; 32]> {
+    let keys = (|| -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT token_hash FROM mobile_devices WHERE user_agent GLOB 'Vecway-iOS/?*'",
+        )?;
+        let mut hashes = stmt.query([])?;
+        let mut keys = Vec::new();
+        while let Some(row) = hashes.next()? {
+            let hash = row.get_ref(0)?.as_str().ok();
+            if let Some(digest) = hash.and_then(decode_token_hash) {
+                let mut key = Sha256::new();
+                key.update(b"vecway-lid-v1:");
+                key.update(digest);
+                keys.push(key.finalize().into());
+            }
+        }
+        Ok(keys)
+    })();
+    keys.unwrap_or_default()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_token_hash(hash: &str) -> Option<[u8; 32]> {
+    if hash.len() != 64 || !hash.is_ascii() {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (i, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(digest)
+}
+
 /// Create a pairing code; returns (code, expires_at RFC3339). Purges stale codes.
 pub fn create_pairing(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<(String, String)> {
     conn.execute(
@@ -394,6 +428,29 @@ pub fn test_db() -> Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lid_bluetooth_keys_match_ios_derivation_and_drop_revoked_devices() {
+        let db = test_db();
+        let now = Utc::now();
+        let issue = |ua| {
+            let (code, _) = create_pairing(&db, now).unwrap();
+            let token = redeem(&db, &code, "phone", now).unwrap().unwrap();
+            set_user_agent(&db, &token, ua).unwrap();
+            token
+        };
+        issue("Mozilla/5.0 (iPhone)");
+        let native = issue("Vecway-iOS/1.0 (iPhone)");
+        let mut key = Sha256::new();
+        key.update(b"vecway-lid-v1:");
+        key.update(Sha256::digest(native.as_bytes()));
+        let expected: [u8; 32] = key.finalize().into();
+        assert_eq!(lid_bluetooth_keys(&db), [expected]);
+
+        let device_id = device_id_for_token(&db, &native).unwrap();
+        assert!(revoke_device(&db, &device_id).unwrap().is_some());
+        assert!(lid_bluetooth_keys(&db).is_empty());
+    }
 
     #[test]
     fn same_name_and_agent_produce_independent_devices_and_revoke_cleans_only_owner() {

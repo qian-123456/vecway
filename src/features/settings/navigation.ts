@@ -23,6 +23,7 @@ import {
 	Server,
 	Shield,
 	HardDrive,
+	Laptop,
 	Sliders,
 	Smartphone,
 	Sparkles,
@@ -39,6 +40,7 @@ import { FIELD_REGISTRY, fieldDescription, fieldLabel } from "./fieldRegistry";
 import { BUILTIN_ROLES, asRecord, customRoles } from "./modelRoles";
 import type { OmpSearchMeta } from "./ompMetaLoader";
 import { isDesktopRelevant, ompSectionFor, ompSectionTitle } from "./ompRouting";
+import { LID_MODE_SECTION, supportsLidMode } from "./lidModePlatform";
 
 export interface NavItem {
 	id: string;
@@ -98,6 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
 		id: "connections",
 		items: [
 			{ id: "mobile", icon: Smartphone },
+			...(supportsLidMode ? [{ id: LID_MODE_SECTION, icon: Laptop }] : []),
 			{ id: "mcp", icon: Server },
 			{ id: "plugins", icon: Puzzle },
 			{ id: "web", icon: Globe },
@@ -142,6 +145,7 @@ const ITEM_KEYS: Record<string, string> = {
 	"model-fallback": "modelFallback",
 	"context-window": "contextWindow",
 	"agents-md": "agentsMd",
+	[LID_MODE_SECTION]: "lidMode",
 	"prompt-composition": "promptComposition",
 };
 
@@ -232,6 +236,7 @@ const CONTEXT_WINDOW_SEARCH_TERMS = [
 
 const EXTRA_TERMS: Record<string, string[]> = {
 	"context-window": CONTEXT_WINDOW_SEARCH_TERMS,
+	[LID_MODE_SECTION]: ["合盖", "蓝牙", "热点", "闭盖", "lid", "clamshell", "hotspot", "Bluetooth"],
 	providers: [
 		"API", "密钥", "key", "provider", "anthropic", "openai", "凭证", "oauth", "供应商",
 		"quota", "额度", "订阅", "subscription", "用量", "限额", "速率", "rate limit", "claude pro", "copilot", "重置",

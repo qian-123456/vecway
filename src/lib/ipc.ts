@@ -1349,3 +1349,51 @@ export const macosOpenPermissionPane = (permissionId: MacosPermissionId, prompt?
 	});
 
 export const macosRevealCurrentApp = () => invoke<void>("macos_reveal_current_app");
+
+// ---- macOS lid mode ----
+
+export interface LidConfig {
+	mode: "timed" | "smart" | "manual";
+	minutes: number;
+	batteryFloor: number;
+	lock: boolean;
+	mute: boolean;
+	lowPower: boolean;
+	pause: string[];
+	keep: string[];
+	aggressive: boolean;
+	hotspot: string;
+	failover: boolean;
+	preferred: string[];
+	autoReturn: boolean;
+	notify: boolean;
+	bluetooth: boolean;
+}
+
+export interface LidSnapshot {
+	config: LidConfig;
+	active: boolean;
+	authorized: boolean;
+	closed: boolean;
+	battery: number;
+	until: number;
+	thermal: string;
+	apps: { id: string; name: string; protected: boolean; reason: string }[];
+	ssid: string;
+	hotspotSaved: boolean;
+	location: boolean;
+	networkNote: string;
+	bluetoothReady: boolean;
+	lastBle: number;
+	lastLan: number;
+	note: string;
+	drill: boolean;
+	ticks: number;
+	online: boolean | null;
+}
+
+export type LidRequest =
+	| { action: "save"; config: LidConfig; password?: string }
+	| { action: "status" | "check" | "authorize" | "revoke" | "start" | "stop" | "rehearse" | "hotspot" | "restore" | "location" };
+
+export const lidControl = (request: LidRequest) => invoke<LidSnapshot>("lid_control", { request });

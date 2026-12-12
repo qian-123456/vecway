@@ -9,7 +9,7 @@
     <key>NSAudioCaptureUsageDescription</key>
     <string>A tool or agent running in Vecway wants to capture system audio.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>A tool or agent running in Vecway wants to use Bluetooth.</string>
+    <string>Vecway uses Bluetooth so your paired iPhone can reach this Mac when Wi-Fi is unavailable. Tools running in Vecway may also request Bluetooth access.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>A tool or agent running in Vecway wants full access to your calendars.</string>
     <key>NSCalendarsUsageDescription</key>
@@ -27,9 +27,15 @@
     <key>NSDownloadsFolderUsageDescription</key>
     <string>A tool or agent running in Vecway wants to access files in your Downloads folder.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Allow Vecway and tools running within it to access the local network and mobile remote sessions.</string>
+    <string>Vecway uses your local network for remote sessions and to help your paired iPhone find this Mac for lid rescue.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_vecway-lid._tcp</string>
+    </array>
     <key>NSLocationUsageDescription</key>
-    <string>A tool or agent running in Vecway wants to access your location.</string>
+    <string>Vecway uses location permission to identify the Wi-Fi network for lid rescue. Tools running in Vecway may also request location access.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Vecway uses location permission to identify the Wi-Fi network for lid rescue.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Record audio for voice input in Vecway or tools running within it.</string>
     <key>NSNetworkVolumesUsageDescription</key>

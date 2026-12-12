@@ -44,12 +44,14 @@
 	</dict>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_vecway._tcp</string>
+		<string>_vecway-lid._tcp</string>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用于在网络不可用时，通过蓝牙查看已配对 Mac 的合盖运行状态并发送救援指令</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描电脑端配对二维码及在对话中拍照上传图片</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于在同一 Wi-Fi 局域网内通过加密连接访问电脑上的 Vecway 服务</string>
+	<string>用于在同一局域网或手机热点上重新发现已配对的 Mac，并通过加密连接访问 Vecway 和发送救援指令</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于语音转文字输入</string>
 	<key>NSPhotoLibraryUsageDescription</key>

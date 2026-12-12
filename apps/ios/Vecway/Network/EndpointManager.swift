@@ -120,6 +120,7 @@ public final class EndpointManager: @unchecked Sendable {
     private let transport: HTTPTransporting
     private let lanProbeTimeout: TimeInterval
     private let remoteProbeTimeout: TimeInterval
+    private let bonjour = BonjourDiscovery()
 
     private let lock = NSLock()
     private var cachedCredentials: StoredCredentials?
@@ -128,6 +129,7 @@ public final class EndpointManager: @unchecked Sendable {
     private var pinMismatch: NativePinMismatch?
     private var isUnauthorized = false
     private var stateGeneration: UInt64 = 0
+    private var hasDiscoveredLanURL = false
     private var listeners: [UUID: @Sendable (NativeEndpointStatus) -> Void] = [:]
 
     public var onWillUnpair: (@Sendable () -> Void)?
@@ -138,7 +140,7 @@ public final class EndpointManager: @unchecked Sendable {
     #if canImport(Network)
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "dev.vecway.mobile.network-path")
-    private var lastPathSignature: String?
+    private var lastPath: NWPath?
     #endif
 
     public init(
@@ -256,19 +258,20 @@ public final class EndpointManager: @unchecked Sendable {
             endpoints: payload.endpoints,
             preferredTarget: payload.preferredTarget?.rawValue
         )
-        try store.save(newCredentials)
-        transport.invalidateSessions()
-
-        let (status, changed, generation): (NativeEndpointStatus, Bool, UInt64) = lock.withLock {
+        let (status, changed, generation): (NativeEndpointStatus, Bool, UInt64) = try lock.withLock {
+            try store.save(newCredentials)
             let didChange = activeChannel != matched.channel || activeUrl != matched.url
             cachedCredentials = newCredentials
+            hasDiscoveredLanURL = false
             activeChannel = matched.channel
             activeUrl = matched.url
             pinMismatch = nil
             isUnauthorized = false
             stateGeneration &+= 1
+            updateBonjourLocked()
             return (buildStatusLocked(), didChange, stateGeneration)
         }
+        transport.invalidateSessions()
 
         notifyListeners(status)
         if changed {
@@ -287,18 +290,19 @@ public final class EndpointManager: @unchecked Sendable {
 
     public func unpair() async throws {
         onWillUnpair?()
-        try store.clearAll()
-        transport.invalidateSessions()
-
-        let status: NativeEndpointStatus = lock.withLock {
+        let status: NativeEndpointStatus = try lock.withLock {
+            try store.clearAll()
             cachedCredentials = nil
+            hasDiscoveredLanURL = false
             activeChannel = nil
             activeUrl = nil
             pinMismatch = nil
             isUnauthorized = false
             stateGeneration &+= 1
+            updateBonjourLocked()
             return buildStatusLocked()
         }
+        transport.invalidateSessions()
 
         notifyListeners(status)
     }
@@ -348,11 +352,12 @@ public final class EndpointManager: @unchecked Sendable {
         }
 
         creds.endpoints = updated
-        try store.save(creds)
-
-        lock.withLock {
+        try lock.withLock {
+            try store.save(creds)
             cachedCredentials = creds
+            if patch.lanTls != nil { hasDiscoveredLanURL = false }
             stateGeneration &+= 1
+            updateBonjourLocked()
         }
 
         return await reprobeConnection()
@@ -370,8 +375,8 @@ public final class EndpointManager: @unchecked Sendable {
 
         guard let target = preferred else {
             creds.preferredChannel = nil
-            try store.save(creds)
-            lock.withLock {
+            try lock.withLock {
+                try store.save(creds)
                 cachedCredentials = creds
                 stateGeneration &+= 1
             }
@@ -408,19 +413,15 @@ public final class EndpointManager: @unchecked Sendable {
             if stale {
                 return currentStatus()
             }
-            guard var latest = currentCredentials() else {
-                throw TransportError.unpaired
-            }
-            latest.preferredChannel = target
-            try store.save(latest)
-            let committed = lock.withLock { () -> Bool in
-                guard switchGeneration == stateGeneration, pinMismatch == nil else {
-                    return false
-                }
+            let latest: StoredCredentials? = try lock.withLock {
+                guard switchGeneration == stateGeneration, pinMismatch == nil,
+                      var latest = cachedCredentials else { return nil }
+                latest.preferredChannel = target
+                try store.save(latest)
                 cachedCredentials = latest
-                return true
+                return latest
             }
-            guard committed else {
+            guard let latest else {
                 return currentStatus()
             }
             return await finalizeConnectedChannel(
@@ -455,6 +456,18 @@ public final class EndpointManager: @unchecked Sendable {
     // MARK: - Channel Probing & Candidate Sync
 
     public func reprobeConnection() async -> NativeEndpointStatus {
+        await reprobeConnection(
+            discover: { [bonjour, lanProbeTimeout] waitForDiscovery in
+                await bonjour.candidates(waitForDiscovery: waitForDiscovery, timeout: lanProbeTimeout)
+            },
+            makeDiscoveryTransport: { PinnedTransport() }
+        )
+    }
+
+    func reprobeConnection(
+        discover: (Bool) async -> [String],
+        makeDiscoveryTransport: () -> HTTPTransporting
+    ) async -> NativeEndpointStatus {
         let (credsOpt, generation): (StoredCredentials?, UInt64) = lock.withLock {
             if cachedCredentials == nil {
                 cachedCredentials = try? store.load()
@@ -491,23 +504,41 @@ public final class EndpointManager: @unchecked Sendable {
         // Step 0: If the user selected a preferred channel, probe it first.
         let preferred = creds.preferredChannel
         if let preferred, let preferredUrl = creds.endpoints.url(for: preferred) {
-            let preferredTimeout = preferred == .lanTls ? lanProbeTimeout : remoteProbeTimeout
-            let outcome = await probeSingle(
-                channel: preferred,
-                url: preferredUrl,
-                credentials: creds,
-                timeout: preferredTimeout
-            )
+            let outcome: ProbeOutcome
+            if preferred == .lanTls {
+                outcome = await probeLAN(
+                    credentials: creds, generation: generation,
+                    discover: discover, makeDiscoveryTransport: makeDiscoveryTransport
+                )
+            } else {
+                outcome = await probeSingle(
+                    channel: preferred, url: preferredUrl,
+                    credentials: creds, timeout: remoteProbeTimeout
+                )
+            }
             if lock.withLock({ generation != stateGeneration }) {
                 return currentStatus()
             }
             switch outcome {
             case .reachable(let ch, let url):
+                var connectedGeneration = generation
+                if ch != .lanTls,
+                   case .reachable(_, let lanURL) = await probeDiscoveredLAN(
+                       credentials: creds, generation: generation,
+                       candidates: await discover(false), makeDiscoveryTransport: makeDiscoveryTransport
+                   ) {
+                    // Keep the explicit remote route while updating the LAN address used by rescue.
+                    connectedGeneration = lock.withLock {
+                        guard generation == stateGeneration else { return generation }
+                        saveDiscoveredLanLocked(lanURL)
+                        return stateGeneration
+                    }
+                }
                 return await finalizeConnectedChannel(
                     channel: ch,
                     url: url,
                     credentials: creds,
-                    expectedGeneration: generation
+                    expectedGeneration: connectedGeneration
                 )
             case .pinMismatch(let mismatch):
                 recordPinMismatch(mismatch)
@@ -521,12 +552,10 @@ public final class EndpointManager: @unchecked Sendable {
         }
 
         // Step 1: Fast-probe LAN TLS first (default 1.5s timeout), unless already probed above.
-        if preferred != .lanTls, let lanUrl = creds.endpoints.lanTls {
-            let lanOutcome = await probeSingle(
-                channel: .lanTls,
-                url: lanUrl,
-                credentials: creds,
-                timeout: lanProbeTimeout
+        if preferred != .lanTls || creds.endpoints.lanTls == nil {
+            let lanOutcome = await probeLAN(
+                credentials: creds, generation: generation,
+                discover: discover, makeDiscoveryTransport: makeDiscoveryTransport
             )
             if lock.withLock({ generation != stateGeneration }) {
                 return currentStatus()
@@ -722,19 +751,23 @@ public final class EndpointManager: @unchecked Sendable {
         }
         let monitor = NWPathMonitor()
         pathMonitor = monitor
+        updateBonjourLocked()
         lock.unlock()
 
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let signature = Self.pathSignature(path)
             self.lock.lock()
-            let previous = self.lastPathSignature
-            self.lastPathSignature = signature
+            let previous = self.lastPath
+            self.lastPath = path
             let shouldProbe = previous != nil
-                && previous != signature
+                && previous != path
                 && path.status == .satisfied
                 && self.cachedCredentials != nil
                 && self.pinMismatch == nil
+            if shouldProbe {
+                self.bonjour.setBrowsing(false)
+                self.updateBonjourLocked()
+            }
             self.lock.unlock()
 
             if shouldProbe {
@@ -752,7 +785,8 @@ public final class EndpointManager: @unchecked Sendable {
         lock.lock()
         let monitor = pathMonitor
         pathMonitor = nil
-        lastPathSignature = nil
+        lastPath = nil
+        updateBonjourLocked()
         lock.unlock()
         monitor?.cancel()
         #endif
@@ -760,14 +794,89 @@ public final class EndpointManager: @unchecked Sendable {
 
     // MARK: - Private Helpers
 
+    private func updateBonjourLocked() {
+        #if canImport(Network)
+        let hasPin = cachedCredentials?.pinnedCertSha256.flatMap(CertificateFingerprint.parse) != nil
+        bonjour.setBrowsing(pathMonitor != nil && hasPin) { [weak self] in
+            Task { [weak self] in _ = await self?.reprobeConnection() }
+        }
+        #endif
+    }
+
+    private func probeLAN(
+        credentials: StoredCredentials,
+        generation: UInt64,
+        discover: (Bool) async -> [String],
+        makeDiscoveryTransport: () -> HTTPTransporting
+    ) async -> ProbeOutcome {
+        let configured = credentials.endpoints.lanTls
+        var original: ProbeOutcome = .unreachable
+        if let configured {
+            original = await probeSingle(
+                channel: .lanTls, url: configured, credentials: credentials, timeout: lanProbeTimeout
+            )
+        }
+        let waitForDiscovery: Bool
+        switch original {
+        case .reachable, .unauthorized: return original
+        case .pinMismatch: waitForDiscovery = true
+        case .unreachable: waitForDiscovery = false
+        }
+
+        let discovery = await probeDiscoveredLAN(
+            credentials: credentials, generation: generation,
+            candidates: await discover(waitForDiscovery), makeDiscoveryTransport: makeDiscoveryTransport
+        )
+        if case .unreachable = discovery { return original }
+        return discovery
+    }
+
+    private func probeDiscoveredLAN(
+        credentials: StoredCredentials,
+        generation: UInt64,
+        candidates: [String],
+        makeDiscoveryTransport: () -> HTTPTransporting
+    ) async -> ProbeOutcome {
+        let candidates = candidates.filter { $0 != credentials.endpoints.lanTls }
+        guard !candidates.isEmpty, credentials.pinnedCertSha256 != nil, !Task.isCancelled,
+              lock.withLock({ generation == stateGeneration && pinMismatch == nil }) else { return .unreachable }
+        // A separate pinned session keeps failures from untrusted service records out of the normal channel.
+        // URLSession does not send the request (including its bearer token) until the pinned TLS handshake succeeds.
+        let discoveryTransport = makeDiscoveryTransport()
+        return await withTaskGroup(of: ProbeOutcome.self) { group in
+            for url in candidates {
+                group.addTask {
+                    await self.probeSingle(
+                        channel: .lanTls, url: url, credentials: credentials,
+                        timeout: self.lanProbeTimeout, using: discoveryTransport
+                    )
+                }
+            }
+            var result: ProbeOutcome = .unreachable
+            for await outcome in group {
+                switch outcome {
+                case .reachable:
+                    group.cancelAll()
+                    return outcome
+                case .unauthorized:
+                    result = outcome
+                case .pinMismatch, .unreachable:
+                    break
+                }
+            }
+            return result
+        }
+    }
+
     private func probeSingle(
         channel: NativeChannel,
         url: String,
         credentials: StoredCredentials,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        using probeTransport: HTTPTransporting? = nil
     ) async -> ProbeOutcome {
         do {
-            let response = try await transport.send(
+            let response = try await (probeTransport ?? transport).send(
                 channel: channel,
                 baseURL: url,
                 path: "/api/device",
@@ -801,18 +910,21 @@ public final class EndpointManager: @unchecked Sendable {
         credentials: StoredCredentials,
         expectedGeneration: UInt64? = nil
     ) async -> NativeEndpointStatus {
-        let result: (status: NativeEndpointStatus, changed: Bool)? = lock.withLock {
+        let result: (status: NativeEndpointStatus, changed: Bool, generation: UInt64)? = lock.withLock {
             if let expectedGeneration, expectedGeneration != stateGeneration {
                 return nil
             }
-            guard pinMismatch == nil, cachedCredentials != nil else {
+            guard pinMismatch == nil, let latest = cachedCredentials else {
                 return nil
+            }
+            if channel == .lanTls, url != credentials.endpoints.lanTls, url != latest.endpoints.lanTls {
+                saveDiscoveredLanLocked(url)
             }
             let didChange = activeChannel != channel || activeUrl != url
             activeChannel = channel
             activeUrl = url
             isUnauthorized = false
-            return (buildStatusLocked(), didChange)
+            return (buildStatusLocked(), didChange, stateGeneration)
         }
         guard let result else {
             return currentStatus()
@@ -826,9 +938,18 @@ public final class EndpointManager: @unchecked Sendable {
             channel: channel,
             baseURL: url,
             credentials: credentials,
-            expectedGeneration: expectedGeneration
+            expectedGeneration: result.generation
         )
         return currentStatus()
+    }
+
+    private func saveDiscoveredLanLocked(_ url: String) {
+        guard var latest = cachedCredentials else { return }
+        latest.endpoints.lanTls = url
+        try? store.save(latest)
+        cachedCredentials = latest
+        hasDiscoveredLanURL = true
+        stateGeneration &+= 1
     }
 
     private func syncCandidatesFromSettings(
@@ -854,7 +975,7 @@ public final class EndpointManager: @unchecked Sendable {
             return
         }
 
-        let updateResult: (StoredCredentials, NativeEndpointStatus)? = lock.withLock {
+        let updatedStatus: NativeEndpointStatus? = lock.withLock {
             if let expectedGeneration, expectedGeneration != stateGeneration {
                 return nil
             }
@@ -866,7 +987,8 @@ public final class EndpointManager: @unchecked Sendable {
             // SECURITY: Only accept validated `https://` URLs, and NEVER populate pinned channels
             // if no pinned fingerprint exists. NEVER modify `latest.pinnedCertSha256`!
             if latest.pinnedCertSha256 != nil {
-                if let rawLan = mobile.lanTlsUrl,
+                if !hasDiscoveredLanURL,
+                   let rawLan = mobile.lanTlsUrl,
                    let validLan = try? PairingPayload.validateHttpsEndpoint(rawLan, field: "lanTlsUrl") {
                     updatedEndpoints.lanTls = validLan
                 }
@@ -893,14 +1015,12 @@ public final class EndpointManager: @unchecked Sendable {
             }
 
             latest.endpoints = updatedEndpoints
+            try? store.save(latest)
             cachedCredentials = latest
-            return (latest, buildStatusLocked())
+            return buildStatusLocked()
         }
 
-        if let (latest, updatedStatus) = updateResult {
-            try? store.save(latest)
-            notifyListeners(updatedStatus)
-        }
+        if let updatedStatus { notifyListeners(updatedStatus) }
     }
 
     private func validatePatchValue(_ rawValue: String?, field: String) throws -> String? {
@@ -963,14 +1083,4 @@ public final class EndpointManager: @unchecked Sendable {
         }
     }
 
-    #if canImport(Network)
-    private static func pathSignature(_ path: NWPath) -> String {
-        let interfaces: [String] = [
-            path.usesInterfaceType(.wifi) ? "wifi" : nil,
-            path.usesInterfaceType(.cellular) ? "cellular" : nil,
-            path.usesInterfaceType(.wiredEthernet) ? "ethernet" : nil,
-        ].compactMap { $0 }
-        return "\(path.status)-\(interfaces.joined(separator: ","))"
-    }
-    #endif
 }

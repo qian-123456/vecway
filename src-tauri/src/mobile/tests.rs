@@ -2016,6 +2016,73 @@ async fn bearer_and_cookie_csrf_rules_are_split_strictly() {
 }
 
 #[tokio::test]
+async fn lid_rescue_rejects_browser_transport_unpaired_tokens_and_desktop_fields() {
+    let h = harness();
+    let cookie = pair(&h).await;
+    let token = cookie.split_once('=').unwrap().1;
+    let bearer = format!("Bearer {token}");
+    let direct_tls = server::router(h.ctx.clone()).layer(axum::Extension(server::TlsConnection));
+    let post = || Request::post("/api/lid").header(header::CONTENT_TYPE, "application/json");
+    let status = || Body::from(r#"{"action":"status"}"#);
+
+    let cookie_only = post()
+        .header(header::COOKIE, &cookie)
+        .body(status())
+        .unwrap();
+    let result = direct_tls.clone().oneshot(cookie_only).await.unwrap();
+    assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+
+    let plaintext = post()
+        .header(header::AUTHORIZATION, &bearer)
+        .header("x-forwarded-proto", "https")
+        .body(status())
+        .unwrap();
+    assert_eq!(call(&h, plaintext).await.0, StatusCode::FORBIDDEN);
+
+    for (header, value) in [
+        (header::COOKIE, cookie.as_str()),
+        (header::ORIGIN, "https://mac.local"),
+    ] {
+        let req = post()
+            .header(header::AUTHORIZATION, &bearer)
+            .header(header, value)
+            .body(status())
+            .unwrap();
+        let result = direct_tls.clone().oneshot(req).await.unwrap();
+        assert_eq!(result.status(), StatusCode::FORBIDDEN);
+    }
+
+    for body in [
+        r#"{"action":"start"}"#,
+        r#"{"action":"shutdown"}"#,
+        r#"{"action":"status","_lan":true}"#,
+        r#"{"action":"stop","password":"not-accepted"}"#,
+        r#"{"action":"status","action":"restore"}"#,
+    ] {
+        let req = post()
+            .header(header::AUTHORIZATION, &bearer)
+            .body(Body::from(body))
+            .unwrap();
+        let result = direct_tls.clone().oneshot(req).await.unwrap();
+        assert_eq!(result.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+
+    {
+        let db = h.ctx.db.lock();
+        let id = auth::device_id_for_token(&db, token).unwrap();
+        assert!(auth::revoke_device(&db, &id).unwrap().is_some());
+    }
+    let revoked = post()
+        .header(header::AUTHORIZATION, bearer)
+        .body(status())
+        .unwrap();
+    assert_eq!(
+        direct_tls.oneshot(revoked).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn pairing_return_token_requires_https_preserves_code_and_supports_bearer_lifecycle() {
     let h = harness();
     let (code, _) = auth::create_pairing(&h.ctx.db.lock(), chrono::Utc::now()).unwrap();
