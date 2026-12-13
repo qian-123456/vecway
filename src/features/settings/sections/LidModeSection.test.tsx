@@ -18,6 +18,10 @@ let current: LidSnapshot;
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	vi.stubGlobal("ResizeObserver", class {
+		observe() {}
+		disconnect() {}
+	});
 	useLanguageStore.getState().setLocale("en-US");
 	current = {
 		config, active: false, authorized: true, closed: false, battery: 62, until: 0, thermal: "nominal", apps: [],
@@ -34,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	vi.unstubAllGlobals();
 	useLanguageStore.getState().setLocale("zh-CN");
 	window.localStorage.removeItem("ompws:locale");
 });
@@ -48,17 +53,31 @@ async function openPage() {
 }
 
 describe("desktop lid mode", () => {
+	it("keeps the authorization scope and ventilation advice available before authorizing", async () => {
+		current = { ...current, authorized: false };
+		render(<LidModeSection />);
+		await screen.findByRole("button", { name: "Allow Power Control" });
+		expect(screen.getByText("Requires access to power settings only.")).toBeTruthy();
+		expect(screen.getByText("Lock the screen and keep your Mac ventilated.")).toBeTruthy();
+		expect(screen.queryByText(/Prevent sleep/)).toBeNull();
+		expect(screen.queryByText(/keep it out of bags/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "View Power Permission Details" }));
+		await screen.findByText(/Prevent sleep.*Restore sleep.*Turn on Low Power Mode on battery.*Turn off Low Power Mode on battery/);
+		fireEvent.click(screen.getByRole("button", { name: "View Lid Mode Safety Tips" }));
+		await screen.findByText(/keep it out of bags/);
+	});
+
 	it("reports Internet availability without treating Bluetooth readiness as a phone test", async () => {
 		await openPage();
-		const details = screen.getByRole("button", { name: "Check Details", expanded: false });
+		const details = screen.getByRole("button", { name: "Show Check Details", expanded: false });
 		expect(screen.queryByText("Internet")).toBeNull();
 		fireEvent.click(details);
 		expect(metric("Internet")).toBe("Not tested");
 		expect(metric("Bluetooth status")).toBe("Ready");
 		expect(metric("Phone · Bluetooth")).toBe("Not tested");
-		fireEvent.click(screen.getByRole("button", { name: "Check Details", expanded: true }));
+		fireEvent.click(screen.getByRole("button", { name: "Hide Check Details", expanded: true }));
 		expect(screen.queryByText("Internet")).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "Check Now" }));
+		fireEvent.click(screen.getByRole("button", { name: "Check Mac Status" }));
 		await waitFor(() => expect(metric("Internet")).toBe("Available"));
 		expect(metric("Phone · Local network")).toBe("Not tested");
 		expect(metric("Phone · Bluetooth")).toBe("Not tested");

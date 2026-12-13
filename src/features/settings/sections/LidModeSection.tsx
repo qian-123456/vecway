@@ -1,5 +1,6 @@
-import { ChevronDown, ChevronUp, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
+import { ChevronDown, ChevronUp, Play, RefreshCw, ShieldCheck, Smartphone, Square } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { InfoTip } from "../../../components/InfoTip";
 import { Notice } from "../../../components/Notice";
 import { Segmented } from "../../../components/Segmented";
 import { confirmDialog, errMsg } from "../../../lib/dialogs";
@@ -10,6 +11,7 @@ import { Switch } from "../Switch";
 import { Button, INPUT_CLASS, SectionHeader, SettingRow, SettingsCard } from "../ui";
 
 const INPUT = `${INPUT_CLASS} w-full max-w-[20rem] disabled:opacity-60`;
+const WRAP_MESSAGE = "whitespace-pre-wrap [overflow-wrap:anywhere]";
 const POWER_OPTIONS = ["lock", "mute", "lowPower"] as const;
 const NETWORK_OPTIONS = ["failover", "autoReturn", "notify", "bluetooth"] as const;
 type Action = LidRequest["action"];
@@ -101,8 +103,8 @@ export function LidModeSection() {
 		<div className="space-y-4">
 			{header}
 			{statusError || error ? (
-				<Notice tone="danger" title={t("lidMode.readError")} action={<Button loading={busy === "status"} onClick={() => invoke("status")}>{t("common.retry")}</Button>}>
-					<span className="break-words">{error?.message ?? statusError}</span>
+				<Notice tone="danger" title={t("lidMode.readError")} action={<Button loading={busy === "status"} onClick={() => invoke("status")}>{t("lidMode.retryStatus")}</Button>}>
+					<p className={WRAP_MESSAGE}>{error?.message ?? statusError}</p>
 				</Notice>
 			) : <p role="status" className="text-xs text-[var(--text-muted)]">{t("lidMode.loading")}</p>}
 		</div>
@@ -147,23 +149,27 @@ export function LidModeSection() {
 	);
 	const networkState = snapshot.online === null ? "notTested" : snapshot.online ? "available" : "unavailable";
 	const heat = ["nominal", "fair", "serious", "critical"].includes(snapshot.thermal) ? snapshot.thermal : "unknown";
+	const permissionTip = <InfoTip label={t("lidMode.permissionDetails")} text={t("lidMode.permissionScope")} />;
 
 	return (
 		<div className="space-y-5">
 			{header}
-			<SettingsCard footer={(!snapshot.authorized || !running || snapshot.note) && (
-				<div className="space-y-1 break-words">
-					{!snapshot.authorized && <p>{t("lidMode.permissionScope")}</p>}
-					{!running && <p>{t("lidMode.safety")}</p>}
-					{snapshot.note && <p>{snapshot.note}</p>}
-				</div>
-			)}>
+			<SettingsCard>
 				<SettingRow
 					label={<span role="status">{t(snapshot.drill ? "lidMode.drillActive" : snapshot.active ? "lidMode.running" : "lidMode.stopped")}</span>}
 					description={(
 						<>
-							<div aria-live="polite">{t(running ? snapshot.closed ? "lidMode.closed" : "lidMode.open" : snapshot.authorized ? "lidMode.authorized" : "lidMode.notAuthorized")}</div>
+							<div className="flex flex-wrap items-center gap-x-1.5">
+								<span aria-live="polite">{t(running ? snapshot.closed ? "lidMode.closed" : "lidMode.open" : snapshot.authorized ? "lidMode.authorized" : "lidMode.notAuthorized")}</span>
+								{!snapshot.authorized && permissionTip}
+							</div>
 							<div>{running ? (snapshot.until > 0 ? t("lidMode.endsAt", { time: formatTime(snapshot.until) }) : t("lidMode.noDeadline")) : t("lidMode.idleDescription")}</div>
+							{!running && (
+								<div className="flex flex-wrap items-center gap-x-1.5">
+									<span>{t("lidMode.safetySummary")}</span>
+									<InfoTip label={t("lidMode.safetyDetails")} text={t("lidMode.safety")} />
+								</div>
+							)}
 						</>
 					)}
 					control={running ? (
@@ -175,9 +181,10 @@ export function LidModeSection() {
 					)}
 				/>
 			</SettingsCard>
+			{snapshot.note && <p role="status" className={`px-1 text-xs text-[var(--text-muted)] ${WRAP_MESSAGE}`}>{snapshot.note}</p>}
 			{thermalRisk && <Notice tone={snapshot.thermal === "critical" ? "danger" : "warning"} title={t(`lidMode.thermal.${heat}`)}>{t("lidMode.thermalWarning")}</Notice>}
-			{statusError && <Notice tone="warning" title={t("lidMode.readError")}><span className="break-words">{statusError}</span></Notice>}
-			{error && error.action !== "save" && <Notice tone="danger" title={t(`lidMode.error.${error.action}`)}><span className="whitespace-pre-wrap break-words">{error.message}</span></Notice>}
+			{statusError && <Notice tone="warning" title={t("lidMode.readError")}><p className={WRAP_MESSAGE}>{statusError}</p></Notice>}
+			{error && error.action !== "save" && <Notice tone="danger" title={t(`lidMode.error.${error.action}`)}><p className={WRAP_MESSAGE}>{error.message}</p></Notice>}
 
 			<SettingsCard title={t("lidMode.phoneTitle")}>
 				<SettingRow label={t("lidMode.quickCheck")} description={t("lidMode.quickCheckDesc")} control={(
@@ -186,10 +193,12 @@ export function LidModeSection() {
 							setDetailsOpen(true);
 							invoke("check");
 						}}>{t("lidMode.check")}</Button>
-						<Button variant="ghost" icon={detailsOpen ? ChevronUp : ChevronDown} aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen(!detailsOpen)}>{t("lidMode.checkDetails")}</Button>
+						<Button variant="ghost" icon={detailsOpen ? ChevronUp : ChevronDown} aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>
+							{t(detailsOpen ? "lidMode.hideCheckDetails" : "lidMode.showCheckDetails")}
+						</Button>
 					</>
 				)}>
-					{snapshot.networkNote && <p role="status" className="whitespace-pre-wrap break-words text-xs text-[var(--text-muted)]">{snapshot.networkNote}</p>}
+					{snapshot.networkNote && <p role="status" className={`text-xs text-[var(--text-muted)] ${WRAP_MESSAGE}`}>{snapshot.networkNote}</p>}
 				</SettingRow>
 				<div id={detailsId} hidden={!detailsOpen} className="divide-y divide-[var(--border-divider)]">
 					{detailsOpen && [
@@ -207,13 +216,15 @@ export function LidModeSection() {
 					))}
 				</div>
 				<SettingRow
-					label={t("lidMode.rehearse")}
+					label={<span className="inline-flex flex-wrap items-center gap-x-1.5">
+						{t("lidMode.rehearse")}
+						{!snapshot.drill && <InfoTip label={t("lidMode.drillDetails")} text={t("lidMode.drillDescription")} />}
+					</span>}
 					description={t(snapshot.drill ? "lidMode.drillInstructions" : !snapshot.authorized ? "lidMode.needsAuthorization" : "lidMode.pairFirst")}
-					infoTip={snapshot.drill ? undefined : t("lidMode.drillDescription")}
 					control={!snapshot.drill && (
 						<>
-							<Button variant="ghost" onClick={() => useUi.getState().openSettings("mobile")}>{t("lidMode.pairPhone")}</Button>
-							<Button disabled={busy !== null || confirming || running || dirty || !snapshot.authorized || thermalRisk} loading={busy === "rehearse"} onClick={() => void rehearse()}>{t("lidMode.beginRehearsal")}</Button>
+							<Button variant="secondary" icon={Smartphone} onClick={() => useUi.getState().openSettings("mobile")}>{t("lidMode.pairPhone")}</Button>
+							<Button variant="primary" disabled={busy !== null || confirming || running || dirty || !snapshot.authorized || thermalRisk} loading={busy === "rehearse"} onClick={() => void rehearse()}>{t("lidMode.beginRehearsal")}</Button>
 						</>
 					)}
 				>
@@ -305,11 +316,11 @@ export function LidModeSection() {
 
 				{(dirty || error?.action === "save") && (
 					<div className="sticky -bottom-1 z-10 rounded-xl hairline bg-[var(--bg-panel)] p-3 shadow-apple-card">
-						{error?.action === "save" && <div className="mb-2"><Notice tone="danger" title={t("lidMode.error.save")}><span className="break-words">{error.message}</span></Notice></div>}
+						{error?.action === "save" && <div className="mb-2"><Notice tone="danger" title={t("lidMode.error.save")}><p className={WRAP_MESSAGE}>{error.message}</p></Notice></div>}
 						{dirty && <div className="flex flex-wrap items-center justify-between gap-2">
 							<span className="text-xs text-[var(--text-muted)]">{t(running ? "lidMode.editAfterStop" : "lidMode.unsaved")}</span>
 							<div className="flex flex-wrap gap-2">
-								<Button variant="ghost" disabled={busy !== null} onClick={() => { setDraft(null); setPassword(""); setError(null); }}>{t("lidMode.discard")}</Button>
+								<Button variant="secondary" disabled={busy !== null} onClick={() => { setDraft(null); setPassword(""); setError(null); }}>{t("lidMode.discard")}</Button>
 								<Button type="submit" variant="primary" disabled={locked} loading={busy === "save"}>{t("common.save")}</Button>
 							</div>
 						</div>}
@@ -317,8 +328,8 @@ export function LidModeSection() {
 				)}
 			</form>
 			{snapshot.authorized && <SettingsCard>
-				<SettingRow label={t("lidMode.permissionTitle")} infoTip={t("lidMode.permissionScope")} control={(
-					<Button variant="ghost" disabled={locked} loading={busy === "revoke"} onClick={() => invoke("revoke")}>{t("lidMode.revoke")}</Button>
+				<SettingRow label={<span className="inline-flex flex-wrap items-center gap-x-1.5">{t("lidMode.permissionTitle")}{permissionTip}</span>} control={(
+					<Button variant="secondary" disabled={locked} loading={busy === "revoke"} onClick={() => invoke("revoke")}>{t("lidMode.revoke")}</Button>
 				)} />
 			</SettingsCard>}
 		</div>
