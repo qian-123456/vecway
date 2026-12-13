@@ -25,7 +25,15 @@ function reasonKey({ reason, protected: isProtected }: LidSnapshot["apps"][numbe
 }
 
 function buildDraft({ apps, config }: AdvisorProps, t: Translate): string {
-	const detected = apps.map((app) => `- ${JSON.stringify(app.name)} (${JSON.stringify(app.id)}): ${t(reasonKey(app))}`);
+	const ruledIds = new Set<string>();
+	for (const id of config.keep) ruledIds.add(id.toLowerCase());
+	for (const id of config.pause) ruledIds.add(id.toLowerCase());
+	const detected: string[] = [];
+	for (const app of apps) {
+		const reason = reasonKey(app);
+		if (reason === "lidAppAdvisor.reason.system" && !ruledIds.has(app.id.toLowerCase())) continue;
+		detected.push(`- ${JSON.stringify(app.name)} (${JSON.stringify(app.id)}): ${t(reason)}`);
+	}
 	return [
 		t("lidAppAdvisor.prompt"),
 		"",
