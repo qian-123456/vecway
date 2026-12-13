@@ -53,18 +53,28 @@ async function openPage() {
 }
 
 describe("desktop lid mode", () => {
-	it("keeps the authorization scope and ventilation advice available before authorizing", async () => {
+	it("shows a short authorization status and keeps scope, recovery, and safety together in Lid Mode help", async () => {
 		current = { ...current, authorized: false };
 		render(<LidModeSection />);
 		await screen.findByRole("button", { name: "Allow Power Control" });
-		expect(screen.getByText("Requires access to power settings only.")).toBeTruthy();
-		expect(screen.getByText("Lock the screen and keep your Mac ventilated.")).toBeTruthy();
-		expect(screen.queryByText(/Prevent sleep/)).toBeNull();
-		expect(screen.queryByText(/keep it out of bags/)).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "View Power Permission Details" }));
-		await screen.findByText(/Prevent sleep.*Restore sleep.*Turn on Low Power Mode on battery.*Turn off Low Power Mode on battery/);
-		fireEvent.click(screen.getByRole("button", { name: "View Lid Mode Safety Tips" }));
-		await screen.findByText(/keep it out of bags/);
+		expect(screen.getByText("Power authorization required")).toBeTruthy();
+		expect(screen.queryByRole("tooltip")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "View Lid Mode Help" }));
+		const help = await screen.findByRole("tooltip");
+		expect(help.textContent).toMatch(/Prevent sleep\s*• Restore sleep\s*• Turn on Low Power Mode on battery\s*• Turn off Low Power Mode on battery/);
+		expect(help.textContent).toContain("Previous power settings return");
+		expect(help.textContent).toContain("keep it out of bags");
+	});
+
+	it("keeps recovery and safety in help when Lid Mode is authorized and idle", async () => {
+		await openPage();
+		expect(screen.queryByText("Power authorization required")).toBeNull();
+		expect(screen.queryByText(/Previous power settings return/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "View Lid Mode Help" }));
+		const help = await screen.findByRole("tooltip");
+		expect(help.textContent).toContain("Previous power settings return");
+		expect(help.textContent).toContain("keep it out of bags");
+		expect(help.textContent).not.toContain("Prevent sleep");
 	});
 
 	it("reports Internet availability without treating Bluetooth readiness as a phone test", async () => {
@@ -115,19 +125,26 @@ describe("desktop lid mode", () => {
 		await waitFor(() => expect(lidControl).toHaveBeenCalledWith({ action: "save", config: { ...config, hotspot: "My phone", autoReturn: false, notify: false } }));
 	});
 
-	it("requires confirmation before rehearsal and never counts a prior phone check-in", async () => {
+	it("requires confirmation before the closed-lid connection test and never counts a prior phone check-in", async () => {
 		current = { ...current, lastLan: 1_700_000_000 };
 		await openPage();
 		vi.mocked(confirmDialog).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-		fireEvent.click(screen.getByRole("button", { name: "Start Rehearsal" }));
-		await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start Rehearsal" }).disabled).toBe(false));
+		fireEvent.click(screen.getByRole("button", { name: "Start Test" }));
+		await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start Test" }).disabled).toBe(false));
+		expect(confirmDialog).toHaveBeenCalledWith(expect.stringContaining("up to five minutes"), { title: "Closed-Lid Connection Test", okLabel: "Start Test" });
 		expect(lidControl).not.toHaveBeenCalledWith({ action: "rehearse" });
-		fireEvent.click(screen.getByRole("button", { name: "Start Rehearsal" }));
-		await screen.findByText("Waiting for your phone to check in during this rehearsal.");
+		fireEvent.click(screen.getByRole("button", { name: "Start Test" }));
+		await screen.findByText("Waiting for your phone to check in during this test.");
+		expect(screen.getByText("Closed-Lid Connection Test in progress")).toBeTruthy();
+		expect(screen.getByText(/Scheduled to stop at/)).toBeTruthy();
 		current = { ...current, lastLan: 1_700_000_001, closed: true, ticks: 4 };
 		fireEvent(window, new Event("focus"));
-		await screen.findByText("Your phone checked in during this rehearsal. Confirm that it shows the lid is closed, then end the rehearsal.");
-		fireEvent.click(screen.getByRole("button", { name: "End Rehearsal" }));
+		await screen.findByText("Your phone checked in during this test. Confirm that it shows the lid is closed, then end the test.");
+		expect(screen.getByText("Lid closed")).toBeTruthy();
+		vi.mocked(lidControl).mockRejectedValueOnce("Could not restore previous sleep setting");
+		fireEvent.click(screen.getByRole("button", { name: "End Test" }));
+		await screen.findByText("Could not end the test");
+		fireEvent.click(screen.getByRole("button", { name: "End Test" }));
 		await screen.findByText("Lid Mode is off");
 	});
 

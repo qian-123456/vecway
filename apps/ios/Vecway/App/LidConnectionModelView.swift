@@ -164,10 +164,10 @@ final class LidConnectionModel: ObservableObject {
         await perform("正在确认两种连接…") {
             let initial = try await self.probe(.lan)
             guard initial.authorized else {
-                throw Problem("请在 Mac 上打开「合盖运行」并完成授权，再回来开始演练。")
+                throw Problem("请在 Mac 上打开「合盖运行」并完成授权，再回来开始测试。")
             }
             guard !initial.active else {
-                throw Problem("Mac 正在合盖运行。请先结束，再开始新的演练。")
+                throw Problem("Mac 正在合盖运行。请先结束，再开始新的测试。")
             }
             guard !initial.ssid.isEmpty, !initial.hotspot.isEmpty, initial.ssid != initial.hotspot else {
                 throw Problem("请让 Mac 先连上日常 Wi-Fi，并在 Mac 的「合盖运行」里保存另一个备用热点。")
@@ -178,7 +178,7 @@ final class LidConnectionModel: ObservableObject {
             self.step = .recover
             let reply = try await self.send("rehearse", via: "lan")
             guard reply.active, reply.drill, reply.until > Date().timeIntervalSince1970 else {
-                throw Problem("未确认 Mac 已开始 5 分钟演练。请先检查并恢复。")
+                throw Problem("未确认 Mac 已开始 5 分钟测试。请先检查并恢复。")
             }
             self.saveRecovery(Recovery(original: initial.ssid, until: reply.until))
             self.step = .close
@@ -209,7 +209,7 @@ final class LidConnectionModel: ObservableObject {
                 throw Problem("请合上 Mac，再验证合盖运行。")
             }
             guard before.ssid == self.originalNetwork else {
-                throw Problem("Mac 已离开演练起点，无法验证本次换网。请中止演练并恢复。")
+                throw Problem("Mac 已离开测试起点，无法验证本次换网。请中止测试并恢复。")
             }
             // The command can reach the Mac even if its reply is lost while networks change.
             self.step = .confirmHotspot(after: before.ticks)
@@ -252,15 +252,15 @@ final class LidConnectionModel: ObservableObject {
                 let date = Date()
                 self.passed = date
                 self.defaults.set(date, forKey: self.storageKey + ".passed")
-                self.message = "演练通过：合盖心跳、蓝牙热点回执和局域网重连均已验证。"
+                self.message = "测试通过：合盖心跳、蓝牙热点回执和局域网重连均已验证。"
             } else {
-                self.message = "已结束演练并恢复原 Wi-Fi。未记录为通过。"
+                self.message = "已结束测试并恢复原 Wi-Fi。未记录为通过。"
             }
         }
     }
 
     func abortDrill() async {
-        await perform("正在中止演练…") {
+        await perform("正在中止测试…") {
             self.step = .recover
             let (route, reply) = try await self.reachableMac()
             try await self.finishRecovery(from: reply, via: route)
@@ -297,7 +297,7 @@ final class LidConnectionModel: ObservableObject {
         try requireDrill(reply)
         guard reply.closed else {
             step = .recover
-            throw Problem("未能在合盖时确认热点。请中止演练并恢复。")
+            throw Problem("未能在合盖时确认热点。请中止测试并恢复。")
         }
         if reply.ssid == hotspot && reply.ticks > ticks {
             step = .open
@@ -315,7 +315,7 @@ final class LidConnectionModel: ObservableObject {
     private func requireDrill(_ reply: Status) throws {
         guard reply.active, reply.drill, let deadline, deadline > Date() else {
             step = .recover
-            throw Problem("当前演练已结束或已超时。请确认 Mac 和 Wi-Fi 已恢复。")
+            throw Problem("当前测试已结束或已超时。请确认 Mac 和 Wi-Fi 已恢复。")
         }
     }
 

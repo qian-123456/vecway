@@ -97,7 +97,7 @@ struct LidRunPolicy {
 
     mutating func exitReason(at uptime: Double, agentsBusy: Bool) -> String? {
         if let expires, uptime >= expires {
-            return drill ? "The five-minute rehearsal finished." : "The keep-awake timer finished."
+            return drill ? "The closed-lid connection test finished." : "The keep-awake timer finished."
         }
         guard smart else { return nil }
         if agentsBusy {

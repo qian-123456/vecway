@@ -8,7 +8,7 @@ struct LidConnectionView: View {
     private let reconnect: @MainActor () async -> Bool
 
     private enum Confirmation: String, Identifiable {
-        case startDrill = "开始 5 分钟合盖演练？"
+        case startDrill = "开始 5 分钟合盖连接测试？"
         case drillHotspot = "现在切到热点？"
         case stop = "结束合盖运行？"
 
@@ -27,7 +27,7 @@ struct LidConnectionView: View {
 
         var actionTitle: String {
             switch self {
-            case .startDrill: return "开始演练"
+            case .startDrill: return "开始测试"
             case .drillHotspot: return "切到热点"
             case .stop: return "结束运行"
             }
@@ -80,18 +80,18 @@ struct LidConnectionView: View {
                         Button {
                             confirmation = .startDrill
                         } label: {
-                            Label("开始 5 分钟演练", systemImage: "play.circle")
+                            Label("开始 5 分钟测试", systemImage: "play.circle")
                         }
                         .disabled(model.busy != nil || !model.hasLAN)
                     } header: {
-                        Text("合盖演练")
+                        Text("合盖连接测试")
                     } footer: {
                         if !model.hasLAN {
-                            Text("演练需要先建立局域网连接。蓝牙救援仍可单独使用。")
+                            Text("测试需要先建立局域网连接。蓝牙救援仍可单独使用。")
                         } else if let passed = model.passed {
                             Text("上次通过：\(passed.formatted(.dateTime.year().month().day().hour().minute().second()))")
                         } else {
-                            Text("先在 Mac 授权合盖运行并设置备用热点。演练结束或到时后，Mac 会尝试恢复原 Wi-Fi。")
+                            Text("先在 Mac 授权合盖运行并设置备用热点。测试结束或到时后，Mac 会尝试恢复原 Wi-Fi。")
                         }
                     }
                 }
@@ -159,7 +159,7 @@ struct LidConnectionView: View {
 
     private var statusTitle: String {
         guard let status = model.status else { return "已配对的 Mac" }
-        if status.drill { return "正在演练" }
+        if status.drill { return "正在测试" }
         if status.active { return "合盖运行中" }
         return "未开启合盖运行"
     }
@@ -260,13 +260,13 @@ struct LidConnectionView: View {
             switch step {
             case .recover, .reconnect: EmptyView()
             default:
-                Button("中止演练并恢复", role: .destructive) {
+                Button("中止测试并恢复", role: .destructive) {
                     Task { await model.abortDrill() }
                 }
                 .disabled(model.busy != nil)
             }
         } header: {
-            Text("合盖演练")
+            Text("合盖连接测试")
         } footer: {
             if let deadline = model.deadline {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -286,7 +286,7 @@ struct LidConnectionView: View {
         case .switchNetwork, .confirmHotspot: return "2 / 4 · 验证蓝牙救援"
         case .open: return "3 / 4 · 打开 Mac"
         case .reconnect(let verified): return verified ? "4 / 4 · 重新连接局域网" : "确认已恢复"
-        case .recover: return "上次演练还未确认恢复"
+        case .recover: return "上次测试还未确认恢复"
         }
     }
 
@@ -299,11 +299,11 @@ struct LidConnectionView: View {
         case .confirmHotspot:
             return "保持 Mac 合盖和热点开启。等 Mac 连上「\(model.hotspotName)」后，再查看蓝牙回执。"
         case .open:
-            return "蓝牙已确认 Mac 合盖时连上了热点。现在打开盖子，确认演练已结束或让 Mac 恢复原 Wi-Fi。"
+            return "蓝牙已确认 Mac 合盖时连上了热点。现在打开盖子，确认测试已结束或让 Mac 恢复原 Wi-Fi。"
         case .reconnect:
             return "让 iPhone 和 Mac 都回到「\(model.originalNetwork)」，再验证局域网。如果 Mac 提示恢复未完成，请先重试恢复。"
         case .recover:
-            return "打开 Mac 盖子，保持 iPhone 就近，先确认演练是否结束，再回到「\(model.originalNetwork)」。"
+            return "打开 Mac 盖子，保持 iPhone 就近，先确认测试是否结束，再回到「\(model.originalNetwork)」。"
         }
     }
 

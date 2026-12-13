@@ -183,7 +183,7 @@ private final class LidSession {
         let policy = LidRunPolicy(config: config, drill: drill, uptime: Self.uptime, epoch: Self.epoch)
         run = Run(policy: policy, watchdog: watchdog)
         ticks = 0
-        note = drill ? "Five-minute rehearsal started." : "Keep-awake session started."
+        note = drill ? "Closed-lid connection test started." : "Keep-awake session started."
         let source = DispatchSource.makeTimerSource(queue: lidQueue)
         source.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(100))
         source.setEventHandler { [weak self] in autoreleasepool { self?.heartbeat() } }
