@@ -36,11 +36,30 @@ export function withModelNotices(
 	const anchorIndex = new Map<string, number>();
 	items.forEach((it, i) => anchorIndex.set(it.id, i));
 	const after = new Map<number, ModelSwitchNotice[]>(); // item index (-1 = head) → notices
+	let previousAnchor = -1;
 	for (const n of notices) {
-		const idx = n.anchorId === null ? -1 : (anchorIndex.get(n.anchorId) ?? items.length - 1);
-		const persisted = items
-			.slice(idx + 1)
-			.some((it) => it.kind === "model_change" && resolveCurrentModel(it.model).value === n.model);
+		const matchedAnchor = n.anchorId === null ? undefined : anchorIndex.get(n.anchorId);
+		const idx = n.anchorId === null ? -1 : (matchedAnchor ?? items.length - 1);
+		const anchor = items[idx];
+		let persisted = false;
+		for (let i = Math.max(0, idx, previousAnchor + 1); i < items.length; i++) {
+			const it = items[i];
+			if (it.kind === "model_change" && resolveCurrentModel(it.model).value === n.model) {
+				persisted = true;
+				break;
+			}
+		}
+		// History can arrive before confirmation, including a reply from the
+		// new model. The matching divider can then predate the notice anchor.
+		if (!persisted && matchedAnchor !== undefined && anchor?.kind === "assistant" && resolveCurrentModel(anchor.model).value === n.model) {
+			for (let i = idx - 1; i > previousAnchor; i--) {
+				const it = items[i];
+				if (it.kind !== "model_change") continue;
+				persisted = resolveCurrentModel(it.model).value === n.model;
+				break;
+			}
+		}
+		previousAnchor = idx;
 		if (persisted) continue;
 		after.set(idx, [...(after.get(idx) ?? []), n]);
 	}

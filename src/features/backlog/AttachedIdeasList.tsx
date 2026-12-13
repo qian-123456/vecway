@@ -201,7 +201,10 @@ function AttachedIdeaEditRow({
 						{index}.
 					</span>
 					<KindChip kind={item.kind} />
-					<AddImageButton onClick={attach.pick} className={ICON_BTN} />
+					<AddImageButton
+						onClick={attach.pick}
+						className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+					/>
 
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">

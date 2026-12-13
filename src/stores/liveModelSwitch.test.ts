@@ -97,6 +97,27 @@ describe("withModelNotices", () => {
 		expect(withModelNotices(persisted, [notice])).toBe(persisted);
 	});
 
+	it.each([false, true])("renders one divider when history reaches the model switch before confirmation (reply=%s)", (withReply) => {
+		state({ provider: "p", id: "m1" });
+		const divider = item("m", "model_change", { model: "p/m2" });
+		const reply = item("a2", "assistant", { model: "p/m2", text: "Reply after the switch" });
+		const persisted = [...items, divider, ...(withReply ? [reply] : [])];
+		useLive.getState().setItems(SID, persisted, persisted.length);
+		state({ provider: "p", id: "m2" });
+		const visible = withModelNotices(persisted, live().modelNotices);
+		expect(visible.map((it) => it.id)).toEqual(withReply ? ["u1", "a1", "u2", "m", "a2"] : ["u1", "a1", "u2", "m"]);
+	});
+
+	it("still shows a switch back to the last persisted model", () => {
+		state({ provider: "p", id: "m1" });
+		const persisted = [...items, item("m", "model_change", { model: "p/m1" })];
+		useLive.getState().setItems(SID, persisted, persisted.length);
+		state({ provider: "p", id: "m2" });
+		state({ provider: "p", id: "m1" });
+		const visible = withModelNotices(persisted, live().modelNotices);
+		expect(visible.filter((it) => it.kind === "model_change").map((it) => it.model)).toEqual(["p/m1", "p/m2", "p/m1"]);
+	});
+
 	it("a persisted entry for another model does not hide the notice", () => {
 		const persisted = [...items, item("m", "model_change", { model: "p/other" })];
 		expect(withModelNotices(persisted, [notice])).toHaveLength(5);

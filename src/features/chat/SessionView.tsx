@@ -350,7 +350,7 @@ export function SessionView({
 		>
 			{centered && <div className="min-h-[24px] flex-[0.95]" aria-hidden="true" />}
 			{centered && <StartGlow />}
-					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "thread-fade-shell min-h-[120px] flex-1"}`}>
+					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "thread-fade-shell flex min-h-0 flex-1 flex-col"}`}>
 						{!compact && <TopCapsule />}
 						{!compact && (
 							<ChatTrace sessionId={sessionId} scrollRef={scrollRef} />
@@ -358,7 +358,7 @@ export function SessionView({
 						{!compact && <ThreadFindBar sessionId={sessionId} />}
 						<div
 							ref={scrollRef}
-							className="relative h-full overflow-y-auto overflow-x-clip"
+							className={`relative overflow-y-auto overflow-x-clip ${centered ? "h-full" : "min-h-0 flex-1"}`}
 						>
 							<MessageList
 								sessionId={sessionId}
@@ -472,7 +472,12 @@ export function SessionView({
 								</div>
 							)
 						)}
+					</div>
 
+					<div className={centered
+						? "mx-auto w-full max-w-[780px] shrink-0 px-6"
+						: "mx-auto w-full shrink-0 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"}
+					>
 						{/* Queued messages are grey "排队中" bubbles in the thread (QueuedBubbles).
 						    Post-turn manual bar: edit/merge/reorder; with auto-send on the queue is
 						    already drained (a failed send restores its item here). */}
@@ -498,7 +503,6 @@ export function SessionView({
 								{centered && <HomeRecentSessions sessionId={sessionId} />}
 							</div>
 						)}
-
 					</div>
 			{centered && <div className="min-h-[24px] flex-[1.05]" aria-hidden="true" />}
 		</div>

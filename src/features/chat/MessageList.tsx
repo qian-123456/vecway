@@ -2463,6 +2463,7 @@ export function MessageList({
 	}, []);
 	const liveVisibleRef = useRef(false);
 	const recentTailFollowUntilRef = useRef(0);
+	const observedViewportHeightRef = useRef(0);
 	const suppressInvoluntaryScrollUntilRef = useRef(0);
 	const inputSeqRef = useRef(0);
 	const suppressedInputSeqRef = useRef(0);
@@ -2531,6 +2532,7 @@ export function MessageList({
 		liveVisible: boolean;
 		lastTurnId: string | null;
 		lastAnswerId: string | null;
+		lastRowId: string | null;
 	}>({
 		sessionId,
 		rowsLen: 0,
@@ -2538,6 +2540,7 @@ export function MessageList({
 		liveVisible: false,
 		lastTurnId: null,
 		lastAnswerId: null,
+		lastRowId: null,
 	});
 	const [foldedSessionId, setFoldedSessionId] = useState<string | null>(null);
 	const setLiveAnswerFolded = useCallback((folded: boolean) => {
@@ -3646,6 +3649,7 @@ export function MessageList({
 		const el = scrollRef.current;
 		const target = containerRef.current;
 		if (!el || !target) return;
+		observedViewportHeightRef.current = el.clientHeight;
 		let prevWidth = Math.round(target.clientWidth);
 		let prevWide = el.clientWidth >= 864;
 		let blankVerifyTimer = 0;
@@ -3653,6 +3657,10 @@ export function MessageList({
 			const el2 = scrollRef.current;
 			const now = Date.now();
 			const v = virtualizerRef.current;
+			const height = el2?.clientHeight ?? 0;
+			const viewportResized = height > 0 && observedViewportHeightRef.current > 0 &&
+				height !== observedViewportHeightRef.current;
+			if (height > 0) observedViewportHeightRef.current = height;
 			if (el2 && v && paneReadingRef.current) {
 				prevWidth = Math.round(target.clientWidth);
 				prevWide = el2.clientWidth >= 864;
@@ -3685,6 +3693,7 @@ export function MessageList({
 			const allowAutoPin =
 				!hasNewerRef.current &&
 				(liveVisibleRef.current ||
+					viewportResized ||
 					followRef.current.phase === "opening" ||
 					now < recentTailFollowUntilRef.current);
 			if (el2 && v && pendingDomSnapRef.current?.sessionId === sessionId) {
@@ -3879,6 +3888,7 @@ export function MessageList({
 	//    readers outside that answer keep their prior scrollTop. Reserve a
 	//    height floor only when removing the old layout would otherwise clamp.
 	const lastAnswerId = lastTurnBlock?.answerItem?.id ?? null;
+	const lastRowId = tailRow?.id ?? null;
 	useLayoutEffect(() => {
 		const now = Date.now();
 		const prevLive = prevLiveStateRef.current;
@@ -4030,7 +4040,8 @@ export function MessageList({
 			prevTail.echoesLen < pendingEchoes.length ||
 			prevTail.liveVisible !== liveVisible ||
 			prevTail.lastTurnId !== lastTurnId ||
-			prevTail.lastAnswerId !== lastAnswerId;
+			prevTail.lastAnswerId !== lastAnswerId ||
+			prevTail.lastRowId !== lastRowId;
 		prevTailRef.current = {
 			sessionId,
 			rowsLen: rows.length,
@@ -4038,10 +4049,14 @@ export function MessageList({
 			liveVisible,
 			lastTurnId,
 			lastAnswerId,
+			lastRowId,
 		};
+		const viewportResized = el && el.clientHeight > 0 && observedViewportHeightRef.current > 0 &&
+			el.clientHeight !== observedViewportHeightRef.current;
 		const allowAutoPin =
 			liveVisible ||
 			isPreviewSwap ||
+			viewportResized ||
 			followRef.current.phase === "opening" ||
 			tailChanged ||
 			now < recentTailFollowUntilRef.current;
@@ -4155,6 +4170,7 @@ export function MessageList({
 		firstVirtualStart,
 		listPaddingBottom,
 		lastAnswerId,
+		lastRowId,
 		prependVersion,
 		prependRenderTick,
 		holding,

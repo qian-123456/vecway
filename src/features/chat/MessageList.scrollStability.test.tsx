@@ -489,6 +489,81 @@ describe("MessageList streaming scroll stability", () => {
 		expect(ctl.getScrollTop()).toBe(1600);
 	});
 
+	it.each([false, true])("keeps the last tool row reachable when the composer grows (detached=%s)", (detached) => {
+		vi.useFakeTimers();
+		let viewportHeight = 600;
+		vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => viewportHeight);
+		const observers = new Map<ResizeObserver, { callback: ResizeObserverCallback; targets: Set<Element> }>();
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) { observers.set(this as unknown as ResizeObserver, { callback, targets: new Set() }); }
+			observe(target: Element) { observers.get(this as unknown as ResizeObserver)!.targets.add(target); }
+			unobserve(target: Element) { observers.get(this as unknown as ResizeObserver)!.targets.delete(target); }
+			disconnect() { observers.delete(this as unknown as ResizeObserver); }
+		});
+		const sid = "composer-resize";
+		const store = useLive.getState();
+		store.setItems(sid, [
+			makeItem({ id: "u", kind: "user", text: "Check the connection" }),
+			makeItem({ id: "tools", kind: "assistant", toolCalls: [{ id: "check", name: "run", args: { text: "连接测试" }, intent: null }] }),
+		], 2);
+		const scrollRef = createRef<HTMLDivElement>();
+		render(<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} /></div>);
+		const scroller = scrollRef.current!;
+		const ctl = attachScrollMetrics(scroller, { scrollHeight: 2200, clientHeight: viewportHeight, initialScrollTop: 1600 });
+		act(() => vi.advanceTimersByTime(1000));
+		if (detached) {
+			fireEvent.wheel(scroller, { deltaY: -180 });
+			scroller.scrollTop = 1200;
+			fireEvent.scroll(scroller);
+		}
+		act(() => {
+			viewportHeight = 400;
+			ctl.setClientHeight(viewportHeight);
+			for (const [observer, { callback, targets }] of [...observers]) {
+				if (targets.has(scroller)) callback([], observer);
+			}
+		});
+		expect(ctl.getScrollTop()).toBe(detached ? 1200 : 1800);
+		act(() => {
+			ctl.setScrollHeight(2500);
+			store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+		});
+		expect(ctl.getScrollTop()).toBe(detached ? 1200 : 2100);
+	});
+
+	it("follows the next output after the visible model divider is replaced by history", () => {
+		vi.useFakeTimers();
+		const sid = "model-switch-follow";
+		const store = useLive.getState();
+		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame });
+		const state = (id: string) => frame({ type: "response", command: "get_state", success: true, data: { model: { provider: "p", id }, isStreaming: false } });
+		const history = [
+			makeItem({ id: "u1", kind: "user", text: "Explain the connection" }),
+			makeItem({ id: "a1", kind: "assistant", text: "Previous reply", stopReason: "stop" }),
+		];
+		store.setItems(sid, history, 2);
+		state("m1");
+		state("m2");
+		const scrollRef = createRef<HTMLDivElement>();
+		const { getAllByText, getByText } = render(<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} /></div>);
+		const ctl = attachScrollMetrics(scrollRef.current!, { scrollHeight: 2200, clientHeight: 600, initialScrollTop: 1600 });
+		expect(getAllByText(/模型切换.*m2/)).toHaveLength(1);
+		act(() => vi.advanceTimersByTime(1000));
+		act(() => {
+			ctl.setScrollHeight(2360);
+			store.appendItems(sid, [makeItem({ id: "m2", kind: "model_change", model: "p/m2" })], 3);
+		});
+		expect(getAllByText(/模型切换.*m2/)).toHaveLength(1);
+		expect(ctl.getScrollTop()).toBe(1760);
+		act(() => {
+			ctl.setScrollHeight(2600);
+			frame({ type: "agent_start" });
+			frame({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Reply after switching" }] } });
+		});
+		expect(getAllByText(/模型切换.*m2/)[0].compareDocumentPosition(getByText("Reply after switching")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(ctl.getScrollTop()).toBe(2000);
+	});
+
 	it("holds the same centered character through divider release and yields to actual scroll input", () => {
 		vi.useFakeTimers();
 		let width = 900;
