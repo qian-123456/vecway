@@ -63,6 +63,7 @@ fn build_lid() {
         typedef void (*VecwayLidResult)(bool, const uint8_t *, intptr_t, void *);
         void vecway_lid_copy_keys(VecwayLidBytes receive, void *context);
         bool vecway_lid_agents_busy(void);
+        void vecway_lid_session_active(bool active);
         void vecway_lid_notify(const uint8_t *note, intptr_t count);
     "#,
     )

@@ -53,6 +53,7 @@ import React, {
 	useRef,
 	useState,
 } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import type { Anchor } from "../../components/FloatingLayer";
@@ -73,6 +74,7 @@ import {
 	addWorkspace,
 	createSessionGroup,
 	deleteSessionGroup,
+	lidControl,
 	relocateWorkspace,
 	removeWorkspace,
 	renameSessionGroup,
@@ -449,6 +451,35 @@ export function SessionSidebar() {
 	const setCenter = useUi((s) => s.setCenter);
 	const openSettings = useUi((s) => s.openSettings);
 	const closeSettings = useUi((s) => s.closeSettings);
+	const [lidSessionActive, setLidSessionActive] = useState(false);
+	useEffect(() => {
+		if (!supportsLidMode) return;
+		let disposed = false;
+		let receivedEvent = false;
+		let unlisten: UnlistenFn | undefined;
+		const subscribe = async () => {
+			const remove = await listen<boolean>("lid-session-active", ({ payload }) => {
+				if (disposed) return;
+				receivedEvent = true;
+				setLidSessionActive(payload);
+			});
+			if (disposed) {
+				remove();
+				return;
+			}
+			unlisten = remove;
+			const snapshot = await lidControl({ action: "status" });
+			// A transition received while loading takes precedence over the snapshot.
+			if (!disposed && !receivedEvent) setLidSessionActive(snapshot.active);
+		};
+		void subscribe().catch(() => {
+			// Without a native snapshot, keep the last event state (hidden by default).
+		});
+		return () => {
+			disposed = true;
+			unlisten?.();
+		};
+	}, []);
 
 	const inboxBadge = useInboxBadge();
 	const automationAttention = useAutomationAttention();
@@ -2945,7 +2976,7 @@ export function SessionSidebar() {
 						}}
 					/>
 				)}
-				{supportsLidMode && (
+				{lidSessionActive && (
 					<button
 						type="button"
 						onClick={() => openSettings(LID_MODE_SECTION)}

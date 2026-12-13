@@ -88,10 +88,12 @@ mod macos {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, OnceLock};
+    use tauri::Emitter as _;
 
     type ReceiveBytes = extern "C" fn(*const u8, usize, *mut c_void);
     type ReceiveResult = extern "C" fn(bool, *const u8, usize, *mut c_void);
     static DB: OnceLock<Arc<parking_lot::Mutex<rusqlite::Connection>>> = OnceLock::new();
+    static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
     // Running, cleanup in progress, or safe to exit.
     static EXIT: AtomicU8 = AtomicU8::new(0);
 
@@ -173,8 +175,16 @@ mod macos {
         });
     }
 
+    #[no_mangle]
+    extern "C" fn vecway_lid_session_active(active: bool) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("lid-session-active", active);
+        }
+    }
+
     pub(crate) fn init(state: &AppState) {
         let _ = DB.set(state.db.clone());
+        let _ = APP.set(state.app.clone());
         tauri::async_runtime::spawn(async {
             if let Err(err) = dispatch(json!({"action": "bootstrap"})).await {
                 tracing::warn!("lid bootstrap: {err}");

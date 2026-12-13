@@ -684,6 +684,7 @@ Frontend events (`app.emit`), names are exact:
 | `omp:install` | `OmpInstallProgress` `{ line?: string, downloadedBytes?: number }` — one ANSI-stripped installer output line, or the size of the in-progress `.omp.download.*` file (polled ~500 ms) | `omp_install.rs` (during `omp_install_run`) |
 | `omp:update-stage` | `OmpUpdateStageEvent` `{ stage: "backing_up" \| "updating" \| "verifying" \| "rolling_back" \| "done", detail?: string }` — user-visible progress stages during two-gate `omp_update_run` | `settings.rs` (during `omp_update_run`) |
 | `workspaces:relocated` | `WorkspaceRelocation[]` — emitted when Layer 2 (filesystem identity) or Layer 3 (`relocate_workspace`) relocates a workspace | A (`catalog/mod.rs`, `catalog/commands.rs`) |
+| `lid-session-active` | `boolean` | macOS lid controller, after a session or connection test starts and when it ends |
 
 An unexpected `rpc:process` exit during an active turn preserves unfinished output, records a system-disconnection warning without inventing a cause, enables manual Continue, and pauses queued auto-send; it never automatically retries. Deliberate stop/restart intent is not presented as an unknown disconnection.
 

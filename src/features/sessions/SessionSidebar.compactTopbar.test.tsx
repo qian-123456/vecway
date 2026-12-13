@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { EventCallback } from "@tauri-apps/api/event";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { useAppUpdate } from "../../stores/appUpdate";
@@ -12,6 +13,12 @@ import { SessionSidebar } from "./SessionSidebar";
 import { useSidebarStore } from "./sidebarStore";
 
 const trafficLightsMock = vi.hoisted(() => ({ visible: true }));
+const lidModeMock = vi.hoisted(() => ({ supported: false, listen: vi.fn() }));
+
+vi.mock("../settings/lidModePlatform", () => ({
+	LID_MODE_SECTION: "lid-mode",
+	get supportsLidMode() { return lidModeMock.supported; },
+}));
 
 vi.mock("../../lib/trafficLights", () => ({
 	useTrafficLightsVisible: () => trafficLightsMock.visible,
@@ -22,7 +29,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-	listen: vi.fn(() => Promise.resolve(() => {})),
+	listen: vi.fn(async (name: string, handler: EventCallback<boolean>) =>
+		name === "lid-session-active" ? lidModeMock.listen(handler) : () => {}),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -137,6 +145,45 @@ describe("SessionSidebar compact topbar", () => {
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 		useAppUpdate.setState({ updateInfo: null, lastSeenVersion: null });
+		lidModeMock.supported = false;
+		lidModeMock.listen.mockReset();
+	});
+
+	it("shows the lid control only during an active session and ignores a stale status response", async () => {
+		lidModeMock.supported = true;
+		const onUnlisten = vi.fn();
+		lidModeMock.listen.mockResolvedValue(onUnlisten);
+		// The app's ES2021 TypeScript lib does not include Promise.withResolvers.
+		let resolveStatus!: (snapshot: ipc.LidSnapshot) => void;
+		const status = vi.spyOn(ipc, "lidControl").mockReturnValue(new Promise((resolve) => {
+			resolveStatus = resolve;
+		}));
+		const label = tNow("settings.nav.lidMode");
+		const { unmount } = render(<SessionSidebar />);
+		await waitFor(() => expect(status).toHaveBeenCalledWith({ action: "status" }));
+		expect(screen.queryByRole("button", { name: label })).toBeNull();
+		const onActive: EventCallback<boolean> = lidModeMock.listen.mock.calls[0][0];
+		const emitActive = (payload: boolean) => act(() => onActive({ event: "lid-session-active", id: 1, payload }));
+
+		emitActive(true);
+		fireEvent.click(screen.getByRole("button", { name: label }));
+		expect(useUi.getState()).toMatchObject({ centerView: "settings", settingsSection: "lid-mode" });
+		act(() => useUi.getState().closeSettings());
+		emitActive(false);
+		expect(screen.queryByRole("button", { name: label })).toBeNull();
+		await act(async () => resolveStatus({ active: true } as ipc.LidSnapshot));
+		expect(screen.queryByRole("button", { name: label })).toBeNull();
+		expect(status.mock.calls).toEqual([[{ action: "status" }]]);
+		unmount();
+		expect(onUnlisten).toHaveBeenCalledOnce();
+	});
+
+	it("restores the lid control when the sidebar mounts during an active session", async () => {
+		lidModeMock.supported = true;
+		lidModeMock.listen.mockResolvedValue(() => {});
+		vi.spyOn(ipc, "lidControl").mockResolvedValue({ active: true } as ipc.LidSnapshot);
+		render(<SessionSidebar />);
+		await screen.findByRole("button", { name: tNow("settings.nav.lidMode") });
 	});
 
 	it("only queries projects in the visible mode, including after focus refresh changes the list", async () => {

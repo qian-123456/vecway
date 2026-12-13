@@ -50,3 +50,7 @@ func lidNotify(_ note: String) {
     let bytes = Array(note.utf8)
     bytes.withUnsafeBufferPointer { vecway_lid_notify($0.baseAddress, $0.count) }
 }
+
+func lidEmitSessionActive(_ active: Bool) {
+    vecway_lid_session_active(active)
+}

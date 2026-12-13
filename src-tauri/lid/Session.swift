@@ -189,11 +189,13 @@ private final class LidSession {
         source.setEventHandler { [weak self] in autoreleasepool { self?.heartbeat() } }
         timer = source
         source.resume()
+        lidEmitSessionActive(true)
     }
 
     private func finish(_ reason: String, releaseSleepFirst: Bool = false) throws {
         guard let active = run else { return }
         run = nil
+        lidEmitSessionActive(false)
         timer?.cancel()
         timer = nil
         try restoreSession(active.watchdog, releaseSleepFirst: releaseSleepFirst)
