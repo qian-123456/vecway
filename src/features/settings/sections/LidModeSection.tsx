@@ -9,6 +9,7 @@ import { useT } from "../../../stores/language";
 import { useUi } from "../../../stores/ui";
 import { Switch } from "../Switch";
 import { Button, INPUT_CLASS, SectionHeader, SettingRow, SettingsCard } from "../ui";
+import { LidAppAdvisor } from "./LidAppAdvisor";
 
 const INPUT = `${INPUT_CLASS} w-full max-w-[20rem] disabled:opacity-60`;
 const WRAP_MESSAGE = "whitespace-pre-wrap [overflow-wrap:anywhere]";
@@ -18,13 +19,35 @@ type Action = LidRequest["action"];
 const REHEARSAL_SECONDS = 300;
 type AppAction = "default" | "pause" | "keep";
 
-function setAppAction(config: LidConfig, ids: string[], action: AppAction): LidConfig {
-	const selected = new Set(ids);
-	const pause = config.pause.filter((id) => !selected.has(id));
-	const keep = config.keep.filter((id) => !selected.has(id));
-	if (action === "pause") pause.push(...ids);
-	if (action === "keep") keep.push(...ids);
+function setAppAction(config: LidConfig, id: string, action: AppAction): LidConfig {
+	const key = id.toLowerCase();
+	const pause = config.pause.filter((entry) => entry.toLowerCase() !== key);
+	const keep = config.keep.filter((entry) => entry.toLowerCase() !== key);
+	if (action === "pause") pause.push(id);
+	if (action === "keep") keep.push(id);
 	return { ...config, pause, keep };
+}
+
+type LidApp = LidSnapshot["apps"][number];
+
+// Match the native bundle-ID comparison; prefer automatic protection over a manual rule.
+function protectionRank(app: LidApp) {
+	if (!app.protected) return 0;
+	switch (app.reason) {
+		case "Kept by your allowlist": return 1;
+		case "Agent, terminal, or network service": return 3;
+		default: return 2;
+	}
+}
+
+function detectedApps(entries: LidSnapshot["apps"]) {
+	const unique = new Map<string, LidApp>();
+	for (const app of entries) {
+		const key = app.id.toLowerCase();
+		const previous = unique.get(key);
+		if (!previous || protectionRank(app) > protectionRank(previous)) unique.set(key, app);
+	}
+	return [...unique.values()];
 }
 
 export function LidModeSection() {
@@ -114,18 +137,55 @@ export function LidModeSection() {
 	const dirty = password !== "" || (draft !== null && JSON.stringify(draft) !== JSON.stringify(snapshot.config));
 	const patch = (change: Partial<LidConfig>) => setDraft({ ...config, ...change });
 	const thermalRisk = snapshot.thermal === "serious" || snapshot.thermal === "critical";
-	const { apps: detected } = snapshot;
-	const protectedIds = detected.filter((app) => app.protected && (!config.keep.includes(app.id) || config.pause.includes(app.id))).map((app) => app.id);
-	const detectedIds = new Set(detected.map((app) => app.id));
-	const apps = [...detected];
-	for (const id of new Set([...config.keep, ...config.pause])) {
-		if (!detectedIds.has(id)) apps.push({ id, name: id, protected: false, reason: "" });
-	}
-	const keepDetectedApps = () => {
-		void run({ action: "save", config: setAppAction(snapshot.config, protectedIds, "keep") }, () => {
-			setDraft((current) => current && setAppAction(current, protectedIds, "keep"));
-		});
+	const apps = detectedApps(snapshot.apps);
+	const rules = new Map<string, { id: string; action: "keep" | "pause" }>();
+	for (const id of config.pause) rules.set(id.toLowerCase(), { id, action: "pause" });
+	for (const id of config.keep) rules.set(id.toLowerCase(), { id, action: "keep" });
+	const followMode = t(config.aggressive ? "lidMode.followModePause" : "lidMode.followModeKeep");
+	const appRow = (id: string, name: string, app?: LidApp) => {
+		const key = id.toLowerCase();
+		const action = rules.get(key)?.action ?? "default";
+		const automatic = !!app && protectionRank(app) >= 2;
+		const reason = automatic
+			? t(app.reason === "System or background application" ? "lidMode.protectedSystem"
+				: app.reason === "Agent, terminal, or network service" ? "lidMode.protectedService" : "lidMode.protectedFallback")
+			: action === "keep" ? t("lidMode.protectedManual") : undefined;
+		return (
+			<SettingRow key={key} label={<span className="[overflow-wrap:anywhere]">{name}</span>}
+				infoTip={name !== id ? t("lidMode.appBundleId", { name, id }) : undefined}
+				description={(!app || reason) && (
+					<>
+						{!app && <div>{t("lidMode.appNotRunning")}</div>}
+						{reason && <div>{reason}</div>}
+						{automatic && action === "pause" && <div>{t("lidMode.protectedPauseIgnored")}</div>}
+					</>
+				)}
+				control={automatic && action === "default" ? (
+					<span className="text-xs text-[var(--text-muted)]">{t("lidMode.autoProtected")}</span>
+				) : (
+					<select aria-label={name} className={`${INPUT_CLASS} max-w-full disabled:opacity-60`} disabled={locked}
+						value={action} onChange={(e) => setDraft(setAppAction(config, id, e.currentTarget.value as AppAction))}>
+						<option value="default">{automatic ? t("lidMode.clearAppRule") : followMode}</option>
+						{(!automatic || action === "keep") && <option value="keep">{t("lidMode.keepApp")}</option>}
+						{(!automatic || action === "pause") && <option value="pause" disabled={automatic}>{t("lidMode.pauseApp")}</option>}
+					</select>
+				)} />
+		);
 	};
+	const serviceRows = [];
+	const systemRows = [];
+	const editableRows = [];
+	const runningIds = new Set<string>();
+	for (const app of apps) {
+		runningIds.add(app.id.toLowerCase());
+		const row = appRow(app.id, app.name, app);
+		if (app.protected && app.reason === "System or background application") systemRows.push(row);
+		else if (protectionRank(app) >= 2) serviceRows.push(row);
+		else editableRows.push(row);
+	}
+	for (const [key, { id }] of rules) {
+		if (!runningIds.has(key)) editableRows.push(appRow(id, id));
+	}
 	const rehearse = async () => {
 		setConfirming(true);
 		try {
@@ -266,27 +326,22 @@ export function LidModeSection() {
 					{POWER_OPTIONS.map(toggle)}
 				</SettingsCard>
 
-				{protectedIds.length > 0 && (
-					<Notice tone="info" title={t("lidMode.protectedFound", { count: protectedIds.length })}>
-						<p>{t("lidMode.protectedDesc")}</p>
-						<Button className="mt-2" size="sm" disabled={locked} loading={busy === "save"} onClick={keepDetectedApps}>{t("lidMode.keepAll")}</Button>
-					</Notice>
-				)}
 				<SettingsCard title={t("lidMode.appsTitle")} description={t("lidMode.appsDesc")}>
 					{toggle("aggressive")}
-					{apps.length > 0 ? <div className="max-h-64 overflow-auto divide-y divide-[var(--border-divider)]">
-						{apps.map((app) => (
-							<SettingRow key={app.id} label={<span className="break-all">{app.name}</span>}
-								description={app.protected ? app.reason || t("lidMode.autoProtected") : undefined}
-								control={<select aria-label={app.name} className={`${INPUT_CLASS} max-w-full disabled:opacity-60`} disabled={locked}
-									value={config.keep.includes(app.id) ? "keep" : !app.protected && config.pause.includes(app.id) ? "pause" : "default"}
-									onChange={(e) => setDraft(setAppAction(config, [app.id], e.currentTarget.value as AppAction))}>
-									<option value="default">{t(app.protected ? "lidMode.autoProtected" : config.aggressive ? "lidMode.followGlobal" : "lidMode.unchanged")}</option>
-									<option value="keep">{t("lidMode.keepApp")}</option>
-									{!app.protected && <option value="pause">{t("lidMode.pauseApp")}</option>}
-								</select>} />
-						))}
-					</div> : <SettingRow label={t("lidMode.noApps")} />}
+					<LidAppAdvisor apps={apps} config={config} />
+					{serviceRows}
+					{editableRows}
+					{systemRows.length > 0 && (
+						<details>
+							<summary className="cursor-pointer px-4 py-3 text-[13px] font-medium text-[var(--text)]">
+								{t("lidMode.systemApps", { count: systemRows.length })}
+							</summary>
+							<div className="divide-y divide-[var(--border-divider)] border-t border-[var(--border-divider)]">
+								{systemRows}
+							</div>
+						</details>
+					)}
+					{apps.length === 0 && rules.size === 0 && <SettingRow label={t("lidMode.noApps")} />}
 				</SettingsCard>
 
 				<SettingsCard title={t("lidMode.networkTitle")} description={t("lidMode.networkDesc")}>

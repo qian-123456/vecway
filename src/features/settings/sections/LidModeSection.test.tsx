@@ -93,21 +93,51 @@ describe("desktop lid mode", () => {
 		expect(metric("Phone · Bluetooth")).toBe("Not tested");
 	});
 
-	it("keeps protected apps immediately without saving unrelated drafts or pausing other apps", async () => {
+	it("shows one automatically protected row for a detected service and collapses system apps by default", async () => {
 		current = {
 			...current,
-			apps: [{ id: "dev.proxy", name: "Proxy", protected: true, reason: "Network proxy" }, { id: "dev.browser", name: "Browser", protected: false, reason: "" }],
-			config: { ...config, pause: ["dev.proxy", "dev.browser"] },
+			apps: [
+				{ id: "com.apple.finder", name: "Finder", protected: true, reason: "System or background application" },
+				{ id: "dev.proxy", name: "Unprotected instance", protected: false, reason: "" },
+				{ id: "DEV.PROXY", name: "Proxy", protected: true, reason: "Agent, terminal, or network service" },
+			],
 		};
 		await openPage();
-		const minutes = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Run for (minutes)" });
-		fireEvent.change(minutes, { target: { value: "90" } });
-		fireEvent.click(screen.getByRole("button", { name: "Keep Detected Apps" }));
-		await waitFor(() => expect(screen.queryByRole("button", { name: "Keep Detected Apps" })).toBeNull());
-		expect(current.config).toMatchObject({ minutes: 60, keep: ["dev.proxy"], pause: ["dev.browser"] });
-		expect(minutes.value).toBe("90");
+		expect(screen.getByText("Proxy").closest("details")).toBeNull();
+		expect(screen.getByText(/May be running an agent, terminal, proxy, or network service/)).toBeTruthy();
+		expect(screen.queryByText("Unprotected instance")).toBeNull();
+		expect(screen.queryByRole("combobox", { name: "Proxy" })).toBeNull();
+		const systemApps = screen.getByText("System and background apps (1)").closest("details");
+		expect(systemApps?.open).toBe(false);
+		expect(screen.getByText("Finder").closest("details")).toBe(systemApps);
+		expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+	});
+
+	it("shows undetected manual rules and saves rule changes together with the Lid Mode policy", async () => {
+		current = {
+			...current,
+			apps: [
+				{ id: "dev.editor", name: "Editor", protected: true, reason: "Kept by your allowlist" },
+				{ id: "dev.browser", name: "Browser", protected: false, reason: "" },
+			],
+			config: { ...config, keep: ["DEV.EDITOR", "dev.offline"] },
+		};
+		await openPage();
+		expect(screen.getByText("Not detected as running.")).toBeTruthy();
+		const offline = screen.getByRole<HTMLSelectElement>("combobox", { name: "dev.offline" });
+		const editor = screen.getByRole<HTMLSelectElement>("combobox", { name: "Editor" });
+		const browser = screen.getByRole<HTMLSelectElement>("combobox", { name: "Browser" });
+		expect(offline.value).toBe("keep");
+		expect(editor.value).toBe("keep");
+		expect(browser.selectedOptions[0].textContent).toBe("Follow Lid Mode (leave running)");
+		fireEvent.click(screen.getByRole("switch", { name: "Pause other unprotected apps" }));
+		expect(browser.selectedOptions[0].textContent).toBe("Follow Lid Mode (may pause)");
+		fireEvent.change(editor, { target: { value: "pause" } });
+		fireEvent.change(offline, { target: { value: "default" } });
+		fireEvent.change(browser, { target: { value: "keep" } });
+		expect(lidControl).not.toHaveBeenCalledWith(expect.objectContaining({ action: "save" }));
 		fireEvent.click(screen.getByRole("button", { name: "Save" }));
-		await waitFor(() => expect(current.config).toMatchObject({ minutes: 90, keep: ["dev.proxy"], pause: ["dev.browser"] }));
+		await waitFor(() => expect(current.config).toMatchObject({ aggressive: true, keep: ["dev.browser"], pause: ["dev.editor"] }));
 	});
 
 	it("sends a new hotspot password only with its save, not when updating later network preferences", async () => {
