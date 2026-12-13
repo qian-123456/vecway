@@ -6,7 +6,7 @@
 
 import clsx from "clsx";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { openSettingsTarget } from "../features/settings/settingsTargets";
 import { thinkingChipState } from "../lib/models";
 import { EffortSlider } from "./EffortSlider";
@@ -45,6 +45,7 @@ export function ThinkingLevelPicker({
 	onOpenChange,
 	onSelect,
 	accessory,
+	alternateTriggerRef,
 	fastMode = false,
 	closeListSignal,
 	onListOpenChange,
@@ -66,6 +67,8 @@ export function ThinkingLevelPicker({
 	onSelect: (level: string) => void;
 	/** An independent action in the card's top-left corner. */
 	accessory?: ReactNode;
+	/** Another trigger for this popover that handles its own clicks. */
+	alternateTriggerRef?: RefObject<HTMLElement | null>;
 	/** Fast mode active: animates the effort slider track with warp-speed particles. */
 	fastMode?: boolean;
 	/** Incrementing token to close the internal thinking-level dropdown menu when a sibling menu opens. */
@@ -174,7 +177,7 @@ export function ThinkingLevelPicker({
 					placement="top-start"
 					offset={6}
 					layer="popover"
-					ignoreRefs={[ref]}
+					ignoreRefs={alternateTriggerRef ? [ref, alternateTriggerRef] : [ref]}
 					onDismiss={() => onOpenChange(false)}
 					className="w-[280px] max-w-[calc(100vw-16px)] rounded-[20px] border border-[var(--line,var(--border-divider))] !bg-[var(--bg-panel)] shadow-apple-modal"
 				>

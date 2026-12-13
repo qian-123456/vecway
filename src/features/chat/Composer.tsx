@@ -3453,7 +3453,13 @@ export function Composer({
 									key={`${sessionId}:${current.value}`}
 									sessionId={sessionId}
 									modelKey={current.value}
-									onOpenSpeedMenu={() => {
+									speedPickerOpen={thinkingOpen}
+									onToggleSpeedPicker={() => {
+										if (thinkingOpen) {
+											setThinkingOpen(false);
+											setSpeedMenuOpen(false);
+											return;
+										}
 										setCloseThinkingListSignal((n) => n + 1);
 										setThinkingOpen(true);
 										setSpeedMenuOpen(true);

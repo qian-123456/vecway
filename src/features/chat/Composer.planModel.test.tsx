@@ -5,7 +5,7 @@
  * async result (auto-apply, role read, save) leaks into another session or visit.
  */
 
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as IpcModule from "../../lib/ipc";
 import type * as EventsModule from "../../lib/events";
@@ -171,6 +171,58 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	document.body.innerHTML = "";
+});
+
+it("opens and closes the speed picker on successive clicks of the toolbar indicator", async () => {
+	const model = {
+		...MODELS[0]!,
+		provider: "openai-codex",
+		id: "gpt-6.2-sol",
+		api: "openai-codex-responses",
+		baseUrl: "https://chatgpt.com/backend-api/codex",
+	};
+	h.catalogOverride = [model];
+	setSessions({
+		[S1]: {
+			...emptySessionLive(),
+			alive: true,
+			state: {
+				model,
+				thinkingLevel: "low",
+				fastModeEnabled: false,
+				fastModeActive: false,
+				slowModeSupported: true,
+				slowModeEnabled: true,
+			},
+		},
+	});
+	render(<Composer sessionId={S1} />);
+	await flush();
+	const indicator = screen.getByRole("button", { name: /响应速度：慢速|Response speed: Slow/ });
+	const click = (element: HTMLElement) => {
+		fireEvent.mouseDown(element);
+		fireEvent.mouseUp(element);
+		fireEvent.click(element);
+	};
+	const speedMenu = () => screen.queryByRole("menu", { name: /响应速度|Response speed/ });
+
+	click(indicator);
+	expect(speedMenu()).toBeTruthy();
+	expect(screen.getByRole("slider")).toBeTruthy();
+	expect(indicator.getAttribute("aria-expanded")).toBe("true");
+
+	click(indicator);
+	expect(speedMenu()).toBeNull();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(indicator.getAttribute("aria-expanded")).toBe("false");
+
+	click(indicator);
+	expect(speedMenu()).toBeTruthy();
+	click(screen.getByRole("button", { name: "low" }));
+	expect(speedMenu()).toBeNull();
+	expect(screen.queryByRole("slider")).toBeNull();
+	expect(sent("set_fast_mode")).toHaveLength(0);
+	expect(sent("set_slow_mode")).toHaveLength(0);
 });
 
 describe("Composer plan model chip", () => {

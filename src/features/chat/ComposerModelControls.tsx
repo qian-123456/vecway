@@ -63,6 +63,7 @@ export function ComposerModelControls({
 }) {
 	const { t } = useT();
 	const modelMenuRef = useRef<HTMLDivElement>(null);
+	const speedIndicatorRef = useRef<HTMLSpanElement>(null);
 
 	return (
 		<>
@@ -114,7 +115,11 @@ export function ComposerModelControls({
 				)}
 			</div>
 
-			{!planChoiceUnknown && fastModeIndicator}
+			{!planChoiceUnknown && fastModeIndicator && (
+				<span className="contents" ref={speedIndicatorRef}>
+					{fastModeIndicator}
+				</span>
+			)}
 			{/* Thinking chip: levels from the catalog, or a grey 未配置/不支持 chip; never hidden */}
 			{!planChoiceUnknown && (
 				<ThinkingLevelPicker
@@ -124,6 +129,7 @@ export function ComposerModelControls({
 					open={thinkingOpen}
 					onOpenChange={onThinkingOpenChange}
 					accessory={thinkingAccessory}
+					alternateTriggerRef={speedIndicatorRef}
 					fastMode={fastMode}
 					closeListSignal={closeThinkingListSignal}
 					onListOpenChange={onThinkingListOpenChange}

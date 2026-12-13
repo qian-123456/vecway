@@ -456,19 +456,19 @@ describe("ComposerFastMode", () => {
 				},
 			},
 		});
-		const onOpenSpeedMenu = vi.fn();
+		const onToggleSpeedPicker = vi.fn();
 		render(
 			<ComposerFastModeIndicator
 				sessionId={SID}
 				modelKey="openai-codex/gpt-6.2-sol"
-				onOpenSpeedMenu={onOpenSpeedMenu}
+				onToggleSpeedPicker={onToggleSpeedPicker}
 			/>,
 		);
 
 		const badge = screen.getByRole("button", { name: /响应速度：慢速|Response speed: Slow/ });
 		expect(badge.className).toContain("text-emerald-600");
 		fireEvent.click(badge);
-		expect(onOpenSpeedMenu).toHaveBeenCalledTimes(1);
+		expect(onToggleSpeedPicker).toHaveBeenCalledTimes(1);
 		expect(h.rpcSend).not.toHaveBeenCalled();
 	});
 });

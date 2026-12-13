@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { Check, ChevronDown } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { errMsg } from "../../lib/dialogs";
 import { ensureLive, isResumeCancelled } from "../../lib/ensureLive";
@@ -298,7 +298,12 @@ export function ComposerFastMode({
 		if (controlledMenuOpen === undefined) setUncontrolledOpen(next);
 		onMenuOpenChange?.(next);
 	};
+	const [menuAnchor, setMenuAnchor] = useState<HTMLButtonElement | null>(null);
 	const btnRef = useRef<HTMLButtonElement>(null);
+	const bindMenuAnchor = useCallback((button: HTMLButtonElement | null) => {
+		btnRef.current = button;
+		setMenuAnchor(button);
+	}, []);
 	const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const menuId = useId();
 
@@ -340,7 +345,7 @@ export function ComposerFastMode({
 	return (
 		<>
 			<button
-				ref={btnRef}
+				ref={bindMenuAnchor}
 				type="button"
 				aria-haspopup="menu"
 				aria-expanded={menuOpen}
@@ -365,7 +370,7 @@ export function ComposerFastMode({
 			</button>
 			{menuOpen && (
 				<FloatingLayer
-					anchor={btnRef.current}
+					anchor={menuAnchor}
 					placement="top-start"
 					offset={6}
 					layer="menu"
@@ -450,11 +455,13 @@ export function ComposerFastMode({
 export function ComposerFastModeIndicator({
 	sessionId,
 	modelKey,
-	onOpenSpeedMenu,
+	speedPickerOpen,
+	onToggleSpeedPicker,
 }: {
 	sessionId: string;
 	modelKey: string;
-	onOpenSpeedMenu?: () => void;
+	speedPickerOpen?: boolean;
+	onToggleSpeedPicker?: () => void;
 }) {
 	const ctrl = useSpeedControl(sessionId, modelKey);
 	if (!ctrl) return null;
@@ -463,8 +470,8 @@ export function ComposerFastModeIndicator({
 	}
 
 	const handleClick = () => {
-		if (ctrl.isMultiTier && onOpenSpeedMenu) {
-			onOpenSpeedMenu();
+		if (ctrl.isMultiTier && onToggleSpeedPicker) {
+			onToggleSpeedPicker();
 			return;
 		}
 		void ctrl.selectTier("standard");
@@ -474,6 +481,7 @@ export function ComposerFastModeIndicator({
 		<button
 			type="button"
 			aria-pressed={!ctrl.isMultiTier ? true : undefined}
+			aria-expanded={ctrl.isMultiTier ? speedPickerOpen : undefined}
 			aria-label={ctrl.title}
 			title={ctrl.title}
 			disabled={ctrl.pending}
