@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 function metric(label: string) {
-	return screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+	return screen.getByRole("definition", { name: label }).textContent;
 }
 
 async function openPage() {
@@ -50,9 +50,14 @@ async function openPage() {
 describe("desktop lid mode", () => {
 	it("reports Internet availability without treating Bluetooth readiness as a phone test", async () => {
 		await openPage();
+		const details = screen.getByRole("button", { name: "Check Details", expanded: false });
+		expect(screen.queryByText("Internet")).toBeNull();
+		fireEvent.click(details);
 		expect(metric("Internet")).toBe("Not tested");
 		expect(metric("Bluetooth status")).toBe("Ready");
 		expect(metric("Phone · Bluetooth")).toBe("Not tested");
+		fireEvent.click(screen.getByRole("button", { name: "Check Details", expanded: true }));
+		expect(screen.queryByText("Internet")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Check Now" }));
 		await waitFor(() => expect(metric("Internet")).toBe("Available"));
 		expect(metric("Phone · Local network")).toBe("Not tested");
@@ -78,7 +83,6 @@ describe("desktop lid mode", () => {
 
 	it("sends a new hotspot password only with its save, not when updating later network preferences", async () => {
 		await openPage();
-		fireEvent.click(screen.getByText("Hotspot, Bluetooth, and notifications"));
 		fireEvent.change(screen.getByRole("textbox", { name: "Phone hotspot name" }), { target: { value: "My phone" } });
 		const password = screen.getByLabelText<HTMLInputElement>("Hotspot password");
 		fireEvent.change(password, { target: { value: "test-only-pass" } });
@@ -105,7 +109,7 @@ describe("desktop lid mode", () => {
 		fireEvent(window, new Event("focus"));
 		await screen.findByText("Your phone checked in during this rehearsal. Confirm that it shows the lid is closed, then end the rehearsal.");
 		fireEvent.click(screen.getByRole("button", { name: "End Rehearsal" }));
-		await screen.findByRole("heading", { name: "Lid Mode is off" });
+		await screen.findByText("Lid Mode is off");
 	});
 
 	it("keeps Stop available when the Mac reports critical heat and surfaces a failed restoration", async () => {
