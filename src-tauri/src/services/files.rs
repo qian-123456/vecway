@@ -181,9 +181,88 @@ const MIN_THUMBNAIL_MAX_DIM: u32 = 64;
 const MAX_THUMBNAIL_MAX_DIM: u32 = 1024;
 const MAX_THUMBNAIL_CACHE_FILES: usize = 200;
 
-/// Resolve `path`, guard against protected secret dirs, and return either the
-/// original path (when already within `max_dim` or unsupported format) or a
-/// cached downsampled thumbnail path inside `thumbs_dir`.
+/// Validate the original before exposing it through the asset protocol.
+pub fn validate_local_image(path: &str) -> Result<PathBuf, String> {
+    let resolved = resolve(path)?;
+    ensure_not_protected(&resolved)?;
+    let canonical = resolved
+        .canonicalize()
+        .map_err(|e| format!("无法解析图片路径 {}：{e}", resolved.display()))?;
+    ensure_not_protected(&canonical)?;
+    let meta = std::fs::metadata(&canonical)
+        .map_err(|e| format!("无法读取图片 {}：{e}", canonical.display()))?;
+    if !meta.is_file() {
+        return Err(format!("不是文件：{}", canonical.display()));
+    }
+
+    let reader = image::ImageReader::open(&canonical).map_err(|e| format!("打开图片失败：{e}"))?;
+    if reader
+        .with_guessed_format()
+        .is_ok_and(|r| r.format().is_some() && r.into_dimensions().is_ok())
+    {
+        return Ok(canonical);
+    }
+
+    if meta.len() <= MAX_BYTES
+        && canonical
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+        && std::fs::read_to_string(&canonical).is_ok_and(|text| {
+            text.as_bytes()
+                .windows(4)
+                .any(|tag| tag.eq_ignore_ascii_case(b"<svg"))
+        })
+    {
+        return Ok(canonical);
+    }
+    if has_browser_image_header(&canonical, meta.len()) {
+        return Ok(canonical);
+    }
+    Err(format!("不支持的图片格式：{}", canonical.display()))
+}
+
+/// Check container headers for browser-native formats without a linked decoder.
+fn has_browser_image_header(path: &Path, len: u64) -> bool {
+    use std::io::Read as _;
+
+    let mut header = [0; 26];
+    let header = &mut header[..len.min(26) as usize];
+    if header.len() < 14
+        || std::fs::File::open(path)
+            .and_then(|mut f| f.read_exact(header))
+            .is_err()
+    {
+        return false;
+    }
+
+    if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        return header[6..8] != [0, 0] && header[8..10] != [0, 0];
+    }
+    if header.len() >= 20 && header.starts_with(b"RIFF") && &header[8..12] == b"WEBP" {
+        let size = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap())) + 8;
+        return (20..=len).contains(&size)
+            && matches!(&header[12..16], b"VP8 " | b"VP8L" | b"VP8X");
+    }
+    if header.len() >= 26 && header.starts_with(b"BM") {
+        let offset = u64::from(u32::from_le_bytes(header[10..14].try_into().unwrap()));
+        let dib_len = u64::from(u32::from_le_bytes(header[14..18].try_into().unwrap()));
+        return dib_len >= 12 && (14 + dib_len..len).contains(&offset);
+    }
+    if header.len() >= 22 && header.starts_with(b"\0\0\x01\0") {
+        let entries = u64::from(u16::from_le_bytes(header[4..6].try_into().unwrap()));
+        let size = u64::from(u32::from_le_bytes(header[14..18].try_into().unwrap()));
+        let offset = u64::from(u32::from_le_bytes(header[18..22].try_into().unwrap()));
+        return entries > 0 && size > 0 && offset >= 6 + 16 * entries && offset + size <= len;
+    }
+    if header.len() >= 16 && matches!(&header[4..12], b"ftypavif" | b"ftypavis") {
+        let size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
+        return (16..len).contains(&size);
+    }
+    false
+}
+
+/// Exercise validation and thumbnail generation together in service tests.
+#[cfg(test)]
 pub fn get_image_thumbnail_for_path(
     path: &str,
     thumbs_dir: &Path,
@@ -217,6 +296,12 @@ pub fn get_image_thumbnail_in(
         Ok(r) => r,
         Err(_) => return Ok(src_path.to_string_lossy().into_owned()),
     };
+    if matches!(
+        reader.format(),
+        Some(image::ImageFormat::Gif | image::ImageFormat::WebP)
+    ) {
+        return Ok(src_path.to_string_lossy().into_owned());
+    }
     let Ok((width, height)) = reader.into_dimensions() else {
         // Browser-native images without a thumbnail decoder use the original.
         return Ok(src_path.to_string_lossy().into_owned());
@@ -486,6 +571,67 @@ mod tests {
         assert!(ensure_not_inside(&other.join("doc.md"), &env).is_ok());
         assert!(ensure_not_inside(&base.join("env2/x"), &env).is_ok());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn validate_local_image_accepts_png_and_svg() {
+        let dir = temp_dir();
+        let png = dir.join("pixel.png");
+        image::RgbImage::from_pixel(1, 1, image::Rgb([10, 20, 30]))
+            .save(&png)
+            .unwrap();
+        let svg = dir.join("pixel.SVG");
+        std::fs::write(
+            &svg,
+            r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+        )
+        .unwrap();
+        for path in [&png, &svg] {
+            assert_eq!(
+                validate_local_image(path.to_str().unwrap()).unwrap(),
+                path.canonicalize().unwrap()
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn validate_local_image_rejects_non_images_and_protected_paths() {
+        let dir = temp_dir();
+        let text = dir.join("notes.png");
+        std::fs::write(&text, "not an image").unwrap();
+        assert!(validate_local_image(text.to_str().unwrap())
+            .unwrap_err()
+            .starts_with("不支持的图片格式："));
+        let protected = crate::paths::data_dir()
+            .join("env")
+            .join(format!("{}.png", uuid::Uuid::new_v4()));
+        assert_eq!(
+            validate_local_image(protected.to_str().unwrap()).unwrap_err(),
+            "该路径属于应用密钥库，禁止访问"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn image_thumbnail_keeps_gif_original_without_a_linked_decoder() {
+        let dir = temp_dir();
+        let gif = dir.join("pixel.gif");
+        std::fs::write(
+            &gif,
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b",
+        )
+        .unwrap();
+        let canonical = gif.canonicalize().unwrap();
+        assert_eq!(
+            validate_local_image(gif.to_str().unwrap()).unwrap(),
+            canonical
+        );
+        let thumbs = dir.join("thumbnails");
+        let output = get_image_thumbnail_for_path(gif.to_str().unwrap(), &thumbs, None).unwrap();
+        assert_eq!(Path::new(&output), canonical.as_path());
+        assert!(!thumbs.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
