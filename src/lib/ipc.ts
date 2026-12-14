@@ -667,6 +667,10 @@ export const importImageFile = (path: string) =>
 /** Return a cached downsampled thumbnail file path (max_dim px) for a local image; returns original if already small. */
 export const getImageThumbnail = (path: string, maxDim = 320) =>
 	invoke<string>("get_image_thumbnail", { path, maxDim });
+
+export const resolveLocalImage = (path: string) =>
+	invoke<string>("resolve_local_image", { path });
+
 /** Real filesystem paths of files on the macOS pasteboard (Finder copy).
  * Empty when the clipboard holds no file URLs or reading is unsupported. */
 export const clipboardFilePaths = () =>

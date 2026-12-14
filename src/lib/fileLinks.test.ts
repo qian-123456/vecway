@@ -38,8 +38,9 @@ describe("looksLikeFilePath", () => {
 		expect(looksLikeFilePath("./notes.md", { allowRelative: true })).toBe(true);
 		expect(looksLikeFilePath("notes.md", { allowRelative: true })).toBe(false);
 		expect(looksLikeFilePath("notes.md", { allowRelative: true, allowBare: true })).toBe(true);
-		// Bare tokens must be readable text, so unknown binaries stay plain.
-		expect(looksLikeFilePath("app.bin", { allowBare: true })).toBe(false);
+		expect(looksLikeFilePath("chart.png", { allowRelative: true })).toBe(false);
+		expect(looksLikeFilePath("chart.png", { allowRelative: true, allowBare: true })).toBe(true);
+		expect(looksLikeFilePath("app.bin", { allowRelative: true, allowBare: true })).toBe(false);
 	});
 });
 
@@ -111,6 +112,10 @@ describe("findFilePaths", () => {
 	it("ignores directories and keeps the file before a fragment", () => {
 		expect(findFilePaths("目录 /Users/a/b")).toEqual([]);
 		expect(findFilePaths("行 /tmp/x.txt#L3").map((m) => m.path)).toEqual(["/tmp/x.txt"]);
+	});
+
+	it("preserves editor line and column suffixes in prose", () => {
+		expect(findFilePaths("See /tmp/shot.svg:12:3.").map((m) => m.path)).toEqual(["/tmp/shot.svg:12:3"]);
 	});
 });
 

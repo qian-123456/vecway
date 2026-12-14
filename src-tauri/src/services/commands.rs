@@ -319,21 +319,35 @@ pub async fn save_share_image(base64_png: String, path: String) -> Result<(), St
         .map_err(|e| e.to_string())?
 }
 
-/// Return a cached downsampled thumbnail path (or the original path if already
-/// within `max_dim` or an unsupported image format).
+/// Validate and grant asset access to a single original local image.
+#[tauri::command]
+pub async fn resolve_local_image(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    let canonical = tokio::task::spawn_blocking(move || files::validate_local_image(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.asset_protocol_scope().allow_file(&canonical);
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+/// Return a cached downsampled thumbnail path, or authorize and return the
+/// canonical original when thumbnailing is unnecessary or unavailable.
 #[tauri::command]
 pub async fn get_image_thumbnail(
     app: tauri::AppHandle,
     path: String,
     max_dim: Option<u32>,
 ) -> Result<String, String> {
-    let thumbs_dir = crate::paths::data_dir().join("thumbnails");
-    let _ = std::fs::create_dir_all(&thumbs_dir);
-    let _ = app
-        .asset_protocol_scope()
-        .allow_directory(&thumbs_dir, true);
     tokio::task::spawn_blocking(move || {
-        files::get_image_thumbnail_for_path(&path, &thumbs_dir, max_dim)
+        let canonical = files::validate_local_image(&path)?;
+        let thumbs_dir = crate::paths::data_dir().join("thumbnails");
+        let out = files::get_image_thumbnail_in(&canonical, &thumbs_dir, max_dim)?;
+        let scope = app.asset_protocol_scope();
+        if std::path::Path::new(&out) == canonical.as_path() {
+            let _ = scope.allow_file(&canonical);
+        } else {
+            let _ = scope.allow_directory(&thumbs_dir, true);
+        }
+        Ok(out)
     })
     .await
     .map_err(|e| e.to_string())?

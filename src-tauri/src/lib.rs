@@ -755,6 +755,7 @@ pub fn run() {
             services::commands::validate_path,
             services::commands::save_clipboard_image,
             services::commands::import_image_file,
+            services::commands::resolve_local_image,
             services::commands::get_image_thumbnail,
             services::clipboard::clipboard_file_paths,
             services::clipboard::clipboard_write_message,

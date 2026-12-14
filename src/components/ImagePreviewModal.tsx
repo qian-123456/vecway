@@ -1,9 +1,10 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Z_LAYER } from "./FloatingLayer";
 import { claimEscape } from "../lib/escapeClaim";
+import { resolveLocalImage } from "../lib/ipc";
 import { useT } from "../stores/language";
 export interface PreviewImageItem {
 	path?: string;
@@ -22,6 +23,32 @@ function previewSrc(image: PreviewImageItem) {
 	return image.src ?? (image.path ? convertFileSrc(image.path) : undefined);
 }
 
+function usePreviewSrc(image: PreviewImageItem | undefined) {
+	const path = image?.path && isTauri() ? image.path : undefined;
+	const [resolved, setResolved] = useState<{ path: string; src: string | null }>();
+	useEffect(() => {
+		if (!path) return;
+		let active = true;
+		void resolveLocalImage(path).then(
+			(canonical) => { if (active) setResolved({ path, src: convertFileSrc(canonical) }); },
+			() => { if (active) setResolved({ path, src: null }); },
+		);
+		return () => { active = false; };
+	}, [path]);
+
+	if (path) return resolved?.path === path ? resolved.src : undefined;
+	return image ? previewSrc(image) ?? null : null;
+}
+
+function PreviewStripThumb({ image, index }: { image: PreviewImageItem; index: number }) {
+	const src = usePreviewSrc(image);
+	return src ? (
+		<img src={src} alt="" className="h-full w-full object-cover" />
+	) : (
+		<span className="text-xs text-white/60">{index + 1}</span>
+	);
+}
+
 export function ImagePreviewModal({
 	images,
 	initialIndex = 0,
@@ -38,7 +65,7 @@ export function ImagePreviewModal({
 
 	const count = images.length;
 	const current = images[index];
-	const src = current && previewSrc(current);
+	const src = usePreviewSrc(current);
 
 	const prev = () => {
 		setFailedIndex(null);
@@ -178,7 +205,7 @@ export function ImagePreviewModal({
 				className="apple-modal-panel relative flex min-h-[240px] min-w-[320px] max-h-[85vh] max-w-[85vw] items-center justify-center overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-panel)] p-2 shadow-apple-modal"
 				onClick={(e) => e.stopPropagation()}
 			>
-				{!src || failedIndex === index ? (
+				{src === undefined ? null : !src || failedIndex === index ? (
 					<div className="flex min-h-[224px] min-w-[304px] max-w-full flex-col items-center justify-center gap-1 px-6 py-8 text-center text-[13px] text-[var(--text-60)]">
 						<span>{t("components.imageLoadFailed")}</span>
 						{current.path && (
@@ -224,31 +251,24 @@ export function ImagePreviewModal({
 					className="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex max-w-[calc(100%_-_2rem)] items-center gap-2 overflow-x-auto rounded-2xl bg-black/85 p-2 border border-white/10 shadow-lg"
 					onClick={(e) => e.stopPropagation()}
 				>
-					{images.map((img, i) => {
-						const thumbSrc = previewSrc(img);
-						return (
-							<button
-								key={i}
-								type="button"
-								onClick={() => {
-									setFailedIndex(null);
-									setIndex(i);
-								}}
-								className={`relative h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border transition-[border-color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.96] ${
-									i === index
-										? "border-amber-400 scale-105 shadow-md ring-2 ring-amber-400/30"
-										: "border-white/10 opacity-60 hover:opacity-100"
-								}`}
-								aria-label={t("components.jumpToImage", { index: i + 1 })}
-							>
-								{thumbSrc ? (
-									<img src={thumbSrc} alt="" className="h-full w-full object-cover" />
-								) : (
-									<span className="text-xs text-white/60">{i + 1}</span>
-								)}
-							</button>
-						);
-					})}
+					{images.map((img, i) => (
+						<button
+							key={i}
+							type="button"
+							onClick={() => {
+								setFailedIndex(null);
+								setIndex(i);
+							}}
+							className={`relative h-12 w-12 shrink-0 cursor-pointer overflow-hidden rounded-lg border transition-[border-color,opacity,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.96] ${
+								i === index
+									? "border-amber-400 scale-105 shadow-md ring-2 ring-amber-400/30"
+									: "border-white/10 opacity-60 hover:opacity-100"
+							}`}
+							aria-label={t("components.jumpToImage", { index: i + 1 })}
+						>
+							<PreviewStripThumb image={img} index={i} />
+						</button>
+					))}
 				</div>
 			)}
 		</div>,

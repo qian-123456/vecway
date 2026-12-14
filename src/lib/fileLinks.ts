@@ -157,7 +157,7 @@ export function isPreviewableFile(path: string): boolean {
  * arbitrary file (`.app`, `.command`, `.sh`, …) through the system opener.
  */
 export function canPreviewFile(path: string): boolean {
-	return previewKind(path) !== "external";
+	return previewKind(stripLineSuffix(path)) !== "external";
 }
 
 /**
@@ -185,7 +185,7 @@ export function looksLikeFilePath(
 		const base = basename(path).toLowerCase();
 		if (READABLE_NAMES[base]) return true;
 		const ext = /\.([a-z0-9]+)$/.exec(base);
-		return !!ext && READABLE_EXTENSIONS[ext[1]] === true;
+	return !!ext && (READABLE_EXTENSIONS[ext[1]] === true || IMAGE_EXTENSIONS[ext[1]] === true);
 	}
 
 	const segments = path.split("/").filter(Boolean);
@@ -260,7 +260,7 @@ export interface FilePathMatch {
  */
 export function findFilePaths(text: string): FilePathMatch[] {
 	const out: FilePathMatch[] = [];
-	const re = /(?:~\/|\/)[A-Za-z0-9._~\/@%+\-=]+/g;
+	const re = /(?:~\/|\/)[A-Za-z0-9._~\/@%+\-=]+(?::\d+(?::\d+)?)?/g;
 	let match: RegExpExecArray | null;
 	while ((match = re.exec(text)) !== null) {
 		const start = match.index;

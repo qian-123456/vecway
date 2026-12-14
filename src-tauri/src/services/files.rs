@@ -189,14 +189,13 @@ pub fn get_image_thumbnail_for_path(
     thumbs_dir: &Path,
     max_dim: Option<u32>,
 ) -> Result<String, String> {
-    let resolved = resolve(path)?;
-    ensure_not_protected(&resolved)?;
-    get_image_thumbnail_in(&resolved, thumbs_dir, max_dim)
+    let canonical = validate_local_image(path)?;
+    get_image_thumbnail_in(&canonical, thumbs_dir, max_dim)
 }
 
 /// Downsample `src_path` into `thumbs_dir` when either dimension exceeds
 /// `max_dim` (clamped to `64..=1024`, default `320`). Returns `src_path`
-/// verbatim when the image already fits within `max_dim`.
+/// verbatim for small images and formats preserved in their original form.
 pub fn get_image_thumbnail_in(
     src_path: &Path,
     thumbs_dir: &Path,
@@ -219,7 +218,7 @@ pub fn get_image_thumbnail_in(
         Err(_) => return Ok(src_path.to_string_lossy().into_owned()),
     };
     let Ok((width, height)) = reader.into_dimensions() else {
-        // Non-JPEG/PNG (e.g. WebP/GIF/SVG): fall back cleanly to original asset.
+        // Browser-native images without a thumbnail decoder use the original.
         return Ok(src_path.to_string_lossy().into_owned());
     };
     if width <= max_dim && height <= max_dim {

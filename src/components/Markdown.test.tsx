@@ -18,12 +18,20 @@ import { suppressWebViewContextMenu } from "../lib/webviewContextMenu";
 import { tNow } from "../stores/language";
 import { isTauri } from "@tauri-apps/api/core";
 import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
+import { resolveLocalImage } from "../lib/ipc";
+import type * as Ipc from "../lib/ipc";
+import { ImagePreviewModal } from "./ImagePreviewModal";
+vi.mock("../lib/ipc", async (importOriginal) => ({
+	...(await importOriginal<typeof Ipc>()),
+	resolveLocalImage: vi.fn(),
+}));
 vi.mock("../features/chat/ToolOutputGallery", () => ({ useImageThumbnail: vi.fn((): string | undefined => undefined) }));
 
 afterEach(() => {
 	cleanup();
 	vi.mocked(isTauri).mockReturnValue(false);
 	vi.mocked(useImageThumbnail).mockReturnValue(undefined);
+	vi.mocked(resolveLocalImage).mockReset();
 });
 
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
@@ -314,6 +322,65 @@ describe("Markdown images", () => {
 		const out = html("![p](/Users/me/pic.png)");
 		expect(out).toContain('src="/Users/me/pic.png"');
 		expect(out).not.toContain("<button");
+	});
+
+	it.each(["/tmp/shot.png", "file:///tmp/shot.png"])("renders a local image link inline: %s", (href) => {
+		const view = render(<Markdown text={`[**shot**](${href})`} />);
+		expect(view.getByRole("img", { name: "shot" }).getAttribute("src")).toBe("/tmp/shot.png");
+		expect(view.queryByRole("link")).toBeNull();
+	});
+
+	it.each(["/tmp/shot.png", "file:///tmp/shot.png"])("uses the Tauri thumbnail for a local image link: %s", (href) => {
+		vi.mocked(isTauri).mockReturnValue(true);
+		vi.mocked(useImageThumbnail).mockReturnValue("/cache/shot.webp");
+		const view = render(<Markdown text={`[shot](${href})`} />);
+		expect(useImageThumbnail).toHaveBeenLastCalledWith("/tmp/shot.png", 640);
+		expect(view.getByRole("img", { name: "shot" }).getAttribute("src")).toBe("/cache/shot.webp");
+	});
+
+	it.each([
+		["/tmp/shot.png", "/tmp/shot.png", "/tmp/shot.png"],
+		["See /tmp/shot.png.", "/tmp/shot.png", "/tmp/shot.png"],
+		["`/tmp/shot.png`", "/tmp/shot.png", "/tmp/shot.png"],
+		["`chart.png`", "chart.png", "/project/chart.png"],
+	])("renders image paths in prose and inline code: %s", (text, alt, src) => {
+		const view = render(<Markdown text={text} cwd="/project" />);
+		expect(view.getByRole("img", { name: alt }).getAttribute("src")).toBe(src);
+		expect(view.queryByRole("link")).toBeNull();
+	});
+
+	it.each(["/tmp/shot.svg:12", "`/tmp/shot.svg:12`", "[shot](/tmp/shot.svg:12)"])("preserves a line-specific file link: %s", (text) => {
+		const view = render(<Markdown text={text} />);
+		expect(view.getByRole("link").getAttribute("href")).toBe("/tmp/shot.svg:12");
+		expect(view.queryByRole("img")).toBeNull();
+	});
+
+	it("keeps an HTTPS image link as a link", () => {
+		const view = render(<Markdown text="[pic](https://example.com/a.png)" />);
+		expect(view.getByRole("link", { name: "pic" }).getAttribute("href")).toBe("https://example.com/a.png");
+		expect(view.queryByRole("img")).toBeNull();
+	});
+
+	it("loads only authorized local images in the Tauri lightbox and thumbnail strip", async () => {
+		vi.mocked(isTauri).mockReturnValue(true);
+		vi.mocked(resolveLocalImage).mockImplementation(async (path) => {
+			if (path === "/tmp/shot.png") return "/private/tmp/shot.png";
+			throw new Error("Image rejected");
+		});
+		const view = render(<ImagePreviewModal images={[
+			{ path: "/tmp/shot.png", name: "shot" },
+			{ path: "/tmp/rejected.png", src: "/unauthorized.png", name: "rejected" },
+		]} onClose={() => {}} />);
+		const first = view.getByRole("button", { name: tNow("components.jumpToImage", { index: 1 }) });
+		const second = view.getByRole("button", { name: tNow("components.jumpToImage", { index: 2 }) });
+		expect(view.queryByRole("img", { name: "shot" })).toBeNull();
+		expect(first.querySelector("img")).toBeNull();
+		expect((await view.findByRole("img", { name: "shot" })).getAttribute("src")).toBe("/private/tmp/shot.png");
+		await waitFor(() => expect(first.querySelector("img")?.getAttribute("src")).toBe("/private/tmp/shot.png"));
+		fireEvent.click(second);
+		expect(await view.findByText(tNow("components.imageLoadFailed"))).toBeTruthy();
+		expect(view.queryByRole("img", { name: "rejected" })).toBeNull();
+		expect(second.querySelector("img")).toBeNull();
 	});
 
 	it("waits for an interactive Tauri thumbnail before rendering an image", () => {

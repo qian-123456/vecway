@@ -94,7 +94,7 @@ function walk(node: HastNode): void {
 		const child = children[i];
 		if (child.type === "text") {
 			const parts = splitText(child.value ?? "");
-			if (parts.length > 1) {
+			if (parts.length > 1 || parts[0].type !== "text") {
 				children.splice(i, 1, ...parts);
 				i += parts.length - 1;
 			}

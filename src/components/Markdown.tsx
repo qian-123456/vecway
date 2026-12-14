@@ -24,7 +24,7 @@ import { toast } from "../lib/toast";
 import { useSessions } from "../stores/sessions";
 import { openFileLink } from "../stores/filePreview";
 import { useHomeDir } from "../lib/hooks";
-import { decodeFilePath, looksLikeDirPath, looksLikeFilePath } from "../lib/fileLinks";
+import { decodeFilePath, looksLikeDirPath, looksLikeFilePath, previewKind, stripLineSuffix } from "../lib/fileLinks";
 import { useSettings } from "../features/settings/store";
 import { FILE_LINK_TAG, rehypeFilePathLinks } from "../features/chat/rehypeFilePathLinks";
 import { MarkdownSecretChip } from "../features/privacy/SecretChip";
@@ -264,6 +264,18 @@ function findInPageTarget(from: HTMLElement, fragment: string): HTMLElement | nu
 	return null;
 }
 
+function isInlineLocalImageTarget(raw: string, remote: boolean): boolean {
+	if (remote || !raw || raw.startsWith("#") || /^(?:https?|local|data|javascript|mailto|tel):/i.test(raw)) {
+		return false;
+	}
+	const fileUrl = /^file:\/\//i.test(raw);
+	const decoded = decodeFilePath((fileUrl ? raw.slice("file://".length) : raw).replace(/[?#].*$/, ""));
+	return stripLineSuffix(decoded) === decoded && previewKind(decoded) === "image" && (
+		fileUrl || raw.startsWith("/") || raw.startsWith("~/") ||
+		looksLikeFilePath(raw, { allowRelative: true, allowBare: true })
+	);
+}
+
 function MarkdownLink({
 	href,
 	children,
@@ -276,6 +288,7 @@ function MarkdownLink({
 	id?: string;
 }) {
 	const { cwd, home, sessionId } = useLinkBase();
+	const { remote } = React.useContext(MarkdownContext);
 
 	const handleClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
 		e.preventDefault();
@@ -307,6 +320,7 @@ function MarkdownLink({
 
 	// A stripped href (e.g. `javascript:`) must not look clickable.
 	if (!href) return <span id={id}>{children}</span>;
+	if (isInlineLocalImageTarget(href, remote)) return <MarkdownImage src={href} alt={extractText(children) || undefined} />;
 
 	return (
 		<a
@@ -321,7 +335,7 @@ function MarkdownLink({
 	);
 }
 
-/** A file path the agent wrote (inline code or prose): opens the right-panel preview. */
+/** A file path the agent wrote (inline code or prose). */
 function MarkdownFileLink(props: {
 	"data-file-link-text"?: string;
 	"data-file-link-code"?: string;
@@ -331,6 +345,8 @@ function MarkdownFileLink(props: {
 	const fromCode = props["data-file-link-code"] === "true";
 	const { cwd, home, sessionId } = useLinkBase();
 	const { t } = useT();
+	const { remote } = React.useContext(MarkdownContext);
+	if (isInlineLocalImageTarget(raw, remote)) return <MarkdownImage src={raw} alt={raw} />;
 	const handleClick = async (e: React.MouseEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
@@ -480,10 +496,10 @@ function localImagePath(src: string, cwd: string | null, home: string | null): s
 		try {
 			return decodeURIComponent(new URL(src).pathname);
 		} catch {
-			return src.replace(/^file:\/\//i, "");
+			return src.replace(/^file:\/\//i, "").replace(/[?#].*$/, "");
 		}
 	}
-	const path = decodeFilePath(src);
+	const path = decodeFilePath(src.replace(/[?#].*$/, ""));
 	if (path.startsWith("~/") && home) return `${home.replace(/\/$/, "")}/${path.slice(2)}`;
 	if (path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path) || !cwd) return path;
 	return `${cwd.replace(/\/$/, "")}/${path.replace(/^\.\//, "")}`;
@@ -557,7 +573,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 			onError={() => setFailedSrc(src)}
 			className="my-2 max-h-80 max-w-full cursor-pointer rounded-xl border border-[var(--line)] object-contain"
 		/>
-		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? convertFileSrc(localPath) : src, path: localPath, name: alt || src }]} initialIndex={0} onClose={() => setPreviewOpen(false)} />}
+		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? undefined : src, path: localPath, name: alt || src }]} initialIndex={0} onClose={() => setPreviewOpen(false)} />}
 	</>;
 }
 
