@@ -194,7 +194,7 @@ class LivePinnedTransportTest {
                         baseUrl = server.baseUrl,
                         channel = NativeChannel.LAN_TLS,
                         method = "GET",
-                        path = "/api/left/device",
+                        path = "/api/device",
                         headers = null,
                         body = null,
                         bearerToken = "tok-123",

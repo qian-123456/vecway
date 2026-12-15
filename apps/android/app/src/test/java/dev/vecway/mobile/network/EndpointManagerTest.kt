@@ -378,14 +378,13 @@ class EndpointManagerTest {
                 preferredChannel = NativeChannel.TUNNEL,
             ),
         )
-        val transport = FakeTransport { _, channel, _, path, _ ->
-            if (channel == NativeChannel.TUNNEL && path == "/api/left/device") {
-                throw TransportException.Unreachable("tunnel offline")
+        val transport = FakeTransport { _, channel, method, path, _ ->
+            when {
+                method != "GET" || path != "/api/device" -> TransportResponse(404, emptyMap(), ByteArray(0))
+                channel == NativeChannel.TUNNEL -> throw TransportException.Unreachable("tunnel offline")
+                channel == NativeChannel.LAN_TLS -> throw TransportException.Unreachable("lan offline")
+                else -> TransportResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
             }
-            if (channel == NativeChannel.LAN_TLS && path == "/api/left/device") {
-                throw TransportException.Unreachable("lan offline")
-            }
-            TransportResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
         }
         val manager = EndpointManager(store = store, transport = transport)
         val status = manager.reprobeConnection()
