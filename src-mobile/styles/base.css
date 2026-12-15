@@ -182,10 +182,9 @@ body {
 	outline-offset: 2px;
 }
 
-:where(input, textarea):focus,
+/* Keep the focus cue inside clipping or scrolling field containers. */
 :where(input, textarea):focus-visible {
-	outline: none;
-	box-shadow: none;
+	outline-offset: -2px;
 }
 
 /* Hide scrollbars on touch surfaces; scrolling stays native. */
@@ -216,10 +215,57 @@ html[data-kb-native="1"] .m-kb-dock {
 	transition: transform var(--m-kb-dur, 0ms) var(--m-ease-sheet);
 	will-change: transform;
 }
-html[data-kb-native="1"] .m-kb-lift {
-	transform: translate3d(0, calc(-0.32 * var(--m-kb, 0px)), 0);
-	transition: transform var(--m-kb-dur, 0ms) var(--m-ease-sheet);
-	will-change: transform;
+/* Unlike web, the native frame stays full-height while its dock moves up.
+   Give the Home scrollport the remaining height, not an estimated translation. */
+html[data-kb-native="1"] .m-home-canvas {
+	margin-bottom: var(--m-kb, 0px);
+}
+html[data-kb-open="1"] .m-starter-mark {
+	display: none;
+}
+@media (max-height: 480px) {
+	.m-starter-mark {
+		display: none;
+	}
+}
+/* Follow the sheet's actual visible height, including native keyboard occlusion.
+   In landscape keep the title, close action and footer while freeing a line to edit. */
+@container mobile-sheet (max-height: 360px) {
+	.m-sheet-grip { display: none; }
+	.m-sheet-heading {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+	}
+	.m-sheet-title {
+		order: -1;
+		min-width: 0;
+		flex: 1;
+		padding: 4px 0 4px var(--m-gutter);
+	}
+	.m-sheet-title h2 {
+		font-size: var(--m-fs-md);
+		line-height: 1.35;
+	}
+	.m-sheet-footer { padding-block: 4px; }
+	.m-draft-editor { padding-block: 0; }
+	.m-draft-editor textarea { padding-block: 4px; }
+}
+/* On short phones the shortcuts and tree scroll as a unit. With more height
+   keep the shortcuts fixed so the project filter is always in reach. */
+@media (max-height: 440px) {
+	.m-nav-body {
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+	.m-nav-results {
+		flex: none;
+		overflow: visible;
+	}
+}
+.m-composer-dock {
+	padding-inline-start: calc(var(--m-safe-left) + var(--m-gutter));
+	padding-inline-end: calc(var(--m-safe-right) + var(--m-gutter));
 }
 .m-kb-pad {
 	padding-bottom: 16px;
@@ -251,6 +297,7 @@ html[data-kb-native="1"] .m-kb-pad {
 	display: flex;
 	flex-direction: column;
 }
+.m-top-banner ~ .m-top-banner,
 .m-top-banner ~ .m-page {
 	--m-safe-top: 0px;
 }
@@ -512,8 +559,7 @@ html[data-scheme="light"] .m-glass-btn:active {
 	.m-app {
 		transition: none;
 	}
-	html[data-kb-native="1"] .m-kb-dock,
-	html[data-kb-native="1"] .m-kb-lift {
+	html[data-kb-native="1"] .m-kb-dock {
 		transition: none;
 	}
 	.m-composer-options,
