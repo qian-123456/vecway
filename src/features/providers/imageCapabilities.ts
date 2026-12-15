@@ -8,7 +8,6 @@ export interface ImageCapabilitySuggestion {
 	provider: ProviderRow;
 	modelId: string;
 	fingerprint: string;
-	references: readonly string[];
 }
 
 const OFFICIAL_REFERENCES: Readonly<Record<string, true>> = { openai: true, anthropic: true, google: true };
@@ -31,15 +30,15 @@ export function imageCapabilityRoute(provider: ProviderRow, modelId: string) {
 export function deriveImageCapabilitySuggestions(
 	catalog: readonly Model[],
 	rows: readonly ProviderRow[],
-	overrides: ReadonlyMap<string, boolean>,
+	overrides: ReadonlySet<string>,
 	ignored: ReadonlySet<string>,
 ): Map<string, ImageCapabilitySuggestion[]> {
 	const providers = new Map(rows.map((row) => [row.id, row]));
+	const official = new Set(rows.filter(officialReference).map(row => row.id));
 	const referenceIds = new Map<string, string[]>();
 	const conflictingIds = new Set<string>();
 	for (const model of catalog) {
-		const row = providers.get(model.provider);
-		if (!row || !officialReference(row) || model.imageInput === undefined
+		if (!official.has(model.provider) || model.imageInput === undefined
 			|| overrides.has(imagePairKey(model.provider, model.id))) continue;
 		if (!model.imageInput) {
 			conflictingIds.add(model.id);
@@ -56,12 +55,12 @@ export function deriveImageCapabilitySuggestions(
 		if (model.imageInput !== false || model.imageReviewBlocked || conflictingIds.has(model.id)) continue;
 		const references = referenceIds.get(model.id);
 		const provider = providers.get(model.provider);
-		if (!references || !provider?.enabled || officialReference(provider)) continue;
+		if (!references || !provider?.enabled || official.has(model.provider)) continue;
 		const key = imagePairKey(model.provider, model.id);
 		if (overrides.has(key)) continue;
 		const fingerprint = JSON.stringify([model.provider, model.id, ...imageCapabilityRoute(provider, model.id), references]);
 		if (ignored.has(fingerprint)) continue;
-		const suggestion = { fingerprint, provider, modelId: model.id, references };
+		const suggestion = { fingerprint, provider, modelId: model.id };
 		const group = groups.get(model.id);
 		if (group) group.push(suggestion);
 		else groups.set(model.id, [suggestion]);

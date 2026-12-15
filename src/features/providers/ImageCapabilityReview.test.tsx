@@ -67,7 +67,7 @@ afterEach(() => {
 	cleanup();
 	useOmpUpdate.setState(updateState);
 	localStorage.clear();
-	useImageCapabilityState.setState({ overrides: null, ignored: new Set(), loadError: null, saving: false });
+	useImageCapabilityState.setState({ overrides: null, ignored: new Set(), saving: false });
 	useProviders.setState(providerState);
 	useModelCatalog.setState(catalogState);
 	useLanguageStore.setState({ locale });
@@ -118,6 +118,18 @@ describe("image capability review", () => {
 		expect(screen.queryByText("更新 OMP")).toBeNull();
 	});
 	const edit = (providerId: string, imageInput: true | null = true) => ({ providerId, modelId, imageInput });
+	it("does not suggest changes from stale declarations after a failed refresh", async () => {
+		const catalog = [record("openai", true), record("a", false)];
+		show([official, row("a")], catalog);
+		await screen.findByRole("button", { name: "开启图片输入" });
+		ipc.list.mockRejectedValueOnce(new Error("unreadable config"));
+		await act(async () => { useModelCatalog.setState({ models: [...catalog] }); });
+		expect(screen.queryByText("ATTENTION")).toBeNull();
+		expect(screen.queryByRole("button", { name: "开启图片输入" })).toBeNull();
+		await act(async () => { useModelCatalog.setState({ models: [...catalog] }); });
+		expect(screen.getByText("ATTENTION")).toBeTruthy();
+	});
+
 
 	it("shows no management list for healthy, unknown, filtered, or manually configured models", async () => {
 		ipc.list.mockResolvedValue([{ ...edit("manual"), imageInput: false }]);
@@ -180,8 +192,8 @@ describe("image capability review", () => {
 		click("忽略");
 		expect(screen.queryByText("ATTENTION")).toBeNull();
 		const ignored = readImageCapabilityIgnores(localStorage);
-		expect(deriveImageCapabilitySuggestions(catalog, rows, new Map(), ignored).size).toBe(0);
-		expect(deriveImageCapabilitySuggestions(catalog, [official, row("a", { baseUrl: "https://changed.example" })], new Map(), ignored).size).toBe(1);
+		expect(deriveImageCapabilitySuggestions(catalog, rows, new Set(), ignored).size).toBe(0);
+		expect(deriveImageCapabilitySuggestions(catalog, [official, row("a", { baseUrl: "https://changed.example" })], new Set(), ignored).size).toBe(1);
 		click("撤销");
 		expect(screen.getByText("ATTENTION")).toBeTruthy();
 		expect(ipc.write).not.toHaveBeenCalled();
@@ -190,9 +202,9 @@ describe("image capability review", () => {
 	it("does not treat a relay, customized official entry, or near-match as trusted evidence", () => {
 		const rows = [official, row("source-relay"), row("target-relay")];
 		const catalog = [record("openai", true, `${modelId}-2026`), record("source-relay", true), record("target-relay", false)];
-		expect(deriveImageCapabilitySuggestions(catalog, rows, new Map(), new Set()).size).toBe(0);
+		expect(deriveImageCapabilitySuggestions(catalog, rows, new Set(), new Set()).size).toBe(0);
 		const exact = [record("openai", true), record("target-relay", false)];
-		expect(deriveImageCapabilitySuggestions(exact, [{ ...official, baseUrl: "https://proxy.example/v1" }, rows[2]], new Map(), new Set()).size).toBe(0);
-		expect(deriveImageCapabilitySuggestions(exact, rows, new Map([[imagePairKey("openai", modelId), true]]), new Set()).size).toBe(0);
+		expect(deriveImageCapabilitySuggestions(exact, [{ ...official, baseUrl: "https://proxy.example/v1" }, rows[2]], new Set(), new Set()).size).toBe(0);
+		expect(deriveImageCapabilitySuggestions(exact, rows, new Set([imagePairKey("openai", modelId)]), new Set()).size).toBe(0);
 	});
 });

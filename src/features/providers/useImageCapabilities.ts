@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { errMsg } from "../../lib/dialogs";
 import { type ModelImageInputEdit, ompModelImageInputOverrides, ompSetModelImageInputs } from "../../lib/ipc";
 import { useModelCatalog } from "../../stores/modelCatalog";
 import { invalidateWarmDrafts } from "../sessions/draftSession";
@@ -15,33 +14,32 @@ import {
 import { useProviders } from "./store";
 
 interface ImageCapabilityState {
-	overrides: ReadonlyMap<string, boolean> | null;
+	overrides: ReadonlySet<string> | null;
 	ignored: ReadonlySet<string>;
-	loadError: string | null;
 	saving: boolean;
 }
 
 export const useImageCapabilityState = create<ImageCapabilityState>(() => ({
 	overrides: null,
 	ignored: typeof localStorage === "undefined" ? new Set() : readImageCapabilityIgnores(localStorage),
-	loadError: null,
 	saving: false,
 }));
 
 async function refreshOverrides() {
-	const entries = await ompModelImageInputOverrides();
-	useImageCapabilityState.setState({
-		overrides: new Map(entries.map(({ providerId, modelId, imageInput }) => [imagePairKey(providerId, modelId), imageInput])),
-		loadError: null,
-	});
+	try {
+		const entries = await ompModelImageInputOverrides();
+		const overrides = new Set(entries.map(({ providerId, modelId }) => imagePairKey(providerId, modelId)));
+		useImageCapabilityState.setState({ overrides });
+	} catch {
+		// Without current declarations we cannot rule out a manual choice.
+		useImageCapabilityState.setState({ overrides: null });
+	}
 }
 
 let loading: Promise<void> | null = null;
 function loadImageCapabilityOverrides() {
 	if (useImageCapabilityState.getState().saving) return;
-	loading ??= Promise.resolve().then(refreshOverrides).catch((error) => {
-		useImageCapabilityState.setState({ loadError: errMsg(error) });
-	}).finally(() => { loading = null; });
+	loading ??= refreshOverrides().finally(() => { loading = null; });
 }
 
 export async function saveImageCapabilityOverrides(
@@ -57,16 +55,18 @@ export async function saveImageCapabilityOverrides(
 		const revision = await ompSetModelImageInputs(entries, undoRevision);
 		markImageSessionsStale(entries);
 		await Promise.all([
-			refreshOverrides().catch((error) => {
-				useImageCapabilityState.setState({ overrides: null, loadError: errMsg(error) });
-			}),
+			refreshOverrides(),
 			useModelCatalog.getState().refresh([...new Set(entries.map((entry) => entry.providerId))]),
 			invalidateWarmDrafts().catch(() => {}),
 		]);
 		const catalog = useModelCatalog.getState();
-		const enabled = new Set(catalog.models?.filter(m => m.imageInput).map(m => imagePairKey(m.provider, m.id)));
-		const verified = !catalog.error && entries.every(e => enabled.has(imagePairKey(e.providerId, e.modelId)));
-		return { revision, verified };
+		if (undoRevision !== null || catalog.error) return { revision, verified: false };
+		const pending = new Set(entries.map(e => imagePairKey(e.providerId, e.modelId)));
+		for (const model of catalog.models ?? []) {
+			if (model.imageInput) pending.delete(imagePairKey(model.provider, model.id));
+			if (!pending.size) break;
+		}
+		return { revision, verified: pending.size === 0 };
 	} finally {
 		useImageCapabilityState.setState({ saving: false });
 	}
@@ -98,8 +98,9 @@ export function useImageCapabilityGroups() {
 
 	useEffect(() => {
 		if (!canReview) return;
-		if (!loaded && !loadingRows) {
-			loadingRows = useProviders.getState().load().finally(() => { loadingRows = null; });
+		if (!loaded) {
+			loadingRows ??= useProviders.getState().load().finally(() => { loadingRows = null; });
+			return;
 		}
 		loadImageCapabilityOverrides();
 	}, [canReview, catalog, loaded, rows]);

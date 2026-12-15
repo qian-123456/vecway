@@ -141,30 +141,6 @@ fn explicit_override<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
         .get(INPUT)
 }
 
-// Keep the default OMP shape and preserve other modalities if a config already
-// lists them. Never flatten a non-sequence or non-string declaration on write.
-fn updated_input(existing: Option<&Value>, image_input: bool) -> Result<(Value, String), String> {
-    let mut items = vec![Value::from("text")];
-    let mut rendered = String::from("[text");
-    if image_input {
-        items.push(Value::from("image"));
-        rendered.push_str(", image");
-    }
-    if let Some(existing) = existing {
-        let invalid = || "无法安全编辑现有的模型输入声明".to_string();
-        for item in existing.as_sequence().ok_or_else(invalid)? {
-            let modality = item.as_str().ok_or_else(invalid)?;
-            if !matches!(modality, "text" | "image") {
-                rendered.push_str(", ");
-                rendered.push_str(&serde_json::to_string(modality).map_err(|_| invalid())?);
-                items.push(item.clone());
-            }
-        }
-    }
-    rendered.push(']');
-    Ok((Value::Sequence(items), rendered))
-}
-
 // Build the exact semantic result separately from the byte-level edit. A parse
 // and complete comparison of the staged file catches edits through YAML aliases
 // and unusual syntax that would otherwise change unrelated settings.
@@ -210,93 +186,45 @@ fn apply_checked(
     entries: &[ModelImageInputEdit],
     undo_revision: Option<&str>,
 ) -> Result<String, String> {
-    apply_batch(
-        path,
-        entries,
-        undo_revision.map_or(EditMode::Enable, EditMode::Undo),
-    )
-}
-
-enum EditMode<'a> {
-    Enable,
-    Undo(&'a str),
-    #[cfg(test)]
-    Manual(bool),
-}
-
-#[cfg(test)]
-fn apply_to_file(
-    path: &Path,
-    entries: &[ModelImageInputEdit],
-    only_if_absent: bool,
-) -> Result<(), String> {
-    apply_batch(path, entries, EditMode::Manual(only_if_absent)).map(|_| ())
-}
-
-fn apply_batch(
-    path: &Path,
-    entries: &[ModelImageInputEdit],
-    mode: EditMode<'_>,
-) -> Result<String, String> {
     if entries.is_empty() {
         return Err("没有选择模型".into());
     }
     let original = read_text(path)?;
     let source = original.as_deref().unwrap_or_default();
-    if matches!(mode, EditMode::Undo(token) if token != revision(source)) {
+    if undo_revision.is_some_and(|token| token != revision(source)) {
         return Err("模型设置已更改，未撤销。请重新检查。".into());
     }
     let mut expected = parse_original(source)?;
-    let merged = if contains_yaml_merge(&expected) {
+    let merged = if undo_revision.is_none() && contains_yaml_merge(&expected) {
         let mut root = expected.clone();
         resolve_merges(&mut root)?;
         Some(root)
     } else {
         None
     };
-    let declared = declarations(merged.as_ref().unwrap_or(&expected));
-    let mut seen = HashSet::new();
-    let mut edits = Vec::new();
-    for entry in entries.iter().rev() {
+    let declared = undo_revision
+        .is_none()
+        .then(|| declarations(merged.as_ref().unwrap_or(&expected)));
+    let enabled = Value::Sequence(vec![Value::from("text"), Value::from("image")]);
+    let mut seen = HashSet::with_capacity(entries.len());
+    for entry in entries {
         let provider = entry.provider_id.as_str();
         let model = entry.model_id.as_str();
         if provider.trim().is_empty() || model.trim().is_empty() {
             return Err("供应商或模型 ID 为空".into());
         }
         if !seen.insert((provider, model)) {
-            continue;
+            return Err("请勿重复选择同一个供应商的模型".into());
         }
-        let configured = declared.get(&(provider, model)).copied();
-        let overridden = explicit_override(&expected, &input_path(provider, model));
-        match mode {
-            EditMode::Undo(_)
-                if entry.image_input.is_some()
-                    || overridden != Some(&updated_input(None, true)?.0) =>
-            {
-                return Err("图片设置已更改，未撤销。".into());
-            }
-            EditMode::Enable if entry.image_input != Some(true) || configured.is_some() => {
+        if let Some(declared) = &declared {
+            if entry.image_input != Some(true) || declared.contains_key(&(provider, model)) {
                 return Err("已有图片设置，未覆盖。请刷新后重新检查。".into());
             }
-            #[cfg(test)]
-            EditMode::Manual(true) if configured.is_some() => continue,
-            _ => {}
+        } else if entry.image_input.is_some()
+            || explicit_override(&expected, &input_path(provider, model)) != Some(&enabled)
+        {
+            return Err("图片设置已更改，未撤销。".into());
         }
-        let desired = match entry.image_input {
-            Some(enabled) => {
-                let (input, rendered) = updated_input(configured, enabled)?;
-                if overridden == Some(&input) {
-                    continue;
-                }
-                Some((input, rendered))
-            }
-            None if overridden.is_none() => continue,
-            None => None,
-        };
-        edits.push((provider, model, desired));
-    }
-    if edits.is_empty() {
-        return Ok(revision(source));
     }
     if original.is_none() {
         // Creating the primary file would hide an existing OMP fallback file.
@@ -311,24 +239,21 @@ fn apply_batch(
         }
     }
     let mut text = std::borrow::Cow::Borrowed(source);
-    for (provider, model, desired) in edits.into_iter().rev() {
+    for entry in entries {
+        let provider = entry.provider_id.as_str();
+        let model = entry.model_id.as_str();
         let field_path = input_path(provider, model);
-        let rendered = match desired {
-            Some((input, rendered)) => {
-                set_expected(&mut expected, &field_path, input)?;
-                Some(rendered)
-            }
-            None => {
-                remove_expected(&mut expected, &field_path);
-                None
-            }
-        };
+        if undo_revision.is_some() {
+            remove_expected(&mut expected, &field_path);
+        } else {
+            set_expected(&mut expected, &field_path, enabled.clone())?;
+        }
         text = std::borrow::Cow::Owned(edit_override_text(
             &text,
             provider,
             model,
             INPUT,
-            rendered.as_deref(),
+            undo_revision.is_none().then_some("[text, image]"),
             true,
         )?);
     }
@@ -396,25 +321,20 @@ mod tests {
     fn bulk_respects_latest_static_and_override_inputs_including_richer_shapes() {
         let source = "# model configuration\nproviders:\n  relay:\n    apiKey: FAKE\n    models:\n      - id: manual-static\n        input: [text]\n      - id: unconfigured\n    modelOverrides:\n      manual-override:\n        input: [text, image, audio]\n      unknown-shape:\n        input: {audio: true}\n  another:\n    models:\n      map-static: {input: [audio]}\n";
         let file = Fixture::new(source);
-        apply_to_file(
-            &file.0,
-            &[
-                edit("relay", "manual-static", Some(true)),
-                edit("relay", "manual-override", Some(false)),
-                edit("relay", "unknown-shape", Some(true)),
-                edit("another", "map-static", Some(true)),
+        for (provider, model) in [
+            ("relay", "manual-static"),
+            ("relay", "manual-override"),
+            ("relay", "unknown-shape"),
+            ("another", "map-static"),
+        ] {
+            let batch = [
                 edit("relay", "unconfigured", Some(true)),
-            ],
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            file.read(),
-            source.replace(
-                "  another:",
-                "      unconfigured:\n        input: [text, image]\n  another:",
-            )
-        );
+                edit(provider, model, Some(true)),
+            ];
+            assert!(apply_checked(&file.0, &batch, None).is_err());
+            assert_eq!(file.read(), source);
+        }
+        apply_checked(&file.0, &[edit("relay", "unconfigured", Some(true))], None).unwrap();
         let declarations = read_overrides(&file.0).unwrap();
         let capability = |provider: &str, model: &str| {
             declarations
@@ -428,32 +348,31 @@ mod tests {
     }
 
     #[test]
-    fn manual_edit_preserves_other_modalities_and_reset_reveals_static_input() {
-        let file = Fixture::new("providers:\n  relay:\n    models:\n      - id: m\n        input: [text, image, audio]\n    modelOverrides:\n      m:\n        input:\n        - text\n        - image\n        - audio\n        contextWindow: 4096 # keep\n");
-        apply_to_file(&file.0, &[edit("relay", "m", Some(false))], false).unwrap();
-        let disabled = file.read();
-        assert!(disabled
-            .contains("        input: [text, \"audio\"]\n        contextWindow: 4096 # keep\n"));
-        assert!(disabled.contains("        input: [text, image, audio]\n"));
-        let rows = read_overrides(&file.0).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(!rows[0].image_input);
-        apply_to_file(&file.0, &[edit("relay", "m", None)], false).unwrap();
-        assert_eq!(file.read(), "providers:\n  relay:\n    models:\n      - id: m\n        input: [text, image, audio]\n    modelOverrides:\n      m:\n        contextWindow: 4096 # keep\n");
-        assert!(read_overrides(&file.0).unwrap()[0].image_input);
+    fn batch_undo_preserves_sibling_overrides_and_comments() {
+        let source = "providers:\n  relay:\n    modelOverrides:\n      m:\n        contextWindow: 4096 # keep\n      other:\n        input: [text, image, audio]\n  second: {}\n";
+        let file = Fixture::new(source);
+        let batch = [
+            edit("relay", "m", Some(true)),
+            edit("second", "m", Some(true)),
+        ];
+        let revision = apply_checked(&file.0, &batch, None).unwrap();
+        assert_eq!(file.read().matches("input: [text, image]").count(), 2);
+        let reset = [edit("relay", "m", None), edit("second", "m", None)];
+        apply_checked(&file.0, &reset, Some(&revision)).unwrap();
+        assert_eq!(file.read(), source);
     }
 
     #[test]
     fn failed_batch_does_not_publish_earlier_edits_or_change_aliases() {
         let source = "providers:\n  relay:\n    modelOverrides:\n      anchored:\n        input: &decl [text, image]\n      other:\n        input: *decl\n";
         let file = Fixture::new(source);
-        assert!(apply_to_file(
+        assert!(apply_checked(
             &file.0,
             &[
                 edit("relay", "first", Some(true)),
-                edit("relay", "anchored", Some(false)),
+                edit("relay", "anchored", Some(true)),
             ],
-            false,
+            None,
         )
         .is_err());
         assert_eq!(file.read(), source);
@@ -461,31 +380,23 @@ mod tests {
     }
 
     #[test]
-    fn reset_does_not_create_an_override_and_removes_only_the_existing_input() {
-        let source =
-            "providers:\n  relay:\n    models:\n      - id: m\n        input: [text, image]\n";
+    fn undo_cannot_remove_static_or_richer_input() {
+        let source = "providers:\n  relay:\n    models:\n      - id: m\n        input: [text, image]\n    modelOverrides:\n      rich:\n        input: [text, image, audio]\n";
         let file = Fixture::new(source);
-        apply_to_file(&file.0, &[edit("relay", "m", None)], false).unwrap();
-        assert_eq!(file.read(), source);
-        apply_to_file(&file.0, &[edit("relay", "m", Some(false))], false).unwrap();
-        assert!(file.read().ends_with("        input: [text]\n"));
-        apply_to_file(&file.0, &[edit("relay", "m", None)], false).unwrap();
-        assert_eq!(file.read(), source);
+        for id in ["m", "rich"] {
+            assert!(
+                apply_checked(&file.0, &[edit("relay", id, None)], Some(&revision(source)))
+                    .is_err()
+            );
+            assert_eq!(file.read(), source);
+        }
     }
 
     #[test]
-    fn bulk_keeps_input_from_yaml_merge_and_skips_reset() {
+    fn bulk_respects_input_inherited_from_yaml_merge() {
         let source = "providers:\n  relay:\n    modelOverrides:\n      donor: &vision\n        input: [text, image]\n      inherited:\n        <<: *vision\n";
         let file = Fixture::new(source);
-        apply_to_file(
-            &file.0,
-            &[
-                edit("relay", "inherited", Some(false)),
-                edit("relay", "donor", None),
-            ],
-            true,
-        )
-        .unwrap();
+        assert!(apply_checked(&file.0, &[edit("relay", "inherited", Some(true))], None).is_err());
         assert_eq!(file.read(), source);
         assert_eq!(read_overrides(&file.0).unwrap().len(), 2);
     }
@@ -496,12 +407,12 @@ mod tests {
             "# provider comments stay intact\nproviders:\n  \"new: provider\": {} # keep\n";
         let file = Fixture::new(source);
         let (provider, model) = ("new: provider", "version \"2026\"");
-        apply_to_file(&file.0, &[edit(provider, model, Some(true))], false).unwrap();
+        let token = apply_checked(&file.0, &[edit(provider, model, Some(true))], None).unwrap();
         assert_eq!(read_overrides(&file.0).unwrap()[0].model_id, model);
-        apply_to_file(&file.0, &[edit(provider, model, None)], false).unwrap();
+        apply_checked(&file.0, &[edit(provider, model, None)], Some(&token)).unwrap();
         assert_eq!(file.read(), source);
-        apply_to_file(&file.0, &[edit(provider, model, Some(false))], false).unwrap();
-        assert!(!read_overrides(&file.0).unwrap()[0].image_input);
+        apply_checked(&file.0, &[edit(provider, model, Some(true))], None).unwrap();
+        assert!(read_overrides(&file.0).unwrap()[0].image_input);
     }
 
     #[test]
