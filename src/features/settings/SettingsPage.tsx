@@ -30,6 +30,7 @@ import { Notice } from "../../components/Notice";
 import { SearchShortcutHint } from "../../components/SearchInput";
 import { focusAndSelect, useSlashSearch } from "../shortcuts/searchShortcut";
 import { useT } from "../../stores/language";
+import { useImageCapabilityNotice } from "../providers/useImageCapabilities";
 
 interface SettingsPageProps {
 	onClose?: () => void;
@@ -50,6 +51,7 @@ type NavEntry = NavItem & { hint: string | null };
 
 export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}) {
 	const { t, locale } = useT();
+	const imageNotice = useImageCapabilityNotice();
 	const loadSettings = useSettings((s) => s.load);
 	const storeError = useSettings((s) => s.error);
 	const closeSettings = useUi((s) => s.closeSettings);
@@ -431,6 +433,7 @@ export function SettingsPage({ onClose, initialSection }: SettingsPageProps = {}
 													</span>
 												)}
 											</span>
+											{sec.id === "providers" && imageNotice && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" title={t("providers.imageReviewNotice")} />}
 										</button>
 									);
 								})}

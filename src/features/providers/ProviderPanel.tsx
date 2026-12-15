@@ -8,6 +8,7 @@ import { copyText, errMsg } from "../../lib/dialogs";
 import { toast } from "../../lib/toast";
 import { useT } from "../../stores/language";
 import { useSettingsNav } from "../settings/settingsNav";
+import { ImageCapabilityReview } from "./ImageCapabilityReview";
 import { MODELS_YML_PATH } from "./keyState";
 import { modelEntryId } from "./modelEntry";
 import { OauthLoginDialog } from "./OauthLoginDialog";
@@ -123,6 +124,7 @@ function ChatProviderPanel() {
 
 	return (
 		<div className="@container space-y-3">
+			{!isLoading && !error && <ImageCapabilityReview />}
 			<div
 				ref={toolbarRef}
 				className={narrowToolbar ? "flex flex-wrap items-center gap-1.5" : "flex flex-wrap items-center justify-between gap-2"}
@@ -194,7 +196,7 @@ function ChatProviderPanel() {
 						</button>
 						<button
 							type="button"
-							onClick={() => void load()}
+							onClick={() => { void load(); void useModelCatalog.getState().refresh(); }}
 							title={t("common.refresh")}
 							aria-label={t("common.refresh")}
 							className="rounded-lg p-1.5 text-neutral-400 transition-all hover:bg-[var(--bg-hover)] hover:text-neutral-200 active:scale-95"

@@ -1,6 +1,6 @@
-//! Targeted writer for `providers.<id>.modelOverrides.<modelId>.contextWindow` in
-//! OMP's `~/.omp/agent/models.yml`. Edits are line-level: every byte outside the
-//! touched lines (comments, key lines, ordering) is preserved. Edits are staged
+//! Targeted writer for model overrides in OMP's `~/.omp/agent/models.yml`.
+//! Edits are line-level: every byte outside the touched lines (comments,
+//! key lines, ordering) is preserved. Edits are staged
 //! into a private `0600` temp file, re-parsed and verified, backed up into a
 //! single `0600` snapshot next to the file, and atomically renamed into place.
 //! File contents are never returned.
@@ -319,12 +319,22 @@ pub(super) fn parse_line(raw: &str) -> Line<'_> {
 
 fn parse_key(s: &str) -> Option<(String, &str)> {
     let (key, after) = if let Some(q) = s.chars().next().filter(|c| *c == '"' || *c == '\'') {
-        let end = s[1..].find(q)? + 1;
+        let mut chars = s.char_indices().skip(1).peekable();
+        let end = loop {
+            let (i, c) = chars.next()?;
+            if q == '"' && c == '\\' {
+                chars.next();
+            } else if c == q && !(q == '\'' && chars.next_if(|&(_, c)| c == q).is_some()) {
+                break i;
+            }
+        };
         let inner = &s[1..end];
-        let key = if q == '"' {
-            serde_json::from_str::<String>(&s[..=end]).unwrap_or_else(|_| inner.to_string())
-        } else {
+        let key = if q == '"' && inner.contains('\\') {
+            serde_yaml_ng::from_str::<String>(&s[..=end]).ok()?
+        } else if q == '\'' && inner.contains('\'') {
             inner.replace("''", "'")
+        } else {
+            inner.to_owned()
         };
         (key, &s[end + 1..])
     } else {
@@ -406,6 +416,22 @@ pub(super) fn find_child(
     parent_indent: Option<usize>,
     key: &str,
 ) -> Result<(Option<usize>, Option<usize>), String> {
+    let (hit, indent) = find_child_entry(lines, range, parent_indent, key);
+    if let Some(i) = hit {
+        let line = parse_line(lines[i]);
+        if !opens_block(line.entry.unwrap().1) {
+            return Err(format!("models.yml 中 `{key}` 不是块结构，无法安全编辑"));
+        }
+    }
+    Ok((hit, indent))
+}
+
+fn find_child_entry(
+    lines: &[&str],
+    range: (usize, usize),
+    parent_indent: Option<usize>,
+    key: &str,
+) -> (Option<usize>, Option<usize>) {
     let mut child_indent = None;
     for (i, raw) in lines.iter().enumerate().take(range.1).skip(range.0) {
         let l = parse_line(raw);
@@ -416,16 +442,11 @@ pub(super) fn find_child(
         if l.indent != ci {
             continue;
         }
-        if let Some((k, rest)) = &l.entry {
-            if k == key {
-                if !opens_block(rest) && key != "contextWindow" {
-                    return Err(format!("models.yml 中 `{key}` 不是块结构，无法安全编辑"));
-                }
-                return Ok((Some(i), child_indent));
-            }
+        if l.entry.is_some_and(|(k, _)| k == key) {
+            return (Some(i), child_indent);
         }
     }
-    Ok((None, child_indent))
+    (None, child_indent)
 }
 
 pub(super) fn ensure_newline(out: &mut [String], at: usize) {
@@ -445,20 +466,56 @@ pub fn edit_text(
     model: &str,
     value: Option<u64>,
 ) -> Result<String, String> {
-    let mut out: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    edit_override_text(
+        text,
+        provider,
+        model,
+        "contextWindow",
+        value.map(|n| n.to_string()).as_deref(),
+        false,
+    )
+}
+
+pub(super) fn edit_override_text(
+    text: &str,
+    provider: &str,
+    model: &str,
+    field: &str,
+    value: Option<&str>,
+    preserve_empty_provider: bool,
+) -> Result<String, String> {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
     let path = ["providers", provider, "modelOverrides", model];
 
     // Walk the path; record (line, indent) of each found key.
     let mut found: Vec<(usize, usize)> = Vec::new();
-    let mut range = (0usize, out.len());
+    let mut range = (0, lines.len());
     let mut parent: Option<usize> = None;
     let mut missing_at: Option<(usize, usize, usize)> = None; // (depth, insert_at, indent)
+    let mut empty_map = None;
     for (depth, key) in path.iter().enumerate() {
-        let lines: Vec<&str> = out.iter().map(String::as_str).collect();
-        let (hit, child_indent) = find_child(&lines, range, parent, key)?;
+        let (hit, child_indent) = find_child_entry(&lines, range, parent, key);
         match hit {
             Some(i) => {
-                let ind = parse_line(lines[i]).indent;
+                let raw = lines[i];
+                let line = parse_line(raw);
+                let rest = line.entry.unwrap().1;
+                let ind = line.indent;
+                if !opens_block(rest) {
+                    if (depth == 0 || preserve_empty_provider)
+                        && rest.trim_start().strip_prefix("{}").is_some_and(|tail| {
+                            let tail = tail.trim_start();
+                            tail.is_empty() || tail.starts_with('#')
+                        })
+                    {
+                        let start =
+                            raw.trim_end_matches(['\r', '\n']).len() - rest.trim_start().len();
+                        empty_map = Some((i, start));
+                        missing_at = Some((depth + 1, i, ind + NEW_INDENT));
+                        break;
+                    }
+                    return Err(format!("models.yml 中 `{key}` 不是块结构，无法安全编辑"));
+                }
                 found.push((i, ind));
                 range = (i + 1, block_end(&lines, i, ind));
                 parent = Some(ind);
@@ -476,42 +533,63 @@ pub fn edit_text(
         if missing_at.is_some() {
             return Ok(text.to_string());
         }
-        let lines: Vec<&str> = out.iter().map(String::as_str).collect();
-        let (hit, _) = find_child(&lines, range, parent, "contextWindow")?;
-        let Some(cw) = hit else {
+        let (hit, _) = find_child_entry(&lines, range, parent, field);
+        let Some(at) = hit else {
             return Ok(text.to_string());
         };
-        out.remove(cw);
-        // Drop now-empty model / modelOverrides maps (innermost first).
+        let end = field_end(&lines, at, range.1);
+        lines.drain(at..end);
+        // Drop only now-empty model / modelOverrides maps (innermost first).
         for &(line, ind) in found.iter().rev().take(2) {
-            let lines: Vec<&str> = out.iter().map(String::as_str).collect();
             if block_end(&lines, line, ind) == line + 1 {
-                out.remove(line);
+                lines.remove(line);
             } else {
                 break;
             }
         }
-        return Ok(out.concat());
+        if preserve_empty_provider {
+            let (line, indent) = found[1];
+            if block_end(&lines, line, indent) == line + 1 {
+                let raw = lines[line];
+                let rest = parse_line(raw).entry.unwrap().1;
+                let after_colon = raw.trim_end_matches(['\r', '\n']).len() - rest.len();
+                let (key, tail) = raw.split_at(after_colon);
+                let empty = format!("{key} {{}}{tail}");
+                lines[line] = &empty;
+                return Ok(lines.concat());
+            }
+        }
+        return Ok(lines.concat());
     };
 
     if let Some((depth, at, indent)) = missing_at {
         let mut ins = String::new();
+        if let Some((i, start)) = empty_map {
+            let raw = lines.remove(i);
+            ins.push_str(raw[..start].trim_end());
+            ins.push_str(&raw[start + 2..]);
+            if !raw.ends_with('\n') {
+                ins.push('\n');
+            }
+        } else if at > 0 && !lines[at - 1].ends_with('\n') {
+            ins.push('\n');
+        }
         for (d, key) in path.iter().enumerate().skip(depth) {
             let ind = indent + (d - depth) * NEW_INDENT;
             ins.push_str(&format!("{}{}:\n", " ".repeat(ind), yaml_key(key)));
         }
         let ind = indent + (path.len() - depth) * NEW_INDENT;
-        ins.push_str(&format!("{}contextWindow: {v}\n", " ".repeat(ind)));
-        ensure_newline(&mut out, at);
-        out.insert(at, ins);
-        return Ok(out.concat());
+        ins.push_str(&format!("{}{field}: {v}\n", " ".repeat(ind)));
+        lines.insert(at, &ins);
+        return Ok(lines.concat());
     }
 
-    let lines: Vec<&str> = out.iter().map(String::as_str).collect();
-    let (hit, child_indent) = find_child(&lines, range, parent, "contextWindow")?;
+    let (hit, child_indent) = find_child_entry(&lines, range, parent, field);
+    let replacement;
     match hit {
         Some(i) => {
-            let raw = &out[i];
+            let raw = lines[i];
+            let end = field_end(&lines, i, range.1);
             let ind = parse_line(raw).indent;
             let eol = if raw.ends_with("\r\n") {
                 "\r\n"
@@ -520,16 +598,44 @@ pub fn edit_text(
             } else {
                 ""
             };
-            out[i] = format!("{}contextWindow: {v}{eol}", " ".repeat(ind));
+            replacement = format!("{}{field}: {v}{eol}", " ".repeat(ind));
+            lines.splice(i..end, [replacement.as_str()]);
         }
         None => {
             let ind = child_indent.unwrap_or(parent.unwrap_or(0) + NEW_INDENT);
             let at = range.1;
-            ensure_newline(&mut out, at);
-            out.insert(at, format!("{}contextWindow: {v}\n", " ".repeat(ind)));
+            let prefix = if at > 0 && !lines[at - 1].ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            replacement = format!("{prefix}{}{field}: {v}\n", " ".repeat(ind));
+            lines.insert(at, &replacement);
         }
     }
-    Ok(out.concat())
+    Ok(lines.concat())
+}
+
+fn field_end(lines: &[&str], start: usize, limit: usize) -> usize {
+    let indent = parse_line(lines[start]).indent;
+    let mut end = block_end(lines, start, indent);
+    // YAML permits block sequences at the same indentation as the mapping key.
+    for (i, raw) in lines.iter().enumerate().take(limit).skip(end) {
+        let line = parse_line(raw);
+        if line.trivia || i < end {
+            continue;
+        }
+        if line.indent != indent
+            || !raw
+                .trim_start()
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            break;
+        }
+        end = block_end(lines, i, indent);
+    }
+    end
 }
 
 #[cfg(test)]

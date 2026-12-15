@@ -59,6 +59,7 @@ import clsx from "clsx";
 import type { Anchor } from "../../components/FloatingLayer";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { TooltipLayer, useHoverTooltip } from "../../components/InfoTip";
+import { useImageCapabilityNotice } from "../providers/useImageCapabilities";
 import { openSettingsTarget } from "../settings/settingsTargets";
 import { LID_MODE_SECTION, supportsLidMode } from "../settings/lidModePlatform";
 import { HoverScrollText } from "../../components/HoverScrollText";
@@ -450,6 +451,7 @@ export function SessionSidebar() {
 	const toggleSidebar = useUi((s) => s.toggleSidebar);
 	const setCenter = useUi((s) => s.setCenter);
 	const openSettings = useUi((s) => s.openSettings);
+	const hasImageCapabilityNotice = useImageCapabilityNotice();
 	const closeSettings = useUi((s) => s.closeSettings);
 	const [lidSessionActive, setLidSessionActive] = useState(false);
 	useEffect(() => {
@@ -2941,7 +2943,9 @@ export function SessionSidebar() {
 					type="button"
 					onClick={() => {
 						if (hasUnreadAppUpdate) markUpdateSeen();
-						centerView === "settings" ? closeSettings() : openSettings();
+						if (centerView === "settings") closeSettings();
+						else if (hasImageCapabilityNotice) openSettingsTarget("providers");
+						else openSettings();
 					}}
 					className={clsx(
 						"group flex h-[30px] flex-1 min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-active)]",
@@ -2949,7 +2953,7 @@ export function SessionSidebar() {
 							? "bg-[var(--bg-active-fill)] font-semibold text-[var(--text)] shadow-xs hairline"
 							: "font-medium text-[var(--text)] hover:bg-[var(--bg-hover)]",
 					)}
-					title={t("common.settings")}
+					title={hasImageCapabilityNotice ? t("providers.imageReviewNotice") : t("common.settings")}
 				>
 					<SettingsIcon
 						size={15}
@@ -2962,6 +2966,12 @@ export function SessionSidebar() {
 						)}
 					/>
 					<span className="truncate">{t("common.settings")}</span>
+					{hasImageCapabilityNotice && (
+						<>
+							<span className="size-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true" />
+							<span className="sr-only">{t("providers.imageReviewNotice")}</span>
+						</>
+					)}
 				</button>
 
 				{/* Fixed-width update icon button with hover tooltip (no info circle, no width reflow) */}

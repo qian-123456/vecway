@@ -195,6 +195,32 @@ describe("ProviderDialog credentials and saving", () => {
 		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: "custom-gw" }), "CUSTOM_GW_KEY", "sk-vault-secret");
 	});
 
+	it.each(["pickerAppend", "pickerReplace"] as const)("preserves discovered input when saving after %s", async (action) => {
+		const row = makeProvider({ models: [{ id: "gpt-test-fixed", input: ["text"] }] });
+		vi.mocked(providerFetchModels).mockResolvedValue([
+			{ id: "gpt-test-fixed", kind: "chat", input: ["text", "image"] },
+			{ id: "gpt-test-new", kind: "chat", input: ["text", "image"] },
+			{ id: "gpt-test-unknown", kind: "chat" },
+		]);
+		const onClose = vi.fn();
+		render(<ProviderDialog target={{ mode: "edit", row }} onClose={onClose} />);
+		fireEvent.click(screen.getByRole("button", { name: tNow("providers.fetchModelsBtn") }));
+		const picker = within(await screen.findByRole("dialog", { name: tNow("providers.pickerTitle", { count: 3 }) }));
+		for (const id of ["gpt-test-fixed", "gpt-test-new", "gpt-test-unknown"]) {
+			fireEvent.click(picker.getByText(id));
+		}
+		fireEvent.click(picker.getByRole("button", { name: tNow(`providers.${action}`) }));
+		fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+			models: [
+				{ id: "gpt-test-fixed", input: ["text"] },
+				{ id: "gpt-test-new", input: ["text", "image"] },
+				"gpt-test-unknown",
+			],
+		}), null);
+	});
+
 	it("prompts for discarded changes when a new secret is entered in env mode, and keeps typed key across plain/env switch", async () => {
 		const row = makeProvider({ key: { kind: "envVar", envVar: "GW_KEY", envSet: true } });
 		const onClose = vi.fn();

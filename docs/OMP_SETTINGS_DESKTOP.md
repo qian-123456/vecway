@@ -114,6 +114,8 @@
 - MCP 服务器 `mcp`：`mcp.*`；插件 `plugins`：`plugins.extensions`；联网搜索 `web`：`web.*`。
 - 高级 `advanced`：`advanced.autoqa`、`advanced.other`。
 
+**看图提问**：「辅助模型 → 图片与识图」中的「看图提问用哪个模型」（`images.questionRouting`）仅在当前 OMP 支持该设置时显示。它只影响读取工具的图片提问（`read` 的 `?q=`），不会改变直接附在消息里的图片所针对的对话模型。「自动」可能把图片发送给其他供应商；「仅当前对话模型」在该模型不支持图片时报错。
+
 **条件可见**（`ompConditionMet` / `ompConditionHint`，取 omp 的 `ui.condition`，缺失时按键族推断；未设置的值按 `ompConfigDefaults.ts` 默认值求值，条件不满足时该行隐藏并显示中文提示）：`advisor.*` 需 `advisor.enabled`；`hindsight.*` / `mnemopi.*` / `sharpshooter.*` / `memories.*` 需 `memory.backend` 为对应后端；`autolearn.*` 需 `autolearn.enabled`；`providers.autoThinkingMaxEffort` 需 `defaultThinkingLevel=auto`；`retry.usage*` 相关行需 `retry.usageAwareFallback`；`plan.*` 需 `plan.enabled`，`plan.autosaveDir` 另需 `plan.autosave`。纯终端能力 / 平台 / 来源条件（`macOS`、`hasImageProtocol`、`nativeRendering`、`contextFilesExtraNotProject`）在桌面恒视为满足。
 
 **对齐 TUI 的提示**：只有已修改（与默认不同）的行才标记——圆点、tooltip 内的默认值与重置按钮；带 `ui.warning` 的键显示 ⚠；每行可显示该键在终端 `/settings` 里的位置（`ompTuiLocation`，如「终端 /settings › Model › Thinking · Default Thinking Level」）；导航按页显示已修改数量（`modifiedCountsByPage`）；搜索匹配键名、中文标题、英文 TUI 标签、中文描述、小节标题与 TUI 组名（`ompSearchTerms`）。

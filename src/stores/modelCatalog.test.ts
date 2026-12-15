@@ -167,6 +167,18 @@ describe("useModelCatalog", () => {
 		expect((await loadStore()).getState().unavailable).toEqual([OPUS]);
 	});
 
+	it("retains positive, text-only and unknown image input when restoring cached models", async () => {
+		const models = [
+			{ ...OPUS, imageInput: true },
+			{ ...HAIKU, imageInput: false },
+			{ ...HAIKU, id: "legacy" },
+		];
+		const store = await loadStore();
+		listModels.mockResolvedValueOnce(models);
+		await store.getState().refresh();
+		expect((await loadStore()).getState().models?.map((m) => m.imageInput)).toEqual([true, false, undefined]);
+	});
+
 	it("publishes a 24-provider to 4-provider shrink with the missing models kept separately", async () => {
 		const full = Array.from({ length: 24 }, (_, i) => ({ provider: `p${i}`, id: "m", name: `M${i}` }));
 		storage[KEY] = JSON.stringify(full);

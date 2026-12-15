@@ -13,6 +13,7 @@ pub mod config_yml;
 pub mod key_ref;
 pub mod legacy_keys;
 pub mod migration;
+pub mod model_image_inputs;
 pub mod models_yml_providers;
 pub mod models_yml_write;
 pub mod oauth;

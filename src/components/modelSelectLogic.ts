@@ -106,6 +106,7 @@ export function resolveModelCapabilities(
 		reasoning: live.reasoning ?? catalog?.reasoning,
 		// Saved context-window overrides take effect without restarting the process.
 		contextWindow: catalog?.contextWindow ?? live.contextWindow,
+		imageInput: live.imageInput ?? catalog?.imageInput,
 	};
 }
 

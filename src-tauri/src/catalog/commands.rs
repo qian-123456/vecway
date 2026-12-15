@@ -865,6 +865,23 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
             .and_then(|v| v.as_u64())
             .filter(|w| *w > 0);
         let reasoning = item.get("reasoning").and_then(|v| v.as_bool());
+        // OMP JSON lists declared modalities, but a compatibility override can strip images.
+        let strips_images = item
+            .get("compat")
+            .and_then(|compat| compat.get("stripImageInput"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        let image_input = if strips_images {
+            Some(false)
+        } else {
+            item.get("input")
+                .and_then(|v| v.as_array())
+                .and_then(|input| {
+                    input.iter().try_fold(false, |image, kind| {
+                        kind.as_str().map(|kind| image || kind == "image")
+                    })
+                })
+        };
         models.push(Model {
             provider: provider.to_string(),
             id: id.to_string(),
@@ -872,6 +889,15 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
             thinking,
             context_window,
             reasoning,
+            image_input,
+            image_review_blocked: strips_images
+                || item
+                    .pointer("/thinking/effortRouting")
+                    .is_some_and(|v| v.is_object())
+                || item
+                    .get("requestModelId")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v != id),
         });
     }
     Ok(models)
@@ -1262,6 +1288,29 @@ mod tests {
             .collect();
         assert_eq!(models, [("p", "first"), ("q", "last")]);
         assert_eq!(partial.completeness, "unverified");
+    }
+
+    #[test]
+    fn model_catalog_preserves_image_input_without_guessing_missing_metadata() {
+        let snapshot = decode_model_catalog(
+            br#"{"models":[
+                {"provider":"upstream","id":"multi","input":["text","image","audio"],"compat":null},
+                {"provider":"relay","id":"multi","input":["text","image"],"compat":{"stripImageInput":true}},
+                {"provider":"relay","id":"text","input":["text"],"compat":{"stripImageInput":false}},
+                {"provider":"relay","id":"unknown","compat":{"stripImageInput":false}},
+                {"provider":"relay","id":"malformed","input":["text",null]}
+            ]}"#,
+        )
+        .unwrap();
+        let wire = serde_json::to_value(snapshot).unwrap();
+        let flags: Vec<_> = wire["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.get("imageInput").map(|value| value.as_bool().unwrap()))
+            .collect();
+        assert_eq!(wire["models"][1]["imageReviewBlocked"], true);
+        assert_eq!(flags, [Some(true), Some(false), Some(false), None, None]);
     }
 
     #[cfg(unix)]

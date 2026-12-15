@@ -8,6 +8,8 @@ import { useLive } from "../../stores/live";
 import {
 	__resetModelRegistrySyncForTests,
 	isSessionRegistryStale,
+	markImageSessionsStale,
+	needsImageSessionRefresh,
 	markLiveSessionsStale,
 	prepareSessionForModelSelection,
 } from "./modelRegistrySync";
@@ -24,6 +26,18 @@ describe("lazy registry refresh", () => {
 			{ sessionId: "busy", sessionFile: "", pid: 2, cwd: "/" },
 		]);
 		useLive.setState({ sessions: { idle: live({}), busy: live({ streaming: true }), other: live({}) } } as never);
+	});
+
+	it("refreshes only edited image routes and never interrupts a running turn", async () => {
+		const state = { model: { provider: "relay", id: "vision" } };
+		useLive.setState({ sessions: { idle: live({ state }), busy: live({ state, streaming: true }), other: live({ state: { model: "other/vision" } }) } } as never);
+		markImageSessionsStale([{ providerId: "relay", modelId: "vision" }]);
+		expect(needsImageSessionRefresh("other")).toBe(false);
+		expect(await prepareSessionForModelSelection("busy")).toEqual({ status: "busy" });
+		expect(needsImageSessionRefresh("busy")).toBe(true);
+		expect(await prepareSessionForModelSelection("idle")).toEqual({ status: "restarted" });
+		expect(needsImageSessionRefresh("idle")).toBe(false);
+		expect(rpcRestart).toHaveBeenCalledExactlyOnceWith("idle");
 	});
 
 	it("marking stale after a provider save restarts nothing", async () => {

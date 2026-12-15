@@ -220,6 +220,7 @@ export const OMP_CONFIG_DEFAULTS: Record<string, unknown> = {
 	"images.autoResize": true,
 	"images.blockImages": false,
 	"images.describeForTextModels": true,
+	"images.questionRouting": "auto",
 	"images.questionTimeoutMs": 300000,
 	"images.urls.backends": [
 		"provider-files",

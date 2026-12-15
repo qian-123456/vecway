@@ -126,6 +126,7 @@ fn models_of(r: &Legacy) -> Vec<ModelEntry> {
                 && spec.max_tokens.is_none()
                 && spec.kind.is_none()
                 && spec.api.is_none()
+                && spec.input.is_none()
             {
                 ModelEntry::Id(spec.id)
             } else {

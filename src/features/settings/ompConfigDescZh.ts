@@ -188,6 +188,7 @@ export const OMP_CONFIG_DESC_ZH: Record<string, string> = {
 	"images.autoResize": "把过大的图片缩小到最长 2000 像素以内，兼容更多模型。",
 	"images.blockImages": "禁止把图片发送给模型供应商，对话里的图片不会被上传。",
 	"images.describeForTextModels": "图片发给不支持识图的模型时，先保存图片，再由支持识图的模型生成文字描述代替，而不是直接丢弃。",
+	"images.questionRouting": "只影响读取工具对图片提问时使用的模型。直接附在消息里的图片仍以当前对话模型为目标。选择「自动」可能把图片发送给其他供应商；选择「仅当前对话模型」时，如果该模型不支持图片，就会报错。",
 	"images.questionTimeoutMs": "AI 对图片提问时，等待识图模型回答的最长时间（毫秒）。供应商卡住时会尽快报超时，而不是一直等。0 表示不限时。",
 	"images.urls.backends": "按顺序尝试的图片发布方式，用来把图片变成链接发给模型供应商。",
 	"images.urls.bindHost": "本机图片服务监听的地址：走隧道用 127.0.0.1，直接对外提供服务用 0.0.0.0。",

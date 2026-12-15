@@ -1336,6 +1336,9 @@ export interface Model {
 	contextWindow?: number | null;
 	/** `reasoning` from `omp models --json`: can think even with no levels configured; null/absent = unknown. */
 	reasoning?: boolean | null;
+	/** Effective image input from OMP catalog metadata; absent when unknown. */
+	imageInput?: boolean;
+	imageReviewBlocked?: boolean;
 }
 
 export type ModelCatalogWarning =
@@ -1384,6 +1387,7 @@ export interface ModelSpec {
 	name?: string | null;
 	kind?: string | null;
 	api?: string | null;
+	input?: string[];
 	contextWindow?: number | null;
 	maxTokens?: number | null;
 }
@@ -1393,6 +1397,8 @@ export interface DiscoveredModel {
 	name?: string | null;
 	/** From the provider's own listing metadata; absent = unknown (fall back to catalog / id heuristics). */
 	kind?: "chat" | "other" | null;
+	/** Input modalities advertised by the queried endpoint. */
+	input?: string[];
 }
 
 /** A provider model entry: bare id or a spec with per-model limits. */

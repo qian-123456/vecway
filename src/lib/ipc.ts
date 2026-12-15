@@ -897,6 +897,10 @@ export const providerTestModel = (
 	modelId: string,
 	draft?: ProviderProbeDraft | null,
 ) => invoke<ProviderTestResult>("provider_test_model", { id, modelId, draft: draft ?? null });
+
+export const ompProviderTestImageInput = (providerId: string, modelId: string) =>
+	invoke<"supported" | "inconclusive">("omp_provider_test_image_input", { providerId, modelId });
+
 /** Fetches model list directly from the provider's API endpoint (without CORS restrictions). */
 export const providerFetchModels = (
 	baseUrl: string,
@@ -927,6 +931,23 @@ export const ompModelsSetContextWindows = (entries: ModelContextWindowEdit[], on
 /** Existing models.yml modelOverrides contextWindow values (only provider/model/window). */
 export const ompModelsContextWindowOverrides = () =>
 	invoke<ModelContextWindowEdit[]>("omp_models_context_window_overrides");
+
+export interface ModelImageInputOverride {
+	providerId: string;
+	modelId: string;
+	imageInput: boolean;
+}
+
+export type ModelImageInputEdit = Omit<ModelImageInputOverride, "imageInput"> & {
+	imageInput: boolean | null;
+};
+
+export const ompModelImageInputOverrides = () =>
+	invoke<ModelImageInputOverride[]>("omp_model_image_input_overrides");
+
+/** Apply to undeclared models, or undo against exactly the revision returned by apply. */
+export const ompSetModelImageInputs = (entries: ModelImageInputEdit[], undoRevision: string | null) =>
+	invoke<string>("omp_set_model_image_inputs", { entries, undoRevision });
 
 export const oauthLoginProviders = () =>
 	invoke<OauthLoginProvider[]>("oauth_login_providers");

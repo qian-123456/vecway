@@ -15,6 +15,9 @@ export interface ModelRow {
 	name?: string | null;
 	kind?: string | null;
 	api?: string | null;
+	input?: string[];
+	/** Keep the declaration tied to its model ID and, for unsaved discovery, its endpoint. */
+	inputSource?: { id: string; endpoint?: { baseUrl: string; api: string } };
 	contextWindow: string;
 	maxTokens: string;
 }
@@ -30,15 +33,15 @@ export function modelEntriesToRows(entries: ModelEntry[]): ModelRow[] {
 			name: e.name ?? null,
 			...(e.kind ? { kind: e.kind } : {}),
 			...(e.api ? { api: e.api } : {}),
+			...(e.input ? { input: e.input, inputSource: { id: e.id } } : {}),
 			contextWindow: e.contextWindow != null ? String(e.contextWindow) : "",
 			maxTokens: e.maxTokens != null ? String(e.maxTokens) : "",
 		};
 	});
 }
 
-/** Convert editable table rows back into ModelEntry array.
- * Bare id when contextWindow and maxTokens are empty; ModelSpec when limits are set. */
-export function rowsToModelEntries(rows: ModelRow[]): ModelEntry[] {
+/** Convert editable rows into model specs, retaining discovered input only at the queried target. */
+export function rowsToModelEntries(rows: ModelRow[], endpoint?: { baseUrl: string; api: string }): ModelEntry[] {
 	const result: ModelEntry[] = [];
 	for (const r of rows) {
 		const id = r.id.trim();
@@ -50,13 +53,18 @@ export function rowsToModelEntries(rows: ModelRow[]): ModelEntry[] {
 		const validCtx = ctx !== null && !Number.isNaN(ctx) && ctx > 0 ? ctx : null;
 		const validMax = max !== null && !Number.isNaN(max) && max > 0 ? max : null;
 
-		if (validCtx == null && validMax == null && !r.name && !r.kind && !r.api) {
+		const source = r.inputSource;
+		const input = (!source || source.id === id) && (!source?.endpoint || (
+			source.endpoint.baseUrl === endpoint?.baseUrl && source.endpoint.api === (r.api || endpoint?.api)
+		)) ? r.input : undefined;
+		if (validCtx == null && validMax == null && !r.name && !r.kind && !r.api && !input) {
 			result.push(id);
 		} else {
 			const spec: ModelSpec = { id };
 			if (r.name) spec.name = r.name;
 			if (r.kind) spec.kind = r.kind;
 			if (r.api) spec.api = r.api;
+			if (input) spec.input = input;
 			if (validCtx != null) spec.contextWindow = validCtx;
 			if (validMax != null) spec.maxTokens = validMax;
 			result.push(spec);

@@ -10,6 +10,8 @@ export interface ModelOption {
 	contextWindow?: number | null;
 	/** Catalog `reasoning` flag: the model can think even when `thinking` lists no levels. */
 	reasoning?: boolean | null;
+	/** Effective image input from OMP catalog metadata; absent when unknown. */
+	imageInput?: boolean;
 }
 
 export interface CurrentModelSelection {
@@ -127,6 +129,14 @@ export function parseModels(data: unknown): ModelOption[] {
 					o.thinking === undefined
 						? undefined
 						: extractThinkingLevels(o.thinking);
+				const compat = o.compat as { stripImageInput?: unknown } | null | undefined;
+				const imageInput = compat?.stripImageInput === true
+					? false
+					: typeof o.imageInput === "boolean"
+					? o.imageInput
+					: Array.isArray(o.input) && o.input.every((kind) => typeof kind === "string")
+					? o.input.includes("image")
+					: undefined;
 				out.push({
 					provider: cleanProvider,
 					id: cleanId,
@@ -137,6 +147,7 @@ export function parseModels(data: unknown): ModelOption[] {
 							? o.contextWindow
 							: undefined,
 					reasoning: typeof o.reasoning === "boolean" ? o.reasoning : undefined,
+					imageInput,
 				});
 			}
 		}

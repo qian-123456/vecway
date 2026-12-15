@@ -15,10 +15,26 @@ describe("modelEntry helpers", () => {
 	it("roundtrips mixed service and chat metadata without changing chat entries", () => {
 		const entries: ModelEntry[] = [
 			"chat-id",
+			{ id: "declared-input", input: ["text", "image"] },
 			{ id: "image-id", name: "Image", kind: "image", api: "openai-images" },
 			{ id: "future-id", kind: "future-kind", api: "future-api", contextWindow: 123, maxTokens: 45 },
 		];
 		expect(rowsToModelEntries(modelEntriesToRows(entries))).toEqual(entries);
+	});
+
+	it("keeps fetched declarations tied to the original model and endpoint", () => {
+		const endpoint = { baseUrl: "https://first.example/v1", api: "openai-completions" };
+		const row: ModelRow = {
+			id: "vision",
+			input: ["text", "image"],
+			inputSource: { id: "vision", endpoint },
+			contextWindow: "",
+			maxTokens: "",
+		};
+		expect(rowsToModelEntries([row], endpoint)).toEqual([{ id: "vision", input: ["text", "image"] }]);
+		expect(rowsToModelEntries([row], { ...endpoint, baseUrl: "https://second.example/v1" })).toEqual(["vision"]);
+		expect(rowsToModelEntries([row], { ...endpoint, api: "openai-responses" })).toEqual(["vision"]);
+		expect(rowsToModelEntries([{ ...row, id: "different-model" }], endpoint)).toEqual(["different-model"]);
 	});
 	it("extracts id correctly", () => {
 		expect(modelEntryId("claude-sonnet-4-5")).toBe("claude-sonnet-4-5");

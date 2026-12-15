@@ -115,6 +115,7 @@ describe("placement precedence", () => {
 		expect(ompSectionFor("astGrep.enabled").id).toBe("tools.available");
 		expect(ompSectionFor("images.questionTimeoutMs").id).toBe("tools.execution");
 		expect(ompSectionFor("images.autoResize").id).toBe("helper.images");
+		expect(ompSectionFor("images.questionRouting").id).toBe("helper.images");
 		expect(ompSectionFor("providers.autoThinkingMaxEffort").id).toBe("thinking.level");
 		expect(ompSectionFor("providers.webSearchTimeoutSeconds").id).toBe("web.tools");
 		expect(ompSectionFor("providers.streamIdleTimeoutSeconds").id).toBe("fallback.timeouts");

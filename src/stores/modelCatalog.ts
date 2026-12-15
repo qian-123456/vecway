@@ -37,6 +37,8 @@ export function readCachedModels(key = CACHE_KEY): Model[] | null {
 					: undefined,
 				contextWindow: typeof o.contextWindow === "number" ? o.contextWindow : null,
 				reasoning: typeof o.reasoning === "boolean" ? o.reasoning : undefined,
+				imageInput: typeof o.imageInput === "boolean" ? o.imageInput : undefined,
+				imageReviewBlocked: o.imageReviewBlocked === true || undefined,
 			});
 		}
 		return parsed.length === 0 || out.length > 0 ? out : null;

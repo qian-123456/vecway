@@ -1771,6 +1771,12 @@ pub struct Model {
     /// thinking levels are configured. `None` when the catalog does not say.
     #[serde(default)]
     pub reasoning: Option<bool>,
+    /// Effective image input from OMP catalog metadata. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
+    /// Do not offer an input-only edit for filtered or variant-routed models.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_review_blocked: bool,
 }
 
 /// CLI success is not a completeness certificate; failed reads are errors.
@@ -1862,6 +1868,9 @@ pub struct ModelSpec {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
+    /// Explicit `models.yml` input modalities for this model entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

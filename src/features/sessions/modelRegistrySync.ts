@@ -5,21 +5,36 @@
  * `refreshIfStale()` are not reachable over RPC. So a session that was already running when a
  * provider was saved can select the new model only after its process is restarted.
  *
- * Saving a provider therefore only *marks* the currently live, app-owned sessions as stale
- * (no process is touched). The restart happens lazily, for one session, when the user actually
- * picks a model for it (`prepareSessionForModelSelection`), and only if that session is idle:
+ * Refresh lazily on model selection or before the next idle prompt on a route with
+ * edited image settings. Never interrupt an active turn or a pending dialog.
  * `rpcRestart` = stop + `--resume <file>`, transcript preserved. Busy sessions (streaming or
  * waiting on a dialog) are never interrupted; the pick then proceeds against the old registry
  * and fails visibly if the model is unknown (no silent fallback to another model).
  */
 
 import { errMsg } from "../../lib/dialogs";
+import { resolveCurrentModel, toModelKey } from "../../lib/models";
 import { rpcListLive, rpcRestart, rpcSend } from "../../lib/ipc";
 import { classifyLive } from "../../stores/ompUpdateSessions";
 import { useLive } from "../../stores/live";
 
 /** Live sessions whose registry predates the latest models.yml save. */
 const stale = new Set<string>();
+const staleImages = new Set<string>();
+
+/** Only sessions on an edited route need a refresh before their next prompt. */
+export function markImageSessionsStale(entries: readonly { providerId: string; modelId: string }[]) {
+	const keys = new Set(entries.map(e => toModelKey(e.providerId, e.modelId)));
+	for (const [id, session] of Object.entries(useLive.getState().sessions)) {
+		if (!session.alive || !keys.has(resolveCurrentModel(session.state?.model).value)) continue;
+		stale.add(id);
+		staleImages.add(id);
+	}
+}
+
+export function needsImageSessionRefresh(id: string) {
+	return staleImages.has(id);
+}
 const restarting = new Map<string, Promise<PrepareResult>>();
 
 export type PrepareResult =
@@ -52,6 +67,7 @@ export function prepareSessionForModelSelection(sessionId: string): Promise<Prep
 	if (cls === "dead") {
 		// Process gone: the next ensureLive resumes it against the fresh models.yml.
 		stale.delete(sessionId);
+		staleImages.delete(sessionId);
 		return Promise.resolve({ status: "fresh" });
 	}
 	if (cls === "busy") return Promise.resolve({ status: "busy" });
@@ -61,6 +77,7 @@ export function prepareSessionForModelSelection(sessionId: string): Promise<Prep
 		try {
 			await rpcRestart(sessionId);
 			stale.delete(sessionId);
+			staleImages.delete(sessionId);
 			if (typeof thinking === "string" && thinking) {
 				await rpcSend(sessionId, { type: "set_thinking_level", level: thinking });
 			}
@@ -78,5 +95,6 @@ export function prepareSessionForModelSelection(sessionId: string): Promise<Prep
 /** Test-only reset of module state. */
 export function __resetModelRegistrySyncForTests(): void {
 	stale.clear();
+	staleImages.clear();
 	restarting.clear();
 }

@@ -1142,6 +1142,15 @@ export const OMP_CONFIG_META: Record<string, OmpConfigMeta> = {
 		description: "When an image is attached to a model without vision support, save it under local:// and inject a description from a vision-capable model instead of dropping it",
 		type: "boolean"
 	},
+	"images.questionRouting": {
+		label: "Image Question Routing",
+		group: "Execution",
+		tab: "tools",
+		description: "Only applies when the read tool asks a question about an image. Images attached directly to chat still target the current chat model. Auto may send the image to another provider. Current Chat Model Only reports an error if that model does not support images.",
+		type: "enum",
+		values: ["auto", "active"],
+		options: [{ value: "auto", label: "Auto (may use another provider)" }, { value: "active", label: "Current Chat Model Only" }]
+	},
 	"images.questionTimeoutMs": {
 		label: "Image Question Timeout",
 		group: "Execution",

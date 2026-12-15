@@ -218,7 +218,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 
 	// Model discovery state.
 	const [fetchingModels, setFetchingModels] = useState(false);
-	const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null);
+	const [discovery, setDiscovery] = useState<{ models: DiscoveredModel[]; endpoint: { baseUrl: string; api: string } } | null>(null);
 
 	const trimmedSearch = modelSearch.trim().toLowerCase();
 	const isFiltering = trimmedSearch.length > 0;
@@ -252,6 +252,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	}, [target.mode, editing?.id, clearModelSearch]);
 	const api = isBuiltin ? (editing?.api ?? "") : apiChoice === OTHER_API ? apiOther.trim() : apiChoice;
 	const effectiveBaseUrl = baseUrl.trim() || (isBuiltin ? (defaultBaseUrl ?? "").trim() : "");
+	const discoveredModels = discovery?.endpoint.baseUrl === effectiveBaseUrl && discovery.endpoint.api === api ? discovery : null;
 	const probeableEntries = useMemo(
 		() =>
 			visibleModelEntries
@@ -282,7 +283,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 
 	const isDirty = useMemo(() => {
 		if (isImport) return pasteText.trim().length > 0;
-		const entries = rowsToModelEntries(modelRows);
+		const entries = rowsToModelEntries(modelRows, { baseUrl: effectiveBaseUrl, api });
 		if (editing) {
 			return (
 				providerWindowChanged ||
@@ -309,7 +310,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			(!serviceMode && autoDiscover) ||
 			entries.length > 0
 		);
-	}, [isImport, pasteText, editing, isBuiltin, defaultBaseUrl, initialModels, id, baseUrl, api, authNone, apiKey, keyMode, envName, initialMode, initialEnv, modelRows, selectedPresetId, providerWindowChanged, newModelInput, serviceMode, autoDiscover, hasInitialDiscovery]);
+	}, [isImport, pasteText, editing, isBuiltin, defaultBaseUrl, initialModels, id, baseUrl, effectiveBaseUrl, api, authNone, apiKey, keyMode, envName, initialMode, initialEnv, modelRows, selectedPresetId, providerWindowChanged, newModelInput, serviceMode, autoDiscover, hasInitialDiscovery]);
 
 	const isClosingRef = useRef(false);
 	const handleDismiss = useCallback(async () => {
@@ -517,8 +518,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	};
 
 	const handleFetchModels = async () => {
-		const trimmedUrl = baseUrl.trim() || (isBuiltin ? (defaultBaseUrl ?? "") : "");
-		if (!trimmedUrl) {
+		if (!effectiveBaseUrl) {
 			toast.error(t("providers.enterUrlToast"));
 			return;
 		}
@@ -529,13 +529,13 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		setFetchingModels(true);
 		try {
 			const models = await providerFetchModels(
-				trimmedUrl,
+				effectiveBaseUrl,
 				api,
 				authNone ? null : apiKey.trim() || null,
 				effectiveEditingId,
 				!authNone && keyMode === "env" ? envName.trim() || null : null,
 			);
-			setDiscoveredModels(models);
+			setDiscovery({ models, endpoint: { baseUrl: effectiveBaseUrl, api } });
 		} catch (err) {
 			toast.error(t("providers.fetchModelsFailedToast", { error: errMsg(err) }));
 		} finally {
@@ -544,22 +544,33 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 	};
 
 	const replaceModelRows = (selectedIds: string[], append: boolean) => {
-		const fresh = selectedIds.map((mid) => ({
-			...blankModelRow(),
-			id: mid,
-			contextWindow: providerWindow,
-			maxTokens: batchMaxTokens,
-			...(serviceMode ? { kind: purpose, api: purposeSpec.apis[0] } : {}),
-		}));
+		if (!discoveredModels) return;
+		const discovered = new Map(discoveredModels.models.map((model) => [model.id, model.input]));
 		setModelRows((prev) => {
-			if (!append) return fresh;
-			const existing = new Set(prev.map((r) => r.id.trim()).filter(Boolean));
-			return [...prev, ...fresh.filter((r) => !existing.has(r.id))];
+			const existing = new Map(prev.map((r) => [r.id.trim(), r]));
+			const fresh = selectedIds.filter((mid) => !append || !existing.has(mid)).map((mid): ModelRow => {
+				const previous = existing.get(mid);
+				const advertised = discovered.get(mid);
+			const retained = previous?.input && previous.inputSource?.id === mid &&
+				(!previous.inputSource.endpoint || !advertised)
+				? previous : undefined;
+				return {
+					id: mid,
+					name: null,
+					contextWindow: providerWindow,
+					maxTokens: batchMaxTokens,
+					...(serviceMode ? { kind: purpose, api: purposeSpec.apis[0] } : {}),
+				...(retained
+					? { input: retained.input, inputSource: retained.inputSource }
+					: advertised ? { input: advertised, inputSource: { id: mid, endpoint: discoveredModels.endpoint } } : {}),
+				};
+			});
+			return append ? [...prev, ...fresh] : fresh;
 		});
 		if (!append || (isFiltering && selectedIds.some((mid) => !mid.toLowerCase().includes(trimmedSearch)))) {
 			clearModelSearch();
 		}
-		setDiscoveredModels(null);
+		setDiscovery(null);
 		if (formError) setFormError(null);
 	};
 
@@ -658,7 +669,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			setFormError(t("providers.unsupportedServiceProtocol"));
 			return;
 		}
-		const enteredModels = rowsToModelEntries(effectiveModelRows);
+		const enteredModels = rowsToModelEntries(effectiveModelRows, { baseUrl: effectiveBaseUrl, api });
 		const nextDiscoveryType =
 			!isBuiltin && !serviceMode && autoDiscover
 				? (editing?.discoveryType || "openai-models-list")
@@ -688,8 +699,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		const envSecret = authNone ? null : envSecretToSend({ mode: keyMode, plainKey: apiKey });
 		const url = baseUrl.trim();
 		if (editing && isBuiltin) {
-			const extra = rowsToModelEntries(effectiveModelRows);
-			if (extra.length > 0 && !url && !defaultBaseUrl) {
+			if (enteredModels.length > 0 && !url && !defaultBaseUrl) {
 				setFormError(t("providers.addModelNeedUrlError"));
 				return;
 			}
@@ -697,7 +707,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			try {
 				const { config, count } = await applyContextWindowsOnSave(
 					{ models: editing.extraModels },
-					{ models: extra },
+					{ models: enteredModels },
 				);
 				const builtinInput = { id: editing.id, baseUrl: url || null, authNone, extraModels: config.models };
 				const savedRow = envSecret
@@ -740,8 +750,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			setFormError(t("providers.duplicateIdError", { id: newId }));
 			return;
 		}
-		const models = rowsToModelEntries(effectiveModelRows);
-		if (models.length === 0 && !nextDiscoveryType) {
+		if (enteredModels.length === 0 && !nextDiscoveryType) {
 			setFormError(t("providers.atLeastOneModelError"));
 			return;
 		}
@@ -749,7 +758,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 		try {
 			const { config, count } = await applyContextWindowsOnSave(
 				editing ? { models: initialModels } : null,
-				{ models },
+				{ models: enteredModels },
 			);
 			const upsertInput = {
 				originalId: effectiveEditingId,
@@ -2142,11 +2151,11 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 
 			{discoveredModels && (
 				<ModelPickerModal
-					models={discoveredModels}
+					models={discoveredModels.models}
 					providerId={editing?.id ?? null}
 					initialCategory={pickerCategory}
 					existingModelIds={new Set(modelRows.map((r) => r.id.trim()).filter(Boolean))}
-					onClose={() => setDiscoveredModels(null)}
+					onClose={() => setDiscovery(null)}
 					onAppend={(ids) => replaceModelRows(ids, true)}
 					onReplace={(ids) => replaceModelRows(ids, false)}
 				/>

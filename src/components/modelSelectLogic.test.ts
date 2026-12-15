@@ -28,6 +28,7 @@ describe("selected model capabilities", () => {
 		reasoning: true,
 		thinking: ["low", "medium", "high", "xhigh", "max"],
 		contextWindow: 272000,
+		imageInput: true,
 	};
 
 	it("resolves a configured thinking suffix against the exact provider and model", () => {
@@ -46,12 +47,14 @@ describe("selected model capabilities", () => {
 			reasoning: true,
 			thinking: { mode: "effort", efforts: ["medium", "high"] },
 			contextWindow: 128000,
+		input: ["text"],
 		};
 		const stale = { ...selected, reasoning: false, thinking: [] };
 		const resolved = resolveModelCapabilities("sub2api-smart/gpt-6.1-sol", [stale], live);
 		expect(resolved?.reasoning).toBe(true);
 		expect(resolved?.thinking).toEqual(["medium", "high"]);
 		expect(resolved?.contextWindow).toBe(272000);
+		expect(resolved?.imageInput).toBe(false);
 		expect(resolveModelCapabilities("sub2api-smart/gpt-6.1-sol", null, live)?.thinking).toEqual(["medium", "high"]);
 	});
 
@@ -71,7 +74,7 @@ describe("selected model capabilities", () => {
 	it("never borrows live capabilities from another provider or model", () => {
 		for (const live of [{ ...selected, provider: "other" }, { ...selected, id: "different" }]) {
 			expect(resolveModelCapabilities("sub2api-smart/gpt-6.1-sol", [selected], {
-				...live, reasoning: false, thinking: [],
+				...live, reasoning: false, thinking: [], imageInput: false,
 			})).toEqual(selected);
 		}
 		expect(resolveModelCapabilities("unknown/gpt-6.1-sol", [selected])).toBeNull();

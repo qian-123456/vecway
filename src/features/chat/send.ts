@@ -21,6 +21,7 @@ import { hasPromptPayload, heldAutoSendStopToken, pauseHeldAutoSend, resumeHeldA
 import { useStopHint } from "./stopHint";
 import type { DraftIdea } from "../../stores/composer";
 import { copyPromptIdeas } from "./promptIdeaRanges";
+import { needsImageSessionRefresh, prepareSessionForModelSelection } from "../sessions/modelRegistrySync";
 import { serializeOmpQueueMutation } from "./ompQueueMutation";
 
 export interface AbortState {
@@ -116,6 +117,11 @@ export async function sendPrompt(
 		} catch (err) {
 			throw new Error(`图片附件无法发送，请移除或替换后重试：${errMsg(err)}`);
 		}
+	}
+	if (!external && needsImageSessionRefresh(sessionId)) {
+		const result = await prepareSessionForModelSelection(sessionId);
+		if (result.status === "failed") throw new Error(result.error);
+		if (result.status === "busy" && imageContent.length) throw new Error(tNow("providers.imageReviewBusy"));
 	}
 	// Optimistic echo: add before network calls so the user bubble appears
 	// immediately and never arrives after the assistant stream.

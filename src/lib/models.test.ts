@@ -66,6 +66,19 @@ describe("thinkingChipState", () => {
 	});
 });
 
+it("keeps image support distinct from unknown in catalog and RPC model rows", () => {
+	const models = parseModels([
+		{ provider: "p", id: "catalog-positive", imageInput: true },
+		{ provider: "p", id: "catalog-negative", imageInput: false },
+		{ provider: "p", id: "rpc-positive", input: ["text", "image"] },
+		{ provider: "p", id: "rpc-negative", input: ["text", "image"], compat: { stripImageInput: true } },
+		{ provider: "p", id: "rpc-text", input: ["text"] },
+		{ provider: "p", id: "unknown" },
+		{ provider: "p", id: "malformed", input: ["text", null] },
+	]);
+	expect(models.map((m) => m.imageInput)).toEqual([true, false, true, false, false, undefined, undefined]);
+});
+
 describe("model label never falls to the placeholder while a model is known", () => {
 	it("shows the provider/model key even when the catalog is empty or unloaded", () => {
 		for (const models of [undefined, null, []]) {

@@ -143,11 +143,21 @@ fn entry_of(id: String, fields: &Mapping) -> ModelEntry {
         .get("api")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let input = fields
+        .get("input")
+        .and_then(Value::as_sequence)
+        .and_then(|values| {
+            values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        });
     if name.is_none()
         && context_window.is_none()
         && max_tokens.is_none()
         && kind.is_none()
         && api.is_none()
+        && input.is_none()
     {
         ModelEntry::Id(id)
     } else {
@@ -156,6 +166,7 @@ fn entry_of(id: String, fields: &Mapping) -> ModelEntry {
             name,
             kind,
             api,
+            input,
             context_window,
             max_tokens,
         })
@@ -194,6 +205,12 @@ fn build_items(existing: &[(String, Mapping)], models: &[ModelEntry]) -> Vec<Val
         if let ModelEntry::Spec(spec) = entry {
             set_or_remove(&mut item, "kind", spec.kind.clone().map(Value::String));
             set_or_remove(&mut item, "api", spec.api.clone().map(Value::String));
+            if let Some(input) = &spec.input {
+                item.insert(
+                    Value::String("input".into()),
+                    Value::Sequence(input.iter().cloned().map(Value::String).collect()),
+                );
+            }
             set_or_remove(
                 &mut item,
                 "name",
@@ -322,6 +339,9 @@ fn same_models(got: &[ModelEntry], want: &[ModelEntry]) -> bool {
                     && g.max_tokens == w.max_tokens
                     && g.kind == w.kind
                     && g.api == w.api
+                    && w.input
+                        .as_ref()
+                        .is_none_or(|input| g.input.as_ref() == Some(input))
                     && g.name == w.name.clone().filter(|n| !n.trim().is_empty())
             }
             (ModelEntry::Id(g), ModelEntry::Spec(w)) => {
@@ -331,6 +351,7 @@ fn same_models(got: &[ModelEntry], want: &[ModelEntry]) -> bool {
                     && w.max_tokens.is_none()
                     && w.kind.is_none()
                     && w.api.is_none()
+                    && w.input.is_none()
             }
         })
 }
@@ -857,6 +878,30 @@ mod tests {
         assert!(output.contains("HEADER_SECRET_SENTINEL"));
         let after = parse_providers(&output).unwrap();
         assert_eq!(after[0].models, models);
+    }
+
+    #[test]
+    fn fetched_input_is_written_as_static_model_metadata_without_touching_overrides() {
+        let yaml = "providers:\n  relay:\n    baseUrl: https://example.com/v1\n    models:\n      - id: fixed\n        input: [text]\n    modelOverrides:\n      fetched:\n        contextWindow: 4096\n";
+        let mut models = parse_providers(yaml).unwrap().remove(0).models;
+        assert_eq!(
+            models,
+            [ModelEntry::Spec(ModelSpec {
+                id: "fixed".into(),
+                input: Some(vec!["text".into()]),
+                ..ModelSpec::default()
+            })]
+        );
+        models.push(ModelEntry::Spec(ModelSpec {
+            id: "fetched".into(),
+            input: Some(vec!["text".into(), "image".into()]),
+            ..ModelSpec::default()
+        }));
+        let saved = set_models_text(yaml, "relay", &models).unwrap();
+        assert_eq!(parse_providers(&saved).unwrap().remove(0).models, models);
+        assert!(
+            saved.contains("    modelOverrides:\n      fetched:\n        contextWindow: 4096\n")
+        );
     }
 
     fn spec(id: &str) -> BlockSpec {

@@ -6,6 +6,9 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde_json::{json, Value};
+
 use crate::contracts::{
     BuiltinOverride, ProviderApi, ProviderKeyKind, ProviderProbeDraft, ProviderRow,
     ProviderTestResult, ProviderUpsert,
@@ -283,13 +286,23 @@ fn blocked(detail: &str) -> ProviderTestResult {
 
 fn probe_target(id: &str) -> Result<Result<Target, ProviderTestResult>, String> {
     let row = row_of(id)?;
-    let Some(base_url) = row.base_url.clone() else {
+    let api = row.api.as_deref().and_then(map_provider_api);
+    probe_target_from_config(id, row.base_url, api, row.key.kind)
+}
+
+fn probe_target_from_config(
+    id: &str,
+    base_url: Option<String>,
+    api: Option<ProviderApi>,
+    key_kind: ProviderKeyKind,
+) -> Result<Result<Target, ProviderTestResult>, String> {
+    let Some(base_url) = base_url else {
         return Ok(Err(blocked("缺少 Base URL，无法测试")));
     };
-    let Some(api) = row.api.as_deref().and_then(map_provider_api) else {
+    let Some(api) = api else {
         return Ok(Err(blocked("该供应商的协议暂不支持测试")));
     };
-    let key = match row.key.kind {
+    let key = match key_kind {
         ProviderKeyKind::Plaintext | ProviderKeyKind::EnvVar => {
             with_env(|env| ops::resolve_key(env, id, &process_env))?
         }
@@ -299,7 +312,7 @@ fn probe_target(id: &str) -> Result<Result<Target, ProviderTestResult>, String> 
         _ => None,
     };
     if key.is_none() && api != ProviderApi::Ollama {
-        let detail = match row.key.kind {
+        let detail = match key_kind {
             ProviderKeyKind::None => None,
             ProviderKeyKind::Command => Some("密钥由命令获取，暂无法测试"),
             ProviderKeyKind::Oauth => Some("该供应商使用账号登录，暂无法测试连接"),
@@ -438,6 +451,9 @@ pub struct DiscoveredModel {
     /// `"chat"` / `"other"` when the provider's own listing metadata says so; `None` = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Input modalities advertised by this endpoint, not inferred from the model ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
 }
 
 /// Classify a model-list item from the provider's own metadata (never from the id).
@@ -481,6 +497,25 @@ pub(crate) fn discovered_kind(item: &serde_json::Value) -> Option<String> {
         }
     }
     None
+}
+
+fn discovered_input(item: &serde_json::Value) -> Option<Vec<String>> {
+    let values = item
+        .get("architecture")
+        .and_then(|a| a.get("input_modalities"))
+        .or_else(|| item.get("input_modalities"))
+        .or_else(|| item.get("input"))?
+        .as_array()?;
+    let mut input = Vec::new();
+    for value in values {
+        let modality = value.as_str()?;
+        // OMP's supported catalog input modalities. Do not save unsupported
+        // provider extensions (like video or file) into models.yml.
+        if matches!(modality, "text" | "image" | "audio") && !input.iter().any(|m| m == modality) {
+            input.push(modality.to_owned());
+        }
+    }
+    (!input.is_empty()).then_some(input)
 }
 
 /// Reuse a provider's stored API key for model discovery only when the
@@ -593,6 +628,7 @@ pub async fn provider_fetch_models(
                                 id,
                                 name: display_name,
                                 kind: discovered_kind(item),
+                                input: discovered_input(item),
                             });
                         }
                     }
@@ -609,6 +645,7 @@ pub async fn provider_fetch_models(
                                 id,
                                 name: None,
                                 kind: None,
+                                input: discovered_input(item),
                             });
                         }
                     }
@@ -641,6 +678,7 @@ pub async fn provider_fetch_models(
                                 id,
                                 name: display,
                                 kind: discovered_kind(item),
+                                input: discovered_input(item),
                             });
                         }
                     }
@@ -732,7 +770,7 @@ pub async fn provider_test_model(
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
 
-    let req = model_probe_request(&client, api, &base_url, model_id, key.as_deref());
+    let req = model_probe_request(&client, api, &base_url, model_id, key.as_deref(), None);
 
     let started = Instant::now();
     let response = req.send().await;
@@ -793,6 +831,255 @@ pub async fn provider_test_model(
             detail,
         })
     }
+}
+
+/// Test only the selected model on the configured endpoint. A valid reply without
+/// the exact pixel challenge is inconclusive, not evidence of a text-only model.
+#[tauri::command]
+pub async fn omp_provider_test_image_input(
+    provider_id: String,
+    model_id: String,
+) -> Result<ImageInputProbeVerdict, String> {
+    if model_id.trim().is_empty() {
+        return Err("模型 ID 不能为空".to_string());
+    }
+    let Target { base_url, api, key } = {
+        let _guard = super::MUTATION_LOCK.lock().await;
+        image_probe_target(&provider_id, &model_id)?
+    };
+    let endpoint = reqwest::Url::parse(&base_url).map_err(|_| "Base URL 无效，无法测试图片输入")?;
+    if !matches!(endpoint.scheme(), "https" | "http")
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("图片测试需要不含查询参数或片段的 HTTP(S) Base URL".to_string());
+    }
+    if api == ProviderApi::Gemini {
+        let name = model_id.strip_prefix("models/").unwrap_or(&model_id);
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || matches!(name, "." | "..")
+        {
+            return Err("该 Gemini 模型 ID 无法用于图片测试".to_string());
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| "无法创建图片测试的 HTTP 客户端".to_string())?;
+    let code = image_probe_code()?;
+    let png = encode_image_probe(&code)?;
+    let connection_error = |e: reqwest::Error| {
+        let detail = format!("图片测试连接失败: {}", e.without_url());
+        match key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => detail.replace(k, "[REDACTED]"),
+            None => detail,
+        }
+    };
+    let response = model_probe_request(
+        &client,
+        api,
+        &base_url,
+        &model_id,
+        key.as_deref(),
+        Some(&png),
+    )
+    .send()
+    .await
+    .map_err(connection_error)?;
+    let status = response.status();
+    let body = response.text().await.map_err(connection_error)?;
+    image_probe_verdict(api, status, &body, &code, key.as_deref())
+}
+
+fn image_probe_target(id: &str, model_id: &str) -> Result<Target, String> {
+    let row = row_of(id)?;
+    let configured = with_env(|env| env.provider(id))?;
+    let (configured_url, configured_api) = configured.map_or((None, None), |provider| {
+        let model_api = provider.models.into_iter().find_map(|entry| match entry {
+            crate::contracts::ModelEntry::Spec(spec) if spec.id == model_id => spec.api,
+            _ => None,
+        });
+        (provider.base_url, model_api.or(provider.api))
+    });
+    // The normal provider row summarizes the first cached model. Don't borrow
+    // another model's route; use this model's cached route or the provider preset.
+    let (cached_url, cached_api) = if configured_url.is_none() || configured_api.is_none() {
+        rusqlite::Connection::open_with_flags(
+            omp_config::home_agent_dir().join("models.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()
+        .and_then(|conn| cached_model_probe_route(&conn, id, model_id))
+        .unwrap_or_default()
+    } else {
+        (None, None)
+    };
+    let preset = super::presets::find(id);
+    let base_url = configured_url.or(cached_url).or_else(|| {
+        row.base_url.filter(|base| {
+            preset.is_some_and(|p| p.base_url.trim_end_matches('/') == base.trim_end_matches('/'))
+        })
+    });
+    let api = match configured_api.or(cached_api) {
+        Some(api) => map_provider_api(&api),
+        None => row
+            .api
+            .as_deref()
+            .and_then(map_provider_api)
+            .filter(|api| preset.is_some_and(|p| p.api == *api)),
+    };
+    let allow_keyless = row.key.kind == ProviderKeyKind::None;
+    let target = probe_target_from_config(id, base_url, api, row.key.kind)?
+        .map_err(|blocked| blocked.detail)?;
+    if target.key.is_none() && !allow_keyless {
+        return Err("无法读取当前供应商的 API 密钥，未发送图片".to_string());
+    }
+    Ok(target)
+}
+
+fn cached_model_probe_route(
+    conn: &rusqlite::Connection,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    conn.query_row(
+        "SELECT NULLIF(TRIM(model.value->>'baseUrl'), ''), NULLIF(TRIM(model.value->>'api'), '')
+         FROM model_cache AS cache, json_each(cache.models) AS model
+         WHERE cache.provider_id = ?1 AND model.value->>'id' = ?2",
+        [provider_id, model_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .ok()
+}
+
+const IMAGE_PROBE_PROMPT: &str =
+    "Read the eight digits printed in the image. Reply with just those digits, including any leading zeros.";
+const IMAGE_PROBE_TOKENS: u32 = 512;
+
+fn image_probe_code() -> Result<String, String> {
+    loop {
+        let mut random = [0; 4];
+        getrandom::fill(&mut random).map_err(|_| "无法生成图片测试验证码".to_string())?;
+        let random = u32::from_ne_bytes(random);
+        // Reject the incomplete final range so all eight-digit codes are equally likely.
+        if random < 4_200_000_000 {
+            return Ok(format!("{:08}", random % 100_000_000));
+        }
+    }
+}
+
+fn encode_image_probe(code: &str) -> Result<String, String> {
+    use image::{codecs::png::PngEncoder, ExtendedColorType, GrayImage, ImageEncoder, Luma};
+
+    const DIGITS: [[u8; 7]; 10] = [
+        [14, 17, 17, 17, 17, 17, 14],
+        [4, 12, 4, 4, 4, 4, 14],
+        [14, 17, 1, 2, 4, 8, 31],
+        [30, 1, 1, 14, 1, 1, 30],
+        [2, 6, 10, 18, 31, 2, 2],
+        [31, 16, 16, 30, 1, 1, 30],
+        [14, 16, 16, 30, 17, 17, 14],
+        [31, 1, 2, 4, 8, 8, 8],
+        [14, 17, 17, 14, 17, 17, 14],
+        [14, 17, 17, 15, 1, 1, 14],
+    ];
+    const SCALE: u32 = 8;
+    const PADDING: u32 = 16;
+    const ADVANCE: u32 = 7 * SCALE;
+    let width = 2 * PADDING + code.len() as u32 * ADVANCE - 2 * SCALE;
+    let height = 2 * PADDING + 7 * SCALE;
+    let mut pixels = GrayImage::from_pixel(width, height, Luma([255]));
+    for (i, digit) in code.bytes().enumerate() {
+        let left = PADDING + i as u32 * ADVANCE;
+        for (row, mask) in DIGITS[usize::from(digit - b'0')].iter().enumerate() {
+            for column in 0..5 {
+                if mask & (1 << (4 - column)) == 0 {
+                    continue;
+                }
+                let x = left + column * SCALE;
+                let y = PADDING + row as u32 * SCALE;
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        pixels.put_pixel(x + dx, y + dy, Luma([0]));
+                    }
+                }
+            }
+        }
+    }
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(pixels.as_raw(), width, height, ExtendedColorType::L8)
+        .map_err(|_| "无法编码图片测试验证码".to_string())?;
+    Ok(STANDARD.encode(png))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageInputProbeVerdict {
+    Supported,
+    Inconclusive,
+}
+
+fn image_probe_verdict(
+    api: ProviderApi,
+    status: reqwest::StatusCode,
+    raw_body: &str,
+    code: &str,
+    key: Option<&str>,
+) -> Result<ImageInputProbeVerdict, String> {
+    if !status.is_success() {
+        return Err(sanitize_error_detail(status, raw_body, key));
+    }
+    let Ok(body) = serde_json::from_str::<Value>(raw_body) else {
+        return Ok(ImageInputProbeVerdict::Inconclusive);
+    };
+    if body.get("error").is_some_and(|error| !error.is_null())
+        || body["type"] == "error"
+        || body["status"] == "failed"
+    {
+        return Err(sanitize_error_detail(status, raw_body, key));
+    }
+    let answer = match api {
+        ProviderApi::OpenaiCompletions => body["choices"][0]["message"]["content"].as_str(),
+        ProviderApi::OpenaiResponses => only_probe_answer(
+            array_items(&body["output"])
+                .filter(|message| message["type"] == "message" && message["role"] == "assistant")
+                .flat_map(|message| array_items(&message["content"]))
+                .filter(|part| part["type"] == "output_text")
+                .filter_map(|part| part["text"].as_str()),
+        ),
+        ProviderApi::Anthropic => only_probe_answer(
+            array_items(&body["content"])
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str()),
+        ),
+        ProviderApi::Gemini => only_probe_answer(
+            array_items(&body["candidates"][0]["content"]["parts"])
+                .filter(|part| part["thought"] != true)
+                .filter_map(|part| part["text"].as_str()),
+        ),
+        ProviderApi::Ollama => body["response"].as_str(),
+    };
+    Ok(if answer.is_some_and(|text| text.trim() == code) {
+        ImageInputProbeVerdict::Supported
+    } else {
+        ImageInputProbeVerdict::Inconclusive
+    })
+}
+
+fn array_items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn only_probe_answer<'a>(mut texts: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let answer = texts.next()?;
+    texts.next().is_none().then_some(answer)
 }
 
 /// Outcome of inspecting a 2xx probe body.
@@ -948,14 +1235,27 @@ pub(crate) fn model_probe_request(
     base_url: &str,
     model: &str,
     key: Option<&str>,
+    image: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let base = base_url.trim_end_matches('/');
+    let prompt = if image.is_some() {
+        IMAGE_PROBE_PROMPT
+    } else {
+        "hi"
+    };
     match api {
         ProviderApi::OpenaiCompletions => {
-            let body = serde_json::json!({
+            let content = match image {
+                Some(png) => json!([
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}
+                ]),
+                None => json!(prompt),
+            };
+            let body = json!({
                 "model": model,
-                "max_tokens": 1,
-                "messages": [{"role": "user", "content": "hi"}]
+                "max_tokens": if image.is_some() { IMAGE_PROBE_TOKENS } else { 1 },
+                "messages": [{"role": "user", "content": content}]
             });
             let mut req = client.post(format!("{base}/chat/completions")).json(&body);
             if let Some(k) = key {
@@ -964,10 +1264,17 @@ pub(crate) fn model_probe_request(
             req
         }
         ProviderApi::OpenaiResponses => {
-            let body = serde_json::json!({
+            let input = match image {
+                Some(png) => json!([{"role": "user", "content": [
+                    {"type": "input_text", "text": prompt},
+                    {"type": "input_image", "image_url": format!("data:image/png;base64,{png}"), "detail": "auto"}
+                ]}]),
+                None => json!(prompt),
+            };
+            let body = json!({
                 "model": model,
-                "input": "hi",
-                "max_output_tokens": 16
+                "input": input,
+                "max_output_tokens": if image.is_some() { IMAGE_PROBE_TOKENS } else { 16 }
             });
             let mut req = client.post(format!("{base}/responses")).json(&body);
             if let Some(k) = key {
@@ -976,10 +1283,17 @@ pub(crate) fn model_probe_request(
             req
         }
         ProviderApi::Anthropic => {
-            let body = serde_json::json!({
+            let content = match image {
+                Some(png) => json!([
+                    {"type": "text", "text": prompt},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}
+                ]),
+                None => json!(prompt),
+            };
+            let body = json!({
                 "model": model,
-                "max_tokens": 1,
-                "messages": [{"role": "user", "content": "hi"}]
+                "max_tokens": if image.is_some() { IMAGE_PROBE_TOKENS } else { 1 },
+                "messages": [{"role": "user", "content": content}]
             });
             let url = if let Some(b) = base.strip_suffix("/v1") {
                 format!("{b}/v1/messages")
@@ -996,9 +1310,16 @@ pub(crate) fn model_probe_request(
             req
         }
         ProviderApi::Gemini => {
-            let body = serde_json::json!({
-                "contents": [{"parts": [{"text": "hi"}]}]
-            });
+            let body = match image {
+                Some(png) => json!({
+                    "contents": [{"parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": "image/png", "data": png}}
+                    ]}],
+                    "generationConfig": {"maxOutputTokens": IMAGE_PROBE_TOKENS}
+                }),
+                None => json!({"contents": [{"parts": [{"text": prompt}]}]}),
+            };
             let model_path = if model.starts_with("models/") {
                 model.to_string()
             } else {
@@ -1016,20 +1337,25 @@ pub(crate) fn model_probe_request(
             req
         }
         ProviderApi::Ollama => {
-            let body = serde_json::json!({
+            let mut body = json!({
                 "model": model,
-                "prompt": "hi",
+                "prompt": prompt,
                 "stream": false,
-                "options": {
-                    "num_predict": 8
-                }
+                "options": {"num_predict": if image.is_some() { IMAGE_PROBE_TOKENS } else { 8 }}
             });
+            if let Some(png) = image {
+                body["images"] = json!([png]);
+            }
             let base_api = if let Some(b) = base.strip_suffix("/api") {
                 format!("{b}/api/generate")
             } else {
                 format!("{base}/api/generate")
             };
-            client.post(base_api).json(&body)
+            let mut req = client.post(base_api).json(&body);
+            if let Some(k) = key.filter(|_| image.is_some()) {
+                req = req.bearer_auth(k);
+            }
+            req
         }
     }
 }
@@ -1349,6 +1675,7 @@ mod tests {
             "https://api.openai.com/v1",
             "gpt-4o",
             Some("sk-openai-secret"),
+            None,
         )
         .build()
         .unwrap();
@@ -1378,6 +1705,7 @@ mod tests {
             "https://api.openai.com/v1",
             "gpt-4o",
             Some("sk-resp-secret"),
+            None,
         )
         .build()
         .unwrap();
@@ -1403,6 +1731,7 @@ mod tests {
             "https://api.anthropic.com",
             "claude-3-5-sonnet",
             Some("sk-ant-secret"),
+            None,
         )
         .build()
         .unwrap();
@@ -1431,6 +1760,7 @@ mod tests {
             "https://generativelanguage.googleapis.com",
             "gemini-1.5-flash",
             Some("gemini-secret-key"),
+            None,
         )
         .build()
         .unwrap();
@@ -1457,6 +1787,7 @@ mod tests {
             "http://localhost:11434",
             "llama3.2",
             None,
+            None,
         )
         .build()
         .unwrap();
@@ -1467,6 +1798,197 @@ mod tests {
         assert_eq!(body["prompt"], "hi");
         assert_eq!(body["stream"], false);
         assert_eq!(body["options"]["num_predict"], 8);
+    }
+
+    #[test]
+    fn image_probe_uses_text_transport_without_leaking_the_pixel_code() {
+        let client = reqwest::Client::new();
+        let code = "01234567";
+        let png = encode_image_probe(code).unwrap();
+        let decoded = image::load_from_memory(&STANDARD.decode(&png).unwrap())
+            .unwrap()
+            .into_luma8();
+        // Top row of the leading zero and a row of the final seven.
+        let top_row = [20, 28, 36, 44, 52].map(|x| decoded.get_pixel(x, 20).0[0]);
+        assert_eq!(top_row, [255, 0, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(412, 20).0[0], 0);
+        assert_eq!(decoded.get_pixel(412, 60).0[0], 255);
+        assert_eq!(decoded.get_pixel(420, 60).0[0], 0);
+
+        let data_url = format!("data:image/png;base64,{png}");
+        let cases = [
+            (
+                ProviderApi::OpenaiCompletions,
+                "/messages/0/content/1/image_url/url",
+                data_url.as_str(),
+            ),
+            (
+                ProviderApi::OpenaiResponses,
+                "/input/0/content/1/image_url",
+                data_url.as_str(),
+            ),
+            (
+                ProviderApi::Anthropic,
+                "/messages/0/content/1/source/data",
+                png.as_str(),
+            ),
+            (
+                ProviderApi::Gemini,
+                "/contents/0/parts/1/inlineData/data",
+                png.as_str(),
+            ),
+            (ProviderApi::Ollama, "/images/0", png.as_str()),
+        ];
+        for (api, image_path, expected_image) in cases {
+            let base = "https://relay.invalid/upstream";
+            let key = (api != ProviderApi::Ollama).then_some("synthetic-test-key");
+            let text = model_probe_request(&client, api, base, "model-abc", key, None)
+                .build()
+                .unwrap();
+            let vision = model_probe_request(&client, api, base, "model-abc", key, Some(&png))
+                .build()
+                .unwrap();
+            assert_eq!(vision.url(), text.url(), "{api:?}");
+            assert_eq!(vision.headers(), text.headers(), "{api:?}");
+            let mut body: Value =
+                serde_json::from_slice(vision.body().unwrap().as_bytes().unwrap()).unwrap();
+            let transmitted_image = body.pointer_mut(image_path).unwrap().take();
+            assert_eq!(transmitted_image, expected_image, "{api:?}");
+            assert!(!body.to_string().contains(code), "{api:?}");
+        }
+    }
+
+    #[test]
+    fn image_probe_requires_the_exact_answer_from_public_reply_text() {
+        use reqwest::StatusCode;
+        use ImageInputProbeVerdict::{Inconclusive, Supported};
+
+        let code = "01234567";
+        let check = |api, body: Value| {
+            image_probe_verdict(api, StatusCode::OK, &body.to_string(), code, None).unwrap()
+        };
+        for (api, body) in [
+            (
+                ProviderApi::OpenaiCompletions,
+                json!({"choices": [{"message": {"content": format!(" {code}\n")}}]}),
+            ),
+            (
+                ProviderApi::OpenaiResponses,
+                json!({"output": [
+                    {"type": "reasoning", "summary": [{"text": "guess"}]},
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": code}]}
+                ]}),
+            ),
+            (
+                ProviderApi::Anthropic,
+                json!({"content": [{"type": "text", "text": code}]}),
+            ),
+            (
+                ProviderApi::Gemini,
+                json!({"candidates": [{"content": {"parts": [
+                    {"thought": true, "text": "guess"}, {"text": code}
+                ]}}]}),
+            ),
+            (ProviderApi::Ollama, json!({"response": code})),
+        ] {
+            assert_eq!(check(api, body), Supported, "{api:?}");
+        }
+        for (api, body) in [
+            (
+                ProviderApi::Ollama,
+                json!({"response": format!("00000000 or {code}")}),
+            ),
+            (ProviderApi::Ollama, json!({"response": "1234567"})),
+            (
+                ProviderApi::OpenaiCompletions,
+                json!({"choices": [{"message": {"reasoning_content": code}}]}),
+            ),
+            (
+                ProviderApi::OpenaiResponses,
+                json!({"output": [{"type": "message", "role": "user", "content": [{"type": "output_text", "text": code}]}]}),
+            ),
+            (
+                ProviderApi::Anthropic,
+                json!({"content": [{"type": "text", "text": "00000000"}, {"type": "text", "text": code}]}),
+            ),
+            (
+                ProviderApi::Gemini,
+                json!({"candidates": [{"content": {"parts": [{"thought": true, "text": code}]}}]}),
+            ),
+        ] {
+            assert_eq!(check(api, body), Inconclusive, "{api:?}");
+        }
+        assert_eq!(
+            image_probe_verdict(
+                ProviderApi::Ollama,
+                StatusCode::OK,
+                "<html>relay error</html>",
+                code,
+                None,
+            )
+            .unwrap(),
+            Inconclusive,
+        );
+    }
+
+    #[test]
+    fn image_probe_propagates_api_errors_without_leaking_credentials() {
+        use reqwest::StatusCode;
+
+        let key = "synthetic-test-key";
+        let code = "01234567";
+        let body = json!({"error": {"message": format!("Image input rejected for {key}")}, "response": code});
+        for status in [StatusCode::BAD_REQUEST, StatusCode::OK] {
+            let err = image_probe_verdict(
+                ProviderApi::Ollama,
+                status,
+                &body.to_string(),
+                code,
+                Some(key),
+            )
+            .unwrap_err();
+            assert!(err.contains("Image input rejected for [REDACTED]"));
+            assert!(!err.contains(key));
+        }
+    }
+
+    #[test]
+    fn image_probe_cache_never_uses_another_models_endpoint() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE model_cache (provider_id TEXT, models TEXT)",
+            [],
+        )
+        .unwrap();
+        for (provider, models) in [
+            (
+                "relay",
+                json!([
+                    {"id": "other", "baseUrl": "https://wrong.invalid/v1", "api": "openai-completions"},
+                    {"id": "shared-model", "baseUrl": "https://right.invalid/v1", "api": "openai-responses"}
+                ]),
+            ),
+            (
+                "another-relay",
+                json!([
+                    {"id": "shared-model", "baseUrl": "https://different.invalid/v1", "api": "anthropic"}
+                ]),
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO model_cache VALUES (?1, ?2)",
+                [provider, &models.to_string()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            cached_model_probe_route(&conn, "relay", "shared-model"),
+            Some((
+                Some("https://right.invalid/v1".into()),
+                Some("openai-responses".into()),
+            )),
+        );
+        assert_eq!(cached_model_probe_route(&conn, "relay", "missing"), None);
     }
 
     #[test]
@@ -1687,6 +2209,29 @@ mod tests {
             Some("other")
         );
         assert_eq!(discovered_kind(&v(r#"{"id":"x"}"#)), None);
+    }
+
+    #[test]
+    fn discovered_input_preserves_advertised_modalities_without_guessing() {
+        use serde_json::json;
+        assert_eq!(
+            discovered_input(&json!({
+                "architecture": {"input_modalities": ["text", "image", "file", "image"]}
+            })),
+            Some(vec!["text".into(), "image".into()])
+        );
+        assert_eq!(
+            discovered_input(&json!({"input": ["text", "audio"]})),
+            Some(vec!["text".into(), "audio".into()])
+        );
+        for item in [
+            json!({"id": "vision", "architecture": {"output_modalities": ["image"]}}),
+            json!({"input_modalities": ["video"]}),
+            json!({"input_modalities": ["text", null]}),
+            json!({"input_modalities": []}),
+        ] {
+            assert_eq!(discovered_input(&item), None);
+        }
     }
 
     #[test]
