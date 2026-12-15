@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { resolveApprovalChoices } from "../../../src/features/chat/approvalOptions";
 import { api, errorMessage } from "../../core/api";
 import { events } from "../../core/sse";
 import { toast } from "../../ui";
@@ -41,17 +42,15 @@ export interface TodoChoice {
 	primary: boolean;
 }
 
-const APPROVE_RE = /approve|批准|允许/i;
-
-/**
- * Quick-answer buttons of a todo that carries a pending UI request. Options come from the request itself;
- * a bare approval (no options) offers 批准 / 拒绝. Free-text requests (input/editor) cannot be answered here →
- * `null` (the card then offers 打开会话).
- */
-export function todoChoices(t: Pick<Todo, "sessionId" | "payload">): TodoChoice[] | null {
+/** Never promote the first matching label: a directory or permanent grant can
+ * precede the single-use option. Ambiguous approvals belong in the full prompt. */
+export function todoChoices(t: Pick<Todo, "sessionId" | "payload"> & Partial<Pick<Todo, "kind">>): TodoChoice[] | null {
 	const req = t.payload?.uiRequest;
-	if (!t.sessionId || !req || !req.id) return null;
+	if (!t.sessionId || !req?.id) return null;
+	const method = String(req.method ?? req.type ?? "");
+	if (method === "input" || method === "editor") return null;
 	const raw = req.options ?? req.choices;
+	const approval = t.kind === "approval" || /allow|approve|权限|批准|允许/i.test(String(req.title ?? ""));
 	if (Array.isArray(raw) && raw.length > 0) {
 		const out = raw.map((o) => {
 			if (typeof o === "string") return { id: o, label: o };
@@ -59,10 +58,19 @@ export function todoChoices(t: Pick<Todo, "sessionId" | "payload">): TodoChoice[
 			const id = String(r.id ?? r.value ?? r.label ?? "");
 			return { id, label: String(r.label ?? r.id ?? r.value ?? "") };
 		});
-		return out.map((o) => ({ ...o, primary: APPROVE_RE.test(o.id + o.label) }));
+		// Some tool requests are catalogued as questions. Hints can only restrict
+		// the shortcuts, never define a grant or its wire value.
+		if (approval || out.some((o) => /approve|批准|允许/i.test(o.id + o.label))) {
+			if ((method && method !== "select") || !raw.every((o) => typeof o === "string")) return null;
+			const { once, deny } = resolveApprovalChoices(raw);
+			if (!once) return null;
+			const choices = [{ id: once, label: "单次允许", primary: true }];
+			if (deny) choices.push({ id: deny, label: "拒绝", primary: false });
+			return choices;
+		}
+		return out.map((o) => ({ ...o, primary: false }));
 	}
-	const method = String(req.method ?? req.type ?? "");
-	if (method === "input" || method === "editor") return null;
+	if (approval || method !== "confirm") return null;
 	return [
 		{ id: "Approve", label: "批准", primary: true },
 		{ id: "Deny", label: "拒绝", primary: false },

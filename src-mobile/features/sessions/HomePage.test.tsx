@@ -86,6 +86,19 @@ afterEach(() => {
 });
 
 describe("HomePage", () => {
+	it("distinguishes a pending directory from a failed read without losing the selection action", async () => {
+		let fail!: (error: Error) => void;
+		const loading = new Promise<never>((_, reject) => { fail = reject; });
+		apiMock.mockImplementation(async (_method, path) => path === "/left/dirs" ? loading : {});
+		render(<HomePage route={{ name: "home", path: "/", params: {}, query: {} }} />);
+		expect(screen.getByText("正在读取目录")).toBeTruthy();
+		await act(async () => { fail(new Error("无法读取目录：连接中断")); });
+		expect(screen.getByRole("alert").textContent).toBe("无法读取目录：连接中断");
+		expect(screen.queryByText("正在读取目录")).toBeNull();
+		expect(screen.getByRole("button", { name: "选择当前目录" }).getAttribute("aria-haspopup")).toBe("dialog");
+		expect(createSessionMock).not.toHaveBeenCalled();
+	});
+
 	it("renders a minimal blank home with directory selector and desktop-style composer, without greeting/chips/fake context or eager tree sync", () => {
 		render(<HomePage route={{ name: "home", path: "/", params: {}, query: {} }} />);
 

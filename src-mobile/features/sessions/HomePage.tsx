@@ -1,14 +1,15 @@
-import { CalendarClock, Camera, FileText, FolderOpen, ImagePlus, Lightbulb, Monitor, Paperclip, PenLine, RotateCcw, Target, X } from "lucide-react";
+import { CalendarClock, Camera, FolderOpen, ImagePlus, Lightbulb, Monitor, Paperclip, PenLine, Target, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, upload } from "../../core/api";
 import { baseName } from "../../core/lib/format";
 import { imageFromBlob } from "../../core/lib/images";
 import { nav, paths, type PageProps } from "../../core/nav";
 import { useSessions } from "../../core/stores/sessions";
-import { BottomSheet, MenuRow, openImage, Spinner, Switch, toast, type ViewerImage } from "../../ui";
+import { BottomSheet, MenuRow, Switch, toast } from "../../ui";
 import { ActionTile } from "../../ui/ActionTile";
 import { quoteMarkdown, type Attachment } from "../chat/chatStore";
 import { ChatHeader } from "../chat/components/ChatHeader";
+import { ComposerAttachments } from "../chat/components/ComposerAttachments";
 import { ComposerCapsule, type ComposerApi } from "../chat/components/ComposerCapsule";
 import { useKeyboardOpen } from "../chat/components/ComposerToolbar";
 import { EmptyChatCanvas } from "../chat/components/EmptyChatCanvas";
@@ -45,6 +46,7 @@ export function HomePage(_props: PageProps) {
 	const [directoryOpen, setDirectoryOpen] = useState(false);
 	const [directory, setDirectory] = useState<DirEntry | null>(null);
 	const [homeDir, setHomeDir] = useState<string | null>(null);
+	const [loadingDirectory, setLoadingDirectory] = useState(true);
 	const [directoryError, setDirectoryError] = useState<string | null>(null);
 	const [planOn, setPlanOn] = useState(false);
 	const appliedPlan = useRef(false);
@@ -129,13 +131,18 @@ export function HomePage(_props: PageProps) {
 	useEffect(() => {
 		const controller = new AbortController();
 		setDirectoryError(null);
+		setLoadingDirectory(true);
 		void api<{ dirs: DirEntry[]; homeDir?: string | null }>("GET", "/left/dirs", undefined, { signal: controller.signal }).then((response) => {
 			if (controller.signal.aborted) return;
 			const dirs = response.dirs ?? [];
 			setHomeDir(response.homeDir ?? null);
 			setCachedHomeDir(response.homeDir ?? null);
 			setDirectory((current) => dirs.find((d) => d.path === current?.path && (!d.mode || d.mode === mode)) ?? dirs.find((d) => d.kind === "workspace" && d.mode === mode) ?? dirs.find((d) => d.mode === mode) ?? dirs[0] ?? null);
-		}).catch((error) => { if (!controller.signal.aborted) setDirectoryError(errorMessage(error)); });
+		}).catch((error) => {
+			if (!controller.signal.aborted) setDirectoryError(errorMessage(error));
+		}).finally(() => {
+			if (!controller.signal.aborted) setLoadingDirectory(false);
+		});
 		return () => controller.abort();
 	}, [mode]);
 	useEffect(() => {
@@ -433,8 +440,8 @@ export function HomePage(_props: PageProps) {
 		} finally { submitting.current = false; setSending(false); }
 	};
 
-	const dirName = directory ? directory.label || baseName(directory.path) : directoryError ? "目录加载失败" : "选择项目目录";
-	const dirSub = directory ? abbreviateHomePath(directory.path, homeDir) : directoryError ? "点击重试或切换目录" : "准备就绪";
+	const dirName = directory ? directory.label || baseName(directory.path) : "选择项目目录";
+	const dirSub = directory ? abbreviateHomePath(directory.path, homeDir) : loadingDirectory ? "正在读取目录" : directoryError ? "点击上方重试" : "在电脑端添加项目后选择目录";
 	const recentSessions = useMemo(() => {
 		const active = allSessions
 			.filter((s) => !s.archived && (!s.mode || s.mode === mode))
@@ -442,103 +449,9 @@ export function HomePage(_props: PageProps) {
 		const matching = directory?.path ? active.filter((s) => s.cwd === directory.path) : active;
 		return (matching.length > 0 ? matching : active).slice(0, 2);
 	}, [allSessions, directory?.path, mode]);
-	const imageAtts = atts.filter((a) => a.isImage);
-	const fileAtts = atts.filter((a) => !a.isImage);
-	const imageGallery: ViewerImage[] = imageAtts.filter((a) => a.url).map((a) => ({ src: a.url, alt: a.name }));
-	const attachments =
-		atts.length > 0 ? (
-			<div className="m-noscrollbar flex max-h-[24vh] flex-col gap-1.5 overflow-y-auto overscroll-contain px-1 pt-1 pb-2">
-				{imageAtts.length > 0 && (
-					<div className="flex flex-wrap gap-2">
-						{imageAtts.map((a, idx) => {
-							const galleryIndex = imageGallery.findIndex((g) => g.src === a.url);
-							const isErr = a.status === "err";
-							return (
-								<div
-									key={a.id}
-									className={`relative h-13 w-13 shrink-0 overflow-hidden rounded-m-md bg-m-surface-2 ring-1 shadow-m-card ${isErr ? "ring-m-danger" : "ring-m-border/75"}`}
-								>
-									{a.url && (
-										<button
-											type="button"
-											disabled={sending}
-											aria-label={isErr ? `重试上传 ${a.name}` : `预览图片 ${idx + 1}`}
-											onClick={() => (isErr ? void retryAtt(a.id) : openImage({ src: a.url, alt: a.name }, imageGallery, galleryIndex >= 0 ? galleryIndex : 0))}
-											className="m-press block h-full w-full"
-										>
-											<img src={a.url} alt={a.name} className="h-full w-full object-cover" />
-										</button>
-									)}
-									<span className="pointer-events-none absolute top-1 left-1 flex h-4 min-w-4 items-center justify-center rounded-m-pill bg-m-scrim/75 px-1 text-[10px] font-medium text-white tabular-nums">
-										{idx + 1}
-									</span>
-									{a.status === "up" && (
-										<span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-m-scrim/40 text-white">
-											<Spinner size={14} />
-										</span>
-									)}
-									{isErr && (
-										<span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-0.5 bg-m-danger-bg/85 text-m-danger">
-											<RotateCcw size={13} aria-hidden />
-											<span className="text-[9px] font-medium whitespace-nowrap">重试</span>
-										</span>
-									)}
-									<button
-										type="button"
-										disabled={sending}
-										aria-label="移除附件"
-										onClick={() => removeAtt(a.id)}
-										className="m-press absolute top-0.5 right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-m-scrim/75 text-white active:opacity-80 disabled:opacity-40"
-									>
-										<X size={12} strokeWidth={2} />
-									</button>
-								</div>
-							);
-						})}
-					</div>
-				)}
-				{fileAtts.length > 0 && (
-					<div className="m-noscrollbar flex gap-2 overflow-x-auto">
-						{fileAtts.map((a) => (
-							<div key={a.id} className={`relative flex shrink-0 items-center gap-2 rounded-m-md bg-m-surface-2/90 py-1.5 pr-8 pl-2 ring-1 shadow-m-card ${a.status === "err" ? "ring-m-danger" : "ring-m-border/75"}`}>
-								<span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-m-sm bg-m-surface text-m-text-2">
-									<FileText size={16} strokeWidth={1.75} />
-								</span>
-								<span className="flex min-w-0 flex-col">
-									<span className="max-w-36 truncate text-m-xs text-m-text">{a.name}</span>
-									{a.status === "up" && (
-										<span className="flex items-center gap-1 text-[11px] whitespace-nowrap text-m-text-3">
-											<Spinner size={11} />
-											上传中
-										</span>
-									)}
-									{a.status === "err" && (
-										<button
-											type="button"
-											disabled={sending}
-											onClick={() => void retryAtt(a.id)}
-											className="inline-flex items-center gap-1 text-left text-[11px] font-medium whitespace-nowrap text-m-danger active:opacity-75 disabled:opacity-40"
-										>
-											<RotateCcw size={10} aria-hidden />
-											<span>上传失败，点击重试</span>
-										</button>
-									)}
-								</span>
-								<button
-									type="button"
-									disabled={sending}
-									aria-label="移除附件"
-									onClick={() => removeAtt(a.id)}
-									className="m-press absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover disabled:opacity-40"
-								>
-									<X size={14} />
-								</button>
-							</div>
-						))}
-					</div>
-				)}
-			</div>
-		) : undefined;
+	const attachments = atts.length > 0 ? (
+		<ComposerAttachments attachments={atts} onRemove={removeAtt} onRetry={retryAtt} disabled={sending} numberedLabels />
+	) : undefined;
 
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col bg-m-bg">
@@ -548,26 +461,29 @@ export function HomePage(_props: PageProps) {
 				onMenu={() => setMenuOpen(true)}
 				onTools={() => useRightDrawer.getState().toggleDrawer(draftId)}
 			/>
-			<EmptyChatCanvas
-				dirName={dirName}
-				dirSub={dirSub}
-				hasDirectory={Boolean(directory)}
-				directoryPath={directory?.path ?? null}
-				onPickDirectory={() => setDirectoryOpen(true)}
-				recentSessions={recentSessions}
-			/>
+			<div className="m-home-canvas relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain ps-(--m-safe-left) pe-(--m-safe-right)">
+				<EmptyChatCanvas
+					dirName={dirName}
+					dirSub={dirSub}
+					hasDirectory={Boolean(directory)}
+					directoryPath={directory?.path ?? null}
+					onPickDirectory={() => setDirectoryOpen(true)}
+					recentSessions={recentSessions}
+					error={directoryError}
+				/>
+			</div>
 			<div
-				className="m-kb-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent px-3.5 pt-3"
-				style={{ paddingBottom: kbOpen ? "10px" : "calc(var(--m-safe-bottom) + 12px)" }}
+				className="m-kb-dock m-composer-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent pt-1.5"
+				style={{ paddingBottom: kbOpen ? "8px" : "calc(var(--m-safe-bottom) + 8px)" }}
 			>
 				{planOn && (
-					<div className="mb-2 flex justify-start">
+					<div className="flex justify-start">
 						<button
 							type="button"
 							aria-label="关闭规划模式"
 							disabled={sending}
 							onClick={() => setPlanOn(false)}
-							className="m-press m-liquid-surface inline-flex min-h-8 items-center gap-1.5 rounded-m-pill px-3 py-1 text-m-xs font-medium whitespace-nowrap text-m-accent disabled:opacity-50"
+							className="m-press inline-flex min-h-11 items-center gap-1.5 px-2.5 text-m-xs font-medium whitespace-nowrap text-m-accent disabled:opacity-50"
 						>
 							<Lightbulb size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
 							<span>规划模式已开启</span>
@@ -606,7 +522,7 @@ export function HomePage(_props: PageProps) {
 			<input ref={fileRef} type="file" multiple hidden onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) { setPlusOpen(false); addFiles(files); } }} />
 			<input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) { setPlusOpen(false); addFiles(files, true); } }} />
 			<input ref={galleryRef} type="file" accept="image/*" multiple hidden onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) { setPlusOpen(false); addFiles(files, true); } }} />
-			<BottomSheet open={plusOpen} onClose={() => setPlusOpen(false)}>
+			<BottomSheet ariaLabel="添加内容" open={plusOpen} onClose={() => setPlusOpen(false)}>
 				<div className="grid grid-cols-4 gap-2 px-4 pt-1">
 					<ActionTile icon={<Camera size={22} strokeWidth={1.75} />} label="拍照" onClick={() => cameraRef.current?.click()} />
 					<ActionTile icon={<ImagePlus size={22} strokeWidth={1.75} />} label="相册" onClick={() => galleryRef.current?.click()} />
@@ -639,7 +555,7 @@ export function HomePage(_props: PageProps) {
 						}}
 					/>
 					<MenuRow icon={<Target size={21} strokeWidth={1.75} />} label="目标" hint="设定持续推进的任务目标" onClick={() => void openAction("goal")} />
-					<div className="flex min-h-13 items-center gap-3.5 py-1.5 pr-4 pl-5"><Lightbulb size={21} strokeWidth={1.75} className="shrink-0 text-m-text-2" /><span className="flex-1 whitespace-nowrap text-m-md">规划模式</span><Switch label="规划模式" checked={planOn} disabled={sending} onChange={setPlanOn} /></div>
+					<div className="flex min-h-13 items-center gap-4 px-5 py-1.5"><span className="flex w-6 shrink-0 justify-center text-m-text-2"><Lightbulb size={21} strokeWidth={1.75} /></span><span className="flex-1 whitespace-nowrap text-m-md">规划模式</span><Switch label="规划模式" checked={planOn} disabled={sending} onChange={setPlanOn} /></div>
 				</div>
 			</BottomSheet>
 			<MenuSheet open={menuOpen} onClose={() => setMenuOpen(false)} onNewSession={() => setNewOpen(true)} />
@@ -647,6 +563,7 @@ export function HomePage(_props: PageProps) {
 			<NewSessionSheet open={newOpen} onClose={() => setNewOpen(false)} defaultCwd={directory?.path} />
 			<NewSessionSheet open={directoryOpen} onClose={() => setDirectoryOpen(false)} defaultCwd={directory?.path} onSelectDirectory={(dir) => {
 				if (dir.path !== directory?.path) { creating.current = null; appliedPlan.current = false; }
+				setDirectoryError(null);
 				setDirectory(dir);
 			}} />
 			<ModelThinkingSheet open={modelOpen} onClose={() => setModelOpen(false)} source={modelSource} currentLevel={facts.thinkingLevel} onFacts={(next) => setFacts(next)} />

@@ -27,6 +27,42 @@ afterEach(() => {
 	cleanup();
 });
 
+describe("TodosPane approval scope", () => {
+	function show(options: unknown[], kind = "approval") {
+		const todo: Todo = {
+			id: "pending", kind, status: "open", title: "写入文件", sessionId: "session",
+			payload: { uiRequest: { id: "request", method: "select", options } },
+		};
+		useTodos.setState({ loaded: true, todos: [todo] });
+		render(<TodosPane />);
+	}
+
+	it.each(["approval", "question"])("only posts the exact single-use value for a %s with file grants first", async (kind) => {
+		show(["Approve Directory: /project", "Approve File", "Always Approve Directory: /project", "Always Approve File", "Approve Once", "Deny"], kind);
+		expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+		expect(screen.getByRole("button", { name: "拒绝" })).toBeTruthy();
+		expect(api).not.toHaveBeenCalled();
+		vi.mocked(api).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce([]);
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "单次允许" })));
+		expect(api).toHaveBeenNthCalledWith(1, "POST", "/sessions/session/ui-respond", {
+			response: { id: "request", type: "extension_ui_response", value: "Approve Once" },
+		});
+	});
+
+	it.each([
+		{ options: ["Always Approve", "Approve bash for this session", "Deny"] },
+		{ options: [{ id: "Always Approve File", label: "Approve Once" }, "Deny"] },
+		{ options: ["允许整个目录", "拒绝"] },
+		{ options: [] },
+	])("opens the session instead of guessing a grant for $options", ({ options }) => {
+		show(options);
+		expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["打开会话", "忽略"]);
+		fireEvent.click(screen.getByRole("button", { name: "打开会话" }));
+		expect(nav.push).toHaveBeenCalledWith("/s/session");
+		expect(api).not.toHaveBeenCalled();
+	});
+});
+
 describe("TodosPane recovery", () => {
 	it("announces an initial load failure with no items and retries successfully", async () => {
 		vi.mocked(api).mockRejectedValueOnce(new Error("连接已断开"));

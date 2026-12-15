@@ -1,6 +1,6 @@
 import { Bell, Check, Clock, FolderPlus, Gauge, Lightbulb, ListFilter, Search, Settings, SquarePen, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, TouchEvent as ReactTouchEvent } from "react";
+import type { TouchEvent as ReactTouchEvent } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../../core/api";
 import {
@@ -14,9 +14,9 @@ import {
 } from "../../core/nativeBridge";
 import { nav, paths } from "../../core/nav";
 import { events, reconnectEvents } from "../../core/sse";
-import { IconButton, toast } from "../../ui";
+import { AnchoredPopover, IconButton, toast } from "../../ui";
 import { readTranslateXY, rubberBand, VelocityTracker } from "../../ui/gesturePhysics";
-import { useOverlay, usePresence } from "../../ui/overlay";
+import { containOverlayTab, useOverlay, usePresence } from "../../ui/overlay";
 import { ConnectionSheet, type MobileInfo } from "../settings/sheets/ConnectionSheet";
 import { useSessionActions } from "./ActionSheets";
 import { ChronologicalView } from "./ChronologicalView";
@@ -58,7 +58,6 @@ export function MenuSheet({
 	const [switchingLan, setSwitchingLan] = useState(false);
 	const [connOpen, setConnOpen] = useState(false);
 	const outerRef = useRef<HTMLDivElement>(null);
-	const filterRef = useRef<HTMLDivElement>(null);
 	const filterTriggerRef = useRef<HTMLButtonElement>(null);
 	const inboxSeq = useRef(0);
 	const [mobileInfo, setMobileInfo] = useState<MobileInfo>({});
@@ -75,7 +74,6 @@ export function MenuSheet({
 			trigger.focus({ preventScroll: true });
 		}
 	}, []);
-	useOverlay(filterOpen, closeFilter);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const scrimRef = useRef<HTMLDivElement>(null);
 	const trackerRef = useRef(new VelocityTracker());
@@ -112,14 +110,6 @@ export function MenuSheet({
 		else el.setAttribute("inert", "");
 	}, [open, mounted]);
 
-	useEffect(() => {
-		if (!filterOpen) return;
-		const dismiss = (e: PointerEvent) => {
-			if (!filterRef.current?.contains(e.target as Node)) setFilterOpen(false);
-		};
-		document.addEventListener("pointerdown", dismiss);
-		return () => document.removeEventListener("pointerdown", dismiss);
-	}, [filterOpen]);
 	useEffect(() => {
 		if (!open) return;
 		void useTree.getState().load();
@@ -260,26 +250,6 @@ export function MenuSheet({
 		if (!s || s.axis !== "x") return;
 		if (-s.dx > SWIPE_CLOSE_PX || -vx > SWIPE_CLOSE_V) onClose();
 	};
-	const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-		if (e.key !== "Tab") return;
-		const panel = panelRef.current;
-		if (!panel) return;
-		const targets = Array.from(panel.querySelectorAll<HTMLElement>(
-			"button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])",
-		)).filter((target) => target.tabIndex >= 0 && !target.closest("[inert],[hidden],[aria-hidden='true']"));
-		const first = targets[0];
-		const last = targets[targets.length - 1];
-		if (!first || !last) {
-			e.preventDefault();
-			panel.focus({ preventScroll: true });
-		} else if (e.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
-			e.preventDefault();
-			last.focus({ preventScroll: true });
-		} else if (!e.shiftKey && document.activeElement === last) {
-			e.preventDefault();
-			first.focus({ preventScroll: true });
-		}
-	};
 
 	return createPortal(
 		<div ref={outerRef} aria-hidden={!open || undefined} className={`fixed inset-0 z-(--z-sheet) ${open ? "" : "pointer-events-none"}`}>
@@ -296,7 +266,7 @@ export function MenuSheet({
 				aria-label="导航"
 				tabIndex={-1}
 				data-visible={visible ? "true" : "false"}
-				onKeyDown={onKeyDown}
+				onKeyDown={isTopModal ? containOverlayTab : undefined}
 				onTouchStart={onTouchStart}
 				onTouchMove={onTouchMove}
 				onTouchEnd={onTouchEnd}
@@ -306,7 +276,7 @@ export function MenuSheet({
 				}`}
 				style={{ paddingTop: "var(--m-safe-top)", paddingBottom: "calc(var(--m-safe-bottom) + 6px)", paddingLeft: "var(--m-safe-left)" }}
 			>
-				<header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-m-border/60 px-3">
+				<header className="flex h-13 shrink-0 items-center justify-between gap-1 border-b border-m-border/60 px-2">
 					<ModeSwitch />
 					<div className="flex shrink-0 items-center gap-0.5">
 						<IconButton variant="plain" size="sm" className="m-press" icon={<Search size={18} strokeWidth={1.75} />} label="搜索会话" onClick={() => go(paths.search())} />
@@ -323,121 +293,126 @@ export function MenuSheet({
 					</div>
 				</header>
 
-				<nav aria-label="主导航" className="shrink-0 space-y-1 border-b border-m-border/70 px-2.5 py-2">
-					<button
-						type="button"
-						onClick={() => {
-							onClose();
-							onNewSession?.();
-						}}
-						className="m-press flex min-h-10 w-full items-center gap-2.5 rounded-m-md bg-m-surface/75 px-3 text-left text-m-sm font-medium text-m-text ring-1 ring-m-border/60 transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
-					>
-						<SquarePen size={17} strokeWidth={1.75} className="shrink-0 text-m-accent" />
-						<span className="whitespace-nowrap">发起新对话</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => go(paths.schedules())}
-						className="m-press flex min-h-10 w-full items-center gap-2.5 rounded-m-md px-3 text-left text-m-sm font-medium text-m-text transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
-					>
-						<Clock size={17} strokeWidth={1.75} className="shrink-0 text-m-text-2" />
-						<span className="whitespace-nowrap">自动化</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => go(paths.ideas())}
-						className="m-press flex min-h-10 w-full items-center gap-2.5 rounded-m-md px-3 text-left text-m-sm font-medium text-m-text transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
-					>
-						<Lightbulb size={17} strokeWidth={1.75} className="shrink-0 text-m-text-2" />
-						<span className="whitespace-nowrap">灵感收件箱</span>
-					</button>
-				</nav>
-
-				<div ref={filterRef} className="relative flex shrink-0 items-center justify-between px-3.5 pt-2.5 pb-1.5">
-					<span className="text-[11.5px] font-semibold tracking-[0.03em] text-m-text-3">
-						{viewMode === "project" ? "项目" : "全部对话"}
-					</span>
-					<div className="flex shrink-0 items-center gap-1">
+				<div className="m-nav-body m-noscrollbar flex min-h-0 flex-1 flex-col">
+					<nav aria-label="主导航" className="grid shrink-0 grid-cols-2 gap-1 border-b border-m-border/70 px-3 py-1.5">
 						<button
-							ref={filterTriggerRef}
 							type="button"
-							aria-label="切换视图"
-							aria-haspopup="menu"
-							aria-expanded={filterOpen}
-							onClick={() => setFilterOpen((v) => !v)}
-							className={`m-press inline-flex h-8 min-w-8 items-center justify-center rounded-m-pill px-2 transition-colors duration-(--m-dur-fast) ease-m ${
-								filterOpen
-									? "bg-m-drawer-active text-m-accent"
-									: "bg-m-surface/65 text-m-text-2 active:bg-m-surface-hover active:text-m-text"
-							}`}
+							onClick={() => {
+								onClose();
+								onNewSession?.();
+							}}
+							className="m-press col-span-2 flex min-h-11 w-full items-center gap-2 rounded-m-md bg-m-surface px-2 text-left text-m-sm font-medium text-m-text transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
 						>
-							<ListFilter size={14} strokeWidth={1.75} />
+							<SquarePen size={17} strokeWidth={1.75} className="shrink-0 text-m-accent" />
+							<span className="whitespace-nowrap">发起新对话</span>
 						</button>
-						{onNewSession && (
+						<button
+							type="button"
+							onClick={() => go(paths.schedules())}
+							className="m-press flex min-h-11 w-full items-center justify-center gap-1.5 rounded-m-md px-1 text-left text-m-sm font-medium text-m-text transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
+						>
+							<Clock size={17} strokeWidth={1.75} className="shrink-0 text-m-text-2" />
+							<span className="whitespace-nowrap">自动化</span>
+						</button>
+						<button
+							type="button"
+							onClick={() => go(paths.ideas())}
+							className="m-press flex min-h-11 w-full items-center justify-center gap-1.5 rounded-m-md px-1 text-left text-m-sm font-medium text-m-text transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover"
+						>
+							<Lightbulb size={17} strokeWidth={1.75} className="shrink-0 text-m-text-2" />
+							<span className="whitespace-nowrap">灵感收件箱</span>
+						</button>
+					</nav>
+
+					<div className="flex shrink-0 items-center justify-between pr-2 pl-4">
+						<span className="text-m-xs font-semibold text-m-text-3">
+							{viewMode === "project" ? "项目" : "全部对话"}
+						</span>
+						<div className="flex shrink-0 items-center gap-1">
 							<button
+								ref={filterTriggerRef}
 								type="button"
-								aria-label="在项目目录新建会话"
-								onClick={() => {
-									setFilterOpen(false);
-									onClose();
-									onNewSession();
-								}}
-								className="m-press inline-flex h-8 w-8 items-center justify-center rounded-m-pill text-m-text-3 transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover active:text-m-text"
+								aria-label="切换视图"
+								aria-haspopup="menu"
+								aria-expanded={filterOpen}
+								onClick={() => setFilterOpen((v) => !v)}
+								className={`m-press inline-flex h-11 min-w-11 items-center justify-center rounded-m-pill px-2 transition-colors duration-(--m-dur-fast) ease-m ${
+									filterOpen
+										? "bg-m-drawer-active text-m-accent"
+										: "text-m-text-2 active:bg-m-surface-hover active:text-m-text"
+								}`}
 							>
-								<FolderPlus size={15} strokeWidth={1.75} />
+								<ListFilter size={18} strokeWidth={1.75} />
 							</button>
+							{onNewSession && (
+								<button
+									type="button"
+									aria-label="在项目目录新建会话"
+									onClick={() => {
+										setFilterOpen(false);
+										onClose();
+										onNewSession();
+									}}
+									className="m-press inline-flex h-11 w-11 items-center justify-center rounded-m-pill text-m-text-3 transition-colors duration-(--m-dur-fast) ease-m active:bg-m-surface-hover active:text-m-text"
+								>
+									<FolderPlus size={18} strokeWidth={1.75} />
+								</button>
+							)}
+						</div>
+						<AnchoredPopover open={filterOpen} onClose={closeFilter} anchorEl={filterTriggerRef.current}
+							placement="bottom-end" ariaLabel="切换视图" minWidth={160} maxWidth={180}>
+							<div
+								role="menu"
+								aria-label="视图方式"
+								className="p-1.5"
+							>
+								<div className="px-2 py-1 text-[11px] font-semibold tracking-[0.03em] text-m-text-3">分组方式</div>
+								<button
+									type="button"
+									role="menuitemradio"
+									autoFocus={viewMode === "project"}
+									aria-checked={viewMode === "project"}
+									onClick={() => {
+										setViewMode("project");
+										closeFilter();
+									}}
+									className={`m-press flex min-h-11 w-full items-center justify-between rounded-m-md px-2.5 text-left text-m-sm whitespace-nowrap transition-colors duration-(--m-dur-fast) ease-m ${
+										viewMode === "project" ? "bg-m-drawer-active font-medium text-m-accent" : "text-m-text-2 active:bg-m-surface-hover"
+									}`}
+								>
+									<span>按项目</span>
+									{viewMode === "project" && <Check size={14} strokeWidth={1.85} className="shrink-0 text-m-accent" />}
+								</button>
+								<button
+									type="button"
+									role="menuitemradio"
+									autoFocus={viewMode === "time"}
+									aria-checked={viewMode === "time"}
+									onClick={() => {
+										setViewMode("time");
+										closeFilter();
+									}}
+									className={`m-press flex min-h-11 w-full items-center justify-between rounded-m-md px-2.5 text-left text-m-sm whitespace-nowrap transition-colors duration-(--m-dur-fast) ease-m ${
+										viewMode === "time" ? "bg-m-drawer-active font-medium text-m-accent" : "text-m-text-2 active:bg-m-surface-hover"
+									}`}
+								>
+									<span>按时间</span>
+									{viewMode === "time" && <Check size={14} strokeWidth={1.85} className="shrink-0 text-m-accent" />}
+								</button>
+							</div>
+						</AnchoredPopover>
+					</div>
+
+					<div className="m-nav-results m-noscrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+						{viewMode === "project" ? (
+							<TreeView onMore={openActions} onOpen={openSession} />
+						) : (
+							<ChronologicalView onMore={openActions} onOpen={openSession} />
 						)}
 					</div>
-					{filterOpen && (
-						<div
-							role="menu"
-							aria-label="视图方式"
-							className="m-popover-surface m-liquid-surface absolute right-3 top-full z-(--z-banner) mt-1.5 w-40 rounded-m-lg p-1.5"
-						>
-							<div className="px-2 py-1 text-[11px] font-semibold tracking-[0.03em] text-m-text-3">分组方式</div>
-							<button
-								type="button"
-								role="menuitemradio"
-								aria-checked={viewMode === "project"}
-								onClick={() => {
-									setViewMode("project");
-									closeFilter();
-								}}
-								className={`m-press flex min-h-9 w-full items-center justify-between rounded-m-md px-2.5 text-left text-m-xs whitespace-nowrap transition-colors duration-(--m-dur-fast) ease-m ${
-									viewMode === "project" ? "bg-m-drawer-active font-medium text-m-accent" : "text-m-text-2 active:bg-m-surface-hover"
-								}`}
-							>
-								<span>按项目</span>
-								{viewMode === "project" && <Check size={14} strokeWidth={1.85} className="shrink-0 text-m-accent" />}
-							</button>
-							<button
-								type="button"
-								role="menuitemradio"
-								aria-checked={viewMode === "time"}
-								onClick={() => {
-									setViewMode("time");
-									closeFilter();
-								}}
-								className={`m-press flex min-h-9 w-full items-center justify-between rounded-m-md px-2.5 text-left text-m-xs whitespace-nowrap transition-colors duration-(--m-dur-fast) ease-m ${
-									viewMode === "time" ? "bg-m-drawer-active font-medium text-m-accent" : "text-m-text-2 active:bg-m-surface-hover"
-								}`}
-							>
-								<span>按时间</span>
-								{viewMode === "time" && <Check size={14} strokeWidth={1.85} className="shrink-0 text-m-accent" />}
-							</button>
-						</div>
-					)}
 				</div>
 
-				<div className="m-noscrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-					{viewMode === "project" ? (
-						<TreeView onMore={openActions} onOpen={openSession} />
-					) : (
-						<ChronologicalView onMore={openActions} onOpen={openSession} />
-					)}
-				</div>
-
-				<footer aria-label="更多入口" className="flex shrink-0 items-center justify-between gap-2 border-t border-m-border/80 px-3 pt-2">
+				<footer aria-label="更多入口" className="flex shrink-0 items-center justify-between gap-1 border-t border-m-border/80 px-2 pt-1">
 					<div className="flex min-w-0 flex-1 items-center gap-1.5">
 						{native && nativeStatus?.paired ? (
 							<>
@@ -445,7 +420,7 @@ export function MenuSheet({
 									type="button"
 									aria-label="切换连接方式"
 									onClick={() => setConnOpen(true)}
-									className="m-press flex min-h-10 min-w-0 items-center gap-2 rounded-m-pill px-2.5 text-left text-m-xs text-m-text-2 transition-colors duration-(--m-dur-fast) active:bg-m-surface-hover"
+									className="m-press flex min-h-11 min-w-11 items-center gap-1.5 rounded-m-pill px-1.5 text-left text-m-xs text-m-text-2 transition-colors duration-(--m-dur-fast) active:bg-m-surface-hover"
 								>
 									<span
 										aria-hidden="true"
@@ -460,7 +435,7 @@ export function MenuSheet({
 										type="button"
 										disabled={switchingLan}
 										onClick={() => void quickSwitchToLan()}
-										className="m-press min-h-8 shrink-0 rounded-m-pill bg-m-accent-soft px-2.5 text-m-xs font-medium whitespace-nowrap text-m-accent-soft-text active:opacity-80 disabled:opacity-40"
+										className="m-press min-h-11 shrink-0 rounded-m-md bg-m-accent-soft px-1.5 text-m-xs font-medium whitespace-nowrap text-m-accent-soft-text active:opacity-80 disabled:opacity-40"
 									>
 										{switchingLan ? "切换中" : "切回局域网"}
 									</button>
