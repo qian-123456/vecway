@@ -66,9 +66,8 @@ async function triggerNativePair(setError: (msg: string | null) => void, mode?: 
 		if (next.paired && !next.pinMismatch) {
 			startEvents();
 			void useSessions.getState().refresh().catch(() => {});
+			nativeHaptic("success");
 		}
-		nativeHaptic("success");
-		toast("配对成功", { kind: "success" });
 		return;
 	}
 	if (res.error) {
@@ -78,12 +77,15 @@ async function triggerNativePair(setError: (msg: string | null) => void, mode?: 
 }
 
 function NativeUnpairedScreen() {
-	const [scanning, setScanning] = useState(false);
+	// Android's scanner supports QR and complete pairing links, not a
+	// standalone domain + code form. Only advertise the route we can open.
+	const hasDomainForm = getNativeBridge()?.platform === "ios";
+	const [pairing, setPairing] = useState<"scan" | "domain" | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	const onPair = async (mode: "scan" | "domain") => {
-		if (scanning) return;
-		setScanning(true);
+		if (pairing) return;
+		setPairing(mode);
 		try {
 			await triggerNativePair(setError, mode);
 		} catch (e) {
@@ -91,40 +93,43 @@ function NativeUnpairedScreen() {
 			setError(msg);
 			toast(msg, { kind: "error" });
 		} finally {
-			setScanning(false);
+			setPairing(null);
 		}
 	};
 
 	return (
 		<main
-			className="m-page relative flex flex-1 flex-col items-center justify-center gap-4 px-8 py-12 text-center"
+			className="m-page relative items-center gap-4 overflow-y-auto overscroll-contain text-center [&>*]:shrink-0"
 			style={{
-				paddingTop: "max(48px, var(--m-safe-top))",
-				paddingBottom: "max(48px, var(--m-safe-bottom))",
-				paddingLeft: "max(32px, var(--m-safe-left))",
-				paddingRight: "max(32px, var(--m-safe-right))",
+				paddingTop: "max(24px, var(--m-safe-top))",
+				paddingBottom: "max(24px, var(--m-safe-bottom))",
+				paddingLeft: "max(20px, var(--m-safe-left))",
+				paddingRight: "max(20px, var(--m-safe-right))",
 			}}
 		>
 			<div className="pointer-events-none absolute inset-0" style={{ background: "var(--m-glow)" }} aria-hidden />
-			<div className="relative flex h-18 w-18 items-center justify-center rounded-[22px] border border-m-border bg-m-card shadow-m-card">
+			<div className="relative mt-auto flex h-18 w-18 items-center justify-center rounded-[22px] border border-m-border bg-m-card shadow-m-card">
 				<AppMark size={52} />
 			</div>
 			<h1 className="relative text-m-lg font-semibold tracking-[-0.01em] text-m-text">连接 Vecway 桌面端</h1>
 			<p className="relative max-w-xs text-m-sm break-words text-m-text-3">
-				在电脑上打开 Vecway，进入「设置 → 手机访问」，扫描配对二维码，或直接输入 Cloudflare / 公网域名与配对码建立加密连接。
+				在电脑上打开 Vecway，进入「设置 → 手机访问」，用手机扫描配对二维码。
+				{hasDomainForm ? "也可以输入 Cloudflare 或公网域名和配对码。" : "也可以在扫码页粘贴完整配对链接。"}
 			</p>
 			{error && (
 				<p role="alert" className="relative max-w-xs text-m-sm break-words text-m-danger">
 					{error}
 				</p>
 			)}
-			<div className="relative mt-2 flex flex-wrap justify-center gap-3">
-				<Button variant="primary" icon={<QrCode size={18} />} busy={scanning} onClick={() => void onPair("scan")}>
+			<div className="relative mt-2 mb-auto flex w-full max-w-xs flex-col gap-3">
+				<Button variant="primary" icon={<QrCode size={18} />} busy={pairing === "scan"} disabled={pairing !== null} onClick={() => void onPair("scan")}>
 					扫码配对
 				</Button>
-				<Button variant="tonal" icon={<Globe size={18} />} disabled={scanning} onClick={() => void onPair("domain")}>
-					用域名连接
-				</Button>
+				{hasDomainForm && (
+					<Button variant="tonal" icon={<Globe size={18} />} busy={pairing === "domain"} disabled={pairing !== null} onClick={() => void onPair("domain")}>
+						用域名连接
+					</Button>
+				)}
 			</div>
 		</main>
 	);
@@ -175,15 +180,15 @@ function NativePinMismatchScreen({ mismatch }: { mismatch: NativePinMismatch }) 
 
 	return (
 		<main
-			className="m-page flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-10 text-center"
+			className="m-page items-center gap-4 overflow-y-auto overscroll-contain text-center [&>*]:shrink-0"
 			style={{
-				paddingTop: "max(40px, var(--m-safe-top))",
-				paddingBottom: "max(40px, var(--m-safe-bottom))",
+				paddingTop: "max(24px, var(--m-safe-top))",
+				paddingBottom: "max(24px, var(--m-safe-bottom))",
 				paddingLeft: "max(24px, var(--m-safe-left))",
 				paddingRight: "max(24px, var(--m-safe-right))",
 			}}
 		>
-			<div className="flex h-14 w-14 items-center justify-center rounded-m-pill bg-m-danger-bg text-m-danger">
+			<div className="mt-auto flex h-14 w-14 items-center justify-center rounded-m-pill bg-m-danger-bg text-m-danger">
 				<ShieldAlert size={28} />
 			</div>
 			<h1 className="text-m-lg font-semibold text-m-text">证书指纹不匹配，已阻止连接</h1>
@@ -192,7 +197,7 @@ function NativePinMismatchScreen({ mismatch }: { mismatch: NativePinMismatch }) 
 			</p>
 			<div className="w-full max-w-md space-y-2 rounded-m-lg bg-m-surface p-4 text-left text-m-xs">
 				<div className="text-m-text-3">
-					通道：{NATIVE_CHANNEL_LABEL[mismatch.channel]} · 主机：<span className="font-m-mono text-m-text">{mismatch.host}</span>
+					通道：{NATIVE_CHANNEL_LABEL[mismatch.channel]} · 主机：<span className="m-selectable font-m-mono break-all text-m-text">{mismatch.host}</span>
 				</div>
 				<div>
 					<div className="text-m-text-3">锁定指纹 (SHA-256)</div>
@@ -208,7 +213,7 @@ function NativePinMismatchScreen({ mismatch }: { mismatch: NativePinMismatch }) 
 					{error}
 				</p>
 			)}
-			<div className="flex flex-wrap justify-center gap-3 pt-2">
+			<div className="mb-auto flex flex-wrap justify-center gap-3 pt-2">
 				<Button variant="primary" icon={<QrCode size={18} />} busy={busy} onClick={() => void onRepair()}>
 					重新扫码配对
 				</Button>
@@ -231,25 +236,31 @@ export function App({
 	const [nativeStatus, setNativeStatus] = useState<NativeEndpointStatus | null>(() =>
 		native ? (initialNativeStatus ?? null) : null,
 	);
+	const [pairingId, setPairingId] = useState(0);
 	useTheme();
 	useEffect(() => installViewportTracking(), []);
 	useEffect(() => startSessionsSync(), []);
 	useEffect(() => {
 		if (!native) return;
 		let active = true;
-		const unsubscribe = subscribeNativeConnectionStatus((next) => {
-			if (active) setNativeStatus(next);
-		});
+		// Scanner and incoming links both publish status. A normal launch or a
+		// change of network on an already paired phone is not a new pairing.
+		let previous = initialNativeStatus;
+		const update = (next: NativeEndpointStatus) => {
+			if (!active) return;
+			if (previous && (!previous.paired || previous.pinMismatch) && next.paired && !next.pinMismatch) {
+				setPairingId((id) => id + 1);
+			}
+			previous = next;
+			setNativeStatus(next);
+		};
+		const unsubscribe = subscribeNativeConnectionStatus(update);
 		if (initialNativeStatus === undefined) {
 			const bridge = getNativeBridge();
 			void bridge
 				?.getConnectionStatus()
-				.then((status) => {
-					if (active) setNativeStatus(status);
-				})
-				.catch(() => {
-					if (active) setNativeStatus(EMPTY_NATIVE_STATUS);
-				});
+				.then((status) => { if (!previous) update(status); })
+				.catch(() => { if (!previous) update(EMPTY_NATIVE_STATUS); });
 		}
 		return () => {
 			active = false;
@@ -289,8 +300,8 @@ export function App({
 
 	return (
 		<div className="m-app">
-			<ConnectionBanner />
-			{paired && <PairingNotice />}
+			<ConnectionBanner onPaired={() => setPairingId((id) => id + 1)} />
+			{(native ? pairingId > 0 : paired) && <PairingNotice key={pairingId} nativeStatus={nativeStatus} />}
 			<main className="m-page">
 				<RouteView />
 			</main>

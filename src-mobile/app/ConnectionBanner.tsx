@@ -66,7 +66,7 @@ function Strip({
 					</div>
 				</div>
 				{detail && detailOpen && (
-					<div className="m-selectable pointer-events-auto pb-2.5 pl-6 text-m-xs whitespace-pre-wrap break-words opacity-90">
+					<div className="m-selectable pointer-events-auto max-h-[min(12rem,calc(var(--m-vh,100dvh)*0.3))] overflow-y-auto overscroll-contain pb-2.5 pl-6 text-m-xs whitespace-pre-wrap [overflow-wrap:anywhere] opacity-90">
 						{detail}
 					</div>
 				)}
@@ -76,7 +76,7 @@ function Strip({
 }
 
 /** Offline / reconnecting / unpaired (401) indicator with a re-pair guide or native scanner trigger. */
-export function ConnectionBanner() {
+export function ConnectionBanner({ onPaired }: { onPaired?: () => void }) {
 	const phase = useConnection((s) => s.phase);
 	const error = useConnection((s) => s.error);
 	const [guide, setGuide] = useState(false);
@@ -93,12 +93,14 @@ export function ConnectionBanner() {
 		try {
 			const res = await bridge.openPairScanner();
 			if (res.ok) {
+				const next = res.status ?? (await bridge.getConnectionStatus());
 				useConnection.getState().reset();
-				if (res.status) notifyNativeConnectionStatus(res.status);
+				notifyNativeConnectionStatus(next);
+				if (!next.paired || next.pinMismatch) return;
 				reconnectEvents();
 				void useSessions.getState().refresh().catch(() => {});
 				nativeHaptic("success");
-				toast("重新配对成功", { kind: "success" });
+				onPaired?.();
 			} else if (res.error) {
 				toast(res.error, { kind: "error" });
 			}
@@ -135,7 +137,7 @@ export function ConnectionBanner() {
 					minWidth={240}
 				>
 					<ol className="m-selectable list-decimal space-y-2.5 px-4 py-3 pl-9 text-m-sm text-m-text-2">
-						<li>在电脑上打开 Vecway，进入「设置 → 连接与设备」。</li>
+						<li>在电脑上打开 Vecway，进入「设置 → 手机访问」。</li>
 						<li>点击「生成二维码」。</li>
 						<li>用手机相机扫描二维码，或直接打开配对链接。</li>
 						<li>配对成功后这里会自动恢复。</li>
