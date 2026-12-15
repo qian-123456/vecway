@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { baseName, compactNumber, formatDuration, relTime, sessionName } from "./format";
+import { describe, expect, it, vi } from "vitest";
+import { baseName, compactNumber, copyText, formatDuration, relTime, sessionName } from "./format";
 import { imageFromBlob, imageFromDataUrl, normalizeImages } from "./images";
 
 describe("relTime", () => {
@@ -27,6 +27,25 @@ describe("format helpers", () => {
 		expect(baseName("/a/b/proj/")).toBe("proj");
 		expect(sessionName({ title: "", label: "#3" })).toBe("#3");
 		expect(sessionName(null)).toBe("");
+	});
+});
+
+describe("copyText on a LAN connection", () => {
+	it("uses the fallback and cleans up its temporary field even if copying is blocked", async () => {
+		const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+		const copy = vi.fn().mockReturnValueOnce(true).mockImplementationOnce(() => { throw new Error("blocked"); });
+		vi.stubGlobal("isSecureContext", false);
+		Object.defineProperty(document, "execCommand", { value: copy, configurable: true });
+		try {
+			await expect(copyText("/repo/a")).resolves.toBe(true);
+			expect(copy).toHaveBeenCalledWith("copy");
+			await expect(copyText("/repo/b")).resolves.toBe(false);
+			expect(document.querySelector("textarea[readonly]")).toBeNull();
+		} finally {
+			vi.unstubAllGlobals();
+			if (original) Object.defineProperty(document, "execCommand", original);
+			else Reflect.deleteProperty(document, "execCommand");
+		}
 	});
 });
 
