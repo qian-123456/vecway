@@ -119,6 +119,20 @@ export const NATIVE_CHANNEL_LABEL: Record<NativeChannel, string> = {
 	tunnel: "Cloudflare / 公网域名",
 };
 
+/** Endpoints describe routes, not the phone's Wi-Fi/cellular network. */
+export function nativeConnectionHint({ activeChannel, candidates }: NativeEndpointStatus): string {
+	if (activeChannel === "ipv6_tls" || activeChannel === "tunnel") {
+		return "当前使用远程地址。可切到移动数据后再检查。";
+	}
+	if (candidates.ipv6 || candidates.tunnel) {
+		return "已保存远程地址。可切到移动数据后检查外出连接。";
+	}
+	if (activeChannel === "lan_tls" || candidates.lanTls) {
+		return "目前只配置了局域网。外出使用前，请在电脑「设置 → 手机访问」添加远程连接。";
+	}
+	return "暂无可用地址，请在电脑「设置 → 手机访问」检查连接设置。";
+}
+
 export function getNativeBridge(): NativeBridge | null {
 	if (typeof window === "undefined") return null;
 	return window.__VECWAY_NATIVE__ ?? null;
