@@ -26,6 +26,28 @@ describe("confirm()", () => {
 		await expect(p).resolves.toBe(false);
 	});
 
+	it("names the dialog, contains Tab, and restores focus on Escape without accepting", async () => {
+		render(<><button>恢复</button><DialogHost /></>);
+		const opener = screen.getByRole("button", { name: "恢复" });
+		opener.focus();
+		let result!: Promise<boolean>;
+		act(() => {
+			result = confirm({ title: "恢复输入？", message: "该操作存在风险。", confirmText: "知晓风险，恢复输入" });
+		});
+		const dialog = await screen.findByRole("dialog", { name: "恢复输入？", description: "该操作存在风险。" });
+		expect(document.activeElement).toBe(dialog);
+		const cancel = screen.getByRole("button", { name: "取消" });
+		const accept = screen.getByRole("button", { name: "知晓风险，恢复输入" });
+		cancel.focus();
+		fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+		expect(document.activeElement).toBe(accept);
+		fireEvent.keyDown(accept, { key: "Tab" });
+		expect(document.activeElement).toBe(cancel);
+		fireEvent.keyDown(cancel, { key: "Escape" });
+		await expect(result).resolves.toBe(false);
+		expect(document.activeElement).toBe(opener);
+	});
+
 	it("queues concurrent confirms and shows them one at a time", async () => {
 		render(<DialogHost />);
 		let first!: Promise<boolean>;
@@ -34,7 +56,7 @@ describe("confirm()", () => {
 			first = confirm("第一个");
 			second = confirm("第二个");
 		});
-		expect(await screen.findByText("第一个")).toBeTruthy();
+		expect(await screen.findByRole("dialog", { name: "第一个" })).toBeTruthy();
 		expect(screen.queryByText("第二个")).toBeNull();
 		fireEvent.click(screen.getByText("取消"));
 		await expect(first).resolves.toBe(false);

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { subscribeKeyboardOpen } from "../app/viewport";
-import { useOverlay, usePresence } from "./overlay";
+import { containOverlayTab, useOverlay, usePresence } from "./overlay";
 
 const EXIT_MS = 135;
 const EDGE_PAD = 12;
@@ -231,7 +231,7 @@ export function AnchoredPopover({
 	if (!mounted) return null;
 
 	return createPortal(
-		<div aria-hidden={!open || undefined} className={`fixed inset-0 z-(--z-sheet) ${open ? "" : "pointer-events-none"}`}>
+		<div inert={!open} aria-hidden={!open || undefined} className={`fixed inset-0 z-(--z-sheet) ${open ? "" : "pointer-events-none"}`}>
 			<div
 				aria-hidden="true"
 				onClick={onClose}
@@ -240,6 +240,8 @@ export function AnchoredPopover({
 			<div
 				ref={panelRef}
 				role="dialog"
+				tabIndex={-1}
+				onKeyDown={isTopModal ? containOverlayTab : undefined}
 				aria-modal={isTopModal ? "true" : undefined}
 				data-visible={visible ? "true" : "false"}
 				aria-label={ariaLabel ?? (typeof activeTitle === "string" ? activeTitle : undefined)}

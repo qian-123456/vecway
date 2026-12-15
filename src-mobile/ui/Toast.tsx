@@ -105,9 +105,10 @@ export function ToastHost() {
 			style={{
 				top: "var(--m-vv-top, 0px)",
 				height: "var(--m-vh, 100dvh)",
+				paddingTop: "max(8px, var(--m-safe-top))",
 				paddingLeft: "max(16px, var(--m-safe-left))",
 				paddingRight: "max(16px, var(--m-safe-right))",
-				paddingBottom: "calc(max(0px, var(--m-safe-bottom) - var(--m-kb, 0px)) + 88px)",
+				paddingBottom: "calc(max(0px, var(--m-safe-bottom) - var(--m-kb, 0px)) + clamp(8px, var(--m-vh, 100dvh) - 220px, 88px))",
 			}}
 		>
 			{list.map((t) => (
@@ -115,7 +116,7 @@ export function ToastHost() {
 					key={t.id}
 					role="status"
 					data-exiting={t.exiting ? "true" : undefined}
-					className={`m-selectable pointer-events-auto flex max-w-full items-center gap-2 rounded-m-md px-4 py-3 text-m-sm shadow-m-pop transition-[opacity,transform,translate,scale] duration-(--m-dur-fast) ease-m starting:translate-y-2 starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-y-0 ${
+					className={`m-selectable pointer-events-auto flex min-h-0 max-w-full items-center gap-2 rounded-m-md px-4 py-3 text-m-sm shadow-m-pop transition-[opacity,transform,translate,scale] duration-(--m-dur-fast) ease-m starting:translate-y-2 starting:opacity-0 motion-reduce:transition-opacity motion-reduce:starting:translate-y-0 ${
 						t.exiting ? "pointer-events-none translate-y-1.5 opacity-0 motion-reduce:translate-y-0" : "translate-y-0 opacity-100"
 					} ${
 						t.kind === "error" ? "bg-m-danger-bg text-m-danger" : "bg-m-text text-m-bg"
@@ -123,17 +124,19 @@ export function ToastHost() {
 				>
 					{t.kind === "success" && <CircleCheck size={16} className="shrink-0" />}
 					{t.kind === "error" && <CircleAlert size={16} className="shrink-0" />}
-						<span className="min-w-0 whitespace-pre-wrap break-words">{t.text}</span>
-						{(t.action || t.busy) && (
-							<button
-								type="button"
-								disabled={t.busy}
-								onClick={() => void runAction(t.id)}
-								className="min-h-11 min-w-11 shrink-0 whitespace-nowrap rounded-m-pill px-3 font-semibold disabled:opacity-50"
-							>
-								{t.busy ? "处理中" : t.action?.label}
-							</button>
-						)}
+					<span className="flex min-w-0 flex-col self-stretch overflow-y-auto overscroll-contain">
+						<span className="my-auto shrink-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{t.text}</span>
+					</span>
+					{(t.action || t.busy) && (
+						<button
+							type="button"
+							disabled={t.busy}
+							onClick={() => void runAction(t.id)}
+							className="min-h-11 min-w-11 shrink-0 whitespace-nowrap rounded-m-pill px-3 font-semibold disabled:opacity-50"
+						>
+							{t.busy ? "处理中" : t.action?.label}
+						</button>
+					)}
 				</div>
 			))}
 		</div>

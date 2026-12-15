@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "./IconButton";
 import { readTranslateXY, rubberBand, VelocityTracker } from "./gesturePhysics";
-import { useOverlay, usePresence } from "./overlay";
+import { containOverlayTab, useOverlay, usePresence } from "./overlay";
 
 const CLOSE_DISTANCE = 96;
 const CLOSE_VELOCITY = 0.6;
@@ -212,14 +212,16 @@ export function BottomSheet({
 		if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
 	};
 
-	const handle = <div aria-hidden className="mx-auto mt-2 h-[5px] w-9 rounded-m-pill bg-m-border-strong" />;
+	const handle = <div aria-hidden className="m-sheet-grip mx-auto mt-2 h-[5px] w-9 rounded-m-pill bg-m-border-strong" />;
 
 	return createPortal(
 		<div
 			aria-hidden={!open || undefined}
+			inert={!open}
 			className={`fixed inset-x-0 z-(--z-sheet) ${open ? "" : "pointer-events-none"}`}
 			style={{
-				top: "var(--m-vv-top, 0px)",
+				container: "mobile-sheet / size",
+					top: "var(--m-vv-top, 0px)",
 				height: "var(--m-vh, 100dvh)",
 			}}
 		>
@@ -235,6 +237,7 @@ export function BottomSheet({
 				aria-modal={isTopModal ? "true" : undefined}
 				aria-label={ariaLabel ?? (typeof activeTitle === "string" ? activeTitle : undefined)}
 				tabIndex={-1}
+				onKeyDown={isTopModal ? containOverlayTab : undefined}
 				data-visible={visible ? "true" : "false"}
 				className={`m-sheet-surface absolute inset-x-0 bottom-0 flex flex-col overflow-hidden rounded-t-m-xl bg-m-bg-elev text-m-text outline-none ${visible ? "translate-y-0" : "translate-y-full"} ${className}`}
 				style={{
@@ -256,18 +259,18 @@ export function BottomSheet({
 				>
 					{handle}
 					{fullHeight ? (
-						<>
+						<div className="m-sheet-heading">
 							<div className="flex items-center justify-end gap-1 px-3 pt-1">
 								{headerRight}
 								<IconButton variant="filled" icon={<X size={20} />} label="关闭" onClick={onClose} />
 							</div>
 							{activeTitle != null && (
-								<div className="px-5 pt-1 pb-3">
+								<div className="m-sheet-title px-5 pt-1 pb-3">
 									<h2 className="text-m-title font-medium break-words">{activeTitle}</h2>
 									{activeSubtitle != null && <div className="mt-1 text-m-sm break-words text-m-text-3">{activeSubtitle}</div>}
 								</div>
 							)}
-						</>
+						</div>
 					) : activeTitle != null ? (
 						<div className="px-12 pt-3 pb-2 text-center">
 							<h2 className="text-m-md font-semibold break-words">{activeTitle}</h2>
@@ -286,7 +289,7 @@ export function BottomSheet({
 					onPointerCancel={onUp}
 					onLostPointerCapture={onUp}
 				>{activeChildren}</div>
-				{activeFooter != null && <div className="shrink-0 px-4 pt-2 pb-3">{activeFooter}</div>}
+				{activeFooter != null && <div className="m-sheet-footer shrink-0 px-4 pt-2 pb-3">{activeFooter}</div>}
 			</div>
 		</div>,
 		document.body,

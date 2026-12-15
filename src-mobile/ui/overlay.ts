@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { nav } from "../core/nav";
 
 /**
@@ -98,9 +98,39 @@ export function useOverlay(open: boolean, onClose: () => void): boolean {
 			notifyStack();
 			unlock();
 			disposeLayer();
-			if (lockCount === 0 && previous?.isConnected) previous.focus({ preventScroll: true });
+			if (lockCount === 0 && previous?.isConnected) {
+				previous.focus({ preventScroll: true });
+				// React may restore the old selection after layout cleanup. Never leave
+				// focus in an exiting inert portal, or steal it from a new surface.
+				queueMicrotask(() => {
+					if (lockCount === 0 && previous.isConnected && document.activeElement?.closest("[inert]")) {
+						previous.focus({ preventScroll: true });
+					}
+				});
+			}
 		};
 	}, [open]);
 
 	return open && isTop;
+}
+
+/** Keep hardware-keyboard focus within the active surface, not in a child portal. */
+export function containOverlayTab(e: ReactKeyboardEvent<HTMLDivElement>): void {
+	if (e.key !== "Tab" || e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return;
+	const panel = e.currentTarget;
+	const targets = Array.from(panel.querySelectorAll<HTMLElement>(
+		"button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])",
+	)).filter((target) => target.tabIndex >= 0 && !target.closest("[inert],[hidden],[aria-hidden='true']"));
+	const first = targets[0];
+	const last = targets[targets.length - 1];
+	if (!first || !last) {
+		e.preventDefault();
+		panel.focus({ preventScroll: true });
+	} else if (e.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
+		e.preventDefault();
+		last.focus();
+	} else if (!e.shiftKey && document.activeElement === last) {
+		e.preventDefault();
+		first.focus();
+	}
 }
