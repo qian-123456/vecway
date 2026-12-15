@@ -607,7 +607,7 @@ class EndpointManager(
                 baseUrl = url,
                 channel = channel,
                 method = "GET",
-                path = "/api/left/device",
+                path = "/api/device",
                 headers = mapOf("Accept" to "application/json"),
                 body = null,
                 bearerToken = creds.deviceToken,
