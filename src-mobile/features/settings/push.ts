@@ -1,5 +1,5 @@
 import { api } from "../../core/api";
-import { nav } from "../../core/nav";
+import { nav, parseRoute } from "../../core/nav";
 import type { NativePushStatus } from "../../core/nativeBridge";
 
 /** Why web push cannot be used in the current page, or `null` when it can. */
@@ -121,7 +121,11 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
 			const d = e.data as { type?: string; url?: string } | null;
 			if (d?.type !== "omp-navigate" || typeof d.url !== "string") return;
 			const i = d.url.indexOf("#");
-			if (i >= 0) nav.push(d.url.slice(i + 1));
+			if (i < 0) return;
+			const path = d.url.slice(i + 1);
+			// The fallback reuses this page (and its reading positions). Opening a
+			// notification targets the latest message, not an earlier bookmark.
+			nav.push(!path.includes("?") && parseRoute(path).name === "chat" ? `${path}?latest=1` : path);
 		});
 		return reg;
 	});

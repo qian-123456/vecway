@@ -81,6 +81,25 @@ describe("service worker", () => {
 		expect(openWindow).toHaveBeenLastCalledWith("https://phone.example/");
 	});
 
+	it("targets the latest reply on warm chat notifications without overriding explicit links", async () => {
+		const { nav } = await import("../../core/nav");
+		const { registerServiceWorker } = await import("./push");
+		const push = vi.spyOn(nav, "push").mockImplementation(() => {});
+		const serviceWorker = Object.assign(new EventTarget(), { register: async () => ({}) });
+		vi.stubGlobal("navigator", { serviceWorker });
+		await registerServiceWorker();
+		const notify = (url: string) => serviceWorker.dispatchEvent(
+			new MessageEvent("message", { data: { type: "omp-navigate", url } }),
+		);
+		notify("#/s/a");
+		expect(push).toHaveBeenLastCalledWith("/s/a?latest=1");
+		notify("#/s/a?entry=x");
+		expect(push).toHaveBeenLastCalledWith("/s/a?entry=x");
+		notify("#/s/a/files");
+		expect(push).toHaveBeenLastCalledWith("/s/a/files");
+		push.mockRestore();
+	});
+
 	it("asks the page to route when navigate() is refused", async () => {
 		const focus = vi.fn(async () => {});
 		const client: FakeClient = {
