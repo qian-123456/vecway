@@ -19,6 +19,25 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 describe("ComposerCapsule", () => {
+	it("gives the editor its own target and leaves edits unsent until explicit send", async () => {
+		const onSend = vi.fn();
+		render(<ComposerCapsule placeholder="消息" onPlus={vi.fn()} onSend={onSend} />);
+		const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+		expect(screen.queryByRole("button", { name: "全屏编辑消息" })).toBeNull();
+		await act(async () => {
+			fireEvent.input(field, { target: { value: "粘贴一段比较长的中文" } });
+			await frame();
+		});
+		const expand = screen.getByRole("button", { name: "全屏编辑消息" });
+		expect(expand.classList.contains("absolute")).toBe(false);
+		fireEvent.click(expand);
+		const editor = screen.getByRole("textbox", { name: "全屏编辑消息内容" });
+		fireEvent.change(editor, { target: { value: "保留编辑" } });
+		fireEvent.click(screen.getByRole("button", { name: "完成" }));
+		expect(field.value).toBe("保留编辑");
+		expect(onSend).not.toHaveBeenCalled();
+	});
+
 	it("renders split model and thinking triggers plus compact context when the keyboard is closed", () => {
 		const onModel = vi.fn();
 		const onThinking = vi.fn();

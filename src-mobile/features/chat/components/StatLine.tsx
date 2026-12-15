@@ -28,28 +28,29 @@ function CacheIcon() {
 export const StatLine = memo(function StatLine({
 	stat,
 	onOpen,
-	omitTime = false,
+	replyTime,
 	className = "",
 }: {
 	stat: RequestStat;
 	onOpen: (stat: RequestStat, anchorEl?: HTMLElement | null) => void;
-	omitTime?: boolean;
+	replyTime?: string;
 	className?: string;
 }) {
 	const failed = formatFailedRequest(stat);
+	// The answer footer already carries the completion time. Keep a single
+	// tappable timestamp even when the provider returned no token statistics.
+	const omitTime = !!replyTime;
 	const parts = useMemo(() => {
 		if (failed) return [];
 		const primary = formatDesktopStatParts(stat, { omitTime });
 		if (primary.length > 0) return primary;
-		const fallback = formatDesktopStatParts(stat, {
+		return formatDesktopStatParts(stat, {
 			omitTime,
 			includeDuration: true,
 			includeCost: true,
 		});
-		if (fallback.length > 0) return fallback;
-		return omitTime ? formatDesktopStatParts(stat, { omitTime: false }) : [];
 	}, [failed, stat, omitTime]);
-	if (!failed && parts.length === 0) return null;
+	if (!failed && !replyTime && parts.length === 0) return null;
 	const ariaSummary = failed
 		? [omitTime ? null : failed.time, failed.label, failed.wait, failed.reason].filter(Boolean).join(" ")
 		: parts.map((p) => (p.field === "cache" ? `缓存 ${p.text}` : `${p.glyph}${p.text}`)).join(" ");
@@ -57,10 +58,11 @@ export const StatLine = memo(function StatLine({
 	return (
 		<button
 			type="button"
-			aria-label={`请求详情：${ariaSummary}`}
+			aria-label={`请求详情：${[replyTime, ariaSummary].filter(Boolean).join(" ")}`}
 			onClick={(e) => onOpen(stat, e.currentTarget)}
-			className={`-mx-1 inline-flex w-fit min-w-0 max-w-full flex-wrap items-baseline gap-x-2 rounded-md px-1 py-0.5 text-left font-m-mono text-[11px] leading-5 tabular-nums transition-colors active:bg-m-surface-hover ${className}`}
+			className={`inline-flex min-h-11 w-fit min-w-11 max-w-full flex-wrap items-center gap-x-2 rounded-md py-0.5 text-left font-m-mono text-[11px] leading-5 tabular-nums transition-colors active:bg-m-surface-hover ${className}`}
 		>
+			{replyTime && <span title="回复时间" className="text-m-text-quiet">{replyTime}</span>}
 			{failed ? (
 				<>
 					{!omitTime && failed.time && <span className="text-m-text-faint">{failed.time}</span>}

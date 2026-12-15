@@ -622,24 +622,21 @@ export const TurnView = memo(function TurnView({
 					)}
 					{!running && <TurnDiffCard steps={steps} cwd={sessionCwd} />}
 					{answerText && !running && (
-						<>
-							{answerStat && (
-								<div className="mt-1.5">
-									<StatLine stat={answerStat.stat} omitTime onOpen={openStat} />
-								</div>
+						<div className="mt-1.5 flex flex-wrap items-center gap-x-1 text-[11px] text-m-text-3">
+							{answerStat ? (
+								<StatLine stat={answerStat.stat} replyTime={answerClock} onOpen={openStat} />
+							) : answerClock && (
+								<span className="shrink-0 tabular-nums leading-5 text-m-text-quiet" title="回复时间">
+									{answerClock}
+								</span>
 							)}
-							<div className="mt-1.5 flex items-center gap-1 text-[11px] text-m-text-3">
-								{answerClock && (
-									<span className="mr-1 shrink-0 tabular-nums leading-5 text-m-text-quiet" title="回复时间">
-										{answerClock}
-									</span>
-								)}
+							<div className="flex shrink-0 items-center gap-1">
 								<button
 									type="button"
 									aria-label="复制"
 									title="复制"
 									onClick={() => void copyAnswer()}
-									className="m-press -mx-1.5 -my-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+									className="m-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
 								>
 									<Copy size={14} strokeWidth={1.75} />
 								</button>
@@ -648,12 +645,12 @@ export const TurnView = memo(function TurnView({
 									aria-label="更多操作"
 									title="更多操作"
 									onClick={(e) => openActions(target, e.currentTarget)}
-									className="m-press -mx-1.5 -my-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+									className="m-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
 								>
 									<Ellipsis size={14} strokeWidth={1.75} />
 								</button>
 							</div>
-						</>
+						</div>
 					)}
 				</div>
 			)}

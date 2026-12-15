@@ -16,8 +16,8 @@ export interface ComposerApi {
 	insert(text: string): void;
 }
 
-/** One 24px text line plus pt-3 (12px) and pb-1.5 (6px). */
-const LINE_PX = 42;
+/** One 24px line + symmetric 10px padding, centred on the adjacent 44px controls. */
+const LINE_PX = 44;
 const MAX_INPUT = "calc(var(--m-vh, 100dvh) * 0.4 - 64px)";
 
 // The composer container is the rounded surface; model, thinking, context, and voice stay shell-free.
@@ -95,7 +95,6 @@ export function ComposerCapsule({
 	const composing = useRef(false);
 	const raf = useRef(0);
 	const [hasText, setHasText] = useState(() => initialText.trim() !== "");
-	const [tall, setTall] = useState(false);
 	const [expandOpen, setExpandOpen] = useState(false);
 	const [expandDraft, setExpandDraft] = useState("");
 	const cb = useRef({ onSync, onInput, onUnmount, onCanSendChange });
@@ -111,7 +110,6 @@ export function ComposerCapsule({
 		const nextH = Math.max(LINE_PX, scrollH);
 		el.style.height = `${nextH}px`;
 		el.scrollTop = scrollTop;
-		setTall(nextH > LINE_PX + 18);
 	}, []);
 
 	/** One frame-coalesced pass; never change layout or sync drafts during IME composition. */
@@ -153,7 +151,7 @@ export function ComposerCapsule({
 		});
 		observer.observe(el);
 		return () => observer.disconnect();
-	}, [measure, top]);
+	}, [hasText, measure, top]);
 
 	const insert = useCallback(
 		(text: string) => {
@@ -247,15 +245,15 @@ export function ComposerCapsule({
 						disabled={stopping}
 						aria-label={stopping ? "正在停止" : "停止"}
 						onClick={onStop}
-						className="m-press rounded-full bg-m-danger-bg px-2.5 py-0.5 font-medium whitespace-nowrap text-m-danger active:opacity-80 disabled:opacity-60"
+						className="m-press min-h-11 min-w-11 px-2.5 font-medium whitespace-nowrap text-m-danger active:opacity-80 disabled:opacity-60"
 					>
 						{stopping ? "正在停止" : "停止"}
 					</button>
 				</div>
 			)}
-			<div className="relative flex flex-col rounded-(--m-composer-radius) border border-m-composer-border bg-m-composer-bg shadow-m-composer backdrop-blur-xl transition-[border-color,background-color] duration-(--m-dur-fast) focus-within:border-m-border-strong">
-				{top != null && <div className="max-h-[26vh] overflow-y-auto overscroll-contain p-2.5 pb-0">{top}</div>}
-				<div className="flex min-h-12 items-end px-1 py-0.5">
+			<div className="relative flex flex-col rounded-(--m-composer-radius) border border-m-composer-border bg-m-composer-bg shadow-m-composer transition-[border-color,background-color] duration-(--m-dur-fast) focus-within:border-m-border-strong">
+				{top != null && <div className="max-h-[max(64px,calc(var(--m-vh,100dvh)*0.24))] overflow-y-auto overscroll-contain px-2 pt-2">{top}</div>}
+				<div className="flex min-h-14 items-end p-1.5">
 					<button
 						type="button"
 						aria-label="添加"
@@ -266,10 +264,10 @@ export function ComposerCapsule({
 						className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
 					>
 						<span className="flex h-8 w-8 items-center justify-center rounded-full text-m-text-2 transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2">
-							<Plus size={18} strokeWidth={2} />
+							<Plus size={21} strokeWidth={2} />
 						</span>
 					</button>
-					<div className="relative flex min-w-0 flex-1 items-start">
+					<div className="flex min-w-0 flex-1 items-start">
 						<textarea
 							ref={ta}
 							rows={1}
@@ -302,14 +300,14 @@ export function ComposerCapsule({
 								if (!e.repeat) submit();
 							}}
 							style={{ maxHeight: MAX_INPUT, outline: "none", boxShadow: "none" }}
-							className={`m-selectable min-h-[42px] w-full min-w-0 resize-none bg-transparent pt-3 pb-1.5 pl-1 text-m-md leading-6 text-m-text outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 placeholder:text-m-text-3 ${hasText || tall ? "pr-10" : "pr-1"}`}
+							className="m-selectable min-h-11 min-w-0 flex-1 resize-none bg-transparent px-1 py-2.5 text-m-md leading-6 text-m-text placeholder:text-m-text-3"
 						/>
-						{(hasText || tall) && (
+						{hasText && (
 							<button
 								type="button"
 								aria-label="全屏编辑消息"
 								onClick={openExpand}
-								className="m-press absolute top-1.5 right-1.5 flex h-9 w-9 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+								className="m-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
 							>
 								<Maximize2 size={14} strokeWidth={1.85} />
 							</button>
@@ -330,7 +328,7 @@ export function ComposerCapsule({
 									: "text-m-text-2 hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2"
 							}`}
 						>
-							{transcribing ? <Spinner size={15} /> : recording ? <Square size={12} fill="currentColor" /> : <Mic size={17} />}
+							{transcribing ? <Spinner size={15} /> : recording ? <Square size={12} fill="currentColor" /> : <Mic size={19} />}
 						</span>
 					</button>
 
@@ -344,7 +342,7 @@ export function ComposerCapsule({
 							onClick={onStop}
 							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-65"
 						>
-							<span className="flex h-8 w-8 items-center justify-center rounded-full bg-m-text text-m-bg transition-[transform,scale] duration-(--m-dur-press) ease-m active:scale-95">
+							<span className="flex size-[38px] items-center justify-center rounded-full bg-m-text text-m-bg transition-[transform,scale] duration-(--m-dur-press) ease-m active:scale-95">
 								{stopping ? <Spinner size={14} /> : <Square size={11} fill="currentColor" />}
 							</span>
 						</button>
@@ -358,13 +356,13 @@ export function ComposerCapsule({
 							className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full disabled:cursor-not-allowed"
 						>
 							<span
-								className={`flex h-8 w-8 items-center justify-center rounded-full transition-[background-color,color,transform,scale,opacity] duration-(--m-dur-press) ease-m ${
+								className={`flex size-[38px] items-center justify-center rounded-full transition-[background-color,color,transform,scale,opacity] duration-(--m-dur-press) ease-m ${
 									canSend
 										? "cursor-pointer bg-m-text text-m-bg shadow-xs active:scale-95"
 										: "bg-m-surface-2 text-m-text-3"
 								}`}
 							>
-								{busy ? <Spinner size={15} /> : <ArrowUp size={16} strokeWidth={2.25} />}
+								{busy ? <Spinner size={15} /> : <ArrowUp size={19} strokeWidth={2.25} />}
 							</span>
 						</button>
 					)}
@@ -376,16 +374,16 @@ export function ComposerCapsule({
 						aria-hidden={keyboardOpen || undefined}
 						inert={keyboardOpen}
 					>
-						<div className="flex min-w-0 items-center gap-0.5 px-2 pb-1 text-xs">
+						<div className="flex min-w-0 items-center gap-0.5 px-1.5 pb-1 text-m-xs">
 							{hasModel && (
 								<button
 									type="button"
 									aria-label={`当前模型：${modelName}，点击切换`}
 									onClick={(e) => onModel?.(e.currentTarget)}
 									disabled={!onModel}
-									className="flex min-h-11 min-w-0 flex-initial items-center gap-1 rounded-m-sm px-2 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
+									className="flex min-h-11 min-w-11 flex-initial items-center gap-1 rounded-m-sm px-2 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
 								>
-									<span className="min-w-0 truncate text-[12.5px] font-medium text-m-text">
+									<span className="min-w-0 truncate text-m-xs font-medium text-m-text">
 										{modelName}
 									</span>
 									{onModel && <ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />}
@@ -397,7 +395,7 @@ export function ComposerCapsule({
 									<span
 										title="这个模型不支持思考，没有可调的思考等级"
 										aria-label="不支持思考"
-										className="inline-flex min-h-11 shrink-0 items-center px-1.5 text-[12px] whitespace-nowrap text-m-text-3 select-none"
+										className="inline-flex min-h-11 shrink-0 items-center px-1.5 text-m-xs whitespace-nowrap text-m-text-3 select-none"
 									>
 										不支持思考
 									</span>
@@ -407,9 +405,9 @@ export function ComposerCapsule({
 										aria-label={`思考强度：${thinkName}，点击切换`}
 										onClick={(e) => (onThinking ?? onModel)?.(e.currentTarget)}
 										disabled={!onThinking && !onModel}
-										className="flex min-h-11 shrink-0 items-center gap-0.5 rounded-m-sm px-1.5 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
+										className="flex min-h-11 min-w-11 shrink-0 items-center gap-0.5 rounded-m-sm px-1.5 text-left transition-[background-color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface/70 active:scale-[0.98] active:bg-m-surface-2 disabled:cursor-default disabled:active:scale-100"
 									>
-										<span className="text-[12px] whitespace-nowrap text-m-text-2">
+										<span className="text-m-xs whitespace-nowrap text-m-text-2">
 											{thinkName}
 										</span>
 										<ChevronDown size={12} className="shrink-0 text-m-text-3" aria-hidden />
@@ -479,7 +477,7 @@ export function ComposerCapsule({
 					</div>
 				}
 			>
-				<div className="flex h-full flex-col px-4 pt-1 pb-4">
+				<div className="m-draft-editor flex h-full min-h-14 flex-col px-4 pt-1 pb-4">
 					<textarea
 						autoFocus
 						value={expandDraft}

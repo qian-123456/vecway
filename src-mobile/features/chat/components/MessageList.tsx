@@ -6,6 +6,7 @@ import { Button } from "../../../ui";
 import { Markdown } from "../../../ui/Markdown";
 import { useChat, useChatUi } from "../ChatContext";
 import type { Item } from "../../../core/types";
+import { capturePosition, readingPosition, rememberPosition, restorePosition } from "../lib/readingPosition";
 import type { Block, Step, Turn } from "../lib/turns";
 import { abbreviateHomePath, getCachedHomeDir } from "../../sessions/NewSessionSheet";
 import { EmptyChatCanvas } from "./EmptyChatCanvas";
@@ -45,10 +46,10 @@ const BlockView = memo(function BlockView({
 	sessionId: string;
 }) {
 	if (block.type === "notice") {
-		return <div className="m-turn px-5 py-3 text-center text-m-xs text-m-text-3">{block.text}</div>;
+		return <div data-reading-id={block.id} className="m-turn px-5 py-3 text-center text-m-xs text-m-text-3">{block.text}</div>;
 	}
 	return (
-		<div className={isLast ? "m-turn-live" : "m-turn"}>
+		<div data-reading-id={block.id} className={isLast ? "m-turn-live" : "m-turn"}>
 			<TurnView turn={block} isLast={isLast} isPlanHost={isPlanHost} sessionId={sessionId} />
 		</div>
 	);
@@ -150,7 +151,15 @@ const MobileStreamingRow = memo(function MobileStreamingRow({
 	);
 });
 
-export function MessageList({ sessionId, onPickDirectory }: { sessionId: string; onPickDirectory?: () => void }) {
+export function MessageList({
+	sessionId,
+	onPickDirectory,
+	openAtLatest = false,
+}: {
+	sessionId: string;
+	onPickDirectory?: () => void;
+	openAtLatest?: boolean;
+}) {
 	const { controller } = useChatUi();
 	const session = useSession(sessionId);
 	const blocks = useChat((s) => s.blocks);
@@ -167,6 +176,8 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	const scrollRef = useRef<HTMLDivElement | null>(null);
 	const contentRef = useRef<HTMLDivElement | null>(null);
 	const stick = useRef(true);
+	const pinnedTop = useRef<number | null>(null);
+	const pendingPosition = useRef(readingPosition(sessionId));
 	const lastCH = useRef(0);
 	const raf = useRef(0);
 	const [showJump, setShowJump] = useState(false);
@@ -178,6 +189,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 		const sc = scrollRef.current;
 		if (!sc) return;
 		sc.scrollTop = sc.scrollHeight;
+		pinnedTop.current = sc.scrollTop;
 		setShowJump(false);
 		setHasUnread(false);
 	}, []);
@@ -185,9 +197,20 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	const onScroll = useCallback(() => {
 		const sc = scrollRef.current;
 		if (!sc) return;
+		// A restored answer can grow the page between our pin and its queued
+		// scroll event. Only ignore that exact offset; a drag must still detach.
+		const ownPin = stick.current && sc.scrollTop === pinnedTop.current;
+		pinnedTop.current = null;
+		if (ownPin) {
+			lastCH.current = sc.clientHeight;
+			return;
+		}
 		const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
 		// A resize (keyboard) also fires scroll; it is not user intent.
-		if (sc.clientHeight === lastCH.current) stick.current = dist < NEAR_BOTTOM_PX;
+		if (sc.clientHeight === lastCH.current) {
+			stick.current = dist < NEAR_BOTTOM_PX;
+			if (!stick.current) pendingPosition.current = null;
+		}
 		lastCH.current = sc.clientHeight;
 		setShowJump(dist >= NEAR_BOTTOM_PX);
 		if (dist < NEAR_BOTTOM_PX) setHasUnread(false);
@@ -221,9 +244,23 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 		};
 	}, [scrollToEnd, onScroll]);
 
+	// Route pages are keyed by session. Capture while the old DOM is still attached;
+	// leaving during a failed/unfinished first fetch must not erase the bookmark.
 	useLayoutEffect(() => {
-		if (loaded) scrollToEnd();
-	}, [loaded, scrollToEnd]);
+		const sc = scrollRef.current;
+		return () => {
+			if (!sc?.clientHeight || pendingPosition.current) return;
+			rememberPosition(sessionId, stick.current ? null : capturePosition(sc, prevTailId.current));
+		};
+	}, [sessionId]);
+
+	useLayoutEffect(() => {
+		if (openAtLatest) {
+			pendingPosition.current = null;
+			stick.current = true;
+		}
+		if (loaded && !pendingPosition.current && stick.current) scrollToEnd();
+	}, [loaded, openAtLatest, scrollToEnd]);
 
 	useLayoutEffect(() => {
 		const added = blocks.length - previousBlockCount.current;
@@ -245,6 +282,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	}, [limit, blocks.length]);
 
 	const jump = () => {
+		pendingPosition.current = null;
 		stick.current = true;
 		scrollToEnd();
 	};
@@ -272,6 +310,31 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 		? `${lastBlock.id}:${lastBlock.type === "turn" ? `${lastBlock.steps.length}:${lastBlock.answer?.text.length ?? 0}` : lastBlock.text.length}`
 		: null;
 
+	useLayoutEffect(() => {
+		const position = pendingPosition.current;
+		const sc = scrollRef.current;
+		if (!position || !loaded || !sc || !blocks.length) return;
+		// Expand the local window only. Never page the server to chase an old ID.
+		const index = blocks.findIndex((block) => block.id === position.blockId);
+		if (index >= 0 && index < hidden) {
+			setLimit(Math.ceil((blocks.length - index) / WINDOW_STEP) * WINDOW_STEP);
+			return;
+		}
+		// A live answer can arrive after its persisted question on reconnect.
+		if (position.paragraph && working && !hasLive && lastBlock?.id === position.blockId &&
+			lastBlock.type === "turn" && !lastBlock.answer) return;
+		pendingPosition.current = null;
+		if (index < 0 || !restorePosition(sc, position)) {
+			scrollToEnd();
+			return;
+		}
+		lastCH.current = sc.clientHeight;
+		stick.current = sc.scrollHeight - sc.scrollTop - sc.clientHeight < NEAR_BOTTOM_PX;
+		setShowJump(!stick.current);
+		prevTailId.current = lastTailKey;
+		setHasUnread(!stick.current && position.tailKey !== lastTailKey);
+	}, [loaded, blocks, hidden, working, hasLive, lastBlock, lastTailKey, scrollToEnd]);
+
 	useEffect(() => {
 		const prev = prevTailId.current;
 		prevTailId.current = lastTailKey;
@@ -283,6 +346,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	const handleLoadOlder = () => {
 		const sc = scrollRef.current;
 		if (!sc || loadingOlder) return;
+		pendingPosition.current = null;
 		if (hidden > 0) {
 			if (prepend.current) return;
 			prepend.current = { height: sc.scrollHeight, top: sc.scrollTop };
@@ -305,7 +369,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	const showLoadOlder = hidden > 0 || hasMoreServer;
 
 	return (
-		<div className="relative flex min-h-0 flex-1 flex-col">
+		<div className="relative flex min-h-0 flex-1 flex-col ps-(--m-safe-left) pe-(--m-safe-right)">
 			{/* Own row with its own height: the capsule can never sit on top of message text. */}
 			<div className="flex shrink-0 justify-end px-4 py-1 empty:hidden">
 				<SubagentCapsule sessionId={sessionId} />
@@ -316,7 +380,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 					<p className="font-medium">消息送达状态未知</p>
 					<p>电脑可能已经收到，系统不会自动重发。请先核对会话记录，再决定是否恢复输入。</p>
 					<p className="whitespace-pre-wrap break-words">{delivery.text}</p>
-					{delivery.atts.map((a) => <p key={a.id}>{a.name}</p>)}
+					{delivery.atts.map((a) => <p key={a.id} className="[overflow-wrap:anywhere]">{a.name}</p>)}
 					<div className="flex flex-wrap gap-2">
 						<Button size="sm" onClick={() => void controller.refresh()}>核对记录</Button>
 						<Button size="sm" onClick={() => void controller.resolveDelivery(true)}>恢复输入</Button>

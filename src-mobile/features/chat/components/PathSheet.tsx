@@ -1,4 +1,5 @@
 import { Copy, FolderInput, FolderOpen } from "lucide-react";
+import { copyText } from "../../../core/lib/format";
 import { nav, paths } from "../../../core/nav";
 import { AnchoredPopover, MenuRow, toast } from "../../../ui";
 
@@ -20,12 +21,8 @@ export function PathSheet({
 }) {
 	const copyPath = async () => {
 		if (!cwd) return;
-		try {
-			await navigator.clipboard.writeText(cwd);
-			toast("路径已复制", { kind: "success" });
-		} catch {
-			toast("复制失败", { kind: "error" });
-		}
+		const ok = await copyText(cwd);
+		toast(ok ? "路径已复制" : "复制失败", { kind: ok ? "success" : "error" });
 	};
 
 	return (

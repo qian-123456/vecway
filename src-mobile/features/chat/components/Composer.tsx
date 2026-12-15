@@ -1,20 +1,20 @@
-import { CalendarClock, Camera, FileText, FolderOpen, GitBranch, ImageOff, ImagePlus, Lightbulb, Monitor, Paperclip, PenLine, RotateCcw, Target, X } from "lucide-react";
+import { CalendarClock, Camera, FolderOpen, GitBranch, ImagePlus, Lightbulb, Monitor, Paperclip, PenLine, Target, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { api, errorMessage } from "../../../core/api";
 import { baseName } from "../../../core/lib/format";
-import { toDataUrl } from "../../../core/lib/images";
 import { nav, paths } from "../../../core/nav";
 import { usePref } from "../../../core/stores/prefs";
 import { useSession, useSessions } from "../../../core/stores/sessions";
-import { BottomSheet, IconButton, MenuRow, openImage, Spinner, Switch, toast, type ViewerImage } from "../../../ui";
+import { BottomSheet, IconButton, MenuRow, Switch, toast } from "../../../ui";
 import { ActionTile } from "../../../ui/ActionTile";
-import { remainingAfterSubmitted, type Attachment } from "../chatStore";
+import { remainingAfterSubmitted } from "../chatStore";
 import { useChat, useChatUi } from "../ChatContext";
 import { contextTone, formatContextPercent, queueChipText, resolveContextPercent } from "../lib/context";
 import { draftBook, takeComposerAction } from "../lib/drafts";
 import { BEHAVIOR_HINT, BEHAVIOR_LABEL, type StreamBehavior } from "../lib/prompt";
 import { commandAction, commandInput, detectSlashQuery, type SlashCmd } from "../lib/slash";
 import { clearUnsent, saveUnsent, UNSENT_DEBOUNCE_MS } from "../lib/unsent";
+import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerCapsule, type ComposerApi } from "./ComposerCapsule";
 import { useKeyboardOpen } from "./ComposerToolbar";
 import { ContextSheet } from "./ContextSheet";
@@ -196,145 +196,18 @@ export function Composer({
 	const queued = queueChipText(cstate?.queue);
 	const close = () => setSheet(null);
 
-	const imageAtts = atts.filter((a) => a.isImage);
-	const fileAtts = atts.filter((a) => !a.isImage);
-	const openComposerPreview = (target: Attachment) => {
-		const gallery: ViewerImage[] = [];
-		let startIndex = -1;
-		for (let i = 0; i < imageAtts.length; i++) {
-			const item = imageAtts[i];
-			const src = item.url || (item.image ? toDataUrl(item.image) : "");
-			if (!src) continue;
-			if (item.id === target.id) startIndex = gallery.length;
-			gallery.push({ src, alt: item.name || `图片 #${i + 1}` });
-		}
-		if (startIndex >= 0 && gallery.length > 0) {
-			openImage(gallery[startIndex], gallery, startIndex);
-		}
-	};
-
-	const attachments =
-		atts.length > 0 ? (
-			<div className="flex flex-col gap-1.5 px-1 pt-0.5 pb-1">
-				{imageAtts.length > 0 && (
-					<div className="flex flex-wrap items-center gap-1.5">
-						{imageAtts.map((a, idx) => {
-							const src = a.url || (a.image ? toDataUrl(a.image) : "");
-							const isErr = a.status === "err";
-							const isUp = a.status === "up";
-							return (
-								<div
-									key={a.id}
-									className={`relative h-[52px] w-[52px] shrink-0 overflow-hidden rounded-m-md border bg-m-surface-2 ${
-										isErr ? "border-m-danger ring-2 ring-m-danger" : "border-m-border"
-									}`}
-								>
-									<button
-										type="button"
-										aria-label={isErr ? `重试上传 ${a.name}` : `预览图片 ${a.name}`}
-										title={isErr ? (a.err ? `上传失败：${a.err}（点击重试）` : "上传失败（点击重试）") : a.name}
-										onClick={() => (isErr ? controller.retryAtt(a.id) : openComposerPreview(a))}
-										className="block h-full w-full overflow-hidden active:opacity-80"
-									>
-										{src ? (
-											<img src={src} alt={a.name} className="block h-full w-full object-cover" />
-										) : (
-											<span className="flex h-full w-full items-center justify-center text-m-text-3">
-												<ImageOff size={18} aria-hidden />
-											</span>
-										)}
-									</button>
-									<span className="pointer-events-none absolute top-0.5 left-0.5 flex h-4 min-w-4 items-center justify-center rounded-m-sm bg-m-bg-elev/90 px-1 font-m-mono text-[10px] font-semibold leading-none text-m-text ring-1 ring-m-border">
-										{idx + 1}
-									</span>
-									{isUp && (
-										<span
-											role="status"
-											aria-label="上传中"
-											className="pointer-events-none absolute inset-0 flex items-center justify-center bg-m-scrim/60 text-m-text"
-										>
-											<Spinner size={15} />
-										</span>
-									)}
-									{isErr && (
-										<span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-0.5 bg-m-danger-bg/85 text-m-danger">
-											<RotateCcw size={13} aria-hidden />
-											<span className="text-[9px] font-medium whitespace-nowrap">重试</span>
-										</span>
-									)}
-									<button
-										type="button"
-										aria-label="移除附件"
-										onClick={(e) => {
-											e.stopPropagation();
-											controller.removeAtt(a.id);
-										}}
-										className="absolute top-0.5 right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-m-pill bg-m-bg-elev/90 text-m-text ring-1 ring-m-border active:scale-95"
-									>
-										<X size={11} strokeWidth={2.5} />
-									</button>
-								</div>
-							);
-						})}
-					</div>
-				)}
-				{fileAtts.length > 0 && (
-					<div className="flex flex-wrap items-center gap-1.5">
-						{fileAtts.map((a) => (
-							<div
-								key={a.id}
-								title={a.status === "err" && a.err ? a.err : a.name}
-								className={`relative flex max-w-[220px] shrink-0 items-center gap-2 rounded-m-md border bg-m-surface-2 py-1.5 pr-7 pl-2 ${
-									a.status === "err" ? "border-m-danger ring-1 ring-m-danger" : "border-m-border"
-								}`}
-							>
-								<span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-m-sm bg-m-surface text-m-text-2">
-									<FileText size={16} />
-								</span>
-								<span className="flex min-w-0 flex-1 flex-col">
-									<span className="truncate text-m-xs text-m-text">{a.name}</span>
-									{a.status === "up" && (
-										<span className="flex items-center gap-1 text-[11px] whitespace-nowrap text-m-text-3">
-											<Spinner size={11} />
-											上传中
-										</span>
-									)}
-									{a.status === "err" && (
-										<button
-											type="button"
-											onClick={() => controller.retryAtt(a.id)}
-											className="inline-flex items-center gap-1 text-left text-[11px] font-medium whitespace-nowrap text-m-danger active:opacity-75"
-										>
-											<RotateCcw size={10} aria-hidden />
-											<span>上传失败，点击重试</span>
-										</button>
-									)}
-								</span>
-								<button
-									type="button"
-									aria-label="移除附件"
-									onClick={() => controller.removeAtt(a.id)}
-									className="absolute top-1 right-1 flex h-4.5 w-4.5 items-center justify-center rounded-m-pill bg-m-bg-elev/90 text-m-text-2 ring-1 ring-m-border active:scale-95"
-								>
-									<X size={11} strokeWidth={2.5} />
-								</button>
-							</div>
-						))}
-					</div>
-				)}
-			</div>
-		) : undefined;
+	const attachments = atts.length > 0 ? (
+		<ComposerAttachments attachments={atts} onRemove={(id) => controller.removeAtt(id)} onRetry={(id) => controller.retryAtt(id)} />
+	) : undefined;
 
 	const showEarBar = working || planOn || automationOn || Boolean(goal) || Boolean(queued);
 
 	return (
 		<div
 			ref={composerRef}
-			className="relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent pt-1.5"
+			className="m-composer-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent pt-1.5"
 			style={{
 				paddingBottom: kbOpen ? "8px" : "calc(var(--m-safe-bottom) + 8px)",
-				paddingInlineStart: "calc(var(--m-safe-left) + 12px)",
-				paddingInlineEnd: "calc(var(--m-safe-right) + 12px)",
 			}}
 		>
 			{slashQuery !== null && sheet === null && <SlashPopup sessionId={sessionId} query={slashQuery} onPick={pickCommand} />}
@@ -362,15 +235,15 @@ export function Composer({
 			)}
 
 			{showEarBar && (
-				<div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 text-m-xs">
-					<div className="m-noscrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-x-2.5 overflow-x-auto py-0.5">
+				<div className="flex items-center justify-between gap-2 px-2.5 text-m-xs">
+					<div className="m-noscrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-x-3 overflow-x-auto">
 						{working && (
 							<button
 								type="button"
 								aria-label={`发送方式：${BEHAVIOR_LABEL[behavior]}，点击切换`}
 								title={BEHAVIOR_HINT[behavior]}
 								onClick={() => setBehavior(behavior === "followUp" ? "steer" : "followUp")}
-								className="inline-flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap text-m-text active:opacity-70"
+								className="inline-flex min-h-11 min-w-11 shrink-0 items-center gap-1.5 font-medium whitespace-nowrap text-m-text active:opacity-70"
 							>
 								<span aria-hidden className="size-1.5 shrink-0 rounded-full bg-m-accent m-pulse" />
 								<span>{BEHAVIOR_LABEL[behavior]} ⇄</span>
@@ -380,7 +253,7 @@ export function Composer({
 							<button
 								type="button"
 								onClick={() => void togglePlan()}
-								className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
+								className="inline-flex min-h-11 min-w-11 shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
 							>
 								<Lightbulb size={12} className="shrink-0 text-m-accent" aria-hidden />
 								<span>规划模式</span>
@@ -391,7 +264,7 @@ export function Composer({
 							<button
 								type="button"
 								onClick={() => void toggleAutomation()}
-								className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
+								className="inline-flex min-h-11 min-w-11 shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
 							>
 								<CalendarClock size={12} className="shrink-0 text-m-accent" aria-hidden />
 								<span>定制自动化</span>
@@ -402,7 +275,7 @@ export function Composer({
 							<button
 								type="button"
 								onClick={() => setSheet("goal")}
-								className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
+								className="inline-flex min-h-11 min-w-11 shrink-0 items-center gap-1 whitespace-nowrap text-m-text-2 active:text-m-text"
 							>
 								<Target size={12} className="shrink-0 text-m-text-3" aria-hidden />
 								<span>目标</span>
@@ -418,7 +291,7 @@ export function Composer({
 							disabled={stopping}
 							aria-label={stopping ? "正在停止" : "停止"}
 							onClick={() => void controller.stop()}
-							className="shrink-0 px-1 py-0.5 font-medium whitespace-nowrap text-m-danger active:opacity-70 disabled:opacity-60"
+							className="min-h-11 min-w-11 shrink-0 px-1 font-medium whitespace-nowrap text-m-danger active:opacity-70 disabled:opacity-60"
 						>
 							{stopping ? "正在停止" : "停止"}
 						</button>
@@ -464,7 +337,7 @@ export function Composer({
 			<input ref={fileGallery} type="file" accept="image/*" multiple hidden onChange={(e) => pickFiles(e, controller, true)} />
 
 			{/* Native photo/gallery inputs share the existing attachment upload and error flow. */}
-			<BottomSheet open={sheet === "plus"} onClose={close}>
+			<BottomSheet ariaLabel="添加内容" open={sheet === "plus"} onClose={close}>
 				<div className="grid grid-cols-4 gap-2 px-4 pt-1">
 					<ActionTile icon={<Camera size={22} strokeWidth={1.75} />} label="拍照" onClick={() => { close(); fileCamera.current?.click(); }} />
 					<ActionTile icon={<ImagePlus size={22} strokeWidth={1.75} />} label="相册" onClick={() => { close(); fileGallery.current?.click(); }} />
@@ -504,7 +377,7 @@ export function Composer({
 						hint={goal ? `${goalLabel(goal)}：${goal.objective}` : "设定持续推进的任务目标"}
 						onClick={() => setSheet("goal")}
 					/>
-					<div className="flex min-h-13 w-full items-center gap-3.5 py-1.5 pr-4 pl-5">
+					<div className="flex min-h-13 w-full items-center gap-4 px-5 py-1.5">
 						<span className="flex w-6 shrink-0 items-center justify-center text-m-text-2">
 							<Lightbulb size={21} strokeWidth={1.75} />
 						</span>
@@ -514,7 +387,7 @@ export function Composer({
 						</span>
 						<Switch label="规划模式" checked={planOn} onChange={() => void togglePlan()} />
 					</div>
-					<div className="flex min-h-13 w-full items-center gap-3.5 py-1.5 pr-4 pl-5">
+					<div className="flex min-h-13 w-full items-center gap-4 px-5 py-1.5">
 						<span className="flex w-6 shrink-0 items-center justify-center text-m-text-2">
 							<CalendarClock size={21} strokeWidth={1.75} />
 						</span>

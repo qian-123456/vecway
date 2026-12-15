@@ -176,7 +176,7 @@ const ApprovalCard = memo(function ApprovalCard({ entry }: { entry: PendingEntry
 							type="button"
 							aria-expanded={detailOpen}
 							onClick={() => setDetailOpen((v) => !v)}
-							className="mb-1.5 inline-flex items-center gap-1 text-m-xs font-medium text-m-text-2 active:opacity-70"
+							className="mb-1.5 inline-flex min-h-11 items-center gap-1 text-m-xs font-medium text-m-text-2 active:opacity-70"
 						>
 							{detailOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
 							{detailOpen ? "收起详情" : "查看详情"}
@@ -517,16 +517,16 @@ export function PendingCards() {
 	return (
 		<>
 			{/* Compact bottom action banner above composer so conversation history is never crushed */}
-			<div className="shrink-0 px-3.5 pt-1 pb-1.5">
+			<div className="m-composer-dock shrink-0 pt-1 pb-1.5">
 				<div
-					className={`flex min-h-11 items-center gap-2 rounded-m-md border px-3 py-1.5 shadow-m-card ${
+					className={`flex min-h-11 items-center gap-2 rounded-m-md border px-2 py-1 shadow-m-card ${
 						banner.isApproval ? "border-m-warn-border bg-m-warn-bg" : "border-m-border bg-m-card"
 					}`}
 				>
 					<button
 						type="button"
 						onClick={() => setDismissedKey(null)}
-						className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-75"
+						className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left active:opacity-75"
 					>
 						<span className={`flex shrink-0 ${banner.isApproval ? "text-m-warn" : "text-m-accent"}`}>
 							{banner.isApproval ? <ShieldCheck size={17} strokeWidth={2} /> : <MessageCircleQuestion size={17} strokeWidth={2} />}
@@ -548,7 +548,7 @@ export function PendingCards() {
 								type="button"
 								disabled={quickBusy}
 								onClick={() => void quickRespond(false)}
-								className="rounded-m-pill bg-m-surface px-2.5 py-1 text-m-xs font-medium text-m-text active:bg-m-surface-2 disabled:opacity-40"
+								className="min-h-11 min-w-11 rounded-m-md bg-m-surface px-2.5 py-1 text-m-xs whitespace-nowrap font-medium text-m-text active:bg-m-surface-2 disabled:opacity-40"
 							>
 								拒绝
 							</button>
@@ -556,7 +556,7 @@ export function PendingCards() {
 								type="button"
 								disabled={quickBusy}
 								onClick={() => void quickRespond(true)}
-								className="rounded-m-pill bg-m-text px-2.5 py-1 text-m-xs font-medium text-m-bg active:opacity-85 disabled:opacity-40"
+								className="min-h-11 min-w-11 rounded-m-md bg-m-text px-2.5 py-1 text-m-xs whitespace-nowrap font-medium text-m-bg active:opacity-85 disabled:opacity-40"
 							>
 								允许
 							</button>
