@@ -39,7 +39,7 @@ import { abbreviateHomePath } from "../sessions/NewSessionSheet";
 import type { SessionTree, Subgroup } from "../sessions/tree";
 import { LoadGate, Loading } from "./PanelState";
 import { useLoad } from "./hooks";
-import { splitPath, type GitFile } from "./pure";
+import { splitPath, stageState, type GitFile } from "./pure";
 import { useRightDrawer } from "./rightDrawerStore";
 
 interface GitStatus {
@@ -48,6 +48,35 @@ interface GitStatus {
 	files: GitFile[];
 	truncated?: boolean;
 }
+type CommitScope = "staged" | "all";
+interface CommitTarget {
+	base: string;
+	scope: CommitScope;
+	status: GitStatus;
+}
+
+function allChangesLabel(files: GitFile[]) {
+	const untracked = files.filter((file) => file.status === "??").length;
+	const count = files.length;
+	if (files.every((file) => stageState(file) === "staged")) return `仅提交已暂存的 ${count} 个文件`;
+	return `将暂存并提交全部 ${count} 个文件${untracked ? `，含 ${untracked} 个未跟踪文件` : ""}`;
+}
+
+// /status exposes paths and porcelain flags, not a content hash. Recheck what we
+// can before writing; this does not lock the index against concurrent edits.
+function commitScopeChanged(target: CommitTarget, latest: GitStatus) {
+	if (!latest.isRepo || latest.truncated || !Array.isArray(latest.files) || latest.branch !== target.status.branch) return true;
+	const signature = (files: GitFile[]) => files
+		.filter((file) => target.scope === "all" || stageState(file) !== "unstaged")
+		.map((f) => JSON.stringify(target.scope === "staged"
+			? [f.path, f.index ?? f.status]
+			: [f.path, f.index, f.worktree, f.status, f.staged, f.unstaged]))
+		.sort();
+	const expected = signature(target.status.files);
+	const current = signature(latest.files);
+	return !current.length || current.length !== expected.length || current.some((entry, i) => entry !== expected[i]);
+}
+
 interface Commit {
 	sha: string;
 	short: string;
@@ -201,6 +230,8 @@ export function GitPanel({
 	const [showRemoteBranches, setShowRemoteBranches] = useState(false);
 
 	const [commitOpen, setCommitOpen] = useState(false);
+	const [commitTarget, setCommitTarget] = useState<CommitTarget | null>(null);
+	const [scopeChanged, setScopeChanged] = useState(false);
 	const [message, setMessage] = useState("");
 	const [op, setOpState] = useState<GitOp>({ kind: "idle" });
 	const opRef = useRef<GitOp>({ kind: "idle" });
@@ -304,8 +335,11 @@ export function GitPanel({
 	}, [logState.data]);
 
 	const activeTab: GitTab = manualTab ?? (files.length > 0 ? "changes" : "commits");
-	const stagedCount = useMemo(() => files.filter((f) => f.staged).length, [files]);
+	const stagedCount = useMemo(() => files.filter((f) => stageState(f) !== "unstaged").length, [files]);
 	const unstagedCount = useMemo(() => files.filter((f) => f.unstaged || f.status === "??").length, [files]);
+	const mixed = stagedCount > 0 && unstagedCount > 0;
+	const stagedOnly = commitTarget?.scope === "staged";
+	const targetFiles = commitTarget?.status.files ?? files;
 	const currentBranchInfo = useMemo(
 		() => branches?.find((b) => b.isCurrentWorktree) ?? null,
 		[branches],
@@ -324,16 +358,29 @@ export function GitPanel({
 	const fileOperating = op.kind === "fileOp";
 	const busy = op.kind !== "idle";
 
-	const stageAndCommit = async (msg: string) => {
-		const pendingPaths = files.filter((f) => f.unstaged || f.status === "??").map((f) => f.path);
-		if (pendingPaths.length > 0) {
-			await api("POST", `${base}/stage`, { paths: pendingPaths });
+	// Freeze the scope at the user's choice. Refreshes must not silently turn a
+	// staged-only commit into "stage everything", even when the index empties.
+	const commit = async (target: CommitTarget, msg: string) => {
+		const latest = await api<GitStatus>("GET", `${target.base}/status`);
+		if (commitScopeChanged(target, latest)) {
+			setMessage(msg);
+			setCommitOpen(true);
+			setScopeChanged(true);
+			setCommitError("分支或提交范围已变化。请返回核对最新改动后再提交。");
+			refreshAll();
+			return;
 		}
-		await api("POST", `${base}/commit`, { message: msg });
+		if (target.scope === "all") {
+			const paths = target.status.files.filter((f) => f.unstaged || f.status === "??").map((f) => f.path);
+			if (paths.length > 0) await api("POST", `${target.base}/stage`, { paths });
+		}
+		// Git commits the existing index. Even re-adding just the staged *paths*
+		// would also capture unstaged hunks in partially staged files.
+		await api("POST", `${target.base}/commit`, { message: msg });
 		setCommitOpen(false);
 		setMessage("");
 		userEditedRef.current = false;
-		toast(statusState.data?.truncated ? "已提交当前列表内改动" : "已提交全部改动", { kind: "success" });
+		toast(target.scope === "staged" ? "已提交暂存区改动" : "已提交全部改动", { kind: "success" });
 		refreshAll();
 	};
 
@@ -359,8 +406,12 @@ export function GitPanel({
 		}
 	};
 
-	const saveWithAi = async () => {
-		if (opRef.current.kind !== "idle") return;
+	const saveWithAi = async (status: GitStatus) => {
+		if (opRef.current.kind !== "idle" || mixed || status.truncated) return;
+		const target: CommitTarget = { base, scope: "all", status };
+		setCommitTarget(target);
+		setScopeChanged(false);
+		setMessage("");
 		const mine = ++opSeq.current;
 		setOp({ kind: "aiSaving", seq: mine });
 		setCommitError(null);
@@ -372,7 +423,7 @@ export function GitPanel({
 				toast("没能生成提交说明，可手动填写", { kind: "info" });
 				return;
 			}
-			await stageAndCommit(suggested);
+			await commit(target, suggested);
 		} catch (e) {
 			if (isCurrentOp("aiSaving", mine)) {
 				setCommitError(errorMessage(e));
@@ -383,13 +434,17 @@ export function GitPanel({
 		}
 	};
 
-	const openCommitModal = () => {
-		if (opRef.current.kind === "aiSaving" || opRef.current.kind === "committing" || opRef.current.kind === "fileOp") return;
+	const openCommitModal = (status: GitStatus, scope: CommitScope) => {
+		if (opRef.current.kind !== "idle" || status.truncated || (scope === "staged" && !stagedCount)) return;
+		setCommitTarget({ base, scope, status });
+		setScopeChanged(false);
 		setCommitOpen(true);
 		setCommitError(null);
 		setMessage("");
 		userEditedRef.current = false;
-		void generateSuggestion();
+		// The suggestion endpoint reads every pending change, including untracked
+		// files. Never invoke it for a staged-only message.
+		if (scope === "all") void generateSuggestion();
 	};
 
 	const closeCommitModal = () => {
@@ -399,14 +454,15 @@ export function GitPanel({
 		setCommitOpen(false);
 	};
 
-	const commitAll = async () => {
+	const confirmCommit = async () => {
+		if (!commitTarget || commitTarget.base !== base || scopeChanged) return;
 		const msg = message.trim();
 		if (!msg || opRef.current.kind === "committing" || opRef.current.kind === "aiSaving" || opRef.current.kind === "fileOp") return;
 		const mine = ++opSeq.current;
 		setOp({ kind: "committing", seq: mine });
 		setCommitError(null);
 		try {
-			await stageAndCommit(msg);
+			await commit(commitTarget, msg);
 		} catch (e) {
 			if (isCurrentOp("committing", mine)) setCommitError(errorMessage(e));
 		} finally {
@@ -554,7 +610,7 @@ export function GitPanel({
 		};
 	}, [branches, topologyQuery]);
 
-	const showStickyCommitBar = activeTab === "changes" && files.length > 0;
+	const showStickyCommitBar = activeTab === "changes" && files.length > 0 && !statusState.data?.truncated;
 
 	const body = (
 		<div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -570,7 +626,9 @@ export function GitPanel({
 					const statusLine =
 						files.length === 0
 							? "工作区干净，暂无未提交改动"
-							: `${stagedCount} 已暂存 · ${unstagedCount} 未暂存${st.truncated ? "（列表已截断）" : ""}`;
+							: !mixed && showStickyCommitBar
+								? allChangesLabel(files)
+								: `${stagedCount} 已暂存 · ${unstagedCount} 未暂存${st.truncated ? "（列表已截断）" : ""}`;
 
 					return (
 						<div className="flex min-h-0 flex-1 flex-col">
@@ -599,7 +657,7 @@ export function GitPanel({
 											</button>
 										)}
 									</div>
-									<div className="mt-1 truncate text-[11.5px] text-m-text-3">{statusLine}</div>
+									<div className="mt-1 text-[11.5px] text-m-text-2">{statusLine}</div>
 								</div>
 
 								<div role="tablist" aria-label="Git 视图" className="grid grid-cols-3 gap-1 rounded-m-md bg-m-surface p-1">
@@ -642,7 +700,7 @@ export function GitPanel({
 													className="mx-4 flex items-start gap-2 rounded-m-md bg-m-warn-bg px-3 py-2 text-m-xs text-m-warn"
 												>
 													<AlertTriangle size={15} className="mt-0.5 shrink-0" />
-													<span>改动文件超过 1000 个，列表已截断；暂存与提交操作仅覆盖当前显示范围内的文件。</span>
+													<span>改动列表不完整，无法核对全部暂存内容。请在电脑端提交。</span>
 												</div>
 											)}
 											{files.length > 15 && (
@@ -932,29 +990,38 @@ export function GitPanel({
 
 							{showStickyCommitBar && (
 								<div
-									className="flex shrink-0 items-center gap-2 border-t border-m-border bg-m-bg-elev/95 px-4 pt-2.5 backdrop-blur-md"
+									className="shrink-0 border-t border-m-border bg-m-bg-elev px-4 pt-2"
 									style={{ paddingBottom: "calc(var(--m-safe-bottom) + 10px)" }}
 								>
-									<Button
-										variant="primary"
-										size="sm"
-										className="flex-1"
-										icon={<Sparkles size={14} strokeWidth={1.85} />}
-										busy={aiSaving}
-										disabled={committing || suggesting || fileOperating}
-										onClick={() => void saveWithAi()}
-									>
-										AI 生成并提交
-									</Button>
-									<Button
-										variant="tonal"
-										size="sm"
-										className="flex-1"
-										disabled={aiSaving || committing || fileOperating}
-										onClick={openCommitModal}
-									>
-										填写说明提交
-									</Button>
+									<div className="flex flex-wrap items-center gap-2">
+										{mixed ? (
+											<>
+												<Button variant="primary" size="sm" className="flex-auto" disabled={busy} onClick={() => openCommitModal(st, "staged")}>
+													仅提交已暂存
+												</Button>
+												<Button variant="tonal" size="sm" className="flex-auto" disabled={busy} onClick={() => openCommitModal(st, "all")}>
+													暂存并提交全部
+												</Button>
+											</>
+										) : (
+											<>
+												<Button
+													variant="primary"
+													size="sm"
+													className="flex-auto"
+													icon={<Sparkles size={14} strokeWidth={1.85} />}
+													busy={aiSaving}
+													disabled={busy}
+													onClick={() => void saveWithAi(st)}
+												>
+													AI 生成并提交
+												</Button>
+												<Button variant="tonal" size="sm" className="flex-auto" disabled={busy} onClick={() => openCommitModal(st, "all")}>
+													填写说明提交
+												</Button>
+											</>
+										)}
+									</div>
 								</div>
 							)}
 						</div>
@@ -1081,19 +1148,19 @@ export function GitPanel({
 
 			{/* Commit Dialog */}
 			<Dialog
-				open={isActive && commitOpen}
+				open={isActive && commitOpen && commitTarget?.base === base}
 				onClose={closeCommitModal}
-				title="提交全部改动"
+				title={stagedOnly ? "仅提交已暂存" : "提交全部改动"}
 				actions={
 					<div className="flex justify-end gap-2">
 						<Button variant="ghost" disabled={committing} onClick={closeCommitModal}>
-							取消
+							{scopeChanged ? "返回核对" : "取消"}
 						</Button>
 						<Button
 							variant="primary"
 							busy={committing}
-							disabled={aiSaving || fileOperating || !message.trim()}
-							onClick={() => void commitAll()}
+							disabled={scopeChanged || aiSaving || fileOperating || !message.trim()}
+							onClick={() => void confirmCommit()}
 						>
 							确认提交
 						</Button>
@@ -1101,21 +1168,27 @@ export function GitPanel({
 				}
 			>
 				<div className="space-y-3">
-					<div className="flex items-center justify-between gap-2">
-						<span className="text-m-xs text-m-text-3">
-							将暂存并提交全部 {files.length}{statusState.data?.truncated ? "+" : ""} 个改动文件
-						</span>
-						<Button
-							variant="tonal"
-							size="sm"
-							icon={<Sparkles size={14} strokeWidth={1.85} />}
-							busy={suggesting}
-							disabled={committing || aiSaving || fileOperating}
-							onClick={() => void generateSuggestion()}
-						>
-							重新生成
-						</Button>
-					</div>
+					{stagedOnly ? (
+						<p className="text-m-sm text-m-text-2">
+							只提交 {targetFiles.filter((f) => stageState(f) !== "unstaged").length} 个文件中已暂存的改动。未暂存的部分和未跟踪文件会保留。
+						</p>
+					) : (
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<p className="min-w-0 flex-[1_1_9rem] text-m-xs text-m-text-2">
+								{allChangesLabel(targetFiles)}。{targetFiles.some((f) => stageState(f) === "partial") && "部分暂存的文件也会整份提交。"}
+							</p>
+							<Button
+								variant="tonal"
+								size="sm"
+								icon={<Sparkles size={14} strokeWidth={1.85} />}
+								busy={suggesting}
+								disabled={scopeChanged || committing || aiSaving || fileOperating}
+								onClick={() => void generateSuggestion()}
+							>
+								重新生成
+							</Button>
+						</div>
+					)}
 					{suggesting && !message && (
 						<p className="m-shimmer text-m-xs text-m-text-3">正在根据全部改动生成提交说明…</p>
 					)}

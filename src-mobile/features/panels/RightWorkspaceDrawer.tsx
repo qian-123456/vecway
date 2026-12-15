@@ -1,11 +1,14 @@
 import { ChevronDown, ChevronLeft, MoreHorizontal } from "lucide-react";
 import {
+	Suspense,
+	lazy,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
+	type ComponentType,
 	type ReactElement,
 	type TouchEvent as ReactTouchEvent,
 } from "react";
@@ -15,15 +18,28 @@ import { AnchoredPopover, MenuRow, TitleSwitcher, toast } from "../../ui";
 import { readTranslateXY, rubberBand, VelocityTracker } from "../../ui/gesturePhysics";
 import { prefersReducedMotion } from "../../ui/motion";
 import { hasBlockingOverlay, useOverlay, usePresence } from "../../ui/overlay";
-import { FilesPanel } from "./FilesPage";
-import { GitPanel } from "./GitPage";
+import { ErrorBoundary } from "../../app/ErrorBoundary";
 import { ErrorState, Loading } from "./PanelState";
-import { ServicesPanel } from "./ServicesPage";
-import { SidechatPanel } from "./SidechatPage";
-import { TerminalPanel } from "./TerminalPage";
-import { AutomationDraftsPanel } from "../chat/automation/AutomationDraftsPanel";
 import type { AutomationSessionState } from "../chat/automation/automationStatus";
 import { tabHeaderKey, useRightDrawer, type WorkspaceTab } from "./rightDrawerStore";
+
+// Home and Chat both mount this drawer. Load a panel only on first visit, without
+// suspending the other tabs or the composer. A failed chunk must not poison retry:
+// remounting inside the panel's ErrorBoundary also creates a fresh lazy loader.
+function deferredPanel<Props extends object>(load: () => Promise<ComponentType<Props>>) {
+	return function DeferredPanel(props: Props) {
+		const [Panel] = useState(() => lazy(async () => ({ default: await load() })));
+		return <Suspense fallback={<Loading />}><Panel {...props} /></Suspense>;
+	};
+}
+
+const FilesPanel = deferredPanel(async () => (await import("./FilesPage")).FilesPanel);
+const GitPanel = deferredPanel(async () => (await import("./GitPage")).GitPanel);
+const ServicesPanel = deferredPanel(async () => (await import("./ServicesPage")).ServicesPanel);
+const SidechatPanel = deferredPanel(async () => (await import("./SidechatPage")).SidechatPanel);
+const TerminalPanel = deferredPanel(async () => (await import("./TerminalPage")).TerminalPanel);
+const AutomationDraftsPanel = deferredPanel(async () => (await import("../chat/automation/AutomationDraftsPanel")).AutomationDraftsPanel);
+
 const BASE_TABS: ReadonlyArray<{ id: WorkspaceTab; label: string }> = [
 	{ id: "sidechat", label: "辅助对话" },
 	{ id: "git", label: "Git" },
@@ -83,17 +99,19 @@ export function useRightEdgeSwipe(onOpen: () => void, enabled = true): void {
 				track = null;
 				return;
 			}
+			// Most gestures aren't edge swipes. Avoid forcing layout up the ancestor
+			// chain on ordinary taps, scrolling and selections in a long transcript.
+			const touch = e.touches[0];
+			const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+			if (!touch || vw <= 0 || touch.clientX < vw - EDGE_ZONE_PX) {
+				track = null;
+				return;
+			}
 			const targetEl = eventElement(e.target);
 			if (
 				targetEl?.closest('[role="dialog"], [role="alertdialog"], [data-sheet], [data-overlay]') ||
 				hasHorizontalScrollableAncestor(targetEl, document.body)
 			) {
-				track = null;
-				return;
-			}
-			const touch = e.touches[0];
-			const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-			if (!touch || vw <= 0 || touch.clientX < vw - EDGE_ZONE_PX) {
 				track = null;
 				return;
 			}
@@ -697,7 +715,7 @@ export function RightWorkspaceDrawer({
 									aria-hidden={!selected}
 									className={selected ? "flex h-full min-h-0 flex-1 flex-col" : "hidden"}
 								>
-									{renderPanel(tab)}
+									<ErrorBoundary>{renderPanel(tab)}</ErrorBoundary>
 								</div>
 							);
 						})}

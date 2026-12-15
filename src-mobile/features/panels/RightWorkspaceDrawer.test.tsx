@@ -172,6 +172,26 @@ describe("RightWorkspaceDrawer & panel overhaul", () => {
 		expect(onOpen).toHaveBeenCalledTimes(1);
 	});
 
+	it("skips layout for off-edge touches but still respects horizontal scrollers at the edge", () => {
+		vi.stubGlobal("innerWidth", 400);
+		const onOpen = vi.fn();
+		renderHook(() => useRightEdgeSwipe(onOpen));
+		const { getByTestId } = render(<div data-testid="scroll" style={{ overflowX: "auto" }}><span>code</span></div>);
+		const scroller = getByTestId("scroll");
+		const measure = vi.fn(() => 800);
+		Object.defineProperty(scroller, "scrollWidth", { get: measure });
+		const swipe = (x: number) => {
+			fireEvent.touchStart(scroller, { touches: [{ clientX: x, clientY: 200 }] });
+			fireEvent.touchMove(scroller, { touches: [{ clientX: x - 60, clientY: 205 }] });
+			fireEvent.touchEnd(scroller);
+		};
+		swipe(200);
+		expect(measure).not.toHaveBeenCalled();
+		swipe(390);
+		expect(measure).toHaveBeenCalled();
+		expect(onOpen).not.toHaveBeenCalled();
+	});
+
 	it("toggles sidechat switcher from top header title (not Row 2 tab), supports model/context/rename parity, and consumes sidechat annotation", async () => {
 		vi.spyOn(apiModule, "api").mockImplementation(async (method, path) => {
 			if (method === "GET" && path.endsWith("/sidechats")) {
@@ -341,7 +361,7 @@ describe("RightWorkspaceDrawer & panel overhaul", () => {
 		await screen.findByText("vite");
 		expect(screen.queryByText("other-app")).toBeNull();
 
-		const diagBtn = screen.getByRole("button", { name: /本机其他端口（诊断）/ });
+		const diagBtn = screen.getByRole("button", { name: /电脑其他端口（诊断）/ });
 		expect(diagBtn.getAttribute("aria-expanded")).toBe("false");
 		fireEvent.click(diagBtn);
 		await screen.findByText("other-app");
