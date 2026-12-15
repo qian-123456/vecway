@@ -27,30 +27,35 @@ export const TRASH_RETENTION_DAYS = 7;
  */
 export function ideaPhase(item: BacklogItem, session: SessionMeta | undefined): IdeaPhase {
 	if (item.deletedAt) return "trash";
-	if (item.status === "inbox") return "pending";
-	if (item.status === "done" || item.status === "closed") return "finished";
-	if (item.status === "dispatched") {
-		if (item.runInProgress) return "running";
-		if (
-			session &&
-			!session.archived &&
-			(session.status === "working" ||
-				session.status === "awaiting_approval" ||
-				session.status === "awaiting_answer")
-		) {
-			return "running";
-		}
-		return "review";
+	switch (item.status) {
+		case "inbox":
+			return "pending";
+		case "done":
+		case "closed":
+			return "finished";
+		case "dispatched":
+			if (item.runInProgress) return "running";
+			if (
+				session &&
+				!session.archived &&
+				(session.status === "working" ||
+					session.status === "awaiting_approval" ||
+					session.status === "awaiting_answer")
+			) {
+				return "running";
+			}
+			return "review";
 	}
-	return "finished";
 }
 
 const byDeletedDesc = (a: BacklogItem, b: BacklogItem) => (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "");
 
-/** Each bucket newest-created first (trash: most recently deleted first). */
+/** Scope and search results, newest-created first in each phase (trash: most recently deleted first). */
 export function partitionByPhase(
 	items: BacklogItem[],
 	sessions: Record<string, SessionMeta>,
+	scope: IdeasScope,
+	search: IdeaSearch,
 ): Record<IdeaPhase, BacklogItem[]> {
 	const buckets: Record<IdeaPhase, BacklogItem[]> = {
 		pending: [],
@@ -59,7 +64,7 @@ export function partitionByPhase(
 		finished: [],
 		trash: [],
 	};
-	for (const it of items) {
+	for (const it of searchIdeas(filterIdeas(items, scope), search)) {
 		const session = it.targetSessionId ? sessions[it.targetSessionId] : undefined;
 		buckets[ideaPhase(it, session)].push(it);
 	}
@@ -101,23 +106,6 @@ export function searchIdeas(items: BacklogItem[], search: IdeaSearch): BacklogIt
 		(it) =>
 			(search.kinds.length === 0 || search.kinds.includes(it.kind)) && (!q || it.text.toLowerCase().includes(q)),
 	);
-}
-
-/** Per-tab counts after scope and search (so counts reflect the active filters). */
-export function tabCounts(
-	items: BacklogItem[],
-	sessions: Record<string, SessionMeta>,
-	scope: IdeasScope,
-	search: IdeaSearch,
-): Record<IdeaPhase, number> {
-	const buckets = partitionByPhase(searchIdeas(filterIdeas(items, scope), search), sessions);
-	return {
-		pending: buckets.pending.length,
-		running: buckets.running.length,
-		review: buckets.review.length,
-		finished: buckets.finished.length,
-		trash: buckets.trash.length,
-	};
 }
 
 /** Whole days left before a trashed item is purged (at least 1 while it still exists). */

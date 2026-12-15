@@ -25,7 +25,6 @@ import { deleteIdeas, purgeIdeas, restoreIdeas, setIdeasStatus } from "./ideasAc
 import {
 	EMPTY_SEARCH,
 	effectiveScope,
-	filterIdeas,
 	groupIdeasByProject,
 	type IdeaGroup,
 	type IdeaPhase,
@@ -34,8 +33,6 @@ import {
 	partitionByPhase,
 	rangeSelection,
 	scopeOptions,
-	searchIdeas,
-	tabCounts,
 } from "./ideasLogic";
 import { PILL_DANGER } from "./ideaStyles";
 import { SelectionDock } from "./SelectionDock";
@@ -99,11 +96,20 @@ export function IdeasPanel({
 	const scope = effectiveScope(selectedScope, options);
 	const searchActive = search.query.trim() !== "" || search.kinds.length > 0;
 
-	const counts = useMemo(() => tabCounts(items, sessions, scope, search), [items, sessions, scope, search]);
-	const phaseItems = useMemo(
-		() => partitionByPhase(searchIdeas(filterIdeas(items, scope), search), sessions)[activePhase],
-		[items, sessions, scope, search, activePhase],
-	);
+	const { buckets, counts } = useMemo(() => {
+		const buckets = partitionByPhase(items, sessions, scope, search);
+		return {
+			buckets,
+			counts: {
+				pending: buckets.pending.length,
+				running: buckets.running.length,
+				review: buckets.review.length,
+				finished: buckets.finished.length,
+				trash: buckets.trash.length,
+			},
+		};
+	}, [items, sessions, scope, search]);
+	const phaseItems = buckets[activePhase];
 	const groups = useMemo<IdeaGroup[] | null>(
 		() => (scope === null ? groupIdeasByProject(phaseItems, currentProject) : null),
 		[scope, phaseItems, currentProject],

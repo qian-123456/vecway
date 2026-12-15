@@ -20,7 +20,6 @@ import {
 	searchIdeas,
 	splitByProject,
 	scopeOptions,
-	tabCounts,
 	trashDaysLeft,
 } from "./ideasLogic";
 
@@ -159,11 +158,35 @@ describe("partitionByPhase", () => {
 			item("f_closed", "closed", null, "2026-01-07T00:00:00Z"),
 		];
 
-		const buckets = partitionByPhase(testItems, sessionMap);
+		const buckets = partitionByPhase(testItems, sessionMap, null, EMPTY_SEARCH);
 		expect(buckets.pending.map((i) => i.id)).toEqual(["p_legacy", "p_new", "p_old"]);
 		expect(buckets.running.map((i) => i.id)).toEqual(["r_run2", "r_run1"]);
 		expect(buckets.review.map((i) => i.id)).toEqual(["v_rev2", "v_rev1"]);
 		expect(buckets.finished.map((i) => i.id)).toEqual(["f_closed", "f_done"]);
+	});
+
+	it("groups only items matching both project scope and search, including trash", () => {
+		const rows: BacklogItem[] = [
+			{ ...item("pending", "inbox", "/p/a", "2026-01-01T00:00:00Z"), text: "Alpha bug", kind: "bug" },
+			{ ...item("worktree", "dispatched", "/p/a/.worktrees/fix", "2026-01-02T00:00:00Z"), text: "alpha crash", kind: "bug" },
+			{ ...item("other-project", "inbox", "/p/b", "2026-01-03T00:00:00Z"), text: "alpha bug", kind: "bug" },
+			{ ...item("other-text", "closed", "/p/a", "2026-01-04T00:00:00Z"), text: "beta bug", kind: "bug" },
+			{ ...item("other-kind", "done", "/p/a", "2026-01-05T00:00:00Z"), text: "alpha idea" },
+			{
+				...item("deleted", "inbox", "/p/a", "2026-01-06T00:00:00Z"),
+				text: "alpha gone",
+				kind: "bug",
+				deletedAt: "2026-01-07T00:00:00Z",
+			},
+		];
+		const buckets = partitionByPhase(rows, {}, "/p/a", { query: "alpha", kinds: ["bug"] });
+		expect(buckets).toEqual({
+			pending: [rows[0]],
+			running: [],
+			review: [rows[1]],
+			finished: [],
+			trash: [rows[5]],
+		});
 	});
 });
 
@@ -372,17 +395,17 @@ describe("tab membership", () => {
 		item("rev", "dispatched", "/p/b", "2026-01-03T00:00:00Z"),
 		item("done", "done", "/p/a", "2026-01-04T00:00:00Z"),
 		item("closed", "closed", "/p/b", "2026-01-05T00:00:00Z"),
-		{ ...item("t-dispatched", "dispatched", "/p/a", "2026-01-06T00:00:00Z"), targetSessionId: "s_work", deletedAt: "2026-01-08T00:00:00Z" },
+		{ ...item("t-dispatched", "dispatched", "/p/a", "2026-01-06T00:00:00Z"), targetSessionId: "s_work", deletedAt: "2026-01-10T00:00:00Z" },
 		{ ...item("t-done", "done", "/p/a", "2026-01-07T00:00:00Z"), deletedAt: "2026-01-09T00:00:00Z" },
 	];
 
 	it("trashed items live only in the trash tab; 已结束 = done + closed", () => {
-		const b = partitionByPhase(all, sessionMap);
+		const b = partitionByPhase(all, sessionMap, null, EMPTY_SEARCH);
 		expect(b.pending.map((i) => i.id)).toEqual(["inbox"]);
 		expect(b.running.map((i) => i.id)).toEqual(["run"]);
 		expect(b.review.map((i) => i.id)).toEqual(["rev"]);
 		expect(b.finished.map((i) => i.id)).toEqual(["closed", "done"]);
-		expect(b.trash.map((i) => i.id)).toEqual(["t-done", "t-dispatched"]);
+		expect(b.trash.map((i) => i.id)).toEqual(["t-dispatched", "t-done"]);
 	});
 
 	it("badge count excludes trashed items", () => {
@@ -401,41 +424,6 @@ describe("searchIdeas", () => {
 		expect(searchIdeas(base, { query: "LOGIN", kinds: [] }).map((i) => i.id)).toEqual(["a", "b"]);
 		expect(searchIdeas(base, { query: "login", kinds: ["idea"] }).map((i) => i.id)).toEqual(["b"]);
 		expect(searchIdeas(base, { query: "", kinds: ["bug"] }).map((i) => i.id)).toEqual(["a"]);
-	});
-});
-
-describe("tabCounts", () => {
-	const sessionMap: Record<string, SessionMeta> = {};
-	const rows: BacklogItem[] = [
-		{ ...item("a1", "inbox", "/p/a", "2026-01-01T00:00:00Z"), text: "alpha" },
-		{ ...item("a2", "done", "/p/a", "2026-01-02T00:00:00Z"), text: "alpha done" },
-		{ ...item("b1", "inbox", "/p/b", "2026-01-03T00:00:00Z"), text: "alpha other" },
-		{ ...item("b2", "closed", "/p/b", "2026-01-04T00:00:00Z"), text: "beta" },
-		{ ...item("t1", "inbox", "/p/a", "2026-01-05T00:00:00Z"), text: "alpha gone", deletedAt: "2026-01-06T00:00:00Z" },
-	];
-	it("counts per tab within scope and search", () => {
-		expect(tabCounts(rows, sessionMap, null, EMPTY_SEARCH)).toEqual({
-			pending: 2,
-			running: 0,
-			review: 0,
-			finished: 2,
-			trash: 1,
-		});
-		expect(tabCounts(rows, sessionMap, "/p/a", EMPTY_SEARCH)).toMatchObject({
-			pending: 1,
-			finished: 1,
-			trash: 1,
-		});
-		expect(tabCounts(rows, sessionMap, null, { query: "alpha", kinds: [] })).toMatchObject({
-			pending: 2,
-			finished: 1,
-			trash: 1,
-		});
-		expect(tabCounts(rows, sessionMap, "/p/a", { query: "other", kinds: [] })).toMatchObject({
-			pending: 0,
-			finished: 0,
-			trash: 0,
-		});
 	});
 });
 
