@@ -89,7 +89,7 @@ export function mergePage(prev: TranscriptState, page?: TranscriptPage | null): 
 	if (!page) return { state: prev, newUserTexts: [], changed: false };
 	const base = page.reset ? EMPTY_TRANSCRIPT : prev;
 	let items = base.items;
-	const stats = { ...base.stats };
+	let stats = base.stats;
 	let parentById = base.parentById ?? {};
 	let parentChanged = false;
 	const raw = (page.items ?? []).filter((r): r is TranscriptItem => !!r);
@@ -138,12 +138,21 @@ export function mergePage(prev: TranscriptState, page?: TranscriptPage | null): 
 	for (const r of rest) {
 		if (r.kind !== "assistant") continue;
 		const stat = requestStatFromItem(r);
-		if (stat) stats[r.id] = stat;
+		if (stat) {
+			// Empty polls and user/tool-only pages need no history-sized stats copy.
+			if (stats === base.stats) stats = { ...base.stats };
+			stats[r.id] = stat;
+		}
 	}
 	const merged = appendUnique(items, fresh);
-	// Overlapping/full-reset pages replay history; an old row cannot acknowledge a new identical send.
-	const knownIds = new Set(prev.items.map((item) => item.id));
-	const newUserTexts = fresh.filter((x) => x.role === "user" && x.text && !knownIds.has(x.id)).map((x) => x.text.trim());
+	// appendUnique already excluded buffered IDs. Only a reset starts from an
+	// empty buffer and needs an extra lookup against the previous transcript.
+	const replayIds = page.reset ? new Set(prev.items.map((item) => item.id)) : null;
+	const newUserTexts: string[] = [];
+	for (let i = items.length; i < merged.length; i++) {
+		const row = merged[i];
+		if (row.role === "user" && row.text && !replayIds?.has(row.id)) newUserTexts.push(row.text.trim());
+	}
 	const offset = page.nextOffset || base.offset;
 	const tailId = page.tailId ?? null;
 	const hasMore = typeof page.hasMore === "boolean" ? page.hasMore : base.hasMore;

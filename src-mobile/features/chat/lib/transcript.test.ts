@@ -50,6 +50,23 @@ describe("mergePage", () => {
 		expect(reconcileOptimistic(optimistic, persisted.newUserTexts)).toEqual([]);
 	});
 
+	it("shares history on empty polls and copies stats only when an assistant arrives", () => {
+		const initial = mergePage(EMPTY_TRANSCRIPT, page([user("u1", "first"), asst("a1", "ok")])).state;
+		const poll = mergePage(initial, page([]));
+		expect(poll.changed).toBe(false);
+		expect(poll.state.items).toBe(initial.items);
+		expect(poll.state.stats).toBe(initial.stats);
+		expect(poll.newUserTexts).toEqual([]);
+
+		const append = mergePage(poll.state, page([user("u1", "first"), user("u2", "  second  ")]));
+		expect(append.state.stats).toBe(initial.stats);
+		expect(append.newUserTexts).toEqual(["second"]);
+		const next = mergePage(append.state, page([asst("a2", "second reply")]));
+		expect(next.state.stats).not.toBe(initial.stats);
+		expect(next.state.stats.a2?.durationMs).toBe(5000);
+		expect(initial.stats.a2).toBeUndefined();
+	});
+
 	it("reset discards the buffer and stats", () => {
 		const a = mergePage(EMPTY_TRANSCRIPT, page([user("u1", "hi"), asst("a1", "yo")]));
 		const b = mergePage(a.state, page([user("u9", "new")], { reset: true, nextOffset: 10 }));
