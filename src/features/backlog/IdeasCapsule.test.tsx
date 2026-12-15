@@ -68,6 +68,80 @@ function selectRows() {
 	for (const checkbox of screen.getAllByTitle(tNow("backlog.select"))) fireEvent.click(checkbox);
 }
 
+describe("IdeasCapsule live session phases", () => {
+	it("moves unaccepted completed deliveries with their own session while the panel stays open", async () => {
+		const draft = usePendingSession.getState().open({ cwd: "/alpha", mode: "code" });
+		const meta = draftMeta(usePendingSession.getState().drafts[draft]);
+		const primary = { ...meta, id: "primary" };
+		const other = { ...meta, id: "other" };
+		useSessions.setState({ sessions: { primary, other } });
+		const completed = {
+			...idea("completed", "/alpha"), status: "dispatched" as const, targetSessionId: "primary",
+			runCompletedAt: "2026-01-02T00:00:00Z",
+		};
+		const items: BacklogItem[] = [
+			completed,
+			{ ...completed, id: "other", text: "Idea other", targetSessionId: "other" },
+			idea("pending", "/alpha"),
+			{ ...completed, id: "finished", text: "Idea finished", status: "done" },
+			{ ...completed, id: "trash", text: "Idea trash", deletedAt: "2026-01-03T00:00:00Z" },
+		];
+		useBacklog.setState({ items });
+		ipc.backlogList.mockResolvedValue(items);
+		await openPanel();
+
+		const tab = (key: string) => screen.getByRole("tab", { name: new RegExp(`^${tNow(key)}`) });
+		const counts = (pending: number, running: number, review: number) => {
+			expect(tab("backlog.tabPending").textContent).toBe(`${tNow("backlog.tabPending")}${pending}`);
+			expect(tab("backlog.tabRunning").textContent).toBe(`${tNow("backlog.tabRunning")}${running}`);
+			expect(tab("backlog.tabReview").textContent).toBe(`${tNow("backlog.tabReview")}${review}`);
+			expect(tab("backlog.tabFinished").textContent).toBe(`${tNow("backlog.tabFinished")}1`);
+			expect(tab("backlog.tabTrash").textContent).toBe(`${tNow("backlog.tabTrash")}1`);
+			expect(screen.getByRole("button", { name: tNow("backlog.capsuleAriaLabel") }).getAttribute("title"))
+				.toBe(tNow("backlog.capsuleTitleWithCount", { count: pending + review }));
+		};
+		const setStatus = (id: "primary" | "other", status: "idle" | "working") => {
+			act(() => useSessions.setState((state) => ({
+				sessions: { ...state.sessions, [id]: { ...state.sessions[id], status } },
+			})));
+		};
+
+		counts(1, 0, 2);
+		expect(screen.getByText("Idea pending")).toBeTruthy();
+		fireEvent.click(tab("backlog.tabReview"));
+		expect(screen.getByText("Idea completed")).toBeTruthy();
+		expect(screen.getByText("Idea other")).toBeTruthy();
+
+		setStatus("other", "working");
+		counts(1, 1, 1);
+		expect(screen.getByText("Idea completed")).toBeTruthy();
+		expect(screen.queryByText("Idea other")).toBeNull();
+
+		setStatus("primary", "working");
+		counts(1, 2, 0);
+		expect(screen.queryByText("Idea completed")).toBeNull();
+		fireEvent.click(tab("backlog.tabRunning"));
+		expect(screen.getByText("Idea completed")).toBeTruthy();
+		expect(screen.getByText("Idea other")).toBeTruthy();
+		expect(screen.queryByText("Idea pending")).toBeNull();
+		expect(screen.queryByText("Idea finished")).toBeNull();
+		expect(screen.queryByText("Idea trash")).toBeNull();
+
+		setStatus("primary", "idle");
+		counts(1, 1, 1);
+		expect(screen.queryByText("Idea completed")).toBeNull();
+		expect(screen.getByText("Idea other")).toBeTruthy();
+		fireEvent.click(tab("backlog.tabReview"));
+		expect(screen.getByText("Idea completed")).toBeTruthy();
+		expect(screen.queryByText("Idea other")).toBeNull();
+
+		setStatus("other", "idle");
+		counts(1, 0, 2);
+		expect(screen.getByText("Idea completed")).toBeTruthy();
+		expect(screen.getByText("Idea other")).toBeTruthy();
+	});
+});
+
 describe("IdeasCapsule draft handoff", () => {
 	it("guards two rapid clicks while preparing, leaves fill available, and closes only on success", async () => {
 		const source = usePendingSession.getState().open({ cwd: "/source", mode: "chat" });

@@ -21,16 +21,15 @@ export const TRASH_RETENTION_DAYS = 7;
 /**
  * Determine the phase (tab) of a backlog item.
  * deletedAt set → trash (never shown in other tabs); inbox → pending; done|closed → finished;
- * Explicit composer delivery follows its request: active → running, successful → review.
- * For legacy/other dispatches, active linked sessions are running; others are in review.
- * An unrelated turn in the same session never reopens a completed composer delivery.
+ * Dispatched items follow the linked session even after their own delivery finishes.
+ * An admitted composer delivery also counts as running until its result arrives,
+ * even if the session has not yet reported an active status.
  */
 export function ideaPhase(item: BacklogItem, session: SessionMeta | undefined): IdeaPhase {
 	if (item.deletedAt) return "trash";
 	if (item.status === "inbox") return "pending";
 	if (item.status === "done" || item.status === "closed") return "finished";
 	if (item.status === "dispatched") {
-		if (item.runCompletedAt) return "review";
 		if (item.runInProgress) return "running";
 		if (
 			session &&

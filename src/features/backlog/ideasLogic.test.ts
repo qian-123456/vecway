@@ -87,13 +87,15 @@ const nonFinished = items
 	.sort(byCreatedDesc);
 
 describe("ideaPhase", () => {
-	it("maps inbox to pending", () => {
-		expect(ideaPhase(item("1", "inbox", null, "2026-01-01T00:00:00Z"), undefined)).toBe("pending");
+	it("maps inbox to pending even when the session is working", () => {
+		const session = sessionMeta({ status: "working" });
+		expect(ideaPhase(item("1", "inbox", null, "2026-01-01T00:00:00Z"), session)).toBe("pending");
 	});
 
-	it("maps done and closed to finished", () => {
-		expect(ideaPhase(item("1", "done", null, "2026-01-01T00:00:00Z"), undefined)).toBe("finished");
-		expect(ideaPhase(item("2", "closed", null, "2026-01-01T00:00:00Z"), undefined)).toBe("finished");
+	it("maps done and closed to finished even when the session is working", () => {
+		const session = sessionMeta({ status: "working" });
+		expect(ideaPhase(item("1", "done", null, "2026-01-01T00:00:00Z"), session)).toBe("finished");
+		expect(ideaPhase(item("2", "closed", null, "2026-01-01T00:00:00Z"), session)).toBe("finished");
 	});
 
 	it("maps dispatched with missing session to review", () => {
@@ -110,9 +112,11 @@ describe("ideaPhase", () => {
 		expect(ideaPhase(active, sessionMeta({ status: "idle" }))).toBe("running");
 	});
 
-	it("keeps a completed composer delivery in review while its session works on another input", () => {
+	it("moves a completed composer delivery to running on another input, then back to review", () => {
 		const delivered = { ...item("1", "dispatched", null, "2026-01-01T00:00:00Z"), runCompletedAt: "2026-01-02T00:00:00Z" };
-		expect(ideaPhase(delivered, sessionMeta({ status: "working" }))).toBe("review");
+		const session = sessionMeta();
+		expect(ideaPhase(delivered, { ...session, status: "working" })).toBe("running");
+		expect(ideaPhase(delivered, session)).toBe("review");
 	});
 	it("maps dispatched with active working states to running and all other statuses to review", () => {
 		const runningStatuses: SessionStatus[] = ["working", "awaiting_approval", "awaiting_answer"];
@@ -368,7 +372,7 @@ describe("tab membership", () => {
 		item("rev", "dispatched", "/p/b", "2026-01-03T00:00:00Z"),
 		item("done", "done", "/p/a", "2026-01-04T00:00:00Z"),
 		item("closed", "closed", "/p/b", "2026-01-05T00:00:00Z"),
-		{ ...item("t-inbox", "inbox", "/p/a", "2026-01-06T00:00:00Z"), deletedAt: "2026-01-08T00:00:00Z" },
+		{ ...item("t-dispatched", "dispatched", "/p/a", "2026-01-06T00:00:00Z"), targetSessionId: "s_work", deletedAt: "2026-01-08T00:00:00Z" },
 		{ ...item("t-done", "done", "/p/a", "2026-01-07T00:00:00Z"), deletedAt: "2026-01-09T00:00:00Z" },
 	];
 
@@ -378,7 +382,7 @@ describe("tab membership", () => {
 		expect(b.running.map((i) => i.id)).toEqual(["run"]);
 		expect(b.review.map((i) => i.id)).toEqual(["rev"]);
 		expect(b.finished.map((i) => i.id)).toEqual(["closed", "done"]);
-		expect(b.trash.map((i) => i.id)).toEqual(["t-done", "t-inbox"]);
+		expect(b.trash.map((i) => i.id)).toEqual(["t-done", "t-dispatched"]);
 	});
 
 	it("badge count excludes trashed items", () => {
