@@ -127,6 +127,8 @@ describe("ConnectionSheet native mode", () => {
 		render(<ConnectionSheet open onClose={() => {}} />);
 
 		expect(await screen.findByText("局域网 TLS")).toBeDefined();
+		expect(screen.getByText(/目前只配置了局域网/)).toBeDefined();
+		expect(screen.queryByText(/外出自动走公网域名/)).toBeNull();
 		expect(screen.getByText("https://192.168.1.10:7790")).toBeDefined();
 		expect(screen.getByText(FULL_FINGERPRINT)).toBeDefined();
 		expect(screen.queryByText("vecway://app")).toBeNull();
@@ -194,6 +196,7 @@ describe("ConnectionSheet native mode", () => {
 		fireEvent.click(screen.getByRole("button", { name: "重新探测连接" }));
 		await waitFor(() => expect(reprobeConnection).toHaveBeenCalledTimes(1));
 		expect(await screen.findByText("Cloudflare / 公网域名")).toBeDefined();
+		expect(screen.getByText(/当前使用远程地址/)).toBeDefined();
 
 		fireEvent.click(screen.getByRole("button", { name: "重新扫码配对" }));
 		await waitFor(() => expect(openPairScanner).toHaveBeenCalledTimes(1));

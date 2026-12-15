@@ -7,6 +7,7 @@ import {
 	NATIVE_CHANNEL_LABEL,
 	getNativeBridge,
 	isNativeApp,
+	nativeConnectionHint,
 	nativeHaptic,
 	normalizeHttpsEndpointInput,
 	notifyNativeConnectionStatus,
@@ -426,7 +427,7 @@ export function ConnectionSheet({
 				<>
 					<ListGroup
 						title="连接方式"
-						note="回家后可直接切换「局域网直连」或保持「自动优选」（优先局域网），外出自动走公网域名，无需重新扫码。"
+						note={nativeStatus?.paired ? nativeConnectionHint(nativeStatus) : null}
 					>
 						<ListRow
 							title="当前通道"
