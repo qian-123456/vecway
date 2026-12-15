@@ -25,7 +25,7 @@ import { confirmDialog, copyText } from "../../../lib/dialogs";
 import { timeAgo } from "../../../lib/format";
 import { sessionDisplayName } from "../../../lib/sessionName";
 import { toast } from "../../../lib/toast";
-import { ompVersionLabel, useOmpUpdate } from "../../../stores/ompUpdate";
+import { confirmOmpUpdate, ompVersionLabel, useOmpUpdate } from "../../../stores/ompUpdate";
 import { formatChangelogEntries, selectChangelogRange } from "../../../lib/changelog";
 import { BUNDLED_CHANGELOG_ENTRIES, useAppUpdate } from "../../../stores/appUpdate";
 import { useOmpInstall } from "../../../stores/ompInstall";
@@ -167,15 +167,6 @@ export function AboutSection() {
 
 	const ompVersion = ompVersionLabel(info, status);
 
-	const handleUpdate = async () => {
-		const target = status?.latest ? t("settingsSections.about.updateTargetVersion", { version: status.latest }) : t("settingsSections.about.updateTargetLatest");
-		const ok = await confirmDialog(
-			t("settingsSections.about.updateConfirm", { target }),
-			{ okLabel: t("settingsSections.about.updateButton", { target }) },
-		);
-		if (ok) await runUpdate();
-	};
-
 	const handleSwitchNow = async () => {
 		const ok = await confirmDialog(
 			t("settingsSections.about.switchPendingConfirm", { list: pendingIds.map((id) => `• ${nameOf(id)}`).join("\n") }),
@@ -230,7 +221,7 @@ export function AboutSection() {
 					icon={RotateCw}
 					disabled={!info?.found && status?.updateAvailable}
 					title={!info?.found && status?.updateAvailable ? t("settingsSections.about.ompNotFound") : undefined}
-					onClick={() => void (status?.updateAvailable ? handleUpdate() : check())}
+					onClick={() => void (status?.updateAvailable ? confirmOmpUpdate() : check())}
 				>
 					{t("settingsSections.about.retry")}
 				</Button>
@@ -239,7 +230,7 @@ export function AboutSection() {
 	} else if (status?.updateAvailable) {
 		latestHint = <Chip tone="accent" icon={ArrowUpCircle}>{t("settingsSections.about.newVersionAvailable", { version: status.latest ?? "" })}</Chip>;
 		latestControl = (
-			<Button variant="primary" icon={ArrowUpCircle} disabled={!info?.found} title={!info?.found ? t("settingsSections.about.ompNotFound") : undefined} onClick={() => void handleUpdate()}>
+			<Button variant="primary" icon={ArrowUpCircle} disabled={!info?.found} title={!info?.found ? t("settingsSections.about.ompNotFound") : undefined} onClick={() => void confirmOmpUpdate()}>
 				{t("settingsSections.about.updateToVersion", { version: status.latest ?? "" })}
 			</Button>
 		);

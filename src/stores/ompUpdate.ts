@@ -8,7 +8,7 @@ import type {
 	OmpUpdateStageEvent,
 	OmpUpdateStatus,
 } from "../lib/contracts";
-import { errMsg } from "../lib/dialogs";
+import { confirmDialog, errMsg } from "../lib/dialogs";
 import { onOmpUpdateStage } from "../lib/events";
 import { ompEngineSelftest, ompInfo, ompUpdateCheck, ompUpdatePreflight, ompUpdateRun } from "../lib/ipc";
 import { toast } from "../lib/toast";
@@ -89,6 +89,18 @@ function storedLastCheck(): number | null {
 /** Bare version from `omp --version` output like "omp/18.4.4" or "18.4.4". */
 export function ompVersionLabel(info: OmpInfo | null, status: OmpUpdateStatus | null): string | null {
 	return (status?.current ?? info?.version)?.trim().replace(/^omp[/\s]+/i, "").replace(/^v/i, "") || null;
+}
+
+/** Share the manual confirmation and normal (non-forced) update path. */
+export async function confirmOmpUpdate() {
+	const { status, updating } = useOmpUpdate.getState();
+	if (updating || !status?.updateAvailable) return;
+	const target = status.latest ? tNow("settingsSections.about.updateTargetVersion", { version: status.latest }) : tNow("settingsSections.about.updateTargetLatest");
+	const ok = await confirmDialog(tNow("settingsSections.about.updateConfirm", { target }), {
+		okLabel: tNow("settingsSections.about.updateButton", { target }),
+	});
+	const current = useOmpUpdate.getState();
+	if (ok && current.status?.updateAvailable && current.status.latest === status.latest && !current.updating) await current.runUpdate();
 }
 
 let startupDone = false;
@@ -277,7 +289,8 @@ export const useOmpUpdate = create<OmpUpdateState>((set, get) => ({
 			});
 			await get().loadInfo();
 			await get().check(true);
-			void useModelCatalog.getState().refresh();
+			// Supersede any catalog read started by the previous binary without evicting entries.
+			await useModelCatalog.getState().refresh([]);
 			const ver = ompVersionLabel(get().info, get().status) ?? res.versionAfter ?? tNow("shell.latestVersion");
 			if (fromVersion && compareSemver(ver, fromVersion) > 0 && ver !== tNow("shell.latestVersion")) {
 				const recorded: OmpLastUpdate = { fromVersion, toVersion: ver, updatedAt: Date.now(), ...(pendingNotes ? { notes: pendingNotes } : {}) };
@@ -310,7 +323,7 @@ setExternalUpdateHandler(async (staleCount) => {
 	if (s.updating) return null; // in-app update in flight; runUpdate syncs with selfUpdate.
 	await s.loadInfo();
 	await s.check(true);
-	void useModelCatalog.getState().refresh();
+	void useModelCatalog.getState().refresh([]);
 	const st = useOmpUpdate.getState();
 	const ver = ompVersionLabel(st.info, st.status);
 	if (staleCount > 0) toast.info(tNow("shell.ompExternalUpdateNotice", { version: ver ?? tNow("shell.newVersion") }));

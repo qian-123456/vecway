@@ -4,6 +4,7 @@ import type { ProviderRow } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { ompProviderTestImageInput } from "../../lib/ipc";
 import { useT } from "../../stores/language";
+import { confirmOmpUpdate, useOmpUpdate } from "../../stores/ompUpdate";
 import { Button } from "../settings/ui";
 import { imageCapabilityRoute, type ImageCapabilitySuggestion as Suggestion } from "./imageCapabilities";
 import { useProviders } from "./store";
@@ -90,9 +91,12 @@ export function ImageCapabilityReview() {
 	const [receipt, setReceipt] = useState<Receipt | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const probes = useReviewProbes();
-	const locked = saving || probes.busy;
+	const updating = useOmpUpdate(s => s.updating);
+	const available = useOmpUpdate(s => Boolean(s.info?.found && !s.error && !s.checking && s.status?.updateAvailable && s.status.latest));
+	const locked = saving || probes.busy || updating;
 	const single = groups.size === 1;
-	const reviewing = single || selected !== null;
+	const suggestUpdate = available && selected === null && !expanded.size && !consent && !saving;
+	const reviewing = !suggestUpdate && (single || selected !== null);
 	const chosen = selected ? items.filter(item => selected.has(item.fingerprint)) : items;
 	const testable = chosen.filter(item => canProbe(item.provider));
 	const signature = JSON.stringify(testable.map(probeKey));
@@ -164,8 +168,10 @@ export function ImageCapabilityReview() {
 			<Image aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
 			<div className="min-w-0 flex-1">
 			<h3 className="break-words text-[13px] font-semibold leading-5 text-[var(--text)]">{title}</h3>
-			{!single && <p className="mt-0.5 leading-5 text-[var(--text-muted)]">{t("providers.imageReviewMismatch", { count: total })}</p>}
-			{reviewing && [...groups].map(([model, group]) => {
+			{(suggestUpdate || !single || updating) && <p className="mt-0.5 leading-5 text-[var(--text-muted)]">
+				{updating ? t("providers.imageReviewUpdating") : t(suggestUpdate ? "providers.imageReviewUpdateHint" : "providers.imageReviewMismatch", { count: total })}
+			</p>}
+			{!updating && reviewing && [...groups].map(([model, group]) => {
 					const count = group.filter(active).length;
 					const open = expanded.has(model);
 					return <div key={model} className={single ? "mt-0.5" : "mt-2"}>
@@ -191,7 +197,7 @@ export function ImageCapabilityReview() {
 						})}</div>}
 					</div>;
 				})}
-			{consent === signature && testable.length > 0 ? <div className="mt-3 space-y-2 leading-relaxed">
+			{updating ? null : consent === signature && testable.length > 0 ? <div className="mt-3 space-y-2 leading-relaxed">
 				<p>{t("providers.imageReviewBulkProbeCost", { count: testable.length })}</p>
 				<div className="flex flex-wrap items-center gap-2">
 					<Button variant="ghost" onClick={() => setConsent(null)}>{t("common.cancel")}</Button>
@@ -203,7 +209,10 @@ export function ImageCapabilityReview() {
 					}}>{t("providers.imageReviewRunBulkProbe")}</Button>
 				</div>
 			</div> : <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-				{reviewing ? <>
+				{suggestUpdate ? <>
+					<Button variant="primary" onClick={() => void confirmOmpUpdate()}>{t("providers.imageReviewUpdate")}</Button>
+					<Button onClick={() => select(items, true)}>{t("providers.imageReviewDirect")}</Button>
+				</> : reviewing ? <>
 					<Button variant="primary" loading={saving} disabled={locked || !chosen.length} onClick={() => void apply()}>
 						{single && all ? t("providers.imageReviewEnable") : t(all ? "providers.imageReviewAll" : "providers.imageReviewEnableSelected", { count: chosen.length })}
 					</Button>

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model, ProviderRow } from "../../lib/contracts";
 import { useLanguageStore } from "../../stores/language";
 import { useModelCatalog } from "../../stores/modelCatalog";
+import { useOmpUpdate } from "../../stores/ompUpdate";
 import { deriveImageCapabilitySuggestions, imagePairKey, readImageCapabilityIgnores } from "./imageCapabilities";
 import { ImageCapabilityReview } from "./ImageCapabilityReview";
 import { useProviders } from "./store";
@@ -13,7 +14,10 @@ const ipc = vi.hoisted(() => ({
 	list: vi.fn(),
 	write: vi.fn(),
 	probe: vi.fn(),
+	confirm: vi.fn(),
+	update: vi.fn(),
 }));
+vi.mock("../../lib/dialogs", () => ({ confirmDialog: ipc.confirm, errMsg: String }));
 vi.mock("../../lib/ipc", () => ({
 	ompModelImageInputOverrides: ipc.list,
 	ompSetModelImageInputs: ipc.write,
@@ -44,6 +48,11 @@ function show(rows: ProviderRow[], catalog: Model[]) {
 	return render(<><Badge /><ImageCapabilityReview /><span>供应商列表</span></>);
 }
 
+const updateState = useOmpUpdate.getState();
+const nextVersion = { current: "1.0.0", latest: "2.0.0", updateAvailable: true, output: "" };
+function offerUpdate() {
+	useOmpUpdate.setState({ status: nextVersion, info: { found: true, version: "1.0.0", resolvedPath: "/omp", agentDir: "/agent", configPath: "/config", configExists: true }, runUpdate: ipc.update });
+}
 const catalogState = useModelCatalog.getState();
 const providerState = useProviders.getState();
 const locale = useLanguageStore.getState().locale;
@@ -56,6 +65,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	useOmpUpdate.setState(updateState);
 	localStorage.clear();
 	useImageCapabilityState.setState({ overrides: null, ignored: new Set(), loadError: null, saving: false });
 	useProviders.setState(providerState);
@@ -67,6 +77,46 @@ afterEach(() => {
 describe("image capability review", () => {
 	const review = async () => fireEvent.click(await screen.findByRole("button", { name: "检查并处理" }));
 	const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+	it("offers an update only with findings, keeps direct review and never installs on its own", async () => {
+		offerUpdate();
+		show([official, row("a")], [record("openai", true), record("a", false)]);
+		await screen.findByText(/新版 OMP 可能已修正/);
+		expect(ipc.update).not.toHaveBeenCalled();
+		click("直接处理");
+		expect(screen.getByRole("button", { name: "开启图片输入" })).toBeTruthy();
+		expect(ipc.confirm).not.toHaveBeenCalled();
+		expect(ipc.write).not.toHaveBeenCalled();
+	});
+
+	it("respects cancellation and removes only recovered models after updating", async () => {
+		offerUpdate();
+		const refs = [record("openai", true), record("openai", true, "second")];
+		show([official, row("a")], [...refs, record("a", false), record("a", false, "second")]);
+		await screen.findByText(/涉及 1 家供应商/);
+		ipc.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		await act(async () => click("更新 OMP"));
+		expect(ipc.update).not.toHaveBeenCalled();
+		await act(async () => click("更新 OMP"));
+		expect(ipc.update).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			useOmpUpdate.setState({ status: { ...nextVersion, updateAvailable: false } });
+			useModelCatalog.setState({ models: [...refs, record("a", true), record("a", false, "second")] });
+		});
+		expect(screen.getByText("second 的图片输入未开启")).toBeTruthy();
+		expect(screen.queryByText("更新 OMP")).toBeNull();
+		act(() => useModelCatalog.setState({ models: [...refs, record("a", true), record("a", true, "second")] }));
+		expect(screen.queryByRole("region")).toBeNull();
+		expect(ipc.write).not.toHaveBeenCalled();
+	});
+
+	it("leaves normal batch processing available after a failed version check", async () => {
+		offerUpdate();
+		useOmpUpdate.setState({ error: "offline" });
+		show([official, row("a")], [record("openai", true), record("a", false)]);
+		await screen.findByRole("button", { name: "开启图片输入" });
+		expect(screen.queryByText("更新 OMP")).toBeNull();
+	});
 	const edit = (providerId: string, imageInput: true | null = true) => ({ providerId, modelId, imageInput });
 
 	it("shows no management list for healthy, unknown, filtered, or manually configured models", async () => {

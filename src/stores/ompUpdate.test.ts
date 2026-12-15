@@ -68,6 +68,7 @@ describe("OMP update check ownership", () => {
 		old.resolve(OLD);
 		await pending;
 		expect(useOmpUpdate.getState()).toMatchObject({ status: FRESH, lastOutput: FRESH.output, lastCheckedAt: checkedAt, error: null });
+		expect(h.refresh).toHaveBeenCalledExactlyOnceWith([]);
 	});
 
 	it("ignores stale errors without clearing the new post-update check's busy state", async () => {
