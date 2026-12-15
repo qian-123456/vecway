@@ -21,6 +21,7 @@ import { ChatController } from "./chatStore";
 import { Composer } from "./components/Composer";
 import { PendingCards } from "./components/PendingCards";
 import { SelectionToolbar } from "./components/SelectionToolbar";
+import { StatLine } from "./components/StatLine";
 import { ToolCard } from "./components/ToolCard";
 import { PendingBubble, TurnView } from "./components/TurnView";
 import { buildBlocks, type Turn } from "./lib/turns";
@@ -56,6 +57,18 @@ const wrap = (c: ChatController, node: React.ReactNode) => (
 		{node}
 	</ChatCtx.Provider>
 );
+
+describe("Answer footer", () => {
+	it("keeps one tappable completion time when a provider returns no token stats", () => {
+		const stat = { startedAt: 123456, completedAt: 234567, durationMs: null, ttftMs: null, usage: null };
+		const open = vi.fn();
+		render(<StatLine stat={stat} replyTime="09:41" onOpen={open} />);
+		const details = screen.getByRole("button", { name: "请求详情：09:41" });
+		expect(details.textContent).toBe("09:41");
+		fireEvent.click(details);
+		expect(open).toHaveBeenCalledWith(stat, details);
+	});
+});
 
 describe("Top Bar (Change 1)", () => {
 	it("renders Menu (left), session header, 新建对话, and tool menu, while model picker is in composer", async () => {

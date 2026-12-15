@@ -397,7 +397,11 @@ export function ChatPage({ route }: PageProps) {
 					onToolMenu={() => useRightDrawer.getState().toggleDrawer(id)}
 					onOpenPath={() => setPathOpen(true)}
 				/>
-				<MessageList sessionId={id} onPickDirectory={() => setWorkspaceOpen(true)} />
+				<MessageList
+					sessionId={id}
+					openAtLatest={Object.keys(route.query).length > 0}
+					onPickDirectory={() => setWorkspaceOpen(true)}
+				/>
 				<div className="m-kb-dock relative z-(--z-composer) shrink-0">
 					<PendingCards />
 					<ResumeBar sessionId={id} />

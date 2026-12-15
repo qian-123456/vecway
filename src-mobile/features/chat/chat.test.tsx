@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeTranscript } from "../../core/normalize";
-import type { PendingEntry, TranscriptItem } from "../../core/types";
+import type { Item, PendingEntry, TranscriptItem } from "../../core/types";
 import { __resetNavForTests, nav, paths, useRoute } from "../../core/nav";
 import { events } from "../../core/sse";
 
@@ -21,6 +21,7 @@ import { MessageList, WINDOW_STEP } from "./components/MessageList";
 import { PendingCards } from "./components/PendingCards";
 import { clearSlashCache, loadSlashCommands } from "./lib/slash";
 import { buildBlocks } from "./lib/turns";
+import { readingPosition, rememberPosition } from "./lib/readingPosition";
 import { draftBook } from "./lib/drafts";
 import { ToastHost } from "../../ui/Toast";
 
@@ -543,6 +544,184 @@ describe("MessageList", () => {
   expect(screen.getByText(anchorText)).toBeTruthy();
   expect(screen.getByText("new answer")).toBeTruthy();
  });
+
+	describe("returning to a reply", () => {
+		// jsdom has no layout. Each rendered turn is 2,000px high. The second
+		// paragraph can move independently of the turn (e.g. after rotation).
+		let secondParagraphTop: number;
+		beforeEach(() => {
+			secondParagraphTop = 540;
+			vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+				const row = this.closest("[data-reading-id]");
+				if (!row) return new DOMRect(0, 0, 390, 400);
+				const container = row.parentElement!;
+				const y = Array.from(container.querySelectorAll("[data-reading-id]")).indexOf(row) * 2000
+					- container.parentElement!.scrollTop;
+				if (this.matches(".m-msg")) return new DOMRect(0, y + 100, 390, 1800);
+				if (this.matches(".m-msg > p:first-child")) return new DOMRect(0, y + 100, 390, secondParagraphTop - 100);
+				if (this.matches(".m-msg > p")) return new DOMRect(0, y + secondParagraphTop, 390, 1000);
+				return new DOMRect(0, y, 390, 2000);
+			});
+		});
+		afterEach(() => vi.restoreAllMocks());
+
+		const reply = buildBlocks(normalizeTranscript([
+			{ id: "bookmark", kind: "user", text: "question" },
+			{ id: "response", kind: "assistant", text: "a long first paragraph\n\nreading here" },
+		]), {});
+		const older = buildBlocks(normalizeTranscript(raw.slice(0, 2)), {});
+		const later = buildBlocks(normalizeTranscript(raw.slice(2, 4)), {});
+
+		function open(id: string, openAtLatest = false) {
+			const c = new ChatController(id);
+			const loadOlder = vi.spyOn(c, "loadOlder");
+			const view = render(wrap(c, <MessageList sessionId={id} openAtLatest={openAtLatest} />));
+			const sc = view.container.querySelector(".m-message-selection")!.parentElement!;
+			let top = 0;
+			Object.defineProperties(sc, {
+				clientHeight: { value: 400 },
+				scrollHeight: { get: () => sc.querySelectorAll("[data-reading-id]").length * 2000 + (c.state.interrupted ? 1255 : 0) },
+				scrollTop: {
+					get: () => top,
+					set: (n: number) => { top = Math.max(0, Math.min(n, sc.scrollHeight - sc.clientHeight)); },
+				},
+			});
+			fireEvent.scroll(sc); // establish the first viewport height
+			const load = (blocks: typeof reply) => act(() => {
+				c.store.setState({ loaded: true, blocks, transcript: { ...c.state.transcript, hasMore: true } });
+			});
+			const read = () => {
+				sc.scrollTop = 500;
+				fireEvent.scroll(sc);
+			};
+			return { c, sc, load, loadOlder, read, leave: view.unmount };
+		}
+
+		it("restores only this session's paragraph after rewrapping, then respects streaming and the explicit ↓", () => {
+			const id = "reading-reply";
+			const first = open(id);
+			first.load(reply);
+			first.read();
+			first.leave();
+
+			const other = open("unrelated");
+			other.load(reply);
+			expect(other.sc.scrollTop).toBe(1600);
+			other.leave();
+
+			secondParagraphTop += 200;
+			const again = open(id);
+			again.load([]); // initial read failed, then reconnect succeeds
+			again.load([...older, ...reply]);
+			expect(again.sc.scrollTop).toBe(2700);
+			expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+			again.load([...older, ...reply, ...later]);
+			act(() => again.c.store.setState({ working: true, live: {
+				id: "__live", role: "assistant", kind: "assistant", text: "still generating", thinking: "", tools: [], images: [], ts: null, streaming: true,
+			} }));
+			expect(again.sc.scrollTop).toBe(2700);
+			fireEvent.click(screen.getByRole("button", { name: "有新消息，回到底部" }));
+			expect(again.sc.scrollTop).toBe(5600);
+			again.leave();
+
+			const atTail = open(id);
+			atTail.load([...older, ...reply, ...later]);
+			expect(atTail.sc.scrollTop).toBe(5600);
+			atTail.leave();
+		});
+
+		it("keeps following when an interrupted answer lands before the queued scroll from the initial pin", async () => {
+			let resize = () => {};
+			vi.stubGlobal("ResizeObserver", class {
+				constructor(private notify: () => void) {}
+				observe(el: Element) {
+					if (el.matches(".m-message-selection")) resize = this.notify;
+				}
+				unobserve() {}
+				disconnect() {}
+			});
+			const again = open("following-interrupted");
+			again.load(reply);
+			expect(again.sc.scrollTop).toBe(1600);
+			act(() => again.c.store.setState({ interrupted: normalizeTranscript([
+				{ id: "interrupted", kind: "assistant", text: "half of a long reply" },
+			])[0] }));
+			// A browser delivers scroll before ResizeObserver, even though the
+			// original programmatic write still sits at exactly the same offset.
+			fireEvent.scroll(again.sc);
+			const settle = () => act(async () => {
+				resize();
+				await new Promise((resolve) => requestAnimationFrame(resolve));
+			});
+			await settle();
+			expect(again.sc.scrollTop).toBe(2855);
+			again.read();
+			await settle();
+			expect(again.sc.scrollTop).toBe(500);
+			again.leave();
+		});
+
+		it("waits for the live answer to rehydrate instead of clamping to the question", () => {
+			const id = "reading-live";
+			const question = buildBlocks(normalizeTranscript([{ id: "bookmark", kind: "user", text: "question" }]), {});
+			const live: Item = {
+				id: "__live", role: "assistant", kind: "assistant", text: "a long first paragraph\n\nreading here",
+				thinking: "", tools: [], images: [], ts: null, streaming: true,
+			};
+			const first = open(id);
+			act(() => first.c.store.setState({ working: true, live }));
+			first.load(question);
+			first.read();
+			first.leave();
+			expect(readingPosition(id)).toEqual({
+				blockId: "turn-bookmark", top: -500, paragraph: { index: 1, top: 40 }, tailKey: "turn-bookmark:0:0",
+			});
+
+			const again = open(id);
+			act(() => again.c.store.setState({ working: true }));
+			again.load(question);
+			act(() => again.c.store.setState({ live }));
+			expect(again.sc.scrollTop).toBe(500);
+			again.leave();
+		});
+
+		it("keeps only recent sessions and forgets a session that goes back to following", () => {
+			const position = { blockId: "turn-id", top: -30, tailKey: null };
+			for (let i = 0; i < 50; i++) rememberPosition(`bounded-${i}`, position);
+			expect(readingPosition("bounded-0")).toBeNull();
+			expect(readingPosition("bounded-49")).toBe(position);
+			rememberPosition("bounded-49", null);
+			expect(readingPosition("bounded-49")).toBeNull();
+		});
+
+		it("reopens an older local window without paging the server; missing turns or latest links use the tail", () => {
+			const id = "reading-paged";
+			const first = open(id);
+			first.load(reply);
+			first.read();
+			first.leave();
+
+			const notices = buildBlocks(normalizeTranscript(Array.from({ length: WINDOW_STEP },
+				(_, i) => ({ id: `notice${i}`, kind: "system", text: `update ${i}` }))), {});
+			const again = open(id);
+			again.load([...reply, ...notices]);
+			expect(again.sc.scrollTop).toBe(500);
+			expect(again.loadOlder).not.toHaveBeenCalled();
+			again.leave();
+
+			const missing = open(id);
+			missing.load(later);
+			expect(missing.sc.scrollTop).toBe(1600);
+			expect(missing.loadOlder).not.toHaveBeenCalled();
+			missing.read();
+			missing.leave();
+
+			const explicit = open(id, true);
+			explicit.load(later);
+			expect(explicit.sc.scrollTop).toBe(1600);
+			explicit.leave();
+		});
+	});
 
 	it("streaming updates leave earlier turn DOM nodes untouched", async () => {
 		const c = new ChatController("s1");
