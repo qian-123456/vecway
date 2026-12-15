@@ -283,8 +283,13 @@ export interface CaptureProjectOption {
 	name: string;
 }
 
-/** Real project workspaces, deduped by path (one dir can be a project in several modes). */
-export function captureProjectOptions(workspaces: Workspace[]): CaptureProjectOption[] {
+/** Project choices ranked by recent captures across statuses and worktrees. */
+export function captureProjectOptions(
+	workspaces: readonly Workspace[],
+	items: readonly BacklogItem[],
+	selectedPath: string | null = null,
+	now = Date.now(),
+): CaptureProjectOption[] {
 	const seen = new Set<string>();
 	const out: CaptureProjectOption[] = [];
 	for (const w of workspaces) {
@@ -292,5 +297,21 @@ export function captureProjectOptions(workspaces: Workspace[]): CaptureProjectOp
 		seen.add(w.path);
 		out.push({ path: w.path, name: w.name || projectDisplayName(w.path) });
 	}
-	return out.sort((a, b) => a.name.localeCompare(b.name));
+	if (selectedPath && !seen.has(selectedPath)) {
+		out.push({ path: selectedPath, name: projectDisplayName(selectedPath) });
+	}
+	const counts = new Map<string, number>();
+	const cutoff = now - 30 * 86_400_000;
+	for (const item of items) {
+		if (item.deletedAt || !item.projectDir) continue;
+		const created = Date.parse(item.createdAt);
+		if (!(created >= cutoff && created <= now)) continue;
+		const root = repoRootFromWorktree(item.projectDir);
+		counts.set(root, (counts.get(root) ?? 0) + 1);
+	}
+	return out.sort((a, b) => {
+		const aCount = counts.get(repoRootFromWorktree(a.path)) ?? 0;
+		const bCount = counts.get(repoRootFromWorktree(b.path)) ?? 0;
+		return bCount - aCount || a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
+	});
 }

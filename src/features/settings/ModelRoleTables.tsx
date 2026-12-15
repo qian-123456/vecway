@@ -19,6 +19,7 @@ import { NativeSelect } from "../../components/NativeSelect";
 import { errMsg } from "../../lib/dialogs";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
+import type { DefinitionChange } from "../../lib/ipc";
 import { isServiceModelRole, modelRoleCompatibility, useModelKindCatalog } from "../../stores/modelKinds";
 import {
 	agentFallbackRole,
@@ -33,6 +34,7 @@ import {
 import { splitRoleValue } from "./modelRoles";
 import { Button, Chip, MODEL_PICKER_BUTTON_CLASS } from "./ui";
 import { ServiceRoleModelSelect } from "./ServiceRoleModelSelect";
+import { DefinitionActions } from "./DefinitionActions";
 import { useSettingsNav } from "./settingsNav";
 
 /** Shared state and actions for the table (owned by AgentModelAssignmentsPanel). */
@@ -53,6 +55,7 @@ export interface AssignmentContext {
 	/** A backend write is queued or running; every control is locked. */
 	busy: boolean;
 	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
+	changeDefinition: (name: string, expected: string, change: DefinitionChange) => Promise<void>;
 	/** Role map for the shown scope (global, or project merged over global). */
 	roles: Record<string, string>;
 	/** Callers of each role in the shown scope (`roleUsers`): agents, other roles, `cycleOrder`. */
@@ -329,8 +332,9 @@ function RowEditor({
 		if (reuse.locked) return;
 		const next = v === fallback ? null : v;
 		if (next === committed) return;
+		if (!isAgent && next === null) return;
 		// Missing catalog data cannot establish that a new alias is safe for a service runner.
-		// Keep the existing alias and the empty (clear/inherit) choice usable while loading or failed.
+		// Existing aliases remain visible; built-in roles reset via DefinitionActions.
 		if (next !== null && aliasCatalogUnavailable) return;
 		if (next !== null && incompatible(choices.find((choice) => `@${choice.name}` === next)?.model ?? null)) {
 			toast.error(t("settingsModels.servicePickerIncompatibleError"));
@@ -386,7 +390,7 @@ function RowEditor({
 								onSelect={pickModel}
 							/>
 						)}
-						{isLiteral(committed) && (
+						{isAgent && isLiteral(committed) && (
 							<Button
 								variant="ghost"
 								size="sm"
@@ -412,7 +416,7 @@ function RowEditor({
 							className="text-[11px]"
 							containerClassName="w-full max-w-[340px]"
 						>
-							{(!isAgent || pinned) && <option value="">{noneLabel}</option>}
+							{(!isAgent || pinned) && <option value="" disabled={!isAgent}>{noneLabel}</option>}
 							{roleChoices.map((c) => {
 								const v = `@${c.name}`;
 								return (
@@ -448,6 +452,17 @@ function RowEditor({
 				</button>
 			</Step>
 			{infoOpen && <InfoPanel row={row} ctx={ctx} />}
+			{!isAgent && committed !== null && (
+				<DefinitionActions
+					key={`${ctx.scope}:${ctx.projectPath ?? ""}:${row.name}`}
+					subject={subject}
+					name={row.name}
+					builtin={row.group !== "custom"}
+					inherits={project && row.globalValue !== null}
+					locked={ctx.busy}
+					change={(op) => ctx.changeDefinition(row.name, committed, op)}
+				/>
+			)}
 		</div>
 	);
 }
@@ -595,7 +610,10 @@ export function RoleAssignmentTable({ rows, query, ctx }: { rows: AssignmentRow[
 							)}
 							<div className="flex min-w-0 flex-1 flex-col gap-1 @[560px]:flex-row @[560px]:items-center @[560px]:gap-3">
 								<span className="min-w-0 @[560px]:w-36 @[560px]:shrink-0">
-									<span className="block truncate font-mono text-[12px] font-semibold text-[var(--text)]">{r.name}</span>
+									<span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+										<span className="truncate font-mono text-[12px] font-semibold text-[var(--text)]">{r.name}</span>
+										<span className="text-[10px] text-[var(--text-dim)]">{t(r.kind === "agent" ? "settingsModels.subjectAgentBadge" : "settingsModels.subjectRoleBadge")}</span>
+									</span>
 									{r.label && isOpen && <span className="block truncate text-[11px] text-[var(--text-dim)]">{r.label}</span>}
 								</span>
 								<Summary row={r} ctx={ctx} />

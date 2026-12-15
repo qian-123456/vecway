@@ -649,6 +649,13 @@ export const ompAgentRead = (path: string) => invoke<StampedText>("omp_agent_rea
 export const ompAgentWrite = (path: string, content: string, expectedStamp: string | null) =>
 	invoke<string | null>("omp_agent_write", { path, content, expectedStamp });
 
+export type DefinitionChange = { action: "rename"; to: string } | { action: "delete" | "reset" };
+export const ompAgentDirs = (cwd: string | null) =>
+	invoke<{ global: string; project: string | null }>("omp_agent_dirs", { cwd });
+export const ompAgentDefinitionChange = (
+	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: DefinitionChange,
+) => invoke<void>("omp_agent_definition_change", { cwd, scope, name, expected, change });
+
 export const fsReadDir = (path: string) =>
 	invoke<DirEntry[]>("fs_read_dir", { path });
 
@@ -824,6 +831,11 @@ export const ompModelRolesSet = (
 	value: string | null,
 	sessionModel: string | null,
 ) => invoke<ModelRoleSnapshot>("omp_model_roles_set", { cwd, scope, table, name, value, sessionModel });
+
+export const ompModelRoleDefinitionChange = (
+	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: DefinitionChange,
+	sessionModel: string | null,
+) => invoke<ModelRoleSnapshot>("omp_model_role_definition_change", { cwd, scope, name, expected, change, sessionModel });
 
 // ---- D — settings (bulk model replace, §7 model_replace.rs) ----
 

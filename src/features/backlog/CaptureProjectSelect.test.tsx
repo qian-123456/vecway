@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Workspace } from "../../lib/contracts";
+import type { BacklogItem, Workspace } from "../../lib/contracts";
 
 vi.mock("../../lib/ipc", () => ({ backlogList: vi.fn(async () => []) }));
 vi.mock("../../lib/events", () => ({ onBacklogChanged: vi.fn(async () => () => {}) }));
@@ -31,7 +31,7 @@ beforeEach(() => {
 		},
 	);
 	localStorage.clear();
-	useBacklog.setState({ captureProject: null });
+	useBacklog.setState({ captureProject: null, items: [] });
 	useSessions.setState({ workspaces: [], hasLoaded: false } as never);
 });
 
@@ -102,6 +102,41 @@ describe("CaptureProjectSelect stale project handling", () => {
 		useBacklog.getState().setCaptureProject(null);
 		expect(localStorage.getItem("ompws:backlog-capture-project")).toBeNull();
 	});
+});
+
+it("keeps the opened order and explicit pick when ideas change, then reranks on reopening", () => {
+	const alpha: Workspace = { ...vecwayWorkspace, id: "ws-alpha", name: "Alpha", path: "/Users/me/Alpha" };
+	useSessions.setState({ workspaces: [vecwayWorkspace, alpha], hasLoaded: true });
+	useBacklog.getState().setCaptureProject(alpha.path);
+	const { rerender } = render(<CaptureProjectSelect currentProject={vecwayWorkspace.path} />);
+	const pill = screen.getByRole("button", { name: tNow("backlog.assignProjectAria", { label: "Alpha" }) });
+	const follow = tNow("backlog.followCurrentSession", { name: "Vecway" });
+	const none = tNow("backlog.noProjectAssigned");
+	const order = () => screen.getAllByRole("option").map((option) => option.textContent);
+
+	fireEvent.click(pill);
+	expect(order()).toEqual([follow, "Alpha", "Vecway", none]);
+	const timestamp = new Date().toISOString();
+	const idea: BacklogItem = {
+		id: "new-bug",
+		text: "A recently resolved bug",
+		kind: "bug",
+		refs: [],
+		status: "done",
+		targetSessionId: null,
+		projectDir: vecwayWorkspace.path,
+		createdAt: timestamp,
+		updatedAt: timestamp,
+		deletedAt: null,
+	};
+	act(() => useBacklog.setState({ items: [idea] }));
+	rerender(<CaptureProjectSelect currentProject={vecwayWorkspace.path} />);
+	expect(order()).toEqual([follow, "Alpha", "Vecway", none]);
+
+	fireEvent.click(pill);
+	fireEvent.click(pill);
+	expect(order()).toEqual([follow, "Vecway", "Alpha", none]);
+	expect(screen.getByRole("option", { name: "Alpha", selected: true })).toBeTruthy();
 });
 
 describe("EditProjectSelect removed directory support", () => {

@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Folder } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
 import { useSessions } from "../../stores/sessions";
 import { useT } from "../../stores/language";
@@ -23,7 +23,7 @@ function ProjectPickerPill({
 	label,
 	title,
 	value,
-	rows,
+	followLabel,
 	onPick,
 	className = "",
 	showIcon = true,
@@ -31,19 +31,40 @@ function ProjectPickerPill({
 	label: string;
 	title: string;
 	value: string;
-	rows: PickerRow[];
+	followLabel?: string;
 	onPick: (value: string) => void;
 	className?: string;
 	showIcon?: boolean;
 }) {
 	const { t } = useT();
-	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+	// Freeze the option order for this opening, even if the backlog refreshes underneath it.
+	const [menu, setMenu] = useState<{ anchor: HTMLElement; rows: PickerRow[] } | null>(null);
+	const anchor = menu?.anchor ?? null;
+	const toggleMenu = (trigger: HTMLElement) => {
+		if (menu) {
+			setMenu(null);
+			return;
+		}
+		const options = captureProjectOptions(
+			useSessions.getState().workspaces,
+			useBacklog.getState().items,
+			value === AUTO ? null : value,
+		);
+		setMenu({
+			anchor: trigger,
+			rows: [
+				...(followLabel ? [{ value: AUTO, label: followLabel }] : []),
+				...options.map((o) => ({ value: o.path, label: o.name })),
+				{ value: CAPTURE_PROJECT_NONE, label: t("backlog.noProjectAssigned") },
+			],
+		});
+	};
 	return (
 		<>
 			<button
 				type="button"
 				onMouseDown={(e) => e.preventDefault()}
-				onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+				onClick={(e) => toggleMenu(e.currentTarget)}
 				title={title}
 				aria-label={t("backlog.assignProjectAria", { label })}
 				aria-haspopup="listbox"
@@ -59,12 +80,12 @@ function ProjectPickerPill({
 				placement="bottom-start"
 				layer="popover"
 				ignoreRefs={[{ current: anchor }]}
-				onDismiss={() => setAnchor(null)}
+				onDismiss={() => setMenu(null)}
 				role="listbox"
 				aria-label={t("backlog.assignProject")}
 				className="w-max min-w-[140px] max-w-[240px] !bg-[var(--bg-panel)] py-1"
 			>
-				{rows.map((r) => (
+				{menu?.rows.map((r) => (
 					<button
 						key={r.value}
 						type="button"
@@ -73,7 +94,7 @@ function ProjectPickerPill({
 						onMouseDown={(e) => e.preventDefault()}
 						onClick={() => {
 							onPick(r.value);
-							setAnchor(null);
+							setMenu(null);
 						}}
 						className={`flex w-full items-start justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)] ${
 							value === r.value ? "text-[var(--text)]" : "text-[var(--text-muted)]"
@@ -101,15 +122,13 @@ export function CaptureProjectSelect({
 	const { t } = useT();
 	const pick = useBacklog((s) => s.captureProject);
 	const setPick = useBacklog((s) => s.setCaptureProject);
-	const workspaces = useSessions((s) => s.workspaces);
-	const hasLoaded = useSessions((s) => s.hasLoaded);
-	const options = useMemo(() => captureProjectOptions(workspaces), [workspaces]);
-
-	const isStalePick =
-		hasLoaded &&
-		pick !== null &&
-		pick !== CAPTURE_PROJECT_NONE &&
-		!options.some((o) => o.path === pick);
+	const isStalePick = useSessions(
+		(s) =>
+			s.hasLoaded &&
+			pick !== null &&
+			pick !== CAPTURE_PROJECT_NONE &&
+			!s.workspaces.some((w) => w.kind === "project" && w.path === pick),
+	);
 
 	useEffect(() => {
 		if (isStalePick) setPick(null);
@@ -118,29 +137,15 @@ export function CaptureProjectSelect({
 	const effectivePick = isStalePick ? null : pick;
 	const resolved = resolveCaptureProject(effectivePick, currentProject);
 	const label = resolved ? projectDisplayName(resolved) : t("backlog.noProject");
-	// Keep a remembered project selectable only while workspaces are still loading.
-	const extra =
-		!hasLoaded &&
-		effectivePick !== null &&
-		effectivePick !== CAPTURE_PROJECT_NONE &&
-		!options.some((o) => o.path === effectivePick)
-			? effectivePick
-			: null;
 	const autoName = currentProject ? projectDisplayName(currentProject) : t("backlog.noProject");
 	const value = effectivePick === null ? AUTO : effectivePick;
 
-	const rows: PickerRow[] = [
-		{ value: AUTO, label: t("backlog.followCurrentSession", { name: autoName }) },
-		...options.map((o) => ({ value: o.path, label: o.name })),
-		...(extra ? [{ value: extra, label: projectDisplayName(extra) }] : []),
-		{ value: CAPTURE_PROJECT_NONE, label: t("backlog.noProjectAssigned") },
-	];
 	return (
 		<ProjectPickerPill
 			label={label}
 			title={resolved ?? t("backlog.noProjectAssignedTitle")}
 			value={value}
-			rows={rows}
+			followLabel={t("backlog.followCurrentSession", { name: autoName })}
 			onPick={(v) => setPick(v === AUTO ? null : v)}
 			className={className}
 			showIcon={showIcon}
@@ -151,20 +156,11 @@ export function CaptureProjectSelect({
 /** 「归属项目」 pill while editing an existing idea; `value` is a project dir, `CAPTURE_PROJECT_NONE` = none. */
 export function EditProjectSelect({ value, onChange }: { value: string; onChange: (dir: string) => void }) {
 	const { t } = useT();
-	const workspaces = useSessions((s) => s.workspaces);
-	const options = useMemo(() => captureProjectOptions(workspaces), [workspaces]);
-	const extra = value !== CAPTURE_PROJECT_NONE && !options.some((o) => o.path === value) ? value : null;
-	const rows: PickerRow[] = [
-		...options.map((o) => ({ value: o.path, label: o.name })),
-		...(extra ? [{ value: extra, label: projectDisplayName(extra) }] : []),
-		{ value: CAPTURE_PROJECT_NONE, label: t("backlog.noProjectAssigned") },
-	];
 	return (
 		<ProjectPickerPill
 			label={value ? projectDisplayName(value) : t("backlog.noProject")}
 			title={value || t("backlog.noProjectAssignedTitle")}
 			value={value}
-			rows={rows}
 			onPick={onChange}
 		/>
 	);

@@ -97,7 +97,7 @@ export function SubagentHoverCard({
 			placement="left-start"
 			offset={10}
 			layer="hovercard"
-			className="liquid-glass pointer-events-none w-[300px] p-3 text-[12.5px] text-[var(--text)]"
+			className="liquid-glass pointer-events-none w-[300px] overflow-hidden p-3 text-[12.5px] text-[var(--text)]"
 			style={{ "--glass-radius": "18px" } as CSSProperties}
 		>
 			<div className="flex items-start justify-between gap-2">
@@ -124,9 +124,9 @@ export function SubagentHoverCard({
 				</span>
 			</div>
 			{task && (
-				<div className="mt-2 line-clamp-4 whitespace-pre-wrap break-words rounded-[10px] bg-[var(--ghost-hover)] px-2.5 py-1.5 text-[12px] leading-[1.45] text-[var(--text-60)]">
+				<p className="mt-2 line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-[1.45] text-[var(--text-60)]">
 					{task.replace(/^Complete assignment thoroughly:\s*/, "")}
-				</div>
+				</p>
 			)}
 			<dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[12px]">
 				{fields

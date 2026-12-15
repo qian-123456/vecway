@@ -100,7 +100,42 @@ pub fn discover_agents_with_configs(
     discover_agents_with(ctx, config)
 }
 
-fn discover_agents_with(ctx: &DiscoveryCtx, mut config: ConfigFiles) -> Vec<DiscoveredAgent> {
+fn discover_agents_with(ctx: &DiscoveryCtx, config: ConfigFiles) -> Vec<DiscoveredAgent> {
+    let sources = agent_sources(ctx, config);
+    let mut seen = HashSet::new();
+    let mut agents = Vec::new();
+    for source in &sources {
+        for agent in load_agents(source) {
+            if seen.insert(agent.name.clone()) {
+                agents.push(agent);
+            }
+        }
+    }
+    for (name, declared) in BUILTIN_AGENTS {
+        if seen.insert(name.to_string()) {
+            agents.push(DiscoveredAgent {
+                name: name.to_string(),
+                source: AgentSource::Builtin,
+                declared: declared.iter().map(|model| model.to_string()).collect(),
+                origin: BUILTIN_ORIGIN.to_string(),
+            });
+        }
+    }
+    agents
+}
+
+pub(super) fn reference_dirs(ctx: &DiscoveryCtx, loaded: LoadedConfigs<'_>) -> Vec<PathBuf> {
+    agent_sources(ctx, ConfigFiles::from_loaded(loaded))
+        .into_iter()
+        .map(|source| source.dir)
+        .collect()
+}
+
+pub(super) fn is_builtin_agent(name: &str) -> bool {
+    BUILTIN_AGENTS.iter().any(|(id, _)| *id == name)
+}
+
+fn agent_sources(ctx: &DiscoveryCtx, mut config: ConfigFiles) -> Vec<AgentDir> {
     let cwd = ctx.project_dir.as_deref();
     let disabled = provider_ids(config.pick(ConfigKey::DisabledProviders), cwd, &ctx.home);
     let enabled = provider_ids(config.pick(ConfigKey::EnabledProviders), cwd, &ctx.home);
@@ -179,26 +214,7 @@ fn discover_agents_with(ctx: &DiscoveryCtx, mut config: ConfigFiles) -> Vec<Disc
         }
     }
 
-    let mut seen = HashSet::new();
-    let mut agents = Vec::new();
-    for source in &sources {
-        for agent in load_agents(source) {
-            if seen.insert(agent.name.clone()) {
-                agents.push(agent);
-            }
-        }
-    }
-    for (name, declared) in BUILTIN_AGENTS {
-        if seen.insert(name.to_string()) {
-            agents.push(DiscoveredAgent {
-                name: name.to_string(),
-                source: AgentSource::Builtin,
-                declared: declared.iter().map(|model| model.to_string()).collect(),
-                origin: BUILTIN_ORIGIN.to_string(),
-            });
-        }
-    }
-    agents
+    sources
 }
 
 /// One directory of agent markdown, in precedence order.
@@ -556,7 +572,7 @@ fn scope_source(project: bool) -> AgentSource {
 }
 
 /// Nearest `.omp/agents` directory at or above `cwd` (omp `findAllNearestProjectConfigDirs`).
-fn nearest_project_agents_dir(cwd: &Path) -> Option<PathBuf> {
+pub(super) fn nearest_project_agents_dir(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .map(|dir| dir.join(".omp").join("agents"))
         .find(|candidate| candidate.is_dir())
@@ -977,7 +993,7 @@ fn model_list(value: Option<&YamlValue>) -> Vec<String> {
 /// omp `parseFrontmatter` with its default repairs: CRLF to LF, HTML comments stripped, and a
 /// `---` block read as YAML. A YAML error falls back to quoting ambiguous scalars, then to a
 /// line-based read. A missing block yields an empty record.
-fn read_frontmatter(content: &str) -> HashMap<String, YamlValue> {
+pub(super) fn read_frontmatter(content: &str) -> HashMap<String, YamlValue> {
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let text = html_comment().replace_all(&normalized, "");
     if !text.starts_with("---") {

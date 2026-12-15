@@ -435,18 +435,38 @@ describe("capture project choice", () => {
 		expect(resolveCaptureProject(CAPTURE_PROJECT_NONE, "/p/a")).toBeNull();
 	});
 
-	it("lists real projects deduped by path, skipping the global workspace", () => {
+	it("ranks projects by the last 30 days of ideas and bugs across statuses and worktrees, then by name", () => {
 		const ws = (id: string, path: string, name: string, kind: "project" | "global", mode: "code" | "chat") =>
 			({ id, path, name, kind, sort: 0, mode }) as Workspace;
-		const opts = captureProjectOptions([
-			ws("1", "/p/b", "beta", "project", "code"),
-			ws("2", "/p/a", "alpha", "project", "code"),
-			ws("3", "/p/a", "alpha", "project", "chat"),
-			ws("4", "/g", "global", "global", "chat"),
-		]);
+		const recent = "2026-04-30T00:00:00Z";
+		const opts = captureProjectOptions(
+			[
+				ws("1", "/p/b", "Beta", "project", "code"),
+				ws("2", "/p/a", "Alpha", "project", "code"),
+				ws("3", "/p/a", "Alpha", "project", "chat"),
+				ws("4", "/p/z", "Zulu", "project", "code"),
+				ws("5", "/p/d", "Delta", "project", "code"),
+				ws("6", "/p/c", "Aardvark", "project", "code"),
+				ws("7", "/g", "Global", "global", "chat"),
+			],
+			[
+				item("alpha", "inbox", "/p/a", recent),
+				item("beta", "closed", "/p/b", recent),
+				item("zulu", "inbox", "/p/z", recent),
+				{ ...item("worktree-bug", "done", "/p/z/.worktrees/bug", "2026-04-01T00:00:00Z"), kind: "bug" },
+				item("old", "done", "/p/d", "2026-03-31T23:59:59Z", recent),
+				{ ...item("deleted", "inbox", "/p/b", recent), deletedAt: recent },
+				item("future", "inbox", "/p/b", "2026-05-01T00:00:01Z"),
+			],
+			null,
+			Date.parse("2026-05-01T00:00:00Z"),
+		);
 		expect(opts).toEqual([
-			{ path: "/p/a", name: "alpha" },
-			{ path: "/p/b", name: "beta" },
+			{ path: "/p/z", name: "Zulu" },
+			{ path: "/p/a", name: "Alpha" },
+			{ path: "/p/b", name: "Beta" },
+			{ path: "/p/c", name: "Aardvark" },
+			{ path: "/p/d", name: "Delta" },
 		]);
 	});
 });

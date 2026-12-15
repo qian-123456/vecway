@@ -11,7 +11,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useT } from "../../stores/language";
 import type { ModelRoleLayer, ModelRoleSnapshot } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
-import { ompModelRolesRead, ompModelRolesSet } from "../../lib/ipc";
+import { type DefinitionChange, ompModelRoleDefinitionChange, ompModelRolesRead, ompModelRolesSet } from "../../lib/ipc";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
@@ -37,6 +37,7 @@ interface ModelRoleState {
 	writing: boolean;
 	reload: () => void;
 	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
+	changeDefinition: (scope: AssignmentScope, name: string, expected: string, change: DefinitionChange) => Promise<void>;
 }
 
 /** Cache key of one read: the project whose layers it read plus the session model it resolved with. */
@@ -131,18 +132,14 @@ function useModelRoleState(
 		warm();
 	}, [warm]);
 
-	const write = useCallback(
-		(scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => {
-			const callCwd = cwd;
-			const callModel = sessionModel;
-			const callKey = cacheKey(callCwd, callModel);
+	const mutate = useCallback(
+		(task: () => Promise<ModelRoleSnapshot>) => {
+			const callKey = cacheKey(cwd, sessionModel);
 			setWrites((n) => n + 1);
 			return enqueue(async () => {
 				try {
-					const next = await ompModelRolesSet(callCwd, scope, table, name, value, callModel);
-					// A response for a project the user already left still lands in that project's
-					// cache entry; the shown table only reads the entry of the current key.
-					setSnapshots((all) => ({ ...all, [callKey]: next }));
+					const next = await task();
+					setSnapshots({ [callKey]: next });
 					// Config readers elsewhere (the model picker, other settings pages) must re-read before writing.
 					useOmpConfigStore.getState().invalidate();
 				} finally {
@@ -152,6 +149,13 @@ function useModelRoleState(
 		},
 		[cwd, sessionModel, enqueue],
 	);
+	const write: ModelRoleState["write"] = useCallback((scope, table, name, value) =>
+		mutate(() => ompModelRolesSet(cwd, scope, table, name, value, sessionModel)), [mutate, cwd, sessionModel]);
+	const changeDefinition: ModelRoleState["changeDefinition"] = useCallback((scope, name, expected, change) =>
+		mutate(async () => {
+			const next = await ompModelRoleDefinitionChange(cwd ?? prefetchCwd, scope, name, expected, change, sessionModel);
+			return cwd === null && next.project ? ompModelRolesRead(null, sessionModel) : next;
+		}), [mutate, cwd, prefetchCwd, sessionModel]);
 
 	return {
 		snapshot: snapshots[key] ?? null,
@@ -160,6 +164,7 @@ function useModelRoleState(
 		writing: writes > 0,
 		reload: refresh,
 		write,
+		changeDefinition,
 	};
 }
 
@@ -187,7 +192,7 @@ export function AgentModelAssignmentsPanel({
 	const { scope, projectPath, projectName, pick } = roleScope;
 	// The scope the user can flip to next; warming its read keeps that flip from blanking the table.
 	const otherCwd = scope === "global" ? pick : null;
-	const { snapshot, loading, error, writing, reload, write } = useModelRoleState(projectPath, sessionModel, otherCwd);
+	const { snapshot, loading, error, writing, reload, write, changeDefinition } = useModelRoleState(projectPath, sessionModel, otherCwd);
 	// Height of the last rendered table, reserved by the loader so the card never collapses.
 	const tableRef = useRef<HTMLDivElement>(null);
 	const [tableHeight, setTableHeight] = useState<number | undefined>(undefined);
@@ -260,6 +265,7 @@ export function AgentModelAssignmentsPanel({
 		projectCwd: pick,
 		busy: writing,
 		write: guardedWrite,
+		changeDefinition: (name, expected, change) => changeDefinition(scope, name, expected, change),
 		roles: projectLayer ? { ...globalRoles, ...projectLayer.modelRoles } : globalRoles,
 		roleUsers: users,
 	};

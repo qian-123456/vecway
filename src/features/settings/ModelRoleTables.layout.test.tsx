@@ -37,6 +37,7 @@ function renderTable({
 		roles: scope === "project" ? { ...globalRoles, ...projectRoles } : globalRoles,
 		roleUsers: new Map(),
 		write: vi.fn(async () => {}),
+		changeDefinition: vi.fn(),
 	};
 	return render(<RoleAssignmentTable rows={rows} query="" ctx={ctx} />);
 }

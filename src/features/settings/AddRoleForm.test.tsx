@@ -52,6 +52,7 @@ describe("AddRoleForm catalog selection boundary", () => {
 			const ctx: AssignmentContext = {
 				scope: "global", models, busy: false, projectName: "", sessionSelected: false,
 				globalPath: "", projectPath: null, projectCwd: null, write,
+				changeDefinition: vi.fn(),
 				roles: { slow: "@review", review: "anthropic/missing:low" }, roleUsers: new Map(),
 			};
 			return <AddRoleForm ctx={ctx} existing={new Set()} onAdded={onAdded} onCancel={vi.fn()} />;

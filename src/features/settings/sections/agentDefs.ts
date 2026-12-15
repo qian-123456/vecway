@@ -32,7 +32,7 @@ tools:
   - web_search
   - yield
 model:
-  - "@scout"
+  - "@smol"
 thinkingLevel: low
 ---
 
@@ -74,7 +74,7 @@ tools:
 spawns:
   - scout
 model:
-  - "@reviewer"
+  - "@slow"
 ---
 
 代码审查专家。
@@ -94,8 +94,6 @@ tools:
   - lsp
   - ast_grep
   - yield
-model:
-  - "@security-reviewer"
 ---
 
 代码安全专项审查。
@@ -114,27 +112,6 @@ thinkingLevel: medium
 ---
 
 轻量执行代理。
-`,
-	},
-	{
-		name: "tester",
-		label: "tester.md",
-		description: "自动化测试与验证专家",
-		starter: `---
-name: tester
-description: Automated testing and verification specialist
-tools:
-  - read
-  - edit
-  - write
-  - bash
-  - grep
-  - glob
-model:
-  - "@tester"
----
-
-测试与验证专家。
 `,
 	},
 ] as const;
@@ -348,7 +325,6 @@ const BUILTIN_KEYS: Record<string, string> = {
 	reviewer: "agentDefs.builtins.reviewer",
 	"security-reviewer": "agentDefs.builtins.securityReviewer",
 	sonic: "agentDefs.builtins.sonic",
-	tester: "agentDefs.builtins.tester",
 };
 
 export function buildAgentEntries(dir: string, diskNames: string[], tr: (k: string) => string = tNow): AgentEntry[] {

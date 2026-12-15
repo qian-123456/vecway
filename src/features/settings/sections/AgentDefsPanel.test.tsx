@@ -32,6 +32,9 @@ vi.mock("../../../lib/dialogs", () => ({
 }));
 vi.mock("../../../lib/ipc", () => ({
 	ompAgentRead,
+	ompAgentDirs: (cwd: string | null) => Promise.resolve({
+		global: "/Users/tester/.omp/agent/agents", project: cwd && `${cwd}/.omp/agents`,
+	}),
 	ompAgentWrite,
 	fsReadDir,
 	ompConfigList: vi.fn(() => Promise.resolve({ found: true, entries: [] })),
@@ -100,6 +103,20 @@ describe("AgentDefsPanel", () => {
 		expect(await within(taskRow).findByText("正在用：内置版本")).toBeDefined();
 	});
 
+	it("previews an inherited agent and copies it only into the selected project when asked", async () => {
+		scopeSession.current = "s1";
+		useSessions.setState({ sessions: { s1: { cwd: "/repo" } } as never });
+		render(<AgentDefsPanel />);
+		fireEvent.click(await screen.findByRole("radio", { name: "项目" }));
+		const row = await screen.findByTestId("agent-row-scout");
+		fireEvent.click(await within(row).findByRole("button", { name: "查看 scout 的全局版本" }));
+		const editor = await within(row).findByTestId("codemirror");
+		expect((editor as HTMLTextAreaElement).value).toContain("Scout prompt body");
+		expect(within(row).queryByRole("button", { name: "保存" })).toBeNull();
+		fireEvent.click(within(row).getByRole("button", { name: "为 scout 新建项目版本" }));
+		await waitFor(() => expect(ompAgentWrite).toHaveBeenCalledWith(PROJECT_SCOUT_PATH, disk[SCOUT_PATH], null));
+	});
+
 	it("warns when the global file is overridden by the session's project", async () => {
 		scopeSession.current = "s1";
 		useSessions.setState({ sessions: { s1: { cwd: "/repo" } } as never });
@@ -148,13 +165,13 @@ describe("AgentDefsPanel", () => {
 		expect((editor as HTMLTextAreaElement).value).toContain("Scout prompt body");
 
 		// Edit and click save
-		fireEvent.change(editor, { target: { value: "---\nname: scout\n---\nUpdated scout prompt" } });
+		fireEvent.change(editor, { target: { value: "---\nname: scout\ndescription: Scout agent\n---\nUpdated scout prompt" } });
 		fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
 		await waitFor(() => {
 			expect(ompAgentWrite).toHaveBeenCalledWith(
 				SCOUT_PATH,
-				"---\nname: scout\n---\nUpdated scout prompt",
+				"---\nname: scout\ndescription: Scout agent\n---\nUpdated scout prompt",
 				"1-84",
 			);
 		});

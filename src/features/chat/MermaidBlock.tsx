@@ -4,12 +4,13 @@
 import clsx from "clsx";
 import React, { useEffect, useState } from "react";
 import { CopyButton } from "../../components/CopyButton";
+import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { useT } from "../../stores/language";
 import { currentMermaidMode, renderMermaidSvg, svgViewBoxSize } from "./mermaidRender";
 
 type RenderState =
 	| { status: "loading" }
-	| { status: "ready"; src: string; width: number | null }
+	| { status: "ready"; src: string; size: { width: number; height: number } | null }
 	| { status: "error"; message: string };
 
 /** Re-renders when the app switches between light and dark. */
@@ -28,6 +29,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 	const mode = useColorMode();
 	const [state, setState] = useState<RenderState>({ status: "loading" });
 	const [showSource, setShowSource] = useState(false);
+	const [previewOpen, setPreviewOpen] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -38,7 +40,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 				setState({
 					status: "ready",
 					src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
-					width: svgViewBoxSize(svg)?.width ?? null,
+					size: svgViewBoxSize(svg),
 				});
 			},
 			(err: unknown) => {
@@ -99,23 +101,28 @@ export const MermaidBlock = React.memo(function MermaidBlock({ source }: { sourc
 				</pre>
 			) : state.status === "ready" ? (
 				<div className="overflow-x-auto p-3">
-					<img
-						src={state.src}
-						alt={t("chat.mermaid.alt")}
-						draggable={false}
-						onError={() =>
-							setState((prev) =>
-								prev.status === "ready" && prev.src === state.src
-									? { status: "error", message: t("chat.mermaid.imageLoadFailed") }
-									: prev,
-							)
-						}
-						style={{ width: state.width ?? undefined, maxWidth: "100%" }}
-						className="mx-auto block h-auto"
-					/>
+					<button type="button" onClick={() => setPreviewOpen(true)} title={t("components.imageFullscreen")} className="mx-auto block max-w-full cursor-zoom-in">
+						<img
+							src={state.src}
+							alt={t("chat.mermaid.alt")}
+							draggable={false}
+							onError={() =>
+								setState((prev) =>
+									prev.status === "ready" && prev.src === state.src
+										? { status: "error", message: t("chat.mermaid.imageLoadFailed") }
+										: prev,
+								)
+							}
+							style={{ width: state.size?.width, maxWidth: "100%" }}
+							className="block h-auto"
+						/>
+					</button>
 				</div>
 			) : (
 				<div className="px-3 py-4 text-center text-[12px] text-[var(--text-40)]">{t("chat.mermaid.rendering")}</div>
+			)}
+			{previewOpen && state.status === "ready" && (
+				<ImagePreviewModal images={[{ src: state.src, name: t("chat.mermaid.alt"), intrinsicSize: state.size ?? undefined, themeBackground: true }]} onClose={() => setPreviewOpen(false)} />
 			)}
 		</div>
 	);

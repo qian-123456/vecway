@@ -562,18 +562,24 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 	}
 	if (localPath && useThumbnail && thumbnail === undefined) return null;
 	const resolved = remote || inlineData ? src : localPath && !useThumbnail ? convertFileSrc(localPath) : thumbnail;
-	return <>
+	const image = (
 		<img
 			src={resolved || undefined}
 			alt={alt ?? ""}
 			loading="lazy"
 			decoding="async"
+			draggable={false}
 			referrerPolicy={remote ? "no-referrer" : undefined}
-			onClick={() => setPreviewOpen(true)}
 			onError={() => setFailedSrc(src)}
-			className="my-2 max-h-80 max-w-full cursor-pointer rounded-xl border border-[var(--line)] object-contain"
+			className="max-h-80 max-w-full rounded-xl border border-[var(--line)] object-contain"
 		/>
-		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? undefined : src, path: localPath, name: alt || src }]} initialIndex={0} onClose={() => setPreviewOpen(false)} />}
+	);
+	if (exportMode) return <span className="my-2 inline-block max-w-full">{image}</span>;
+	return <>
+		<button type="button" className="my-2 inline-block max-w-full cursor-zoom-in rounded-xl" title={t("components.imageFullscreen")} aria-label={alt || t("components.imageFullscreen")} onClick={() => setPreviewOpen(true)}>
+			{image}
+		</button>
+		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? undefined : src, path: localPath, name: alt || src }]} onClose={() => setPreviewOpen(false)} />}
 	</>;
 }
 

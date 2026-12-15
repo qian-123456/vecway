@@ -1891,15 +1891,6 @@ html[data-wallpaper="true"] .fixed.inset-0.bg-\[var\(--overlay\)\] {
 		opacity var(--dur-modal-exit) var(--ease-out),
 		transform var(--dur-modal-exit) var(--ease-out);
 }
-.apple-lightbox-img {
-	opacity: 1;
-	transition: opacity 140ms var(--ease-out);
-}
-@starting-style {
-	.apple-lightbox-img {
-		opacity: 0;
-	}
-}
 
 .apple-toast {
 	opacity: 1;
@@ -2029,36 +2020,6 @@ button[role="switch"][aria-checked="true"]:active:not(:disabled) .apple-switch-k
 	.start-rise {
 		animation: none;
 	}
-}
-
-/* Keep edge fades outside the scrolling layer to avoid WKWebView mask invalidation. */
-.thread-fade-shell {
-	--thread-fade-bg: var(--bg);
-}
-.vibrancy-chrome .thread-fade-shell {
-	--thread-fade-bg: var(--bg-panel);
-}
-.thread-fade-shell::before,
-.thread-fade-shell::after {
-	content: "";
-	position: absolute;
-	inset-inline: 0;
-	pointer-events: none;
-	z-index: var(--z-local-raised);
-}
-.thread-fade-shell::before {
-	top: 0;
-	height: 1rem;
-	background: linear-gradient(to bottom, var(--thread-fade-bg), transparent);
-}
-.thread-fade-shell::after {
-	bottom: 0;
-	height: 12px;
-	background: linear-gradient(to top, var(--thread-fade-bg), transparent);
-}
-html[data-wallpaper="true"] .thread-fade-shell::before,
-html[data-wallpaper="true"] .thread-fade-shell::after {
-	display: none;
 }
 
 /* highlight.js syntax colors, scoped per mode so both dark and light themes
@@ -2770,9 +2731,6 @@ button:active,
 	.apple-modal-backdrop,
 	.apple-modal-backdrop[data-exiting="true"] {
 		transition: opacity 150ms ease;
-	}
-	.apple-lightbox-img {
-		transition: none;
 	}
 	@keyframes copy-pill-in {
 		from {

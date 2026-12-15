@@ -30,7 +30,7 @@ pub struct MemoryFile {
     pub editable: bool,
 }
 
-fn stamp_of(path: &Path) -> Option<String> {
+pub(crate) fn stamp_of(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let nanos = meta
         .modified()
@@ -41,7 +41,7 @@ fn stamp_of(path: &Path) -> Option<String> {
     Some(format!("{nanos}-{}", meta.len()))
 }
 
-fn read_stamped(path: &Path) -> Result<StampedText, String> {
+pub(crate) fn read_stamped(path: &Path) -> Result<StampedText, String> {
     if !path.exists() {
         return Ok(StampedText {
             content: None,
@@ -84,6 +84,15 @@ fn write_checked(
     // returned stamp must describe this write, not another in-process writer.
     let lock = files::write_lock(path);
     let _guard = lock.lock();
+    write_checked_under_lock(path, content, expected, create_parents)
+}
+
+fn write_checked_under_lock(
+    path: &Path,
+    content: &str,
+    expected: Option<&str>,
+    create_parents: bool,
+) -> Result<Option<String>, String> {
     let current = stamp_of(path);
     if current.as_deref() != expected {
         return Err(format!("{CONFLICT_PREFIX}文件已被 omp 或其他程序更新"));
@@ -365,7 +374,25 @@ pub async fn omp_agent_write(
 ) -> Result<Option<String>, String> {
     let p = check_agent_path(&path)?;
     tokio::task::spawn_blocking(move || {
-        write_checked(&p, &content, expected_stamp.as_deref(), true)
+        let lock = files::write_lock(&p);
+        let _guard = lock.lock();
+        let current = read_stamped(&p)?;
+        if current.stamp != expected_stamp {
+            return Err(format!("{CONFLICT_PREFIX}文件已被 omp 或其他程序更新"));
+        }
+        let old_name = current
+            .content
+            .as_deref()
+            .and_then(crate::settings_model_roles::definitions::agent_frontmatter_name);
+        let new_name = crate::settings_model_roles::definitions::agent_edit_name(&content)?;
+        let identity = old_name
+            .as_deref()
+            .or_else(|| p.file_stem().and_then(|n| n.to_str()));
+        let name_ok = identity == Some(new_name.as_str());
+        if !name_ok {
+            return Err("请使用重命名操作更改子代理名称，不要直接修改 frontmatter 的 name".into());
+        }
+        write_checked_under_lock(&p, &content, expected_stamp.as_deref(), true)
     })
     .await
     .map_err(|e| e.to_string())?

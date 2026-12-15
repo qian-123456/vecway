@@ -449,18 +449,11 @@ export function buildAssignmentRows(input: {
 	const custom = [...new Set([...Object.keys(global.modelRoles), ...Object.keys(project?.modelRoles ?? {})])]
 		.filter((k) => !BUILTIN_ROLE_IDS.has(k))
 		.sort();
-	const roleNames = new Set<string>([...BUILTIN_ROLE_IDS, ...custom]);
-	const agents = input.agents.filter(
-		(a) =>
-			!roleNames.has(a.name) ||
-			own(global.agentModelOverrides, a.name) !== null ||
-			(project !== null && own(project.agentModelOverrides, a.name) !== null),
-	);
 
 	return [
 		...chat.map((r) => roleRow(r.id, "chat", r.zhLabel)),
 		...custom.map((name) => roleRow(name, "custom", null)),
-		...agents.map(agentRow),
+		...input.agents.map(agentRow),
 		...service.map((r) => roleRow(r.id, "service", r.zhLabel)),
 	];
 }

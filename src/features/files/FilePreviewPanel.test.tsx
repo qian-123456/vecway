@@ -102,6 +102,8 @@ describe("FilePreviewPanel", () => {
 		await waitFor(() => expect(container.querySelector("img")).toBeTruthy());
 		expect(importImageFile).toHaveBeenCalledWith("/Users/me/project/chart.png");
 		expect(container.querySelector("img")?.getAttribute("src")).toBe("/Users/me/project/chart.png");
+		fireEvent.click(screen.getByRole("button", { name: "chart.png" }));
+		expect(screen.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe("/Users/me/project/chart.png");
 	});
 	it("shows an honest error when importing a project image fails", async () => {
 		importImageFile.mockRejectedValueOnce(new Error("outside asset scope"));

@@ -19,6 +19,7 @@
 //! values are never returned over IPC, logged, or written.
 
 mod chains;
+pub(crate) mod definitions;
 mod discovery;
 
 pub(crate) use chains::{edit_chains, read_chains, ChainStep};
@@ -47,9 +48,23 @@ const PROJECT_LABEL: &str = "项目配置";
 /// Separator for flattened semantic paths. Validated names never contain it.
 const PATH_SEP: &str = "\u{1f}";
 /// Built-in role ids: the keys of omp `MODEL_ROLES` (src/config/model-roles.ts).
-const BUILTIN_ROLES: [&str; 14] = [
-    "default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor",
-    "image", "web", "speech", "judge",
+const BUILTIN_ROLES: [&str; 16] = [
+    "default",
+    "smol",
+    "slow",
+    "vision",
+    "plan",
+    "commit",
+    "tiny",
+    "memory",
+    "task",
+    "advisor",
+    "widget",
+    "image",
+    "web",
+    "speech",
+    "dictation",
+    "judge",
 ];
 /// One read-modify-write at a time inside this process.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());

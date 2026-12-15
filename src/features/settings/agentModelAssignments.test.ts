@@ -278,8 +278,10 @@ describe("buildAssignmentRows", () => {
 		expect(find(list, "default", "role").label).toBe("主力模型");
 	});
 
-	it("omits an agent named like a role row unless it has an override", () => {
-		expect(rows({ agents: [agent("task", "@task")] }).some((r) => r.kind === "agent")).toBe(false);
+	it("shows separate role and agent rows for a shared name even without an override", () => {
+		const shared = rows({ global: { modelRoles: { task: "p/m" } }, agents: [agent("task", "@task")] });
+		expect(find(shared, "task", "agent").effective.model).toBe("p/m");
+		expect(find(shared, "task", "role").globalValue).toBe("p/m");
 		const global = rows({
 			global: { agentModelOverrides: { task: "a/b" } },
 			agents: [agent("task", "@task")],

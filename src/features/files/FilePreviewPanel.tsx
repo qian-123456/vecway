@@ -21,6 +21,7 @@ import { SelectionToolbar } from "../chat/SelectionToolbar";
 import { AnnotationMarkers } from "../chat/AnnotationMarkers";
 import { Segmented } from "../../components/Segmented";
 import { Markdown } from "../../components/Markdown";
+import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { MermaidBlock } from "../chat/MermaidBlock";
 import { useFileBuffer } from "../editor/useFileBuffer";
 import { useT } from "../../stores/language";
@@ -102,6 +103,7 @@ function ImageBody({ path }: { path: string }) {
 	const resolved = path.startsWith("~/") && home ? `${home.replace(/\/+$/, "")}${path.slice(1)}` : path;
 	const [imagePath, setImagePath] = useState<string | null>(null);
 	const [failed, setFailed] = useState(false);
+	const [previewOpen, setPreviewOpen] = useState(false);
 	useEffect(() => {
 		if (path.startsWith("~/") && !home) return;
 		let cancelled = false;
@@ -116,6 +118,8 @@ function ImageBody({ path }: { path: string }) {
 			cancelled = true;
 		};
 	}, [home, path, resolved]);
+	const src = imagePath ? convertFileSrc(imagePath) : null;
+	const name = basename(path);
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-divider)] px-2.5 py-1 text-[11px]">
@@ -133,17 +137,21 @@ function ImageBody({ path }: { path: string }) {
 						<span>{t("components.imageLoadFailed")}</span>
 						<span className="select-text break-all text-[var(--text-40)]">{resolved}</span>
 					</div>
-				) : !imagePath ? (
+				) : !src ? (
 					<div className="flex min-h-32 items-center justify-center text-xs text-[var(--text-60)]">{t("files.loading")}</div>
 				) : (
-					<img
-						src={convertFileSrc(imagePath)}
-						alt={basename(path)}
-						onError={() => setFailed(true)}
-						className="mx-auto max-w-full rounded-lg border border-[var(--line)] object-contain"
-					/>
+					<button type="button" onClick={() => setPreviewOpen(true)} title={t("components.imageFullscreen")} className="mx-auto block max-w-full cursor-zoom-in rounded-lg">
+						<img
+							src={src}
+							alt={name}
+							draggable={false}
+							onError={() => setFailed(true)}
+							className="max-w-full rounded-lg border border-[var(--line)] object-contain"
+						/>
+					</button>
 				)}
 			</div>
+			{previewOpen && src && !failed && <ImagePreviewModal images={[{ src, name }]} onClose={() => setPreviewOpen(false)} />}
 		</div>
 	);
 }

@@ -124,6 +124,16 @@ export const BUILTIN_ROLES: BuiltinRole[] = [
 		},
 		kind: "chat",
 	},
+	{
+		id: "widget",
+		get zhLabel() {
+			return tNow("settingsModels.role_widget_label");
+		},
+		get description() {
+			return tNow("settingsModels.role_widget_desc");
+		},
+		kind: "chat",
+	},
 	// ---- model-kind roles (service runners) ----
 	{
 		id: "image",

@@ -57,7 +57,7 @@ export function ForkDraftView() {
 
 	return (
 		<div className="relative @container flex h-full flex-col">
-			<div className="thread-fade-shell relative min-h-0 flex-1 @container">
+			<div className="relative mt-1 mb-2 min-h-0 flex-1 @container">
 				<div ref={scrollRef} className="relative h-full overflow-y-auto">
 					<MessageList
 						sessionId={draft.id}

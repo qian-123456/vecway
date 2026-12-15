@@ -751,6 +751,8 @@ pub fn run() {
             omp_files::omp_rule_write,
             omp_files::omp_agent_read,
             omp_files::omp_agent_write,
+            settings_model_roles::definitions::omp_agent_dirs,
+            settings_model_roles::definitions::omp_agent_definition_change,
             services::commands::fs_read_dir,
             services::commands::validate_path,
             services::commands::save_clipboard_image,
@@ -797,6 +799,7 @@ pub fn run() {
             settings::omp_project_config_read,
             settings_model_roles::omp_model_roles_read,
             settings_model_roles::omp_model_roles_set,
+            settings_model_roles::definitions::omp_model_role_definition_change,
             // D — bulk model replace (全局批量替换模型)
             model_replace::model_usage_scan,
             model_replace::model_replace_apply,

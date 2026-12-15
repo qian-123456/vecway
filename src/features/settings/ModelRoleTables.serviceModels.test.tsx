@@ -13,8 +13,13 @@ import { type AssignmentContext, RoleAssignmentTable } from "./ModelRoleTables";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})), emit: vi.fn() }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(() => Promise.resolve("0.0.0-test")) }));
+vi.mock("../../lib/dialogs", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	confirmDialog: vi.fn(async () => true),
+}));
 
 const writes = vi.fn();
+const definitionChanges = vi.fn();
 const load = vi.fn(async () => {});
 const entry = (id: string, kind: string, thinking: string[] = [], provider = "catalog"): ModelKindEntry => ({
 	selector: `${provider}/${id}`,
@@ -56,6 +61,15 @@ function Harness({
 		agents: [],
 		sessionModel: null,
 	});
+	const updateRole = (targetScope: AssignmentScope, name: string, value: string | null) => {
+		const update = targetScope === "global" ? setGlobal : setProject;
+		update((previous) => {
+			const next = { ...previous };
+			if (value === null) delete next[name];
+			else next[name] = value;
+			return next;
+		});
+	};
 	const ctx: AssignmentContext = {
 		scope,
 		models: [{ provider: "chat-only", id: "wrong-directory", name: "wrong-directory", thinking: ["high"] }],
@@ -69,13 +83,12 @@ function Harness({
 		roleUsers: new Map(),
 		write: async (targetScope, table, name, value) => {
 			writes(targetScope, table, name, value);
-			const update = targetScope === "global" ? setGlobal : setProject;
-			update((previous) => {
-				const next = { ...previous };
-				if (value === null) delete next[name];
-				else next[name] = value;
-				return next;
-			});
+			updateRole(targetScope, name, value);
+		},
+		changeDefinition: async (name, expected, change) => {
+			definitionChanges(scope, name, expected, change);
+			if (change.action !== "reset") throw new Error("Expected a built-in role reset");
+			updateRole(scope, name, null);
 		},
 	};
 	return <RoleAssignmentTable rows={rows} query="" ctx={ctx} />;
@@ -94,6 +107,7 @@ function openPicker(row: HTMLElement) {
 
 beforeEach(() => {
 	writes.mockClear();
+	definitionChanges.mockClear();
 	load.mockClear();
 	setCatalog(CATALOG);
 	useModelCatalog.setState({ models: [], loading: false, refresh: async () => {} });
@@ -181,8 +195,9 @@ describe("service role model selection", () => {
 	it("clears only the project override and reveals its global model", async () => {
 		render(<Harness scope="project" globalRoles={{ image: "catalog/paint" }} projectRoles={{ image: "old/unknown:high" }} />);
 		const row = expand("image");
-		fireEvent.click(row.querySelector('button[aria-label]')!);
-		await waitFor(() => expect(writes).toHaveBeenCalledWith("project", "modelRoles", "image", null));
+		fireEvent.click(within(row).getByRole("button", { name: "恢复全局继承" }));
+		await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", "old/unknown:high", { action: "reset" }));
+		expect(writes).not.toHaveBeenCalled();
 		expect(row.textContent).toContain("catalog/paint");
 		expect(row.textContent).not.toContain("old/unknown");
 	});
@@ -227,24 +242,25 @@ describe("service role model selection", () => {
 			expect([...select.options].find((option) => option.value === "@speech")!.disabled).toBe(true);
 			fireEvent.change(select, { target: { value: "@speech" } });
 			expect(writes).not.toHaveBeenCalled();
-			fireEvent.change(select, { target: { value: "" } });
-			await waitFor(() => expect(writes).toHaveBeenCalledWith("global", "modelRoles", "image", null));
+			fireEvent.click(within(row).getByRole("button", { name: "恢复默认" }));
+			await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("global", "image", "@saved", { action: "reset" }));
+			expect(writes).not.toHaveBeenCalled();
 			expect(select.value).toBe("");
 		});
 
 		it.each(["@saved", "old/unknown:high"])("allows clearing project value %s to inherit globally", async (stored) => {
 			setCatalog(null, error, loading);
-			render(<Harness scope="project" globalRoles={{ image: "catalog/paint", saved: "catalog/paint" }} projectRoles={{ image: stored }} />);
+			render(<Harness scope="project" globalRoles={{ image: "catalog/paint", saved: "old/aliased" }} projectRoles={{ image: stored }} />);
 			const row = expand("image");
 			if (stored.startsWith("@")) {
 				const select = within(row).getByRole("combobox") as HTMLSelectElement;
 				expect(select.value).toBe(stored);
-				fireEvent.change(select, { target: { value: "" } });
-			} else {
-				fireEvent.click(row.querySelector('button[aria-label]')!);
 			}
-			await waitFor(() => expect(writes).toHaveBeenCalledWith("project", "modelRoles", "image", null));
-			expect(row.textContent).toContain("catalog/paint");
+			fireEvent.click(within(row).getByRole("button", { name: "恢复全局继承" }));
+			await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", stored, { action: "reset" }));
+			expect(writes).not.toHaveBeenCalled();
+			expect(within(row).getByText("catalog/paint")).toBeTruthy();
+			expect((within(row).getByRole("combobox") as HTMLSelectElement).selectedOptions[0].textContent).toContain("继承全局");
 		});
 	});
 

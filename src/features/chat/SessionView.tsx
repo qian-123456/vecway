@@ -350,7 +350,7 @@ export function SessionView({
 		>
 			{centered && <div className="min-h-[24px] flex-[0.95]" aria-hidden="true" />}
 			{centered && <StartGlow />}
-					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "thread-fade-shell flex min-h-0 flex-1 flex-col"}`}>
+					<div className={`relative @container ${centered ? "min-h-0 flex-none" : "mt-1 mb-2 flex min-h-0 flex-1 flex-col"}`}>
 						{!compact && <TopCapsule />}
 						{!compact && (
 							<ChatTrace sessionId={sessionId} scrollRef={scrollRef} />

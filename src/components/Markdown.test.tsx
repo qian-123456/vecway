@@ -318,10 +318,10 @@ describe("Markdown images", () => {
 		expect(image.getAttribute("referrerpolicy")).toBe("no-referrer");
 	});
 
-	it("still renders a local absolute image immediately", () => {
-		const out = html("![p](/Users/me/pic.png)");
-		expect(out).toContain('src="/Users/me/pic.png"');
-		expect(out).not.toContain("<button");
+	it("opens a local absolute image at its original source", () => {
+		const view = render(<Markdown text="![p](/Users/me/pic.png)" />);
+		fireEvent.click(view.getByRole("button", { name: "p" }));
+		expect(view.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe("/Users/me/pic.png");
 	});
 
 	it.each(["/tmp/shot.png", "file:///tmp/shot.png"])("renders a local image link inline: %s", (href) => {
@@ -383,6 +383,46 @@ describe("Markdown images", () => {
 		expect(second.querySelector("img")).toBeNull();
 	});
 
+	it("restores fit, isolates each gallery image's zoom, and dismisses on Esc", () => {
+		const view = render(<ImagePreviewModal images={[
+			{ src: "/wide.png", name: "Wide", intrinsicSize: { width: 800, height: 600 } },
+			{ src: "/panorama.png", name: "Panorama", intrinsicSize: { width: 1600, height: 800 } },
+		]} onClose={() => { view.unmount(); }} />);
+		const load = (name: string) => {
+			const image = view.getByRole("img", { name });
+			Object.defineProperty(image.parentElement, "getBoundingClientRect", {
+				value: () => new DOMRect(0, 0, 400, 300),
+			});
+			fireEvent.load(image);
+			return image;
+		};
+		const image = load("Wide");
+		expect(view.getByRole("status").textContent).toBe("50%");
+		const zoomOut = view.getByRole("button", { name: tNow("components.imageZoomOut") });
+		expect(zoomOut.hasAttribute("disabled")).toBe(true);
+		fireEvent.wheel(image, { deltaY: -Math.log(2) / 0.002, clientX: 240, clientY: 180 });
+		expect(view.getByRole("status").textContent).toBe("100%");
+		fireEvent.click(view.getByRole("button", { name: tNow("components.imageZoomIn") }));
+		expect(view.getByRole("status").textContent).toBe("125%");
+		fireEvent.click(view.getByRole("button", { name: tNow("components.imageActualSize") }));
+		expect(view.getByRole("status").textContent).toBe("100%");
+		fireEvent.click(zoomOut);
+		expect(view.getByRole("status").textContent).toBe("80%");
+		fireEvent.click(view.getByRole("button", { name: tNow("components.imageFit") }));
+		expect(view.getByRole("status").textContent).toBe("50%");
+		fireEvent.doubleClick(image, { clientX: 240, clientY: 180 });
+		expect(view.getByRole("status").textContent).toBe("100%");
+		fireEvent.click(view.getByRole("button", { name: tNow("components.jumpToImage", { index: 2 }) }));
+		expect(view.getByRole("status").textContent).toBe("—");
+		load("Panorama");
+		expect(view.getByRole("status").textContent).toBe("25%");
+		fireEvent.keyDown(window, { key: "ArrowLeft" });
+		load("Wide");
+		expect(view.getByRole("status").textContent).toBe("50%");
+		fireEvent.keyDown(window, { key: "Escape" });
+		expect(view.queryByRole("dialog")).toBeNull();
+	});
+
 	it("waits for an interactive Tauri thumbnail before rendering an image", () => {
 		vi.mocked(isTauri).mockReturnValue(true);
 		const view = render(<Markdown text="![p](/Users/me/pic.png)" />);
@@ -410,6 +450,11 @@ describe("Markdown mermaid fences", () => {
 	it("hands a closed mermaid fence to an interactive diagram and source switch", async () => {
 		const view = render(<Markdown text={"```mermaid\ngraph TD\n  A-->B\n```"} />);
 		await waitFor(() => expect(view.getByRole("img").getAttribute("src")).toContain("data:image/svg+xml"));
+		const svg = view.getByRole("img").getAttribute("src");
+		fireEvent.click(view.getByRole("button", { name: tNow("chat.mermaid.alt") }));
+		expect(view.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe(svg);
+		fireEvent.keyDown(window, { key: "Escape" });
+		expect(view.queryByRole("dialog")).toBeNull();
 		fireEvent.click(view.getByRole("button", { name: tNow("chat.mermaid.source") }));
 		expect(view.container.querySelector("pre code")?.textContent).toContain("A-->B");
 		expect(view.queryByRole("img")).toBeNull();

@@ -12,21 +12,22 @@ import { ChevronDown, ChevronRight, FilePlus2, Plus, Sparkles } from "lucide-rea
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../../stores/language";
 import { useHomeDir } from "../../../lib/hooks";
-import { fsReadDir, ompAgentRead, ompAgentWrite } from "../../../lib/ipc";
+import { type DefinitionChange, fsReadDir, ompAgentDefinitionChange, ompAgentDirs, ompAgentRead, ompAgentWrite } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { formatTokenEstimate } from "../../../lib/tokenEstimate";
 import { FileEditor } from "../FileEditor";
 import { describeFileCommandError } from "../fileEditorLogic";
+import { DefinitionActions } from "../DefinitionActions";
 import { RoleScopeBar, useRoleScope } from "../modelRoleScope";
 import { scopeDisplayName } from "../modelTemplates/logic";
 import { Notice } from "../../../components/Notice";
 import { Button, Chip, SectionHeader, SettingsCard } from "../ui";
+import { useOmpConfigStore } from "../ompConfigStore";
 import {
 	getAgentLayerLabel,
 	type AgentContents,
 	type AgentEntry,
 	type AgentScope,
-	agentsDirPath,
 	buildAgentEntries,
 	extractFrontmatterSummary,
 	isAgentFileName,
@@ -55,6 +56,11 @@ export function AgentDefsPanel() {
 
 	const effectiveScope: AgentScope = roleScope.scope === "project" && cwd ? "project" : "global";
 	const [contents, setContents] = useState<AgentContents>({});
+	const [stamps, setStamps] = useState<Record<string, string | null>>({});
+	const [dirs, setDirs] = useState<{ cwd: string | null; global: string; project: string | null } | null>(null);
+	const latest = useRef({ cwd, effectiveScope });
+	latest.current = { cwd, effectiveScope };
+	const refreshId = useRef(0);
 	/** File names per layer; null while loading. */
 	const [globalNames, setGlobalNames] = useState<string[] | null>(null);
 	const [projectNames, setProjectNames] = useState<string[] | null>(null);
@@ -63,45 +69,51 @@ export function AgentDefsPanel() {
 	const [creatingCustom, setCreatingCustom] = useState(false);
 	const editorRef = useRef<HTMLDivElement | null>(null);
 
-	const globalDir = agentsDirPath("global", home, cwd);
-	const projectDir = agentsDirPath("project", home, cwd);
+	const globalDir = dirs?.cwd === cwd ? dirs.global : null;
+	const projectDir = dirs?.cwd === cwd ? dirs.project : null;
 	const dir = effectiveScope === "global" ? globalDir : projectDir;
 	const hereNames = effectiveScope === "global" ? globalNames : projectNames;
-	const entries = useMemo(() => (dir ? buildAgentEntries(dir, hereNames ?? [], t) : []), [dir, hereNames, t]);
+	const entries = useMemo(() => (dir ? buildAgentEntries(dir,
+		effectiveScope === "project" ? [...(hereNames ?? []), ...(globalNames ?? [])] : hereNames ?? [], t) : []),
+		[dir, hereNames, globalNames, effectiveScope, t]);
 	const expanded = entries.find((e) => e.id === expandedId) ?? null;
+	const expandedFile = expanded ? `${expanded.name}.md` : null;
+	const previewPath = expandedFile && effectiveScope === "project" && globalDir &&
+		!projectNames?.includes(expandedFile) && globalNames?.includes(expandedFile)
+		? `${globalDir}/${expandedFile}` : null;
+	const editorPath = previewPath ?? expanded?.path ?? "";
 
 	const refresh = useCallback(async () => {
+		if (latest.current.cwd !== cwd || latest.current.effectiveScope !== effectiveScope) return;
+		const id = ++refreshId.current;
+		const current = () => id === refreshId.current && latest.current.cwd === cwd && latest.current.effectiveScope === effectiveScope;
 		try {
-			const [g, p] = await Promise.all([listAgentFiles(globalDir), listAgentFiles(projectDir)]);
+			const paths = await ompAgentDirs(cwd);
+			if (!current()) return;
+			const [g, p] = await Promise.all([listAgentFiles(paths.global), listAgentFiles(paths.project)]);
+			const currentDir = effectiveScope === "global" ? paths.global : paths.project;
+			const local = effectiveScope === "global" ? g : p;
+			const reads = await Promise.all(currentDir ? local.map(async (name) => {
+				const path = `${currentDir}/${name}`;
+				return [path, await ompAgentRead(path)] as const;
+			}) : []);
+			if (!current()) return;
+			setDirs({ cwd, ...paths });
 			setGlobalNames(g);
 			setProjectNames(p);
-			const currentDir = effectiveScope === "global" ? globalDir : projectDir;
-			if (!currentDir) {
-				setContents({});
-				return;
-			}
-			const currentEntries = buildAgentEntries(currentDir, effectiveScope === "global" ? g : p, t);
-			const reads = await Promise.all(
-				currentEntries.map(
-					async (e) =>
-						[
-							e.path,
-							await ompAgentRead(e.path).then(
-								(r) => r.content,
-								() => null,
-							),
-						] as const,
-				),
-			);
-			setContents(Object.fromEntries(reads));
+			setContents(Object.fromEntries(reads.map(([path, read]) => [path, read.content])));
+			setStamps(Object.fromEntries(reads.map(([path, read]) => [path, read.stamp])));
 			setError(null);
 		} catch (e) {
-			setError(describeFileCommandError(e));
+			if (current()) setError(describeFileCommandError(e));
 		}
-	}, [globalDir, projectDir, effectiveScope]);
+	}, [cwd, effectiveScope]);
 
 	useEffect(() => {
 		setContents({});
+		setGlobalNames(null);
+		setProjectNames(null);
+		setStamps({});
 		setExpandedId(null);
 		setCreatingCustom(false);
 		void refresh();
@@ -119,9 +131,12 @@ export function AgentDefsPanel() {
 
 	const handleCreate = async (entry: AgentEntry) => {
 		try {
-			await ompAgentWrite(entry.path, entry.starter, null);
+			const inherited = effectiveScope === "project" && globalDir && globalNames?.includes(`${entry.name}.md`)
+				? (await ompAgentRead(`${globalDir}/${entry.name}.md`)).content
+				: null;
+			await ompAgentWrite(entry.path, inherited ?? entry.starter, null);
 			await refresh();
-			setExpandedId(entry.id);
+			if (latest.current.cwd === cwd && latest.current.effectiveScope === effectiveScope) setExpandedId(entry.id);
 			toast.success(t("agentDefs.rows.createdSuccess", { name: entry.name, layer: layerWord }));
 		} catch (e) {
 			toast.error(t("agentDefs.rows.createFailed", { error: describeFileCommandError(e) }));
@@ -131,21 +146,30 @@ export function AgentDefsPanel() {
 	const handleCreatedCustom = async (name: string) => {
 		setCreatingCustom(false);
 		await refresh();
-		setExpandedId(name);
+		if (latest.current.cwd === cwd && latest.current.effectiveScope === effectiveScope) setExpandedId(name);
 		toast.success(t("agentDefs.rows.customCreatedSuccess", { name }));
 	};
 	const takenNames = useMemo(() => new Set(entries.map((e) => e.name)), [entries]);
 	/** 「让 AI 帮我写」 runs where the file goes: the project, else the session's project, else home. */
 	const aiCwd = effectiveScope === "project" ? cwd : (roleScope.sessionCwd ?? home);
 
-	const load = useCallback(() => ompAgentRead(expanded?.path ?? ""), [expanded?.path]);
+	const load = useCallback(() => ompAgentRead(editorPath), [editorPath]);
 	const save = useCallback(
 		(content: string, stamp: string | null) => ompAgentWrite(expanded?.path ?? "", content, stamp),
 		[expanded?.path],
 	);
+	const changeDefinition = async (entry: AgentEntry, stamp: string, change: DefinitionChange) => {
+		await ompAgentDefinitionChange(cwd, effectiveScope, entry.name, stamp, change);
+		useOmpConfigStore.getState().invalidate();
+		if (latest.current.cwd !== cwd || latest.current.effectiveScope !== effectiveScope) return;
+		await refresh();
+		if (change.action === "rename" && latest.current.cwd === cwd && latest.current.effectiveScope === effectiveScope) {
+			setExpandedId(change.to);
+		}
+	};
 
 	const renderRow = (e: AgentEntry) => {
-		const loading = globalNames === null || projectNames === null || contents[e.path] === undefined;
+		const loading = globalNames === null || projectNames === null;
 		const filename = `${e.name}.md`;
 		const layer = resolveAgentLayer({
 			isBuiltin: e.isBuiltin,
@@ -158,8 +182,10 @@ export function AgentDefsPanel() {
 		const text = contents[e.path];
 		const meta = typeof text === "string" ? extractFrontmatterSummary(text) : {};
 
-		const expandable = layer.hereExists || open;
+		const inherited = effectiveScope === "project" && !layer.hereExists && layer.active === "global";
+		const expandable = layer.hereExists || inherited || open;
 		const canCreate = !loading && !layer.hereExists;
+		const stamp = stamps[e.path];
 
 		const summary = (
 			<span className="min-w-0 flex-1">
@@ -204,8 +230,8 @@ export function AgentDefsPanel() {
 							onClick={() => setExpandedId(open ? null : e.id)}
 							aria-expanded={open}
 							aria-controls={open ? `agent-editor-${e.id}` : undefined}
-							aria-label={open ? t("agentDefs.rows.collapseAria", { name: e.name }) : t("agentDefs.rows.viewAndEditAria", { name: e.name })}
-							title={open ? t("agentDefs.rows.collapseAria", { name: e.name }) : t("agentDefs.rows.viewAndEditTitle", { name: e.name, path: e.path })}
+							aria-label={open ? t("agentDefs.rows.collapseAria", { name: e.name }) : t(inherited ? "agentDefs.rows.viewInheritedAria" : "agentDefs.rows.viewAndEditAria", { name: e.name })}
+							title={open ? t("agentDefs.rows.collapseAria", { name: e.name }) : inherited ? t("agentDefs.rows.viewInheritedAria", { name: e.name }) : t("agentDefs.rows.viewAndEditTitle", { name: e.name, path: e.path })}
 							className={clsx(
 								"flex min-w-0 flex-1 items-start gap-2 px-4 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color-mix(in_srgb,var(--accent)_45%,transparent)]",
 								open && "bg-[var(--bg-active-fill)] hover:bg-[var(--bg-active-fill)]",
@@ -218,7 +244,7 @@ export function AgentDefsPanel() {
 							)}
 							{summary}
 							<span className="hairline shrink-0 whitespace-nowrap rounded-lg bg-[var(--bg-active-fill)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-								{open ? t("agentDefs.rows.collapse") : t("agentDefs.rows.viewAndEdit")}
+								{t(open ? "agentDefs.rows.collapse" : inherited ? "agentDefs.rows.viewInherited" : "agentDefs.rows.viewAndEdit")}
 							</span>
 						</button>
 					) : (
@@ -241,6 +267,18 @@ export function AgentDefsPanel() {
 						</div>
 					)}
 				</div>
+				{!open && layer.hereExists && stamp && (
+					<div className="px-4 pb-2">
+						<DefinitionActions
+							key={`${effectiveScope}:${e.path}`}
+							subject={t("settingsModels.subjectAgent", { name: e.name })}
+							name={e.name}
+							builtin={e.isBuiltin}
+							inherits={effectiveScope === "project" && (globalNames?.includes(filename) ?? false)}
+							change={(op) => changeDefinition(e, stamp, op)}
+						/>
+					</div>
+				)}
 				{open && (
 					<div
 						id={`agent-editor-${e.id}`}
@@ -248,15 +286,16 @@ export function AgentDefsPanel() {
 						className="border-t border-[var(--border-divider)] bg-[var(--bg-panel)] pb-3 pt-3"
 					>
 						<FileEditor
-							key={`agent:${e.path}`}
-							fileKey={`agent:${e.path}`}
-							path={e.path}
+							key={previewPath ? `agent:preview:${previewPath}` : `agent:${editorPath}`}
+							fileKey={previewPath ? `agent:preview:${previewPath}` : `agent:${editorPath}`}
+							path={editorPath}
 							load={load}
 							save={save}
+							readOnly={inherited}
 							bare
-							createContent={e.starter}
+							createContent={inherited ? undefined : e.starter}
 							savedToast={t("agentDefs.rows.editorSavedToast")}
-							statusText={(loaded) => (loaded === null ? t("agentDefs.rows.statusMissing") : t("agentDefs.rows.statusExists", { layer: layerWord }))}
+							statusText={(loaded) => (loaded === null ? t("agentDefs.rows.statusMissing") : t("agentDefs.rows.statusExists", { layer: inherited ? getAgentLayerLabel("global", t) : layerWord }))}
 							onChanged={() => void refresh()}
 						/>
 					</div>

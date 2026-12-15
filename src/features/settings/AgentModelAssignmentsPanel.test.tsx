@@ -8,14 +8,21 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelRoleLayer, ModelRoleSnapshot } from "../../lib/contracts";
 
-const { rolesRead, rolesSet } = vi.hoisted(() => ({ rolesRead: vi.fn(), rolesSet: vi.fn() }));
+const { rolesRead, rolesSet, changeDefinition, confirmDialog } = vi.hoisted(() => ({
+	rolesRead: vi.fn(), rolesSet: vi.fn(), changeDefinition: vi.fn(), confirmDialog: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})), emit: vi.fn() }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(() => Promise.resolve("0.0.0-test")) }));
+vi.mock("../../lib/dialogs", async (importOriginal) => {
+	const dialogs = await importOriginal<object>();
+	return { ...dialogs, confirmDialog };
+});
 vi.mock("../../lib/ipc", () => ({
 	ompModelRolesRead: rolesRead,
 	ompModelRolesSet: rolesSet,
+	ompModelRoleDefinitionChange: changeDefinition,
 	ompConfigList: vi.fn(() => Promise.resolve({ found: true, entries: [] })),
 }));
 
@@ -110,12 +117,11 @@ describe("模型角色 scope row", () => {
 		};
 		let currentSnapshot = initialSnapshot;
 		rolesRead.mockImplementation(async () => currentSnapshot);
-		rolesSet.mockImplementation(async (_cwd, _scope, _table, name, value) => {
-			if (value === null) {
-				const modelRoles = { ...currentSnapshot.project.modelRoles };
-				delete modelRoles[name];
-				currentSnapshot = { ...currentSnapshot, project: { ...currentSnapshot.project, modelRoles } };
-			}
+		confirmDialog.mockResolvedValueOnce(true);
+		changeDefinition.mockImplementationOnce(async (_cwd, _scope, name) => {
+			const modelRoles = { ...currentSnapshot.project.modelRoles };
+			delete modelRoles[name];
+			currentSnapshot = { ...currentSnapshot, project: { ...currentSnapshot.project, modelRoles } };
 			return currentSnapshot;
 		});
 		useSessions.setState({
@@ -132,10 +138,10 @@ describe("模型角色 scope row", () => {
 		fireEvent.click(defaultRow.querySelector('[role="button"]')!);
 		const reuseRole = defaultRow.querySelector("select") as HTMLSelectElement;
 		expect(reuseRole.value).toBe("@smol");
-		fireEvent.change(reuseRole, { target: { value: "" } });
+		fireEvent.click(within(defaultRow as HTMLElement).getByRole("button", { name: "恢复全局继承" }));
 
 		await waitFor(() =>
-			expect(rolesSet).toHaveBeenCalledWith("/repo/alpha", "project", "modelRoles", "default", null, null),
+			expect(changeDefinition).toHaveBeenCalledWith("/repo/alpha", "project", "default", "@smol", { action: "reset" }, null),
 		);
 		await waitFor(() => expect(defaultRow.textContent).toContain("openai/gpt-5"));
 

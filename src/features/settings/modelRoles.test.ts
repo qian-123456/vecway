@@ -35,6 +35,7 @@ describe("BUILTIN_ROLES", () => {
 			"memory",
 			"task",
 			"advisor",
+			"widget",
 		]);
 		expect(modelKind).toEqual([
 			"image",
