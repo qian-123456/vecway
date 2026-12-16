@@ -62,6 +62,7 @@ The project Tauri launchers do this automatically; never export alternate wrappe
 
 ## Git worktrees
 
+- 从当前 Git 工作树启动开发版窗口时，运行 `node scripts/open-worktree.mjs`，不传选择器，直接复用当前工作树。验收确需另一份源码快照时，按 [测试与验收标准](docs/TESTING.md) 使用脚本管理的 `--temporary <revision>`。
 - **「打开 X 工作树」/「打开 Main」/「打开 XX 分支」= 启动该工作树的开发版窗口**（不是应用内会话/面板，也不是 Finder/VS Code）：
   `node scripts/open-worktree.mjs <main|分支名|目录名|绝对路径>`。同一个工作树只保留一个实例，
   再次调用只报告已有端口/窗口；`--close` 停止，`--dry-run` 只看解析结果。

@@ -31,10 +31,14 @@
 
 ## 3. 隔离开发版预览（L2）
 
-- 启动：`node scripts/open-worktree.mjs <main|分支名|目录名>`。
+- 默认启动：在当前 Git 工作树中运行 `node scripts/open-worktree.mjs`，不传选择器；直接复用当前工作树，不新建 checkout。如需打开另一个**已有**工作树，仍可用 `node scripts/open-worktree.mjs <main|分支名|目录名>`。
 - 脚本自动分配独立端口（main 固定 1425，其他工作树按目录名散列）与独立数据目录（`~/.vecway-dev` 或 `~/.vecway-dev-<slug>`），与日常使用的正式版 `~/.vecway` 完全隔离。
 - 停止：`node scripts/open-worktree.mjs <target> --close`。
 - 排查隐性运行报错时，配合 `node scripts/diagnostics.mjs summary --instance <slug>` 查看结构化诊断记录。
+- 只有验收必须同时保留另一份源码快照时，才显式运行 `node scripts/open-worktree.mjs --temporary <revision>`。脚本为该修订新建唯一的分离 HEAD 工作树，不复用、接管或清理已有工作树或目录，也不改动用户分支。截图存放在 checkout 之外的证据目录，见第 6 节。
+- 启动器进程实际退出时才自动检查；窗口隐藏或失焦不算退出。若异常退出未完成清理，下次正常启动会重新检查遗留的脚本自有记录。仅当能确认归属、仍为原始分离 HEAD、没有关联进程在运行且没有未预期内容时，才用 Git 非强制移除临时工作树。若 HEAD 或分支状态改变、存在未预期的已跟踪或暂存改动、未跟踪或被忽略的文件，或进程、归属、清洁状态无法确认，则保留现场，避免丢失工作或干扰运行中的验收。不会强制移除工作树或批量清理其他 Git 工作树。
+- 仅在临时启动开始时对应路径不存在、且生成后被 Git 忽略的情况下，`node_modules`、`src-tauri/target` 和 `src-tauri/mobile-dist` 这三个目录才按可清理的启动产物处理。其他被忽略的内容（如 `.cache`、`.omp`、日志）会让工作树保留。不要把需要保留的文件放进上述目录；截图和其他验收证据应存放在临时 checkout 之外。
+- 显式选择 `--temporary` 即授权脚本按上述边界创建并自动清理该临时工作树及其约定的生成产物，无需退出后再发消息确认。这仅适用于 L2 开发版源码快照，不改变下文 L3 的打包、启动和清理流程。
 
 ---
 

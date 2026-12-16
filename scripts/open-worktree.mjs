@@ -2,10 +2,12 @@
 /**
  * Open the dev instance (Tauri dev window) of one worktree of this repo.
  *
+ *   node scripts/open-worktree.mjs  # use the registered checkout containing cwd
  *   node scripts/open-worktree.mjs main
  *   node scripts/open-worktree.mjs omp/bugfixs-1104-0055
  *   node scripts/open-worktree.mjs s-1104-0055
  *   node scripts/open-worktree.mjs /abs/path/to/worktree
+ *   node scripts/open-worktree.mjs --temporary <revision>
  *
  * Flags: --dry-run (resolve only), --close (stop the recorded instance),
  *        --timeout <seconds> (default 600).
@@ -17,14 +19,21 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { inheritWorktreeRoles } from "./worktree-roles.mjs";
+import {
+	abandonAcceptanceWorktree,
+	armAcceptanceCleanup,
+	beginAcceptanceLaunch,
+	createAcceptanceWorktree,
+	sweepAcceptanceWorktrees,
+} from "./acceptance-worktrees.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const STATE_DIR = path.join(REPO, ".cache", "dev-worktree");
 const PORT_BASE = 1425;
 const PORT_RANGE = 75;
 
@@ -33,20 +42,20 @@ const flags = new Set(argv.filter((a) => a.startsWith("--")));
 const timeoutArg = argv.indexOf("--timeout");
 const timeoutSec =
 	timeoutArg >= 0 ? Number(argv[timeoutArg + 1]) || 600 : 600;
+const temporaryArg = argv.indexOf("--temporary");
+const revision = temporaryArg < 0 ? null : argv[temporaryArg + 1];
+const dryRun = flags.has("--dry-run");
 const positional = argv.filter(
-	(a, i) => !a.startsWith("--") && argv[i - 1] !== "--timeout",
+	(a, i) => !a.startsWith("--") && argv[i - 1] !== "--timeout" && argv[i - 1] !== "--temporary",
 );
 const selector = positional[0];
 
 function die(msg) {
-	console.error(`error: ${msg}`);
-	process.exit(1);
+	throw new Error(msg);
 }
 
-if (!selector) {
-	die(
-		"usage: node scripts/open-worktree.mjs <main|branch|dir-name|path> [--dry-run] [--close]",
-	);
+function reportRetention(retained) {
+	console.error(`retained temporary worktree ${retained.path}: ${retained.reason}`);
 }
 
 function sh(cmd, args, opts = {}) {
@@ -55,14 +64,14 @@ function sh(cmd, args, opts = {}) {
 
 /** Parsed `git worktree list --porcelain`, main checkout first. */
 function listWorktrees() {
-	const out = sh("git", ["worktree", "list", "--porcelain"], { cwd: REPO });
-	if (out.status !== 0) die(`git worktree list failed: ${out.stderr.trim()}`);
+	const out = sh("git", ["worktree", "list", "--porcelain", "-z"], { cwd: REPO });
+	if (out.status !== 0) die(`git worktree list failed: ${out.error?.message ?? out.stderr.trim()}`);
 	const entries = [];
 	let cur = null;
-	for (const line of out.stdout.split("\n")) {
+	for (const line of out.stdout.split("\0")) {
 		if (line.startsWith("worktree ")) {
 			if (cur) entries.push(cur);
-			cur = { path: line.slice(9).trim(), branch: null, head: null };
+			cur = { path: line.slice(9), branch: null, head: null };
 		} else if (line.startsWith("branch ") && cur) {
 			cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
 		} else if (line.startsWith("HEAD ") && cur) {
@@ -73,13 +82,26 @@ function listWorktrees() {
 	return entries;
 }
 
+function currentWorktree(worktrees) {
+	const root = sh("git", ["rev-parse", "--show-toplevel"], { cwd: process.cwd() });
+	const checkout = root.status === 0 ? root.stdout.replace(/\n$/, "") : null;
+	const worktree = worktrees.find((w) => w.path === checkout);
+	if (!worktree) die("current directory is not in a registered Vecway worktree; specify a worktree or --temporary <revision>");
+	return worktree;
+}
+
 function resolveWorktree(worktrees, sel) {
 	const wanted = sel.trim().replace(/\/+$/, "");
-	const abs = path.resolve(REPO, wanted);
+	for (const candidate of new Set([sel, wanted])) {
+		for (const base of [REPO, process.cwd()]) {
+			const abs = path.resolve(base, candidate);
+			const exact = worktrees.find((w) => w.path === abs);
+			if (exact) return exact;
+		}
+	}
 	const bare = (b) => (b ?? "").replace(/^omp\//, "");
 	const matches = worktrees.filter(
 		(w) =>
-			w.path === abs ||
 			path.basename(w.path) === wanted ||
 			w.branch === wanted ||
 			bare(w.branch) === bare(wanted),
@@ -96,18 +118,32 @@ function resolveWorktree(worktrees, sel) {
 	die(`no worktree matches "${sel}". Known worktrees:\n${known}`);
 }
 
-function slugOf(wt, index) {
+function acceptanceId(checkout) {
+	if (path.basename(checkout) !== "checkout") return null;
+	const recordDir = path.dirname(checkout);
+	const id = path.basename(recordDir);
+	if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return null;
+	const base = path.dirname(recordDir);
+	if (path.basename(base) !== "vecway-acceptance") return null;
+	const gitDir = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: REPO });
+	if (gitDir.status !== 0) die("could not locate the Git common directory for the acceptance worktree");
+	const common = fs.realpathSync(gitDir.stdout.replace(/\n$/, ""));
+	return base === path.join(common, "vecway-acceptance") ? id : null;
+}
+
+function slugOf(wt, index, id) {
+	if (id) return `acceptance-${id}`;
 	const name = path.basename(wt.path) || "main";
 	return index === 0 ? "main" : name.replace(/[^A-Za-z0-9._-]+/g, "-");
 }
 
-function statePath(slug) {
-	return path.join(STATE_DIR, `${slug}.json`);
+function statePath(stateDir, slug) {
+	return path.join(stateDir, `${slug}.json`);
 }
 
-function readState(slug) {
+function readState(file) {
 	try {
-		return JSON.parse(fs.readFileSync(statePath(slug), "utf8"));
+		return JSON.parse(fs.readFileSync(file, "utf8"));
 	} catch {
 		return null;
 	}
@@ -237,127 +273,192 @@ function report({ wt, port, dataDir, pid, log, title, note }) {
 	console.log(lines.join("\n"));
 }
 
-const worktrees = listWorktrees();
-const idx = worktrees.findIndex((w) => w.path === REPO);
-const wt = resolveWorktree(worktrees, selector);
-const wtIndex = worktrees.indexOf(wt);
-const slug = slugOf(wt, wtIndex);
-const state = readState(slug);
-const port = allocatePort(slug, state?.port);
-const dataDir = dataDirFor(slug);
-const log = path.join(STATE_DIR, `${slug}.log`);
-
-if (flags.has("--close")) {
-	// Prefer the recorded launcher (kills the whole pnpm→tauri→cargo tree);
-	// fall back to the dev binary found for this worktree (hand-started runs).
-	const recorded = state?.pid && pidAlive(state.pid) ? state.pid : null;
-	const target = recorded ?? devPidFor(wt.path, dataDir);
-	if (!target) {
-		console.log(`no running instance for ${slug}`);
-		fs.rmSync(statePath(slug), { force: true });
-		process.exit(0);
+async function prepareLaunch() {
+	const temporary = temporaryArg >= 0;
+	const close = flags.has("--close");
+	if (temporary && (
+		!revision || revision.startsWith("--") || selector || close ||
+		argv.lastIndexOf("--temporary") !== temporaryArg
+	)) {
+		die("usage: node scripts/open-worktree.mjs --temporary <revision> [--dry-run] [--timeout <seconds>]");
 	}
-	for (const sig of ["SIGTERM"]) {
-		try {
-			process.kill(-target, sig);
-		} catch {
+	if (temporary && dryRun) {
+		const result = sh(
+			"git",
+			["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`],
+			{ cwd: REPO },
+		);
+		if (result.status !== 0) die(`cannot resolve temporary revision ${JSON.stringify(revision)} to a commit`);
+		console.log(`dry run: would create a unique detached temporary worktree at ${result.stdout.trim()}; nothing created or started`);
+		return null;
+	}
+
+	const worktrees = listWorktrees();
+	let owned;
+	let launcherStarted = false;
+	try {
+		const selected = temporary
+			? null
+			: selector
+				? resolveWorktree(worktrees, selector)
+				: currentWorktree(worktrees);
+		if (!dryRun && !close) {
+			for (const retained of sweepAcceptanceWorktrees(REPO, selected?.path)) reportRetention(retained);
+		}
+		if (temporary) owned = createAcceptanceWorktree(REPO, revision);
+		const wt = owned ? { path: owned.path, branch: null } : selected;
+		const id = owned?.id ?? acceptanceId(wt.path);
+		const slug = slugOf(wt, worktrees.indexOf(wt), id);
+		const stateDir = path.join(owned || id ? worktrees[0].path : REPO, ".cache", "dev-worktree");
+		const file = statePath(stateDir, slug);
+		const state = readState(file);
+		const port = allocatePort(slug, state?.port);
+		const dataDir = dataDirFor(slug);
+		const log = path.join(stateDir, `${slug}.log`);
+
+		if (close) {
+			// Prefer the recorded launcher; fall back to the dev binary for hand-started runs.
+			const recorded = state?.pid && pidAlive(state.pid) ? state.pid : null;
+			const target = recorded ?? devPidFor(wt.path, dataDir);
+			if (!target) {
+				console.log(`no running instance for ${slug}`);
+				fs.rmSync(file, { force: true });
+				return null;
+			}
 			try {
-				process.kill(target, sig);
+				process.kill(-target, "SIGTERM");
 			} catch {
-				/* already gone */
+				try {
+					process.kill(target, "SIGTERM");
+				} catch {
+					/* already gone */
+				}
+			}
+			fs.rmSync(file, { force: true });
+			console.log(`stopped ${slug} (pid ${target}, port ${state?.port ?? port})`);
+			return null;
+		}
+
+		const runningPid = devPidFor(wt.path, dataDir);
+		if (dryRun) {
+			report({
+				wt,
+				port,
+				dataDir,
+				pid: runningPid ?? null,
+				log,
+				title: runningPid ? windowTitle(runningPid) : null,
+				note: runningPid
+					? "already running — a real call would report it and exit"
+					: portListening(port)
+						? `port ${port} held by pid ${listenerPid(port)} — a real call would refuse`
+						: "dry run: nothing started",
+			});
+			return null;
+		}
+		if (runningPid) {
+			if (owned) die(`a dev process is already using ${wt.path}`);
+			const recorded = state?.port ?? port;
+			report({
+				wt,
+				port: portListening(recorded) ? recorded : port,
+				dataDir: state?.dataDir ?? dataDir,
+				pid: runningPid,
+				log,
+				title: windowTitle(runningPid),
+				note: "already running",
+			});
+			return null;
+		}
+
+		const holder = portListening(port) ? listenerPid(port) : null;
+		if (holder) {
+			die(`port ${port} is held by pid ${holder} (cwd ${cwdOf(holder) ?? "?"}), not a dev instance of ${wt.path}; pick another worktree or free the port`);
+		}
+
+		if (!owned) {
+			// Git lists its primary checkout first, including from linked worktrees.
+			try {
+				inheritWorktreeRoles(worktrees[0].path, wt.path);
+			} catch (error) {
+				die(`role inheritance failed: ${error.message}`);
 			}
 		}
+
+		if (!fs.existsSync(path.join(wt.path, "node_modules"))) {
+			console.log(`installing frontend deps in ${wt.path} …`);
+			if (owned) beginAcceptanceLaunch(REPO, owned);
+			const args = owned ? ["install", "--frozen-lockfile"] : ["install"];
+			const install = sh("pnpm", args, { cwd: wt.path, stdio: "inherit" });
+			if (install.status !== 0) die(`pnpm install failed${install.error ? `: ${install.error.message}` : ""}`);
+		}
+
+		fs.mkdirSync(stateDir, { recursive: true });
+		const logFd = fs.openSync(log, "w");
+		const env = { ...process.env, VITE_PORT: String(port), OMPWS_DATA_DIR: dataDir };
+		const devUrl = JSON.stringify({ build: { devUrl: `http://localhost:${port}` } });
+		const args = ["tauri", "dev", "-c", devUrl];
+		if (owned) args.push("--no-watch");
+		let child;
+		try {
+			if (owned) beginAcceptanceLaunch(REPO, owned);
+			child = spawn("pnpm", args, {
+				cwd: wt.path,
+				env,
+				detached: true,
+				stdio: ["ignore", logFd, logFd],
+			});
+			// A failed spawn leaves pid unset and emits an asynchronous error.
+			launcherStarted = child.pid != null;
+			await once(child, "spawn");
+			if (owned) {
+				try {
+					armAcceptanceCleanup(REPO, owned, child.pid);
+				} catch (error) {
+					reportRetention({ path: owned.path, reason: error.message });
+					die(`could not arm cleanup for launcher pid ${child.pid} — see ${log}`);
+				}
+			}
+		} finally {
+			child?.unref();
+			fs.closeSync(logFd);
+		}
+		fs.writeFileSync(
+			file,
+			JSON.stringify(
+				{
+					path: wt.path,
+					branch: wt.branch,
+					port,
+					dataDir,
+					pid: child.pid,
+					log,
+					startedAt: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
+		);
+		return { wt, port, dataDir, log, child };
+	} catch (error) {
+		if (owned && !launcherStarted) {
+			try {
+				const retained = abandonAcceptanceWorktree(REPO, owned);
+				if (retained) reportRetention(retained);
+			} catch (cleanupError) {
+				reportRetention({ path: owned.path, reason: cleanupError.message });
+			}
+		}
+		throw error;
 	}
-	fs.rmSync(statePath(slug), { force: true });
-	console.log(`stopped ${slug} (pid ${target}, port ${state?.port ?? port})`);
-	process.exit(0);
 }
 
-if (flags.has("--dry-run")) {
-	const running = devPidFor(wt.path, dataDir);
-	report({
-		wt,
-		port,
-		dataDir,
-		pid: running ?? null,
-		log,
-		title: running ? windowTitle(running) : null,
-		note: running
-			? "already running — a real call would report it and exit"
-			: portListening(port)
-				? `port ${port} held by pid ${listenerPid(port)} — a real call would refuse`
-				: "dry run: nothing started",
-	});
-	process.exit(0);
-}
-
-// Already running for this worktree → report it, never spawn a duplicate.
-const runningPid = devPidFor(wt.path, dataDir);
-if (runningPid) {
-	const recorded = state?.port ?? port;
-	report({
-		wt,
-		port: portListening(recorded) ? recorded : port,
-		dataDir: state?.dataDir ?? dataDir,
-		pid: runningPid,
-		log,
-		title: windowTitle(runningPid),
-		note: "already running",
-	});
-	process.exit(0);
-}
-
-const holder = portListening(port) ? listenerPid(port) : null;
-if (holder) {
-	die(
-		`port ${port} is held by pid ${holder} (cwd ${cwdOf(holder) ?? "?"}), not a dev instance of ${wt.path}; pick another worktree or free the port`,
-	);
-}
-
-// Git lists its primary checkout first, even when this script runs in a linked worktree.
-try {
-	inheritWorktreeRoles(worktrees[0].path, wt.path);
-} catch (error) {
-	die(`role inheritance failed: ${error.message}`);
-}
-
-if (!fs.existsSync(path.join(wt.path, "node_modules"))) {
-	console.log(`installing frontend deps in ${wt.path} …`);
-	const install = sh("pnpm", ["install"], { cwd: wt.path, stdio: "inherit" });
-	if (install.status !== 0) die("pnpm install failed");
-}
-
-fs.mkdirSync(STATE_DIR, { recursive: true });
-const logFd = fs.openSync(log, "w");
-const env = {
-	...process.env,
-	VITE_PORT: String(port),
-	OMPWS_DATA_DIR: dataDir,
-};
-const devUrl = JSON.stringify({ build: { devUrl: `http://localhost:${port}` } });
-const child = spawn("pnpm", ["tauri", "dev", "-c", devUrl], {
-	cwd: wt.path,
-	env,
-	detached: true,
-	stdio: ["ignore", logFd, logFd],
+const prepared = await prepareLaunch().catch((error) => {
+	console.error(`error: ${error.message}`);
+	process.exit(1);
 });
-child.unref();
-fs.writeFileSync(
-	statePath(slug),
-	JSON.stringify(
-		{
-			path: wt.path,
-			branch: wt.branch,
-			port,
-			dataDir,
-			pid: child.pid,
-			log,
-			startedAt: new Date().toISOString(),
-		},
-		null,
-		2,
-	),
-);
+if (!prepared) process.exit(0);
+const { wt, port, dataDir, log, child } = prepared;
 
 console.log(`starting dev instance for ${path.basename(wt.path)} on port ${port} …`);
 const deadline = Date.now() + timeoutSec * 1000;
@@ -394,4 +495,5 @@ while (Date.now() < deadline) {
 	}
 	await new Promise((r) => setTimeout(r, 1000));
 }
-die(`timed out after ${timeoutSec}s waiting for the window — see ${log}`);
+console.error(`error: timed out after ${timeoutSec}s waiting for the window — see ${log}`);
+process.exit(1);
