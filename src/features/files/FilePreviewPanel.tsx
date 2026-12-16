@@ -158,6 +158,20 @@ function ImageBody({ path }: { path: string }) {
 
 function VideoPlayer({ src, name, onError }: { src: string; name: string; onError: () => void }) {
 	const ref = useRef<HTMLVideoElement>(null);
+	const maximized = useUi((s) => s.rightMaximized);
+	const enlarge = (event: React.MouseEvent<HTMLVideoElement>) => {
+		const video = event.currentTarget;
+		if (event.defaultPrevented || document.fullscreenElement) return;
+		// WebKit retargets clicks on its closed shadow controls to the video.
+		// Keep both the bottom toolbar and the initial 60px Play button native.
+		const rect = video.getBoundingClientRect();
+		if (event.clientY >= rect.bottom - 48) return;
+		if (video.currentTime === 0 && !video.played.length &&
+			Math.abs(event.clientX - rect.left - rect.width / 2) <= 30 &&
+			Math.abs(event.clientY - rect.top - rect.height / 2) <= 30) return;
+		event.preventDefault();
+		useUi.getState().setRightMaximized(true);
+	};
 	useEffect(() => {
 		const video = ref.current;
 		if (!video) return;
@@ -170,7 +184,16 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
 	}, [src]);
 	return (
 		// biome-ignore lint/a11y/useMediaCaption: arbitrary local videos may not have caption tracks
-		<video ref={ref} controls playsInline preload="none" aria-label={name} onError={onError} className="max-h-full w-full rounded-lg bg-black" />
+		<video
+			ref={ref}
+			controls
+			playsInline
+			preload="none"
+			aria-label={name}
+			onError={onError}
+			onClick={maximized ? undefined : enlarge}
+			className={`max-h-full w-full rounded-lg bg-black${maximized ? "" : " cursor-zoom-in"}`}
+		/>
 	);
 }
 

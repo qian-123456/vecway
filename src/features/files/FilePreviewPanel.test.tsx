@@ -101,14 +101,16 @@ describe("FilePreviewPanel", () => {
 		expect(screen.queryByRole("img", { name: "Mermaid 图表" })).toBeNull();
 		expect(screen.getByText(/Line 1<br>Line 2/)).toBeTruthy();
 	});
-	it("imports a project image before rendering it", async () => {
-		useFilePreview.getState().openFile("/Users/me/project/chart.png");
-		const { container } = render(<FilePreviewPanel />);
-		await waitFor(() => expect(container.querySelector("img")).toBeTruthy());
-		expect(importImageFile).toHaveBeenCalledWith("/Users/me/project/chart.png");
-		expect(container.querySelector("img")?.getAttribute("src")).toBe("/Users/me/project/chart.png");
-		fireEvent.click(screen.getByRole("button", { name: "chart.png" }));
-		expect(screen.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe("/Users/me/project/chart.png");
+	it("imports a project image and opens the large viewer when the image is clicked", async () => {
+		const path = "/Users/me/project/chart.png";
+		useFilePreview.getState().openFile(path);
+		render(<FilePreviewPanel />);
+		const image = await screen.findByRole("img", { name: "chart.png" });
+		expect(importImageFile).toHaveBeenCalledWith(path);
+		expect(image.getAttribute("src")).toBe(path);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		fireEvent.click(image);
+		expect(screen.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe(path);
 	});
 	it("shows an honest error when importing a project image fails", async () => {
 		importImageFile.mockRejectedValueOnce(new Error("outside asset scope"));
@@ -116,6 +118,35 @@ describe("FilePreviewPanel", () => {
 		render(<FilePreviewPanel />);
 		expect(await screen.findByText("无法加载这张图片")).toBeTruthy();
 		expect(screen.getByText("/Users/me/project/missing.png")).toBeTruthy();
+	});
+
+	it("maximizes from the video surface without resetting playback or intercepting native controls", async () => {
+		const path = "/Users/me/project/clip.mp4";
+		prepareVideoPreview.mockResolvedValue(path);
+		useFilePreview.getState().openFile(path);
+		render(<FilePreviewPanel />);
+		const video = await screen.findByLabelText<HTMLVideoElement>("clip.mp4");
+		vi.spyOn(video, "pause").mockImplementation(() => {});
+		const load = vi.spyOn(video, "load").mockImplementation(() => {});
+		const bounds = new DOMRect(20, 80, 400, 240);
+		vi.spyOn(video, "getBoundingClientRect").mockReturnValue(bounds);
+
+		const clientX = bounds.left + bounds.width / 2;
+		expect(fireEvent.click(video, { clientX, clientY: bounds.bottom - 48 })).toBe(true);
+		expect(useUi.getState().rightMaximized).toBe(false);
+
+		const center = { clientX, clientY: bounds.top + bounds.height / 2 };
+		expect(fireEvent.click(video, center)).toBe(true);
+		expect(useUi.getState().rightMaximized).toBe(false);
+		video.currentTime = 12.5;
+		fireEvent.click(video, center);
+		expect(useUi.getState().rightMaximized).toBe(true);
+		expect(screen.getByLabelText("clip.mp4")).toBe(video);
+		expect(video.currentTime).toBe(12.5);
+		expect(load).not.toHaveBeenCalled();
+
+		fireEvent.click(video, center);
+		expect(useUi.getState().rightMaximized).toBe(true);
 	});
 
 	it.each(["hide", "switch", "close"] as const)("releases native video playback on %s without reading video as text", async (action) => {
