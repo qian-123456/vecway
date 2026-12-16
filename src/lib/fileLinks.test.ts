@@ -40,6 +40,8 @@ describe("looksLikeFilePath", () => {
 		expect(looksLikeFilePath("notes.md", { allowRelative: true, allowBare: true })).toBe(true);
 		expect(looksLikeFilePath("chart.png", { allowRelative: true })).toBe(false);
 		expect(looksLikeFilePath("chart.png", { allowRelative: true, allowBare: true })).toBe(true);
+		expect(looksLikeFilePath("clip.MOV", { allowRelative: true, allowBare: true })).toBe(true);
+		expect(looksLikeFilePath("clip.mkv", { allowRelative: true, allowBare: true })).toBe(false);
 		expect(looksLikeFilePath("app.bin", { allowRelative: true, allowBare: true })).toBe(false);
 	});
 });
@@ -168,6 +170,13 @@ describe("previewKind", () => {
 		expect(previewKind("/a/Dockerfile")).toBe("text");
 		expect(previewKind("/a/shot.PNG")).toBe("image");
 		expect(previewKind("/a/app.dmg")).toBe("external");
+	});
+
+	it.each(["mp4", "MOV", "m4v", "webm"])("previews .%s as video, never as editable text", (ext) => {
+		const path = `/a/clip.${ext}`;
+		expect(previewKind(path)).toBe("video");
+		expect(canPreviewFile(path)).toBe(true);
+		expect(isPreviewableFile(path)).toBe(false);
 	});
 
 	it("keeps isPreviewableFile aligned with text previews", () => {

@@ -15,7 +15,7 @@ vi.mock("../lib/ipc", async (original) => ({
 
 import { useUi } from "./ui";
 import { useExplorer } from "./explorer";
-import { openFileLink, useFilePreview } from "./filePreview";
+import { locateFile, openFileLink, useFilePreview } from "./filePreview";
 import { useToasts } from "../lib/toast";
 import { tNow } from "./language";
 describe("useFilePreview", () => {
@@ -253,6 +253,12 @@ describe("openFileLink directory routing and security guard", () => {
 			kind: "error",
 			text: tNow("shell.blockedPreviewNonTextOrImage", { name: "tool.bin" }),
 		});
+	});
+
+	it("keeps a missing recording address copyable without offering external actions", async () => {
+		h.validatePath.mockResolvedValue({ exists: false, isDir: false, size: 0 });
+		const path = "/tmp/expired.mp4";
+		expect(await locateFile(path, {}, true)).toMatchObject({ path, found: false });
 	});
 
 	it("opens extensionless image blobs when validatePath detects image magic bytes", async () => {

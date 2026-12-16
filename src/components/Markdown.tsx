@@ -40,6 +40,7 @@ import { useRevealText } from "../features/chat/useRevealText";
 import { tNow, useT } from "../stores/language";
 import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
 import { ImagePreviewModal } from "./ImagePreviewModal";
+import { chatLinkKind, MarkdownLinkMenu, type ChatLinkTarget } from "./MarkdownLinkMenu";
 
 /** Per-render context for component overrides (kept stable per Markdown). */
 interface MarkdownContextValue {
@@ -55,6 +56,7 @@ interface MarkdownContextValue {
 	/** Static image export: expanded code, no buttons, visualize placeholder. */
 	exportMode: boolean;
 	remote: boolean;
+	chatLinks: boolean;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -63,6 +65,7 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
 	streaming: false,
 	exportMode: false,
 	remote: false,
+	chatLinks: false,
 });
 
 /** Loose hast-shape fields react-markdown passes via the `node` prop. */
@@ -288,18 +291,19 @@ function MarkdownLink({
 	id?: string;
 }) {
 	const { cwd, home, sessionId } = useLinkBase();
-	const { remote } = React.useContext(MarkdownContext);
+	const { remote, chatLinks } = React.useContext(MarkdownContext);
+	const linkKind = chatLinks && href ? chatLinkKind(href) : undefined;
 
 	const handleClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
-		if (!href) return;
+		if (!href || (linkKind && e.ctrlKey)) return;
 		try {
 			if (href.startsWith("#")) {
 				findInPageTarget(e.currentTarget, href.slice(1))?.scrollIntoView({
 					block: "center",
 				});
-			} else if (/^(?:file|local):\/\//i.test(href)) {
+			} else if (linkKind === "local" || /^(?:file|local):\/\//i.test(href)) {
 				await openFileLink(href, { cwd, home, sessionId });
 			} else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
 				await openUrl(href);
@@ -320,12 +324,15 @@ function MarkdownLink({
 
 	// A stripped href (e.g. `javascript:`) must not look clickable.
 	if (!href) return <span id={id}>{children}</span>;
-	if (isInlineLocalImageTarget(href, remote)) return <MarkdownImage src={href} alt={extractText(children) || undefined} />;
+	if (isInlineLocalImageTarget(href, remote)) {
+		return <MarkdownImage src={href} alt={extractText(children) || undefined} chatLink={linkKind === "local"} />;
+	}
 
 	return (
 		<a
 			id={id}
 			href={href}
+			data-chat-link={linkKind}
 			onClick={handleClick}
 			title={title || href}
 			className="cursor-pointer text-[var(--link)] underline decoration-[var(--link)]/55 underline-offset-2 hover:text-[var(--link-hover)] hover:decoration-[var(--link-hover)]"
@@ -345,11 +352,12 @@ function MarkdownFileLink(props: {
 	const fromCode = props["data-file-link-code"] === "true";
 	const { cwd, home, sessionId } = useLinkBase();
 	const { t } = useT();
-	const { remote } = React.useContext(MarkdownContext);
-	if (isInlineLocalImageTarget(raw, remote)) return <MarkdownImage src={raw} alt={raw} />;
+	const { remote, chatLinks } = React.useContext(MarkdownContext);
+	if (isInlineLocalImageTarget(raw, remote)) return <MarkdownImage src={raw} alt={raw} chatLink={chatLinks} />;
 	const handleClick = async (e: React.MouseEvent) => {
 		e.preventDefault();
 		e.stopPropagation();
+		if (chatLinks && e.ctrlKey) return;
 		try {
 			await openFileLink(raw, { cwd, home, sessionId });
 		} catch (err) {
@@ -359,6 +367,7 @@ function MarkdownFileLink(props: {
 	return (
 		<a
 			href={raw}
+			data-chat-link={chatLinks ? "local" : undefined}
 			onClick={handleClick}
 			title={t("components.previewOnRight", { raw })}
 			className={clsx(
@@ -511,7 +520,7 @@ function localImagePath(src: string, cwd: string | null, home: string | null): s
  * They show as a placeholder and only load after an explicit click; local
  * (`file:`, `~/`, cwd-relative, asset-scope) images still render immediately.
  */
-function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) {
+function MarkdownImage({ src, alt, chatLink }: React.ImgHTMLAttributes<HTMLImageElement> & { chatLink?: boolean }) {
 	const { cwd, home, sessionId } = useLinkBase();
 	const { exportMode } = React.useContext(MarkdownContext);
 	const { t } = useT();
@@ -524,6 +533,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 	if (typeof src !== "string" || !src) return null;
 	const remote = /^https?:\/\//i.test(src);
 	const inlineData = /^data:/i.test(src);
+	const linkProps = chatLink ? { "data-chat-link": "local", "data-chat-link-target": src } : undefined;
 	if (remote && loadedRemote !== src) {
 		return (
 			<button
@@ -539,7 +549,8 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 	}
 	if (failedSrc === src || (localPath && thumbnail === "")) {
 		// Unloadable (outside the asset scope, missing, offline): keep the path reachable.
-		const open = async () => {
+		const open = async (e: React.MouseEvent<HTMLButtonElement>) => {
+			if (chatLink && e.ctrlKey) return;
 			try {
 				if (inlineData) return;
 				if (remote) await openUrl(src);
@@ -551,6 +562,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 		return (
 			<button
 				type="button"
+				{...linkProps}
 				onClick={open}
 				title={inlineData ? alt : src}
 				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--link)] transition-colors hover:bg-[var(--ghost-hover)]"
@@ -576,7 +588,7 @@ function MarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) 
 	);
 	if (exportMode) return <span className="my-2 inline-block max-w-full">{image}</span>;
 	return <>
-		<button type="button" className="my-2 inline-block max-w-full cursor-zoom-in rounded-xl" title={t("components.imageFullscreen")} aria-label={alt || t("components.imageFullscreen")} onClick={() => setPreviewOpen(true)}>
+		<button type="button" {...linkProps} className="my-2 inline-block max-w-full cursor-zoom-in rounded-xl" title={t("components.imageFullscreen")} aria-label={alt || t("components.imageFullscreen")} onClick={(e) => { if (!chatLink || !e.ctrlKey) setPreviewOpen(true); }}>
 			{image}
 		</button>
 		{previewOpen && <ImagePreviewModal images={[{ src: localPath ? undefined : src, path: localPath, name: alt || src }]} onClose={() => setPreviewOpen(false)} />}
@@ -647,6 +659,7 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 	streaming,
 	exportMode,
 	remote,
+	chatLinks,
 }: {
 	text: string;
 	sessionId?: string;
@@ -655,6 +668,7 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 	streaming: boolean;
 	exportMode: boolean;
 	remote: boolean;
+	chatLinks: boolean;
 }) {
 	// react-markdown parses the normalized text, so node offsets (used to check
 	// whether a trailing fence is closed) index into it, not into the raw text.
@@ -671,8 +685,9 @@ const MarkdownSegment = React.memo(function MarkdownSegment({
 			streaming,
 			exportMode,
 			remote,
+			chatLinks,
 		}),
-		[sessionId, cwd, normalizedText, visualizeEnabled, streaming, exportMode, remote],
+		[sessionId, cwd, normalizedText, visualizeEnabled, streaming, exportMode, remote, chatLinks],
 	);
 	return (
 		<MarkdownContext.Provider value={ctx}>
@@ -769,6 +784,11 @@ export function splitHeadBlocks(head: string): string[] {
 	return blocks;
 }
 
+function chatLinkTrigger(e: React.SyntheticEvent<HTMLDivElement>): HTMLElement | null {
+	const link = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-chat-link]") : null;
+	return link?.closest("[data-md-root]") === e.currentTarget ? link : null;
+}
+
 export const Markdown = React.memo(function Markdown({
 	text: rawText,
 	sessionId,
@@ -776,6 +796,7 @@ export const Markdown = React.memo(function Markdown({
 	streaming = false,
 	exportMode = false,
 	remote = false,
+	chatLinks = Boolean(sessionId),
 }: {
 	text: string;
 	/** Session for visualize follow-up sends; optional outside chat views. */
@@ -790,7 +811,31 @@ export const Markdown = React.memo(function Markdown({
 	exportMode?: boolean;
 	/** Remote release notes: ignore raw HTML and keep fences as inert code. */
 	remote?: boolean;
+	/** Enable desktop chat link actions even when there is no target composer. */
+	chatLinks?: boolean;
 }) {
+	const linkMenuEnabled = chatLinks && !remote && !exportMode;
+	const [linkMenu, setLinkMenu] = useState<ChatLinkTarget | null>(null);
+	// WebKit selects the link itself between secondary mousedown and contextmenu.
+	// Only a selection that predates the gesture belongs to the reader.
+	const unselectedPress = React.useRef<HTMLElement | null>(null);
+	const openLinkMenu = (e: React.SyntheticEvent<HTMLDivElement>, anchor?: { x: number; y: number }) => {
+		const trigger = chatLinkTrigger(e);
+		const raw = trigger?.getAttribute("data-chat-link-target") ?? trigger?.getAttribute("href");
+		const kind = trigger?.dataset.chatLink;
+		if (!trigger || !raw || (kind !== "web" && kind !== "local") || e.defaultPrevented) return;
+		const automaticSelection = anchor && unselectedPress.current === trigger;
+		unselectedPress.current = null;
+		const selection = window.getSelection();
+		if (selection && !selection.isCollapsed) {
+			if (!automaticSelection) return;
+			selection.removeAllRanges();
+		}
+		e.preventDefault();
+		e.stopPropagation();
+		const label = trigger.textContent?.trim() || trigger.querySelector("img")?.alt || trigger.getAttribute("aria-label") || "";
+		setLinkMenu({ anchor: anchor ?? trigger, trigger, raw, label, kind, keyboard: !anchor });
+	};
 	const revealed = useRevealText(rawText, streaming);
 	const { headBlocks, tail } = useMemo(() => {
 		// A visualize block must never move between segments (that would remount
@@ -821,6 +866,18 @@ export const Markdown = React.memo(function Markdown({
 	return (
 		<div
 			data-md-root
+			onContextMenu={linkMenuEnabled ? (e) => openLinkMenu(e, { x: e.clientX, y: e.clientY }) : undefined}
+			onKeyDown={linkMenuEnabled ? (e) => {
+				if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) openLinkMenu(e);
+			} : undefined}
+			onMouseDown={linkMenuEnabled ? (e) => {
+				unselectedPress.current = null;
+				if (e.button !== 2 && !(e.button === 0 && e.ctrlKey)) return;
+				const trigger = chatLinkTrigger(e);
+				if (!trigger) return;
+				if (window.getSelection()?.isCollapsed !== false) unselectedPress.current = trigger;
+				e.preventDefault();
+			} : undefined}
 			className={clsx(
 				"prose-sm max-w-none text-[var(--text)] text-[length:var(--chat-font-size)] [line-height:var(--chat-line-height)]",
 				// Long URLs / inline code wrap instead of widening the message column;
@@ -871,6 +928,7 @@ export const Markdown = React.memo(function Markdown({
 					streaming={false}
 					exportMode={exportMode}
 					remote={remote}
+					chatLinks={linkMenuEnabled}
 				/>
 			))}
 			<MarkdownSegment
@@ -882,7 +940,11 @@ export const Markdown = React.memo(function Markdown({
 				streaming={streaming}
 				exportMode={exportMode}
 				remote={remote}
+				chatLinks={linkMenuEnabled}
 			/>
+			{linkMenuEnabled && linkMenu?.trigger.isConnected && (
+				<MarkdownLinkMenu target={linkMenu} cwd={cwd} sessionId={sessionId} onClose={() => setLinkMenu(null)} />
+			)}
 		</div>
 	);
 });

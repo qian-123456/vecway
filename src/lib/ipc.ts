@@ -660,6 +660,12 @@ export const ompAgentDefinitionChange = (
 export const fsReadDir = (path: string) =>
 	invoke<DirEntry[]>("fs_read_dir", { path });
 
+export const prepareVideoPreview = (path: string) =>
+	invoke<string>("prepare_video_preview", { path });
+
+export const openLinkFile = (path: string, kind: "video" | "document" | "editor") =>
+	invoke<void>("open_link_file", { path, kind });
+
 export const validatePath = (path: string) =>
 	invoke<PathCheck>("validate_path", { path });
 

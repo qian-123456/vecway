@@ -4,6 +4,7 @@
 pub mod clipboard;
 pub mod commands;
 pub mod files;
+pub mod link_files;
 pub mod perf;
 pub mod permissions;
 pub mod scan;

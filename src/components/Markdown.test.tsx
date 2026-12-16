@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -107,6 +107,7 @@ describe("Markdown tables", () => {
 });
 
 describe("Markdown context menus", () => {
+	afterEach(() => { vi.unstubAllGlobals(); });
 	it("preserves native link and image context menus", () => {
 		const root = document.createElement("div");
 		root.id = "root";
@@ -121,6 +122,61 @@ describe("Markdown context menus", () => {
 			expect(dispatchContextMenu(image!).defaultPrevented).toBe(false);
 		} finally {
 			root.remove();
+		}
+	});
+
+	it("opens a link menu on formatted or auto-linked web text, not ordinary body text", async () => {
+		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+		const address = `https://example.com/${"release-notes-without-spaces/".repeat(10)}?a=1&b=2`;
+		const view = render(<Markdown text={`[**Report**](${address})\n\n${address}\n\nbody text`} sessionId="chat" />);
+		const browserAction = () => within(view.getByRole("menu")).getByRole("menuitem", { name: tNow("components.linkMenu.openBrowser") });
+		const first = view.getByText("Report");
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		fireEvent.mouseDown(first, { button: 2 });
+		// WebKit highlights the target before dispatching contextmenu.
+		selection.selectAllChildren(first);
+		expect(fireEvent.contextMenu(first, { button: 2 })).toBe(false);
+		expect(selection.isCollapsed).toBe(true);
+		expect(within(view.getByRole("menu").parentElement!).getByText(address).textContent).toBe(address);
+		fireEvent.click(browserAction());
+		expect(openUrl).toHaveBeenLastCalledWith(address);
+		const autoLink = view.getByRole("link", { name: address });
+		autoLink.focus();
+		fireEvent.keyDown(autoLink, { key: "F10", shiftKey: true });
+		await waitFor(() => expect(document.activeElement).toBe(browserAction()));
+		fireEvent.keyDown(browserAction(), { key: "Escape" });
+		expect(document.activeElement).toBe(autoLink);
+		fireEvent.contextMenu(view.getByText("body text"));
+		expect(view.queryByRole("menu")).toBeNull();
+	});
+
+	it("does not replace selected-text Copy with the link menu", () => {
+		const view = render(<Markdown text="[Formatted text](https://example.com)" sessionId="chat" />);
+		const link = view.getByRole("link");
+		const range = document.createRange();
+		range.setStart(link.firstChild!, 0);
+		range.setEnd(link.firstChild!, 9);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		try {
+			expect(fireEvent.mouseDown(link, { button: 0, ctrlKey: true })).toBe(false);
+			expect(fireEvent.contextMenu(link, { button: 0, ctrlKey: true })).toBe(true);
+			expect(selection.toString()).toBe("Formatted");
+			expect(view.queryByRole("menu")).toBeNull();
+		} finally {
+			selection.removeAllRanges();
+		}
+	});
+
+	it("does not offer chat actions in document previews, remote notes, or exported markup", () => {
+		const text = "[Report](https://example.com)";
+		for (const props of [{ cwd: "/repo" }, { sessionId: "chat", remote: true }, { sessionId: "chat", exportMode: true }]) {
+			const view = render(<Markdown text={text} {...props} />);
+			expect(fireEvent.contextMenu(view.getByRole("link"))).toBe(true);
+			expect(view.queryByRole("menu")).toBeNull();
+			view.unmount();
 		}
 	});
 

@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Dialogs from "../../lib/dialogs";
 
-const { openPath, openUrl, importImageFile, copyText } = vi.hoisted(() => ({
+const { openPath, openUrl, revealItemInDir, importImageFile, prepareVideoPreview, copyText } = vi.hoisted(() => ({
 	openPath: vi.fn(async (_path: string): Promise<void> => undefined),
 	openUrl: vi.fn(async (_url: string): Promise<void> => undefined),
+	revealItemInDir: vi.fn(async (_path: string): Promise<void> => undefined),
 	importImageFile: vi.fn(async (path: string) => path),
+	prepareVideoPreview: vi.fn<(path: string) => Promise<string>>(),
 	copyText: vi.fn(async (_text: string, _opts?: { label?: string }): Promise<void> => undefined),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
 	openPath,
 	openUrl,
-	revealItemInDir: vi.fn(),
+	revealItemInDir,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/Users/me" }));
@@ -22,6 +24,7 @@ vi.mock("../../lib/ipc", () => ({
 	readTextFile: (path: string) => readTextFile(path),
 	writeTextFile: vi.fn(async () => undefined),
 	importImageFile,
+	prepareVideoPreview,
 }));
 vi.mock("../../lib/dialogs", async (original) => ({
 	...(await original<typeof Dialogs>()),
@@ -47,6 +50,8 @@ describe("FilePreviewPanel", () => {
 		readTextFile.mockReset();
 		importImageFile.mockReset();
 		importImageFile.mockImplementation(async (path: string) => path);
+		prepareVideoPreview.mockReset();
+		revealItemInDir.mockClear();
 		useFilePreview.setState({ tabs: [], activePath: null });
 		copyText.mockReset();
 		useUi.setState({ rightOpen: true, rightTab: "files", rightMaximized: false });
@@ -111,6 +116,56 @@ describe("FilePreviewPanel", () => {
 		render(<FilePreviewPanel />);
 		expect(await screen.findByText("无法加载这张图片")).toBeTruthy();
 		expect(screen.getByText("/Users/me/project/missing.png")).toBeTruthy();
+	});
+
+	it.each(["hide", "switch", "close"] as const)("releases native video playback on %s without reading video as text", async (action) => {
+		const path = "/Users/me/project/clip.MOV";
+		const allowedPath = "/Users/me/recordings/clip.MOV";
+		prepareVideoPreview.mockResolvedValue(allowedPath);
+		useFilePreview.getState().openFile(path, { mode: "edit" });
+		const { unmount } = render(<FilePreviewPanel />);
+		const video = await screen.findByLabelText<HTMLVideoElement>("clip.MOV");
+		const pause = vi.spyOn(video, "pause").mockImplementation(() => {});
+		const load = vi.spyOn(video, "load").mockImplementation(() => {});
+		expect(prepareVideoPreview).toHaveBeenCalledWith(path);
+		expect(video.controls).toBe(true);
+		expect(video.preload).toBe("none");
+		expect(video.autoplay).toBe(false);
+		expect(video.getAttribute("src")).toBe(allowedPath);
+		expect(readTextFile).not.toHaveBeenCalled();
+
+		if (action === "hide") {
+			unmount();
+		} else {
+			act(() => {
+				if (action === "switch") useFilePreview.getState().openFile("/Users/me/project/chart.png");
+				else useFilePreview.getState().closeFile(path);
+			});
+		}
+		expect(screen.queryByLabelText("clip.MOV")).toBeNull();
+		expect(pause).toHaveBeenCalledOnce();
+		expect(video.getAttribute("src")).toBeNull();
+		expect(load).toHaveBeenCalledOnce();
+		if (action === "switch") await screen.findByRole("img", { name: "chart.png" });
+	});
+
+	it.each(["preparation", "playback"] as const)("offers Finder when video %s fails", async (phase) => {
+		const path = "/Users/me/project/clip.webm";
+		if (phase === "preparation") prepareVideoPreview.mockRejectedValue(new Error("Not accessible"));
+		else prepareVideoPreview.mockResolvedValue(path);
+		useFilePreview.getState().openFile(path);
+		render(<FilePreviewPanel />);
+		if (phase === "playback") {
+			const video = await screen.findByLabelText<HTMLVideoElement>("clip.webm");
+			vi.spyOn(video, "pause").mockImplementation(() => {});
+			vi.spyOn(video, "load").mockImplementation(() => {});
+			fireEvent.error(video);
+		}
+		const reveal = await screen.findByRole("button", { name: "在访达中显示" });
+		expect(screen.getByRole("status").textContent).toBe("无法预览此视频。");
+		fireEvent.click(reveal);
+		expect(revealItemInDir).toHaveBeenCalledWith(path);
+		expect(readTextFile).not.toHaveBeenCalled();
 	});
 
 	it("shows the read error in full instead of a blank pane", async () => {

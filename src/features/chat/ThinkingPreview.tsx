@@ -64,7 +64,7 @@ export function ThinkingPreview({
 				ref={boxRef}
 				className="mt-0.5 max-h-80 overflow-y-auto overscroll-contain border-s border-[var(--line)] ps-2.5 text-[13px] leading-5 text-[var(--text-40)]"
 			>
-				<Markdown text={thinking} streaming={running} />
+				<Markdown text={thinking} streaming={running} chatLinks />
 			</div>
 		);
 	}

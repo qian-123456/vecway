@@ -1,7 +1,7 @@
 /**
  * Right-panel file preview: one tab per opened file (see `stores/filePreview`).
  * Text files open read-only in 预览 and can switch to 编辑 (CodeMirror, ⌘S);
- * images render inline. Markdown previews reuse the chat renderer, so paths
+ * Images and videos render inline. Markdown previews reuse the chat renderer, so paths
  * inside the document stay clickable.
  */
 
@@ -9,7 +9,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, FileText, FolderOpen, Maximize2, Minimize2, RefreshCw, Save } from "lucide-react";
 import React, { Suspense, useEffect, useRef, useState } from "react";
-import { importImageFile, validatePath } from "../../lib/ipc";
+import { importImageFile, prepareVideoPreview, validatePath } from "../../lib/ipc";
 import { copyText, errMsg } from "../../lib/dialogs";
 import { basename, shortPath } from "../../lib/paths";
 import { useHomeDir } from "../../lib/hooks";
@@ -152,6 +152,78 @@ function ImageBody({ path }: { path: string }) {
 				)}
 			</div>
 			{previewOpen && src && !failed && <ImagePreviewModal images={[{ src, name }]} onClose={() => setPreviewOpen(false)} />}
+		</div>
+	);
+}
+
+function VideoPlayer({ src, name, onError }: { src: string; name: string; onError: () => void }) {
+	const ref = useRef<HTMLVideoElement>(null);
+	useEffect(() => {
+		const video = ref.current;
+		if (!video) return;
+		video.src = src;
+		return () => {
+			video.pause();
+			video.removeAttribute("src");
+			video.load();
+		};
+	}, [src]);
+	return (
+		// biome-ignore lint/a11y/useMediaCaption: arbitrary local videos may not have caption tracks
+		<video ref={ref} controls playsInline preload="none" aria-label={name} onError={onError} className="max-h-full w-full rounded-lg bg-black" />
+	);
+}
+
+function VideoBody({ path }: { path: string }) {
+	const { t } = useT();
+	const home = useHomeDir();
+	const resolved = path.startsWith("~/") && home ? `${home.replace(/\/+$/, "")}${path.slice(1)}` : path;
+	const [prepared, setPrepared] = useState<{ path: string; src: string } | null>(null);
+	const [failed, setFailed] = useState(false);
+	useEffect(() => {
+		if (resolved.startsWith("~/")) return;
+		let cancelled = false;
+		void prepareVideoPreview(resolved)
+			.then((allowedPath) => {
+				if (!cancelled) setPrepared({ path: allowedPath, src: convertFileSrc(allowedPath) });
+			})
+			.catch(() => {
+				if (!cancelled) setFailed(true);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [resolved]);
+
+	const reveal = () => {
+		void revealItemInDir(prepared?.path ?? resolved).catch((error: unknown) => {
+			toast.error(t("files.actionFailed", { action: t("files.actionReveal"), error: errMsg(error) }));
+		});
+	};
+
+	return (
+		<div className="flex h-full min-h-0 flex-col">
+			<div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-divider)] px-2.5 py-1 text-[11px]">
+				<PathCopyButton path={resolved} displayPath={shortPath(resolved, home)} />
+				<MaximizeToggleButton />
+			</div>
+			<div className="flex min-h-32 flex-1 items-center justify-center p-3 text-center text-xs text-[var(--text-60)]">
+				{resolved.startsWith("~/") ? (
+					<span>{t("files.cannotResolveTildePath", { path })}</span>
+				) : failed ? (
+					<div className="flex flex-col items-center gap-2">
+						<span role="status">{t("files.videoPreviewFailed")}</span>
+						<button type="button" onClick={reveal} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[var(--text)] hover:bg-[var(--bg-hover)]">
+							<FolderOpen size={13} aria-hidden />
+							{t("files.actionReveal")}
+						</button>
+					</div>
+				) : prepared ? (
+					<VideoPlayer src={prepared.src} name={basename(path)} onError={() => setFailed(true)} />
+				) : (
+					<span>{t("files.loading")}</span>
+				)}
+			</div>
 		</div>
 	);
 }
@@ -345,7 +417,9 @@ export function FilePreviewPanel() {
 	const isImageByExt = kind === "image" && !isHtmlPreviewPath(active.path);
 	return (
 		<React.Fragment key={active.path}>
-			{isImageByExt || active.isImage ? (
+			{kind === "video" ? (
+				<VideoBody path={active.path} />
+			) : isImageByExt || active.isImage ? (
 				<ImageBody path={active.path} />
 			) : kind === "external" ? (
 				<SniffedFileBody tab={active} />

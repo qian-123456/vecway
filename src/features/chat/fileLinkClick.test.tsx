@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
 	openPath: vi.fn(),
 	openUrl: vi.fn(),
 	revealItemInDir: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: () => false }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/Users/me" }));
 const FILES = new Set([
 	"/Users/me/omp-workspace/AGENTS.md",
 	"/Users/me/.omp/agent/AGENTS.md",
 	"/repo/src/a.ts",
+	"/repo/clip.mp4",
+	"/repo/résumé final.pdf",
+	"/repo/backup.zip",
+	"/repo/untrusted.app",
 	"/Users/me/CodingWiki/wiki/rules.md",
 	"/Users/me/CodingWiki/wiki/指南.md",
 	"/Users/me/projects/omp-workspace/AGENTS.md",
@@ -26,6 +30,7 @@ vi.mock("../../lib/toast", () => ({
 	toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() },
 }));
 vi.mock("../../lib/ipc", () => ({
+	openLinkFile: vi.fn(),
 	validatePath: async (path: string) => ({
 		exists: FILES.has(path),
 		isDir: false,
@@ -37,6 +42,10 @@ vi.mock("../../lib/ipc", () => ({
 			.filter((f) => f.startsWith(`${root}/`))
 			.map((f) => f.slice(root.length + 1)),
 }));
+vi.mock("../../lib/dialogs", async (importOriginal) => ({
+	...(await importOriginal<typeof Dialogs>()),
+	copyText: vi.fn(),
+}));
 
 import { Markdown } from "../../components/Markdown";
 import { openFileLink, useFilePreview } from "../../stores/filePreview";
@@ -44,6 +53,11 @@ import { useUi } from "../../stores/ui";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import type { SessionMeta } from "../../lib/contracts";
+import { copyText } from "../../lib/dialogs";
+import type * as Dialogs from "../../lib/dialogs";
+import { openLinkFile } from "../../lib/ipc";
+import { useComposer } from "../../stores/composer";
+import { tNow } from "../../stores/language";
 
 const sessionMeta = (id: string, file: string): SessionMeta => ({
 	id, tool: "omp", file, cwd: "/repo", title: "", label: "",
@@ -275,5 +289,94 @@ describe("file links never execute anything", () => {
 			"/Users/me/CodingWiki/wiki/rules.md",
 		);
 		expect(openPath).not.toHaveBeenCalled();
+	});
+});
+
+describe("desktop chat link actions", () => {
+	beforeEach(() => {
+		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+		vi.clearAllMocks();
+		useFilePreview.setState({ tabs: [], activePath: null });
+	});
+	afterEach(cleanup);
+	afterEach(() => { vi.unstubAllGlobals(); });
+
+	it("preserves resolved, relative, and line-qualified paths for an auto-linked code span", async () => {
+		const view = render(<Markdown text="`src/a.ts:27:4`" cwd="/repo" sessionId="menu-session" />);
+		const link = view.getByRole("link", { name: "src/a.ts:27:4" });
+		for (const [key, value] of [
+			["components.linkMenu.copyPath", "/repo/src/a.ts"],
+			["explorer.copyRelativePath", "src/a.ts"],
+			["components.linkMenu.copyLinePath", "/repo/src/a.ts:27:4"],
+		]) {
+			fireEvent.contextMenu(link);
+			await view.findByText("/repo/src/a.ts:27:4");
+			fireEvent.click(view.getByRole("menuitem", { name: tNow(key) }));
+			expect(copyText).toHaveBeenLastCalledWith(value);
+		}
+		fireEvent.contextMenu(link);
+		fireEvent.click(await view.findByRole("menuitem", { name: tNow("components.linkMenu.openEditor") }));
+		expect(openLinkFile).toHaveBeenCalledWith("/repo/src/a.ts", "editor");
+	});
+
+	it("uses in-app preview for video and available Finder/player actions for its resolved file", async () => {
+		const view = render(<Markdown text="[Watch](clip.mp4)" cwd="/repo" sessionId="menu-session" />);
+		const link = view.getByRole("link", { name: "Watch" });
+		fireEvent.contextMenu(link);
+		fireEvent.click(await view.findByRole("menuitem", { name: tNow("components.linkMenu.reveal") }));
+		expect(revealItemInDir).toHaveBeenCalledWith("/repo/clip.mp4");
+		fireEvent.contextMenu(link);
+		fireEvent.click(await view.findByRole("menuitem", { name: tNow("components.linkMenu.openPlayer") }));
+		expect(openLinkFile).toHaveBeenCalledWith("/repo/clip.mp4", "video");
+		fireEvent.contextMenu(link);
+		fireEvent.click(view.getByRole("menuitem", { name: tNow("components.linkMenu.preview") }));
+		await waitFor(() => expect(useFilePreview.getState().activePath).toBe("/repo/clip.mp4"));
+	});
+
+	it.each([
+		["r%C3%A9sum%C3%A9%20final.pdf", "/repo/résumé final.pdf"],
+		["backup.zip", "/repo/backup.zip"],
+	])("opens %s as a document rather than offering a text preview", async (href, path) => {
+		const view = render(<Markdown text={`[Download](${href})`} cwd="/repo" chatLinks />);
+		fireEvent.contextMenu(view.getByRole("link"));
+		const open = await view.findByRole("menuitem", { name: tNow("components.linkMenu.openDocument") });
+		expect(view.queryByRole("menuitem", { name: tNow("components.linkMenu.preview") })).toBeNull();
+		expect(view.queryByRole("menuitem", { name: tNow("components.linkMenu.reference") })).toBeNull();
+		fireEvent.click(open);
+		expect(openLinkFile).toHaveBeenCalledWith(path, "document");
+	});
+
+	it("never launches an executable or offers Finder for a missing local target", async () => {
+		const view = render(<Markdown text="[App](/repo/untrusted.app) [Missing PDF](/repo/missing.pdf)" cwd="/repo" sessionId="menu-session" />);
+		fireEvent.contextMenu(view.getByRole("link", { name: "App" }));
+		await view.findByRole("menuitem", { name: tNow("components.linkMenu.reveal") });
+		for (const key of ["openDocument", "openPlayer", "openEditor"]) {
+			expect(view.queryByRole("menuitem", { name: tNow(`components.linkMenu.${key}`) })).toBeNull();
+		}
+		fireEvent.contextMenu(view.getByRole("link", { name: "Missing PDF" }));
+		const copy = view.getByRole("menuitem", { name: tNow("components.linkMenu.copyPath") });
+		await waitFor(() => expect(copy).toHaveProperty("disabled", false));
+		expect(view.queryByRole("menuitem", { name: tNow("components.linkMenu.reveal") })).toBeNull();
+		fireEvent.click(copy);
+		expect(copyText).toHaveBeenCalledWith("/repo/missing.pdf");
+		expect(openLinkFile).not.toHaveBeenCalled();
+	});
+
+	it("copies rendered link text and references Markdown that preserves brackets and parentheses", () => {
+		const sessionId = "menu-reference-session";
+		const text = "[**Build \\[A\\]**](<https://example.com/build_(A)>)";
+		const view = render(<Markdown text={text} sessionId={sessionId} />);
+		const link = view.getByRole("link", { name: "Build [A]" });
+		const markdown = "[Build \\[A\\]](<https://example.com/build_(A)>)";
+		for (const [key, value] of [["copyAddress", "https://example.com/build_(A)"], ["copyLabel", "Build [A]"], ["copyMarkdown", markdown]]) {
+			fireEvent.contextMenu(link);
+			fireEvent.click(view.getByRole("menuitem", { name: tNow(`components.linkMenu.${key}`) }));
+			expect(copyText).toHaveBeenLastCalledWith(value);
+		}
+		useComposer.getState().setDraft(sessionId, "Existing draft");
+		fireEvent.contextMenu(link);
+		fireEvent.click(view.getByRole("menuitem", { name: tNow("components.linkMenu.reference") }));
+		expect(useComposer.getState().drafts[sessionId]).toBe(`Existing draft\n${markdown}\n`);
+		useComposer.getState().setDraft(sessionId, "");
 	});
 });

@@ -87,6 +87,7 @@ function Host({ sessionId = "sess-1", compact = false }: { sessionId?: string; c
 		<div>
 			<div ref={ref} data-testid="stream">
 				<div id="msg-42">{STREAM_TEXT}</div>
+				<a href="https://example.com" data-chat-link="web">Related link</a>
 			</div>
 			<SelectionToolbar sessionId={sessionId} containerRef={ref} compact={compact} />
 		</div>
@@ -122,6 +123,14 @@ describe("SelectionToolbar actions", () => {
 		expect(screen.queryByRole("button", { name: "记到收集箱" })).toBeNull();
 		expect(screen.getByRole("button", { name: "批注" }).className).not.toContain("bg-[var(--text)]");
 		expect(screen.getByRole("button", { name: "批注到辅助对话" }).querySelector(".lucide-panel-right")).toBeTruthy();
+	});
+
+	it.each([{ button: 2 }, { button: 0, ctrlKey: true }])("keeps existing selection on link context press ($button)", (press) => {
+		render(<Host />);
+		selectRange(6, 11);
+		fireEvent.mouseDown(screen.getByRole("link", { name: "Related link" }), press);
+		expect(window.getSelection()?.toString()).toBe("world");
+		expect(screen.getByRole("button", { name: "批注" })).toBeTruthy();
 	});
 
 	it("hides 批注到辅助对话 when side chat nesting reaches max depth", () => {

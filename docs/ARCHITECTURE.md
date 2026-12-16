@@ -901,6 +901,7 @@ Plugin-SDK internal IPC and mobile are outside this capture boundary.
 - `checkpoints_rule() -> String` — auto-commit rule text the checkpoints extension injects (consent card / settings)
 - `tm_run(repo, sha, command: Option<String>) -> TmRun`, `tm_list() -> Vec<TmRun>`, `tm_stop(run_id, remove_worktree: bool)`
 - `services_list(all: bool) -> Vec<ServiceInfo>`, `services_stop(pid)`
+- `prepare_video_preview(path) -> String` validates a local video and grants the asset protocol access to that canonical file for native media playback. `open_link_file(path, kind: "video" | "document" | "editor") -> ()` is an explicit desktop link-menu action, never a fallback on click. Video and document targets are restricted to supported media and PDF/ZIP respectively; editor targets open as text.
 - `read_text_file(path) -> String`, `write_text_file(path, content, expected_content?: String)` (for the md editor; reject paths > 5 MB). The optional expected content enables compare-and-replace: a mismatch returns `CONFLICT:` without changing the file. In-app writes to the same canonical path are serialized through comparison and atomic replacement with independent temporary files; external writers are rechecked before replacement, but the filesystem provides no cross-process compare-and-swap guarantee.
 - `omp_files.rs` — confined, conflict-checked editing of omp-owned files (settings 「记忆文件」 / 「规则文件」). A *stamp* (`<mtime_ns>-<len>`) accompanies every read; writers pass it back and a mismatch is refused with an error starting `CONFLICT:` (nothing written). `StampedText { content: Option<String>, stamp: Option<String> }` (None = missing).
   - Memory (root `~/.omp/agent/memories/<slug>/`, slug = single path component, symlink-escape checked): `omp_memory_projects() -> Vec<String>`, `omp_memory_files(slug) -> Vec<{rel, editable}>`, `omp_memory_read(slug, rel) -> StampedText`, `omp_memory_write(slug, rel, content, expected_stamp) -> Option<String>` (editable + existing files only: `memory_summary.md`, `MEMORY.md`, `skills/<n>/SKILL.md`; never creates), `omp_memory_delete_skill(slug, name)`. `raw_memories.md` and `rollout_summaries/*.md` are read-only.
@@ -1619,10 +1620,11 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   elements — absolute/home paths in prose, plus inline-code tokens (relative or bare names allowed). Matching rules live in
   `lib/fileLinks.ts` (`looksLikeFilePath`, `findFilePaths`, `previewKind`, `resolveFilePath`); fenced code and existing links are
   never rewritten. Clicking resolves the path against the session cwd, its ancestors (repo-name prefixes), the home dir and open
-  workspaces, then a `list_workspace_files` search; text/images open as a `files` right-panel tab (`stores/filePreview.ts`,
-  preview by default). Links are preview-only: `canPreviewFile` (same module) refuses anything the panel cannot render as text or
-  an image, so an agent-written path (`.app`, `.command`, `.pkg`, …) is never handed to the system opener and a non-previewable
-  token stays plain text (`rehypeFilePathLinks` filters on the same predicate). Remote `http(s)` images in answers are not fetched
+  workspaces, then a `list_workspace_files` search. Text, images and local videos open as a `files` right-panel tab
+  (`stores/filePreview.ts`). Only the active video mounts native controls. Unsupported paths stay plain text unless explicitly
+  linked. Clicking a local link never launches an external application. The desktop chat link menu shows the target and offers
+  contextual copy, reference, reveal and open actions; external file opening requires an explicit choice and backend validation.
+  Remote `http(s)` images in answers are not fetched
   on render — they show a 「远程图片」 placeholder and load only after a click; local (`file:`/`~/`/cwd-relative/asset-scope) and
   `data:` images render immediately. Preview markdown resolves its own relative links against the file's directory.
 - `NewSessionDialog`: pick workspace/cwd (default from props; global workspace allowed), model (optional), approval mode, "在独立 worktree 中运行"

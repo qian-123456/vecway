@@ -755,6 +755,8 @@ pub fn run() {
             settings_model_roles::definitions::omp_agent_definition_change,
             services::commands::fs_read_dir,
             services::commands::validate_path,
+            services::link_files::prepare_video_preview,
+            services::link_files::open_link_file,
             services::commands::save_clipboard_image,
             services::commands::import_image_file,
             services::commands::resolve_local_image,

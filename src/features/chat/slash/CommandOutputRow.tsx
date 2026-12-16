@@ -18,14 +18,16 @@ export function CommandOutputRow({
 	entry: CommandOutputEntry;
 }) {
 	const dismiss = useLive((s) => s.dismissCommandOutput);
-	return <OutputBlock entry={entry} onDismiss={() => dismiss(sessionId, entry.id)} />;
+	return <OutputBlock entry={entry} sessionId={sessionId} onDismiss={() => dismiss(sessionId, entry.id)} />;
 }
 
 function OutputBlock({
 	entry,
+	sessionId,
 	onDismiss,
 }: {
 	entry: CommandOutputEntry;
+	sessionId: string;
 	onDismiss(): void;
 }) {
 	const { t, locale } = useT();
@@ -74,7 +76,7 @@ function OutputBlock({
 					!expanded && "max-h-[132px]",
 				)}
 			>
-				<Markdown text={entry.text} />
+				<Markdown text={entry.text} sessionId={sessionId} />
 			</div>
 			{(overflows || expanded) && (
 				<button

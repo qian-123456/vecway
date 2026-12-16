@@ -102,6 +102,13 @@ const IMAGE_EXTENSIONS: Record<string, true> = {
 	svg: true,
 };
 
+const VIDEO_EXTENSIONS: Record<string, true> = {
+	mp4: true,
+	mov: true,
+	m4v: true,
+	webm: true,
+};
+
 /** Extensionless files that are still human-readable. */
 const READABLE_NAMES: Record<string, true> = {
 	dockerfile: true,
@@ -136,13 +143,14 @@ export function decodeFilePath(path: string): string {
 	}
 }
 
-/** How the right panel should show a file: rendered text, an image, or nowhere. */
-export function previewKind(path: string): "text" | "image" | "external" {
+/** How the right panel can preview the file. */
+export function previewKind(path: string): "text" | "image" | "video" | "external" {
 	const base = basename(path).toLowerCase();
 	const ext = /\.([a-z0-9]+)$/.exec(base);
-	if (ext && IMAGE_EXTENSIONS[ext[1]]) return "image";
-	if (READABLE_NAMES[base]) return "text";
-	if (ext && READABLE_EXTENSIONS[ext[1]]) return "text";
+	if (ext && IMAGE_EXTENSIONS[ext[1]] === true) return "image";
+	if (ext && VIDEO_EXTENSIONS[ext[1]] === true) return "video";
+	if (READABLE_NAMES[base] === true) return "text";
+	if (ext && READABLE_EXTENSIONS[ext[1]] === true) return "text";
 	return "external";
 }
 
@@ -180,13 +188,7 @@ export function looksLikeFilePath(
 	const absolute = path.startsWith("/") || path.startsWith("~/");
 	const dotRelative = path.startsWith("./") || path.startsWith("../");
 	if (!absolute && !dotRelative && !opts.allowRelative) return false;
-	if (!path.includes("/")) {
-		if (!opts.allowBare) return false;
-		const base = basename(path).toLowerCase();
-		if (READABLE_NAMES[base]) return true;
-		const ext = /\.([a-z0-9]+)$/.exec(base);
-	return !!ext && (READABLE_EXTENSIONS[ext[1]] === true || IMAGE_EXTENSIONS[ext[1]] === true);
-	}
+	if (!path.includes("/")) return opts.allowBare === true && previewKind(path) !== "external";
 
 	const segments = path.split("/").filter(Boolean);
 	if (segments.length < 2) return false;

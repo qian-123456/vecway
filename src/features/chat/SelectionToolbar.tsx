@@ -423,7 +423,7 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 			}
 			setSel({ text, anchorText, itemId, answerPart, annotationTurnId, label, occurrence, rect, range: range.cloneRange() });
 		};
-		const onDown = (e: Event) => {
+		const onDown = (e: MouseEvent) => {
 			if (e.target instanceof Element && e.target.closest(LIGHTBOX_SELECTOR)) return;
 			const inBox = boxRef.current?.contains(e.target as Node) ?? false;
 			if (inBox) return;
@@ -433,6 +433,11 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 			// could re-show the bubble for it). Clear only a selection owned by this
 			// container; never touch selections in unrelated scopes or inputs.
 			const s = window.getSelection();
+			if (
+				!pressStartedOutside && (e.button === 2 || (e.button === 0 && e.ctrlKey)) &&
+				e.target instanceof Element && e.target.closest("[data-chat-link]") &&
+				isSelectionInsideContainer(s, container)
+			) return;
 			if (isSelectionInsideContainer(s, container)) {
 				s?.removeAllRanges();
 			}

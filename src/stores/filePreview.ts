@@ -228,9 +228,10 @@ async function resolveSessionLocalFile(
  * Absolute paths check disk first and fall back to session-local artifacts
  * before trusting the raw path so the panel shows read errors in place.
  */
-async function locateFile(
+export async function locateFile(
 	raw: string,
 	opts: OpenFileLinkOptions,
+	requireExisting = false,
 ): Promise<{ path: string; found: boolean; isDir: boolean; isImage: boolean }> {
 	const rawToken = decodeFilePath(stripMentionPrefix(
 		stripLineSuffix(raw.trim())
@@ -252,7 +253,8 @@ async function locateFile(
 		if (!hadTrailingSlash) {
 			const fallback = await resolveSessionLocalFile(normalized, opts.sessionId, { matchBasename: true });
 			if (fallback.found && fallback.path) return { path: fallback.path, found: true, isDir: false, isImage: false };
-			return { path: normalized, found: true, isDir: false, isImage: false };
+			// A menu must not offer file actions on a stale absolute link.
+			return { path: normalized, found: !requireExisting, isDir: false, isImage: false };
 		}
 		return { path: normalized, found: false, isDir: false, isImage: false };
 	}
@@ -317,10 +319,8 @@ async function locateFile(
 }
 
 /**
- * Open a file the agent linked. Text and images open as a right-panel tab
- * (preview by default). Anything the panel cannot render as human-readable
- * text or an image is refused with a toast — a link in an answer must never
- * hand an arbitrary path (`.app`, `.command`, `.sh`, …) to the system opener.
+ * Open supported files in the right panel. Never send an agent-provided
+ * path to the system opener as a fallback for unsupported formats.
  */
 export async function openFileLink(
 	raw: string,
