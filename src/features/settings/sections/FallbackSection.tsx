@@ -1,5 +1,6 @@
 /** Settings ▸ 备用模型与重试 (`model-fallback`): fallback chains plus the retry / timeout / loop-guard settings. */
 import { FallbackChainsSection } from "../FallbackChainsSection";
+import { RoleScopeBar, useRoleScope } from "../modelRoleScope";
 import { OmpSections } from "../OmpSettingsList";
 import { SectionJumpBar } from "../SectionJumpBar";
 import { useSettingsNav } from "../settingsNav";
@@ -9,6 +10,8 @@ import { useT } from "../../../stores/language";
 export function FallbackSection() {
 	const { t } = useT();
 	const { query } = useSettingsNav();
+	const roleScope = useRoleScope();
+	const global = roleScope.scope === "global";
 	return (
 		<div className="space-y-6" data-field-id="fallbackChainsPanel">
 			<SectionHeader
@@ -16,8 +19,16 @@ export function FallbackSection() {
 				description={t("settingsSections.fallback.description")}
 			/>
 			<SectionJumpBar />
-			<FallbackChainsSection query={query} />
-			<OmpSections page="model-fallback" />
+			<RoleScopeBar
+				roleScope={roleScope}
+				label={t("settingsModels.fallbackScopeLabel")}
+				description={t("settingsModels.fallbackScopeDesc")}
+				projectTitle={t("settingsModels.fallbackProjectTitle")}
+			/>
+			{(global || roleScope.projectPath) && (
+				<FallbackChainsSection key={roleScope.scopeKey} cwd={roleScope.projectPath} query={query} />
+			)}
+			{global && <OmpSections page="model-fallback" />}
 		</div>
 	);
 }

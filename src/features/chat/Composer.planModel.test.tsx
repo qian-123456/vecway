@@ -225,6 +225,20 @@ it("opens and closes the speed picker on successive clicks of the toolbar indica
 	expect(sent("set_slow_mode")).toHaveLength(0);
 });
 
+it("renders the session's effective capacity rather than the global catalog window", () => {
+	const s = live("model-a") as Record<string, unknown>;
+	s.state = {
+		model: { provider: "p", id: "model-a", contextWindow: 128_000 },
+		contextUsage: { tokens: 89_700, contextWindow: 4_000_000, percent: 2.2425 },
+	};
+	setSessions({ [S1]: s });
+	render(<Composer sessionId={S1} />);
+	const ring = Array.from(document.querySelectorAll("button")).find((button) => /\b2%/.test(button.title));
+	expect(ring).toBeTruthy();
+	fireEvent.click(ring!);
+	expect(document.body.textContent).toContain("89.7k / 4M");
+});
+
 describe("Composer plan model chip", () => {
 	it("recalculates context usage using the selected plan model window", async () => {
 		const state = live("model-a", { enabled: true, version: 0, planModel: "p/model-b" }) as Record<string, unknown>;

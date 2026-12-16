@@ -441,7 +441,7 @@ export function ChatPage({ route }: PageProps) {
 				source={modelSource}
 				currentLevel={controller.state.cstate?.thinkingLevel ?? null}
 				onFacts={(f) => {
-					controller.patchState({ ...(f.model ? { model: f.model } : {}), thinkingLevel: f.thinkingLevel });
+					controller.patchState({ ...(f.model ? { model: f.model } : {}), thinkingLevel: f.thinkingLevel, ...f.contextUsage });
 					setModelCaps((prev) => (prev ? { ...prev, current: f.current ?? prev.current, liveThinking: f.liveThinking } : prev));
 				}}
 			/>

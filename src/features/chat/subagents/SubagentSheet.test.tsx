@@ -38,6 +38,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("SubagentSheet", () => {
+	it("explains a quota fallback without confusing the source with the active model", async () => {
+		subagentTranscript.mockResolvedValue({
+			...transcript(""),
+			summary: {
+				model: "other/backup", fallbackFrom: "original/primary:high",
+				fallbackTrigger: "usage-preflight", status: "completed",
+			},
+		});
+		render(<SubagentSheet parentFile="/s/parent.jsonl" row={row("fallback")} onClose={() => {}} />);
+		expect(await screen.findByText("额度预检未通过，已从 original/primary:high 切换到备用模型")).toBeTruthy();
+		expect(screen.getByText("other/backup")).toBeTruthy();
+	});
+
 	it("shows real per-request statistics in the process pane", async () => {
 		subagentTranscript.mockResolvedValue({
 			...transcript(""),

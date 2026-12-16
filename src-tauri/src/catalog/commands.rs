@@ -944,7 +944,11 @@ fn model_catalog_warnings(stderr: &[u8]) -> Vec<crate::contracts::ModelCatalogWa
             }
             let detail = detail.to_ascii_lowercase();
             let provider = provider.to_owned();
-            if detail.contains("401 unauthorized") || detail.contains("http 401") {
+            if detail.contains("401 unauthorized")
+                || detail.contains("http 401")
+                || detail.contains("403 forbidden")
+                || detail.contains("http 403")
+            {
                 ModelCatalogWarning::AuthenticationRequired { provider }
             } else if detail.contains("timed out")
                 || detail.contains("request timeout")
@@ -1000,16 +1004,18 @@ pub async fn list_models(
     state: tauri::State<'_, AppState>,
     online: Option<bool>,
 ) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
+    list_model_catalog(state.inner(), online.unwrap_or(false)).await
+}
+
+pub(crate) async fn list_model_catalog(
+    state: &AppState,
+    online: bool,
+) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
     let bin = state.settings.read().omp_binary.clone();
     let path_env = crate::todos::omp::augmented_path();
     let exe = crate::todos::omp::resolve_binary(&bin, &path_env);
     // models.db omits static/keyless providers and cannot substitute for this read.
-    read_model_catalog(
-        std::path::Path::new(&exe),
-        &path_env,
-        online.unwrap_or(false),
-    )
-    .await
+    read_model_catalog(std::path::Path::new(&exe), &path_env, online).await
 }
 
 fn parse_export_output(stdout: &str, working_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1360,8 +1366,10 @@ mod tests {
             &exe,
             r#"#!/bin/sh
 [ "$*" = 'models refresh --json' ] || exit 1
-printf '[{"provider":"p","id":"new"}]'
+printf '[{"provider":"p","id":"new"},{"provider":"expired","id":"available-through-other-account"},{"provider":"forbidden","id":"still-listed"},{"provider":"quota","id":"still-supported"}]'
 printf '\033[33mWarning: expired model discovery failed (unavailable): HTTP 401 Authorization: placeholder-key\033[0m\n' >&2
+printf 'Warning: forbidden model discovery failed (unavailable): HTTP 403 Forbidden\n' >&2
+printf 'Warning: quota model discovery failed (unavailable): HTTP 429 Too Many Requests\n' >&2
 printf 'Warning: slow model discovery failed (unavailable): request timed out\n' >&2
 printf 'Warning: other model discovery failed (unavailable): connection reset\n' >&2
 printf 'Warning: models.yml validation failed — custom providers disabled\nraw configuration detail\n' >&2
@@ -1371,13 +1379,31 @@ printf 'Warning: models.yml validation failed — custom providers disabled\nraw
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let snapshot = read_model_catalog(&exe, "", true).await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(snapshot.models[0].id, "new");
+        assert_eq!(
+            snapshot
+                .models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "new",
+                "available-through-other-account",
+                "still-listed",
+                "still-supported"
+            ],
+        );
         use crate::contracts::ModelCatalogWarning;
         assert_eq!(
             snapshot.warnings,
             vec![
                 ModelCatalogWarning::AuthenticationRequired {
                     provider: "expired".into()
+                },
+                ModelCatalogWarning::AuthenticationRequired {
+                    provider: "forbidden".into()
+                },
+                ModelCatalogWarning::DiscoveryFailed {
+                    provider: "quota".into()
                 },
                 ModelCatalogWarning::DiscoveryTimedOut {
                     provider: "slow".into()

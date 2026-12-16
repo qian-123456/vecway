@@ -125,17 +125,6 @@ export function changedRows(rows: DiffRow[]): DiffRow[] {
 
 /* ------------------------------------------------------------------ fallbacks */
 
-export type FallbackChains = Record<string, string[]>;
-
-export function normalizeChains(raw: unknown): FallbackChains {
-	const out: FallbackChains = {};
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-		if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string");
-	}
-	return out;
-}
-
 /** Move one entry up (-1) or down (+1); out-of-range returns the same array contents. */
 export function moveItem<T>(list: readonly T[], index: number, dir: -1 | 1): T[] {
 	const next = [...list];
@@ -147,18 +136,6 @@ export function moveItem<T>(list: readonly T[], index: number, dir: -1 | 1): T[]
 
 export function removeAt<T>(list: readonly T[], index: number): T[] {
 	return list.filter((_, i) => i !== index);
-}
-
-/** Replace one chain, preserving every other role's chain verbatim. Empty chain removes the key. */
-export function withChain(chains: FallbackChains, role: string, chain: string[]): FallbackChains {
-	const next: FallbackChains = { ...chains };
-	if (chain.length) next[role] = chain;
-	else delete next[role];
-	return next;
-}
-
-export function fallbackSetBody(chains: FallbackChains): { chains: FallbackChains } {
-	return { chains };
 }
 
 /** Whether a chain already contains the model (ignoring a `:thinking` suffix). */

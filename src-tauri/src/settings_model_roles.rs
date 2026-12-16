@@ -22,6 +22,7 @@ mod chains;
 pub(crate) mod definitions;
 mod discovery;
 
+pub use chains::FallbackChainSnapshot;
 pub(crate) use chains::{edit_chains, read_chains, ChainStep};
 
 use std::collections::BTreeMap;
@@ -1906,6 +1907,23 @@ fn normalize_session(raw: Option<String>) -> Option<String> {
 }
 
 // ---------- commands ----------
+
+/// Read the native global and selected project fallback-chain records without merging them.
+#[tauri::command]
+pub async fn omp_fallback_chains_read(
+    cwd: Option<String>,
+) -> Result<FallbackChainSnapshot, String> {
+    run_blocking(move || chains::snapshot(&Ctx::resolve(cwd.as_deref())?)).await
+}
+
+/// Patch explicitly named keys in one scope: null removes, [] disables, a list replaces.
+#[tauri::command]
+pub async fn omp_fallback_chains_set(
+    cwd: Option<String>,
+    changes: BTreeMap<String, Option<Vec<String>>>,
+) -> Result<(), String> {
+    run_blocking(move || chains::patch(&Ctx::resolve(cwd.as_deref())?, changes)).await
+}
 
 /// Reads both layers and every discovered agent. `cwd` null = global layer only.
 #[tauri::command]

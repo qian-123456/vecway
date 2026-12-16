@@ -22,7 +22,10 @@ import {
 	dedupeLimits,
 	formatLimitStatus,
 	formatRelativeTime,
+	limitIsExhausted,
 	localizeQuotaLabel,
+	quotaLimitKey,
+	quotaWindowDuration,
 } from "./quotaHelpers";
 
 export interface AccountSheetProvider {
@@ -124,7 +127,7 @@ export function LimitBar({
 }) {
 	const { t } = useT();
 	const usedPct = limitUsedPct(lim);
-	const status = formatLimitStatus(usedPct, lim.window?.resetsAt ?? null, now);
+	const status = formatLimitStatus(usedPct, lim.window?.resetsAt ?? null, now, limitIsExhausted(lim, usedPct));
 	const reset = status.resetText ? t("quota.sheet.resetSuffix", { text: status.resetText }) : "";
 	const title = t("quota.sheet.titlePercent", {
 		used: usedPct.toFixed(1),
@@ -295,7 +298,8 @@ export function QuotaAccountSheet({
 				<div className="flex-1 space-y-2.5 overflow-y-auto p-4">
 					{provider.reports.map((report, idx) => {
 						const meta = report.metadata;
-						const limits = dedupeLimits(report.limits ?? []);
+						const limits = dedupeLimits(report.limits ?? []).sort((a, b) =>
+							(quotaWindowDuration(a) ?? Number.MAX_VALUE) - (quotaWindowDuration(b) ?? Number.MAX_VALUE));
 						const credits = report.resetCredits?.availableCount ?? 0;
 						const accountKey = meta?.email || meta?.accountId || `report-${idx}`;
 						const label = meta?.email || meta?.accountId || t("quota.sheet.primaryAccount");
@@ -317,7 +321,7 @@ export function QuotaAccountSheet({
 										</div>
 										{meta?.orgName && (
 											<div className="mt-0.5 break-words text-xs text-[var(--text-dim)]">
-												{meta.orgName}
+												{t("quota.sheet.organizationName", { name: meta.orgName })}
 											</div>
 										)}
 									</div>
@@ -362,7 +366,7 @@ export function QuotaAccountSheet({
 									<div className="space-y-2.5">
 										{limits.map((lim) => (
 											<LimitBar
-												key={lim.id}
+												key={quotaLimitKey(lim)}
 												lim={lim}
 												now={now}
 												brandColor={brand.progressColor}

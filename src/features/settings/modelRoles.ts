@@ -6,9 +6,6 @@
  * Primary role assignments (`modelRoles`) and agent overrides are written only by
  * the backend (`omp_model_roles_set`, a format-preserving YAML edit); no frontend
  * code rewrites the `modelRoles` record any more.
- *
- * `omp config set` accepts top-level keys only, so `retry.fallbackChains` is
- * rewritten as a whole record via `withChain` and `JSON.stringify`.
  */
 
 import { tNow } from "../../stores/language";
@@ -282,35 +279,6 @@ export function parseChain(v: unknown): ParsedChain {
 	// A bare string is treated as a one-item chain (defensive; schema wants arrays).
 	if (typeof v === "string" && v.trim()) return { state: "list", items: [v.trim()] };
 	return { state: "unset", items: [] };
-}
-
-/**
- * Serialize a chain for `omp config set` (JSON array string). The `unset`
- * state cannot be expressed as a value — callers must rewrite the record
- * without the key (see `withChain`); returns "" so accidental writes fail
- * validation instead of silently recording "no fallback".
- */
-export function serializeChain(state: ChainState, items: string[]): string {
-	if (state === "unset") return "";
-	return JSON.stringify(state === "empty" ? [] : items);
-}
-
-/**
- * Return a copy of the `retry.fallbackChains` record with `role`'s chain set
- * to `items` — or removed when `items` is null (record-level "unset").
- */
-export function withChain(
-	chains: Record<string, unknown>,
-	role: string,
-	items: string[] | null,
-): Record<string, unknown> {
-	const next = { ...chains };
-	if (items === null) {
-		delete next[role];
-	} else {
-		next[role] = items;
-	}
-	return next;
 }
 
 /** Normalize an omp record value into a plain object map ({} when absent/invalid). */

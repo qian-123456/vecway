@@ -568,7 +568,7 @@ export function Composer({
 	// With no live get_state (app restarted or the process was idle-suspended)
 	// the thinking level / context size come from the transcript instead of
 	// falling back to "auto" / 0%.
-	const hasLiveState = live?.state != null;
+	const hasLiveState = !readonly && live?.state != null;
 	// A draft has no transcript: snapshot/usage RPCs would only fail.
 	const isPrewarming = isLocalDraft;
 	// External (terminal) sessions keep writing the transcript: re-read the
@@ -1046,54 +1046,27 @@ export function Composer({
 			resolveModelCapabilities(
 				current.value,
 				models,
-				isLocalDraft || planChoice || readonly ? undefined : state.model,
+				isLocalDraft || readonly || current.value !== sessionCurrent.value ? undefined : state.model,
 			),
-		[models, current.value, isLocalDraft, planChoice, readonly, state.model],
+		[models, current.value, sessionCurrent.value, isLocalDraft, readonly, state.model],
 	);
 
-	// Context usage calculations for ContextRing
-	const contextRaw = live?.state?.contextUsage;
-	// Catalog window (models.yml, refreshed when Settings ▸ 上下文窗口 writes) wins over the
-	// window baked into the running omp process, so a settings change shows up immediately.
-	const rawWindow = currentModelOption?.contextWindow;
-	const contextWindow =
-		typeof rawWindow === "number" && Number.isFinite(rawWindow) && rawWindow > 0 ? rawWindow : undefined;
-	const liveUsage =
-		typeof contextRaw === "object" && contextRaw !== null ? (contextRaw as Record<string, unknown>) : null;
+	// OMP's session-scoped window (including project settings and extended tiers) is
+	// authoritative. A draft or plan preview for another model uses its catalog row.
+	const liveUsage = hasLiveState ? (state.contextUsage as Record<string, unknown> | undefined) : undefined;
+	const liveWindow = !isLocalDraft && current.value === sessionCurrent.value
+		? liveUsage?.contextWindow
+		: undefined;
+	const rawWindow = typeof liveWindow === "number" && Number.isFinite(liveWindow) && liveWindow > 0
+		? liveWindow
+		: currentModelOption?.contextWindow;
+	const contextWindow = typeof rawWindow === "number" && Number.isFinite(rawWindow) && rawWindow > 0 ? rawWindow : undefined;
 	const draftBaseTokens = useDraftBaseContext(isLocalDraft, sessionId, effectiveCwd);
-	const contextUsageObj: Record<string, unknown> | null = (() => {
-		if (liveUsage) {
-			if (contextWindow) {
-				const { percent: _pct, ...rest } = liveUsage;
-				return {
-					...rest,
-					contextWindow,
-					...(typeof liveUsage.tokens === "number"
-						? { percent: (liveUsage.tokens / contextWindow) * 100 }
-						: {}),
-				};
-			}
-			if (planChoice || (current.value && sessionCurrent.value && current.value !== sessionCurrent.value)) {
-				const { contextWindow: _cw, percent: _pct, ...rest } = liveUsage;
-				return rest;
-			}
-			return liveUsage;
-		}
-		const fallbackTokens = snapshot?.contextTokens ?? (isLocalDraft ? draftBaseTokens : null);
-		if (fallbackTokens == null) return null;
-		return {
-			tokens: fallbackTokens,
-			...(contextWindow
-				? { contextWindow, percent: (fallbackTokens / contextWindow) * 100 }
-				: {}),
-		};
-	})();
-	const contextPct =
-		typeof contextUsageObj?.percent === "number"
-			? contextUsageObj.percent
-			: undefined;
-	const currentTokens =
-		(typeof liveUsage?.tokens === "number" ? liveUsage.tokens : snapshot?.contextTokens) ?? null;
+	const liveTokens = liveUsage?.tokens;
+	const currentTokens = typeof liveTokens === "number" && Number.isFinite(liveTokens) && liveTokens >= 0
+		? liveTokens
+		: isLocalDraft ? draftBaseTokens : !hasLiveState ? snapshot?.contextTokens ?? null : null;
+	const contextUsageObj = currentTokens == null ? null : { tokens: currentTokens, contextWindow };
 	const isOverflow = isContextOverflow({ contextTokens: currentTokens, contextWindow });
 	const [overflowHighlighted, setOverflowHighlighted] = useState(false);
 	const thinkingLevels = useMemo(
@@ -3514,7 +3487,6 @@ export function Composer({
 
 						{/* Context ring */}
 						<ContextRing
-							percent={contextPct}
 							usageObj={contextUsageObj}
 							totalTokensStr={totalTokensStr}
 							onCompact={() => compactContext()}

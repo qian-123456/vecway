@@ -11,20 +11,27 @@ export const RULES_STORAGE_KEY = "ompws.contextWindowRules.v1";
 
 const PROVIDER_WINDOWS_KEY = "ompws.providerContextWindows.v1";
 
+// An explicit model spec sent to the provider backend stores the window as u32.
+export const MAX_PROVIDER_CONTEXT_WINDOW = 0xffff_ffff;
+
+export function isProviderContextWindow(window: unknown): window is number {
+	return typeof window === "number" && Number.isInteger(window) && window > 0 && window <= MAX_PROVIDER_CONTEXT_WINDOW;
+}
+
 /** Provider-scoped defaults are distinct from model-name keyword rules. */
 export function loadProviderWindows(): Record<string, number> {
 	try {
 		const value: unknown = JSON.parse(globalThis.localStorage?.getItem(PROVIDER_WINDOWS_KEY) ?? "{}");
 		if (!value || typeof value !== "object" || Array.isArray(value)) return {};
 		return Object.fromEntries(Object.entries(value).filter(([id, window]) =>
-			id && typeof window === "number" && Number.isSafeInteger(window) && window > 0 && window <= 2_000_000));
+			id && isProviderContextWindow(window)));
 	} catch {
 		return {};
 	}
 }
 
 export function setProviderWindow(id: string, window: number | null): void {
-	if (!id || (window !== null && (!Number.isSafeInteger(window) || window < 1 || window > 2_000_000))) {
+	if (!id || (window !== null && !isProviderContextWindow(window))) {
 		throw new Error("Invalid provider context window");
 	}
 	const windows = loadProviderWindows();

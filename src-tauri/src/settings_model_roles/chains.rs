@@ -1,4 +1,4 @@
-//! Lossless writer for the global `retry.fallbackChains` record.
+//! Lossless writer for the global and project `retry.fallbackChains` records.
 //!
 //! omp's own `config set` rewrites the whole config file and drops every comment, so chain
 //! edits go through the same byte-splice machinery as the model tables: the lossless syntax
@@ -14,6 +14,13 @@ const CHAINS_KEY: &str = "fallbackChains";
 const FORMAT_ERROR: &str = "回退链记录格式无法识别";
 
 pub(crate) type Record = BTreeMap<String, Vec<String>>;
+
+#[derive(Serialize)]
+pub struct FallbackChainSnapshot {
+    global: Record,
+    project: Option<Record>,
+    roles: Vec<String>,
+}
 
 /// One key's before/after state; `None` = key absent / deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,33 +90,93 @@ pub(crate) fn read_chains() -> Result<Record, String> {
     chains_record(&parse_yaml(&file.text, GLOBAL_LABEL)?)
 }
 
+/// A project edit must not land in another project's or the global config through a symlink.
+fn scoped_path(ctx: &Ctx) -> Result<(PathBuf, &'static str), String> {
+    let Some(project) = ctx.project_dir.as_deref() else {
+        return Ok((global_config_path(ctx), GLOBAL_LABEL));
+    };
+    let root = fs::canonicalize(project).map_err(|error| format!("无法读取项目目录：{error}"))?;
+    // OMP's native project-settings discovery excludes the user's home directory.
+    if fs::canonicalize(&ctx.home).is_ok_and(|home| home == root) {
+        return Err("主目录不使用项目配置，请切到全局配置".to_string());
+    }
+    let agent_dir = root.join(OMP_DIR);
+    let path = agent_dir.join(PROJECT_CONFIG_NAME);
+    for candidate in [&path, &agent_dir] {
+        match fs::symlink_metadata(candidate) {
+            Ok(_) => {
+                let resolved = fs::canonicalize(candidate)
+                    .map_err(|error| format!("无法读取项目配置路径：{error}"))?;
+                if !resolved.starts_with(&root) {
+                    return Err("项目配置路径指向项目外部，拒绝处理".to_string());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("无法读取项目配置路径：{error}")),
+        }
+    }
+    Ok((path, PROJECT_LABEL))
+}
+
+fn role_names(root: &Value) -> impl Iterator<Item = &str> {
+    root.get("modelRoles")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(|roles| roles.keys().filter_map(Value::as_str))
+}
+
+pub(super) fn snapshot(ctx: &Ctx) -> Result<FallbackChainSnapshot, String> {
+    let global = read_config(&global_config_path(ctx), GLOBAL_LABEL)?;
+    let global = parse_yaml(&global.text, GLOBAL_LABEL)?;
+    let mut roles: std::collections::BTreeSet<String> =
+        role_names(&global).map(str::to_owned).collect();
+    let project = if ctx.project_dir.is_some() {
+        let (path, label) = scoped_path(ctx)?;
+        let file = read_config(&path, label)?;
+        let root = parse_yaml(&file.text, label)?;
+        roles.extend(role_names(&root).map(str::to_owned));
+        Some(chains_record(&root)?)
+    } else {
+        None
+    };
+    Ok(FallbackChainSnapshot {
+        global: chains_record(&global)?,
+        project,
+        roles: roles.into_iter().collect(),
+    })
+}
+
 // ---------- guarded write ----------
 
-/// One guarded read-modify-write of the global chain record. Under [`WRITE_LOCK`] the file is
-/// read fresh, `decide` sees the current record and returns the accepted edits (each a group of
-/// steps; a group that is exactly a key rename is spliced in place), and the planned result is
-/// written once atomically. Any planning or verification failure leaves the file untouched.
+/// Global batch writer used by bulk model replacement.
 pub(crate) fn edit_chains(
     decide: impl FnOnce(&Record) -> Vec<Vec<ChainStep>>,
 ) -> Result<(), String> {
-    let ctx = Ctx::resolve(None)?;
+    edit_scoped_chains(&Ctx::resolve(None)?, decide)
+}
+
+/// Read, plan and write one config file under the same lock as role and bulk-replace edits.
+fn edit_scoped_chains(
+    ctx: &Ctx,
+    decide: impl FnOnce(&Record) -> Vec<Vec<ChainStep>>,
+) -> Result<(), String> {
     let _guard = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let path = global_config_path(&ctx);
-    let current = read_config(&path, GLOBAL_LABEL)?;
-    if !current.exists && is_file(&ctx.agent_dir.join(LEGACY_SETTINGS_NAME)) {
+    let (path, label) = scoped_path(ctx)?;
+    let current = read_config(&path, label)?;
+    if !current.exists && path.with_file_name(LEGACY_SETTINGS_NAME).is_file() {
         return Err(
             "检测到旧版 settings.json；请先让 omp 迁移为 config.yml 后再修改回退链，文件未修改"
                 .to_string(),
         );
     }
-    let record = chains_record(&parse_yaml(&current.text, GLOBAL_LABEL)?)?;
+    let record = chains_record(&parse_yaml(&current.text, label)?)?;
     let edits = decide(&record);
     if edits.is_empty() {
         return Ok(());
     }
-    let Some(next) = plan_chain_edits(&current.text, &edits, GLOBAL_LABEL)? else {
+    let Some(next) = plan_chain_edits(&current.text, &edits, label)? else {
         return Ok(());
     };
     write_guarded(
@@ -117,6 +184,44 @@ pub(crate) fn edit_chains(
         current.exists.then_some(current.bytes.as_slice()),
         &next,
     )
+}
+
+pub(super) fn patch(
+    ctx: &Ctx,
+    changes: BTreeMap<String, Option<Vec<String>>>,
+) -> Result<(), String> {
+    for (key, items) in &changes {
+        for value in std::iter::once(key).chain(items.iter().flatten()) {
+            check_text(value, "回退链")?;
+            if value.trim() != value || value.chars().count() > MAX_VALUE_CHARS {
+                return Err("回退链名称或目标过长，或包含首尾空格".to_string());
+            }
+        }
+    }
+    edit_scoped_chains(ctx, |current| {
+        let mut steps = Vec::new();
+        let mut removals = Vec::new();
+        for (key, after) in changes {
+            let before = current.get(&key);
+            if before == after.as_ref() {
+                continue;
+            }
+            let removes = after.is_none();
+            let step = vec![ChainStep {
+                key,
+                before: before.cloned(),
+                after,
+            }];
+            // Create new entries first so the writer doesn't remove and recreate the container.
+            if removes {
+                removals.push(step);
+            } else {
+                steps.push(step);
+            }
+        }
+        steps.append(&mut removals);
+        steps
+    })
 }
 
 // ---------- planning ----------
@@ -861,6 +966,68 @@ fn verify_chains(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_patch_keeps_global_chain_and_preserves_explicit_empty_then_unset() {
+        let dir = std::env::temp_dir().join(format!("vecway-chains-{}", uuid::Uuid::new_v4()));
+        let ctx = Ctx {
+            home: dir.clone(),
+            agent_dir: dir.join("agent"),
+            project_dir: Some(dir.join("project")),
+        };
+        let project_file = project_config_path(&ctx).unwrap();
+        fs::create_dir_all(project_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(&ctx.agent_dir).unwrap();
+        let global = "retry:\n  fallbackChains:\n    backend: [other/astra:high]\n    default: [other/default]\n";
+        let original = "# project\nmodelRoles:\n  backend: codex/sol:high # primary\n";
+        fs::write(global_config_path(&ctx), global).unwrap();
+        fs::write(&project_file, original).unwrap();
+        assert!(snapshot(&ctx).unwrap().project.unwrap().is_empty());
+
+        patch(
+            &ctx,
+            BTreeMap::from([("backend".into(), Some(strings(&["codex/alternate:high"])))]),
+        )
+        .unwrap();
+        let saved = snapshot(&ctx).unwrap();
+        assert_eq!(
+            saved.project.unwrap()["backend"],
+            strings(&["codex/alternate:high"])
+        );
+        assert_eq!(saved.global["backend"], strings(&["other/astra:high"]));
+        assert_eq!(saved.roles, ["backend"]);
+
+        patch(&ctx, BTreeMap::from([("backend".into(), Some(Vec::new()))])).unwrap();
+        assert!(snapshot(&ctx).unwrap().project.unwrap()["backend"].is_empty());
+
+        patch(&ctx, BTreeMap::from([("backend".into(), None)])).unwrap();
+        assert!(snapshot(&ctx).unwrap().project.unwrap().is_empty());
+        assert_eq!(fs::read_to_string(project_file).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(global_config_path(&ctx)).unwrap(),
+            global
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_patch_refuses_an_external_config_directory() {
+        let dir = std::env::temp_dir().join(format!("vecway-chains-{}", uuid::Uuid::new_v4()));
+        let project = dir.join("project");
+        let agent_dir = dir.join("agent");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir(&agent_dir).unwrap();
+        std::os::unix::fs::symlink(&agent_dir, project.join(OMP_DIR)).unwrap();
+        let ctx = Ctx {
+            home: dir.clone(),
+            agent_dir,
+            project_dir: Some(project),
+        };
+        assert!(patch(&ctx, BTreeMap::from([("backend".into(), Some(Vec::new()))])).is_err());
+        assert!(!global_config_path(&ctx).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn doc(lines: &[&str]) -> String {
         let mut text = lines.join("\n");

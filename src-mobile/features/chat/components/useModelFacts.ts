@@ -21,6 +21,7 @@ export function sessionModelSource(sessionId: string): ModelSource {
 		current: r.current ?? null,
 		thinkingLevel: r.thinkingLevel ?? null,
 		liveThinking: r.liveThinking ?? [],
+		...(r.contextUsage ? { contextUsage: r.contextUsage } : {}),
 	});
 	return {
 		load: async () => {

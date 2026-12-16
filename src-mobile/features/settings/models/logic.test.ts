@@ -4,10 +4,8 @@ import {
 	KEY_MASK,
 	chainHas,
 	contextSetBody,
-	fallbackSetBody,
 	formatRoleValue,
 	moveItem,
-	normalizeChains,
 	parseContextWindow,
 	parseRoleValue,
 	providerDiffRows,
@@ -15,7 +13,6 @@ import {
 	reconcileThinking,
 	removeAt,
 	roleSetBody,
-	withChain,
 	type CatalogModel,
 	type ProviderRow,
 } from "./logic";
@@ -73,15 +70,6 @@ describe("fallback chain editing", () => {
 		expect(moveItem(list, 2, 1)).toEqual(list);
 		expect(list).toEqual(["a", "b", "c"]);
 		expect(removeAt(list, 1)).toEqual(["a", "c"]);
-	});
-
-	it("preserves other chains in the payload and drops emptied ones", () => {
-		const chains = normalizeChains({ default: ["a/x"], web: ["b/y"], bad: "nope" });
-		expect(chains).toEqual({ default: ["a/x"], web: ["b/y"] });
-		expect(fallbackSetBody(withChain(chains, "default", ["a/x", "c/z"]))).toEqual({
-			chains: { default: ["a/x", "c/z"], web: ["b/y"] },
-		});
-		expect(withChain(chains, "web", [])).toEqual({ default: ["a/x"] });
 	});
 
 	it("detects duplicates ignoring thinking suffix", () => {

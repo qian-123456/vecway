@@ -78,6 +78,32 @@ describe("Top Bar (Change 1)", () => {
 		expect(screen.getAllByText("gpt-test").length).toBeGreaterThan(0);
 	});
 
+	it("updates the mobile context gauge from the confirmed model switch, not the global catalog", async () => {
+		const id = "context-switch";
+		const small = { provider: "p", id: "small" };
+		const wide = { provider: "p", id: "wide" };
+		apiMock.mockImplementation(async (method: string, path: string) => {
+			if (path.endsWith("/composer-state")) return {
+				model: "p/small", contextTokens: 89_700, contextWindow: 128_000, contextPercent: 70.078125,
+			};
+			if (path.endsWith("/models")) return {
+				models: [small, { ...wide, contextWindow: 128_000 }], current: small, thinkingLevel: null, liveThinking: [],
+			};
+			if (method === "POST" && path.endsWith("/model")) return {
+				current: wide, thinkingLevel: null, liveThinking: [],
+				contextUsage: { contextTokens: 89_700, contextWindow: 4_000_000, contextPercent: 2.2425 },
+			};
+			return {};
+		});
+		await act(async () => { render(<ChatPage route={{ name: "chat", path: `/s/${id}`, params: { id }, query: {} }} />); });
+		expect(screen.getByRole("button", { name: "上下文用量：70%" })).toBeTruthy();
+		await act(async () => { fireEvent.click(screen.getByRole("button", { name: /当前模型/ })); });
+		const picker = screen.getByRole("dialog", { name: "模型" });
+		await act(async () => { fireEvent.click(within(picker).getByText("wide")); });
+		expect(screen.getByRole("button", { name: /当前模型/ }).textContent).toContain("wide");
+		expect(screen.getByRole("button", { name: "上下文用量：2%" })).toBeTruthy();
+	});
+
 	it("consumes a queued home prompt exactly once after the draft composer mounts in StrictMode", async () => {
 		queueFirstSend("mobile-draft-home", "从首页开始");
 		apiMock.mockImplementation(async (_method: string, path: string) => path.endsWith("/prompt-ex") ? new Promise(() => {}) : {});

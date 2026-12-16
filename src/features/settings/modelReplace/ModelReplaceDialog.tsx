@@ -31,7 +31,7 @@ import {
 	modelReplaceUndo,
 	modelUsageScan,
 } from "../../../lib/ipc";
-import { useModelKindCatalog } from "../../../stores/modelKinds";
+import { isLLMModelKind, isServiceModelRole, modelSupportsRole, refreshReplacementModelCatalog, useReplacementModelCatalog } from "../../../stores/modelKinds";
 import { groupTakesThinkingLevel, type KindGroup, kindGroup } from "./kinds";
 import {
 	buildPlan,
@@ -71,8 +71,7 @@ const FIELD_LABEL = "w-20 shrink-0 text-[11px] text-neutral-500";
 
 export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	const { t } = useT();
-	const kinds = useModelKindCatalog();
-	const { load: loadKinds } = kinds;
+	const kinds = useReplacementModelCatalog();
 	const [step, setStep] = useState<Step>("overview");
 	const [scan, setScan] = useState<ModelUsageScan | null>(null);
 	const [scanLoading, setScanLoading] = useState(false);
@@ -157,8 +156,8 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 	}, [rescan]);
 
 	useEffect(() => {
-		void loadKinds();
-	}, [loadKinds]);
+		void refreshReplacementModelCatalog();
+	}, []);
 
 
 	const projectNames = useMemo(() => projectNameMap(scan?.projects ?? []), [scan]);
@@ -202,6 +201,14 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 		if (level !== INHERIT_LEVEL && (!groupTakesThinkingLevel(nextGroup) || !supportedLevel(level, levelsForSelector(kinds.entries, selector)))) setLevel(null);
 		setToModel(selector);
 	};
+
+	const incompatibleTarget = plan?.rows.some((row) => {
+		if (!row.checked || !row.edit) return false;
+		const entry = kinds.entries?.find((candidate) => candidate.selector === row.model);
+		if (!entry) return true;
+		const role = row.edit.kind === "fallbackChain" ? row.edit.label : row.edit.location.kind === "role" ? row.edit.location.name : null;
+		return role !== null && isServiceModelRole(role) ? !modelSupportsRole(entry, role) : !isLLMModelKind(entry.kind);
+	}) ?? false;
 
 	const applyEdits = useCallback(
 		async (edits: ModelReplaceEdit[], record: string | null) => {
@@ -351,7 +358,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 			? scanError !== null
 				? t("modelReplace.applyBlockedRescanFailed", { error: scanError })
 				: t("modelReplace.applyBlockedRescanning")
-			: null;
+			: step === "preview" && incompatibleTarget ? t("modelReplace.targetNotCompatible") : null;
 
 	return (
 		<Modal
@@ -615,7 +622,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 							<button
 								type="button"
 								onClick={() => goToStep("preview")}
-								disabled={toModel.trim() === ""}
+								disabled={!kinds.kindBySelector.has(toModel)}
 								className={BTN_PRIMARY}
 							>
 								{t("modelReplace.previewChanges")}
@@ -625,7 +632,7 @@ export function ModelReplaceDialog({ onClose }: { onClose: () => void }) {
 							<button
 								type="button"
 								onClick={() => void applyEdits(plan.edits, null)}
-								disabled={busy || scanStale || plan.edits.length === 0}
+								disabled={busy || scanStale || incompatibleTarget || plan.edits.length === 0}
 								className={BTN_PRIMARY}
 							>
 								{busy ? <Loader2 className="mr-1 inline h-3 w-3 animate-spin" /> : null}

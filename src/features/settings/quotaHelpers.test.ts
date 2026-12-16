@@ -3,6 +3,7 @@ import type { OmpUsageLimit } from "../../lib/contracts";
 import {
 	dedupeLimits,
 	findWindowResetsAt,
+	formatHumanWindowName,
 	formatAccountSubtitle,
 	formatCountdown,
 	formatCountdownCompact,
@@ -130,6 +131,20 @@ describe("compact quota status helpers", () => {
 		expect(findWindowResetsAt(limits, "7d")).toBe(2000);
 		expect(findWindowResetsAt(limits, "weekly")).toBe(2000);
 		expect(findWindowResetsAt(limits, "1d")).toBeNull();
+	});
+
+	it("matches exact periods and chooses the earliest future reset", () => {
+		const window = (id: string, resetsAt: number): OmpUsageLimit => ({
+			id: `openai-codex:primary:${id}`,
+			label: id,
+			window: { id, label: id, durationMs: 0, resetsAt },
+			amount: { unit: "percent", used: 0 },
+		});
+		const limits = [window("15h", 1100), window("5 Hours", 5000), window("5h", 900), window("5h", 2000)];
+		expect(findWindowResetsAt(limits, "5h", 1000)).toBe(2000);
+		expect(findWindowResetsAt(limits, "15h", 1000)).toBe(1100);
+		expect(formatHumanWindowName("30 Days")).toBe(formatHumanWindowName("30d"));
+		expect(formatHumanWindowName("30 Days")).not.toBe(formatHumanWindowName("daily"));
 	});
 
 	it("formatLimitStatus reports exhausted, warning, and normal", () => {

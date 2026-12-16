@@ -1,3 +1,5 @@
+import type { ContextUsage } from "./context";
+
 export interface ModelOpt {
 	provider: string;
 	id: string;
@@ -11,6 +13,8 @@ export interface ModelFacts {
 	current: { provider?: string; id: string } | null;
 	thinkingLevel: string | null;
 	liveThinking: string[];
+	/** Occupancy from the same session snapshot as the confirmed model. */
+	contextUsage?: ContextUsage;
 }
 
 export interface ModelsResponse extends ModelFacts {

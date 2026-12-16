@@ -14,7 +14,7 @@ import { isComposing } from "../../lib/hooks";
 import { ompModelsSetContextWindows, providerFetchModels, providerReadEnvFile, providerTestModel } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { useT } from "../../stores/language";
-import { loadProviderWindows, setProviderWindow as saveProviderWindow } from "../settings/contextWindow/core";
+import { isProviderContextWindow, loadProviderWindows, MAX_PROVIDER_CONTEXT_WINDOW, setProviderWindow as saveProviderWindow } from "../settings/contextWindow/core";
 import { useModelCatalog } from "../../stores/modelCatalog";
 import { applyContextWindowsOnSave } from "./contextWindowOnSave";
 import { planEnvImport } from "./envImport";
@@ -661,8 +661,8 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			setModelRows(effectiveModelRows);
 			setNewModelInput("");
 		}
-		if (!serviceMode && providerWindow && (!Number.isSafeInteger(Number(providerWindow)) || Number(providerWindow) < 1 || Number(providerWindow) > 2000000)) {
-			setFormError(`${t("providers.colContextWindow")}: ${t("providers.batchContextPlaceholder")}`);
+		if (!serviceMode && providerWindow && !isProviderContextWindow(Number(providerWindow))) {
+			setFormError(t("providers.providerContextWindowInvalid", { max: MAX_PROVIDER_CONTEXT_WINDOW.toLocaleString() }));
 			return;
 		}
 		if (INVALID_PROVIDER_APIS[api] === true || effectiveModelRows.some((row) => row.id.trim() && ["web-search", "local-inference", "factory-droid-agent"].includes(row.api || api))) {

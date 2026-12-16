@@ -203,8 +203,6 @@ function LegendRow({
 }
 
 interface ContextRingProps {
-	/** Context percentage, typically 0.0 to 1.0 (can exceed 1.0 if overloaded). */
-	percent?: number;
 	/** Raw context usage object from OMP state. */
 	usageObj?: Record<string, unknown> | null;
 	/** Optional formatted usage string (e.g. "44.8k tok"). */

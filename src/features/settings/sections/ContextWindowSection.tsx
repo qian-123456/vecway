@@ -21,6 +21,7 @@ import { useModelCatalog } from "../../../stores/modelCatalog";
 import { tNow, useT } from "../../../stores/language";
 import { formatTokens } from "../../providers/modelEntry";
 import { useProviders } from "../../providers/store";
+import { markLiveSessionsStale } from "../../sessions/modelRegistrySync";
 import { AutoCompactionCard } from "../AutoCompactionCard";
 import { DEFAULT_RESERVE_TOKENS, readThreshold, resolveMode } from "../autoCompactionLogic";
 import {
@@ -71,8 +72,11 @@ async function writeEdits(edits: Edit[]): Promise<void> {
 	await ompModelsSetContextWindows(
 		edits.map((e) => ({ providerId: e.row.providerId, modelId: e.row.modelId, contextWindow: e.to })),
 	);
-	// The composer's context popover reads windows from the shared catalog: re-read models.yml now.
-	await useModelCatalog.getState().refresh();
+	// Live processes keep their effective window until they reload the registry.
+	await Promise.all([
+		useModelCatalog.getState().refresh(),
+		markLiveSessionsStale().catch(() => {}),
+	]);
 }
 
 export function ContextWindowSection() {

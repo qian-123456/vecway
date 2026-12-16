@@ -69,6 +69,22 @@ describe("model switch notice", () => {
 		expect(live().state?.model).toEqual({ provider: "p", id: "m3" });
 	});
 
+	it("replaces the model on a blank session without reusing the previous capacity", () => {
+		state({ provider: "p", id: "small", contextWindow: 128_000 }, { contextUsage: { tokens: 89_700, contextWindow: 128_000, percent: 70.1 } });
+		const chosen = { provider: "p", id: "large", contextWindow: 4_000_000 };
+		frame({ type: "response", command: "set_model", success: true, data: chosen });
+		expect(live().state?.model).toEqual(chosen);
+		expect(live().state?.contextUsage).toEqual({ tokens: 89_700 });
+		state(chosen, { contextUsage: { tokens: 90_000, contextWindow: 4_000_000, percent: 2.25 } });
+		expect(live().state?.contextUsage).toEqual({ tokens: 90_000, contextWindow: 4_000_000, percent: 2.25 });
+	});
+
+	it("drops the previous capacity on an unsolicited model update", () => {
+		state({ provider: "p", id: "small", contextWindow: 128_000 }, { contextUsage: { tokens: 30_000, contextWindow: 128_000, percent: 23.4 } });
+		frame({ type: "config_update", model: { provider: "p", id: "different" } });
+		expect(live().state?.contextUsage).toEqual({ tokens: 30_000 });
+	});
+
 	it("a failed set_model changes nothing", () => {
 		seed();
 		frame({ type: "response", command: "set_model", success: false, error: "Model not found" });

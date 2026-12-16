@@ -3070,12 +3070,34 @@ pub fn session_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
                 if v.pointer("/message/role").and_then(Value::as_str) != Some("assistant") {
                     continue;
                 }
-                if let Some(u) = v.pointer("/message/usage") {
-                    let u = parse_usage(u);
-                    if let Some(prompt) = u.input.zip(u.cache_read).zip(u.cache_write).and_then(
-                        |((input, read), write)| input.checked_add(read)?.checked_add(write),
-                    ) {
-                        snap.context_tokens = Some(prompt);
+                if matches!(
+                    v.pointer("/message/stopReason").and_then(Value::as_str),
+                    Some("aborted" | "error")
+                ) {
+                    continue;
+                }
+                if let Some(usage) = v.pointer("/message/usage") {
+                    let measured = usage.get("contextTokens").and_then(Value::as_u64);
+                    let prompt = measured.or_else(|| {
+                        let billable = parse_usage(usage);
+                        billable
+                            .input
+                            .zip(billable.cache_read)
+                            .zip(billable.cache_write)
+                            .and_then(|((input, read), write)| {
+                                input.checked_add(read)?.checked_add(write)
+                            })
+                    });
+                    if let Some(prompt) = prompt.filter(|tokens| *tokens > 0) {
+                        let anchor = v
+                            .pointer("/message/contextSnapshot/promptTokens")
+                            .and_then(Value::as_u64);
+                        let removed = v
+                            .pointer("/message/contextSnapshot/historyRewriteTokensRemoved")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        snap.context_tokens =
+                            Some(anchor.unwrap_or(prompt).saturating_sub(removed));
                     }
                 }
             }
@@ -4659,6 +4681,17 @@ mod tests {
         std::fs::write(&path, format!("{body}\n{compaction}")).unwrap();
         assert_eq!(session_snapshot(&path).unwrap().context_tokens, None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_prefers_provider_context_count_and_ignores_failed_requests() {
+        let snapshot = snapshot_from_body(concat!(
+            r#"{"type":"message","message":{"role":"assistant","stopReason":"stop","usage":{"input":90000,"cacheRead":40000,"cacheWrite":0,"contextTokens":82000},"contextSnapshot":{"historyRewriteTokensRemoved":2000}}}"#,
+            "\n",
+            r#"{"type":"message","message":{"role":"assistant","stopReason":"error","usage":{"input":1,"cacheRead":0,"cacheWrite":0}}}"#,
+            "\n",
+        ));
+        assert_eq!(snapshot.context_tokens, Some(80_000));
     }
 
     fn snapshot_from_body(body: &str) -> SessionSnapshot {

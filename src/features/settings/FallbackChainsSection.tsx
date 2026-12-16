@@ -3,31 +3,33 @@
  * (`retry.fallbackChains`) and the in-session switch order (`cycleOrder`).
  *
  * Primary role models are edited only in Settings ▸ 模型角色
- * (AgentModelAssignmentsPanel); this file never writes `modelRoles`. Chains are
- * record-typed, so every chain write rewrites the whole `retry.fallbackChains`
- * record via withChain.
+ * (AgentModelAssignmentsPanel); chain writes target only the selected entry.
  */
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useT } from "../../stores/language";
 import { InfoTip } from "../../components/InfoTip";
 import { PopoverSelect } from "../../components/PopoverSelect";
-import type { OmpConfigEntry } from "../../lib/contracts";
+import type { FallbackChainSnapshot, OmpConfigEntry } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
+import { configuredFallbackChain, withFallbackChain } from "../../lib/fallbackChains";
 import { isComposing } from "../../lib/hooks";
-import { ompConfigSet } from "../../lib/ipc";
+import { ompConfigSet, ompFallbackChainsRead, ompFallbackChainsSet } from "../../lib/ipc";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
-import { BUILTIN_ROLES, asRecord, asStringList, customRoles, parseChain } from "./modelRoles";
+import { BUILTIN_ROLES, asStringList, parseChain } from "./modelRoles";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { FallbackSwitchesCard, UsageAwareCard } from "./FallbackSwitchesCard";
 import { ModelRulesSection } from "./ModelRulesSection";
 import { Notice } from "../../components/Notice";
+import { useModelReplaceStore } from "./modelReplace/store";
 import { Button, Chip, IconButton, SettingsCard } from "./ui";
 import { useOmpConfigStore } from "./ompConfigStore";
 
 const NO_MODELS: ModelOption[] = [];
+const EMPTY_CHAINS: Record<string, string[]> = {};
+const BUILTIN_IDS = new Set(BUILTIN_ROLES.map((r) => r.id));
 
 const CHAT_ROLES = BUILTIN_ROLES.filter((r) => r.kind === "chat");
 const KIND_ROLES = BUILTIN_ROLES.filter((r) => r.kind === "modelKind");
@@ -55,24 +57,26 @@ function ChainRow({
 	description,
 	isCustom = false,
 	inheritHint = "",
-	chains,
+	value,
+	project,
 	models,
 	roleIds,
-	onSaved,
+	onWrite,
 }: {
 	roleId: string;
 	label: string;
 	description: string;
 	isCustom?: boolean;
 	inheritHint?: string;
-	chains: Record<string, unknown>;
+	value: string[] | undefined;
+	project: boolean;
 	models: ModelOption[];
 	roleIds: string[];
-	onSaved: () => void;
+	onWrite: (key: string, value: string[] | null) => Promise<void>;
 }) {
 	const { t } = useT();
 	const [chainOpen, setChainOpen] = useState(false);
-	const chain = useMemo(() => parseChain(chains[roleId]), [chains, roleId]);
+	const chain = useMemo(() => parseChain(value), [value]);
 
 	const preview =
 		chain.state === "list" ? chain.items.join(" → ") : chain.state === "empty" ? t("settingsModels.noFallbackStop") : inheritHint;
@@ -112,12 +116,12 @@ function ChainRow({
 				<div className="px-4 pb-3">
 					<FallbackChainEditor
 						chainKey={roleId}
-						chains={chains}
+						value={value}
 						models={models}
 						roleIds={roleIds}
-						onSaved={onSaved}
+						onWrite={onWrite}
 						onCollapse={() => setChainOpen(false)}
-						unsetTitle={t("settingsModels.unsetRoleTitle")}
+						unsetTitle={project ? t("settingsModels.fallbackProjectUnsetTitle") : t("settingsModels.unsetRoleTitle")}
 						emptyTitle={t("settingsModels.emptyRoleTitle")}
 					/>
 				</div>
@@ -331,33 +335,55 @@ function PriorityExplainer() {
 	);
 }
 
-/** Global fallback chains per role, the cycle order and the /model storage mode. */
-export function FallbackChainsSection({ query = "" }: { query?: string }) {
+/** Fallback chains for the selected config scope; retry and cycle order live in global settings. */
+export function FallbackChainsSection({ cwd, query = "" }: { cwd: string | null; query?: string }) {
 	const { t } = useT();
 	const entries = useOmpConfigStore((s) => s.entries);
-	const loading = useOmpConfigStore((s) => s.loading);
-	const loaded = useOmpConfigStore((s) => s.loaded);
-	const error = useOmpConfigStore((s) => s.error);
+	const configsLoaded = useOmpConfigStore((s) => s.loaded);
+	const configError = useOmpConfigStore((s) => s.error);
 	const load = useOmpConfigStore((s) => s.load);
 	const models = useModelOptions() ?? NO_MODELS;
+	const [snapshot, setSnapshot] = useState<FallbackChainSnapshot | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const revision = useModelReplaceStore((s) => s.revision);
+	const project = cwd !== null;
 
 	useEffect(() => {
-		void load();
-	}, [load]);
+		if (!project) void load();
+	}, [load, project]);
 
 	useEffect(() => {
 		void useModelCatalog.getState().refresh();
 	}, []);
 
-	// Force an omp config reload after each write.
+	useEffect(() => {
+		let current = true;
+		setError(null);
+		void ompFallbackChainsRead(cwd).then(
+			(value) => { if (current) setSnapshot(value); },
+			(reason: unknown) => { if (current) setError(errMsg(reason)); },
+		);
+		return () => { current = false; };
+	}, [cwd, revision]);
+
+	const writeChain = async (key: string, value: string[] | null) => {
+		await ompFallbackChainsSet(cwd, { [key]: value });
+		const layer = project ? "project" : "global";
+		setSnapshot((prev) => prev && { ...prev, [layer]: withFallbackChain(prev[layer] ?? EMPTY_CHAINS, key, value) });
+	};
+
+	// Other global settings still use omp's config command and schema snapshot.
 	const handleChanged = () => {
 		void useOmpConfigStore.getState().load(true);
 	};
 
-	const roles = useMemo(() => asRecord(entryValue(entries, "modelRoles")), [entries]);
-	const chains = useMemo(() => asRecord(entryValue(entries, "retry.fallbackChains")), [entries]);
+	const chains = (project ? snapshot?.project : snapshot?.global) ?? EMPTY_CHAINS;
 	const cycle = useMemo(() => asStringList(entryValue(entries, "cycleOrder")), [entries]);
-	const customIds = useMemo(() => customRoles(roles), [roles]);
+	const customIds = useMemo(() => {
+		if (!snapshot) return [];
+		const names = new Set([...snapshot.roles, ...Object.keys(snapshot.global), ...Object.keys(chains)]);
+		return [...names].filter((id) => !BUILTIN_IDS.has(id) && !id.includes("/")).sort();
+	}, [snapshot, chains]);
 	const allRoleIds = useMemo(() => [...BUILTIN_ROLES.map((r) => r.id), ...customIds], [customIds]);
 
 	const q = query.trim();
@@ -375,58 +401,64 @@ export function FallbackChainsSection({ query = "" }: { query?: string }) {
 	const customRows = customIds.filter((id) => matchRole({ id, zhLabel: id, description: "" }));
 	const anyRole = chatRows.length + kindRows.length + customRows.length > 0;
 
-	const defaultChain = parseChain(chains.default);
-	const defaultInherit =
-		defaultChain.state === "list" ? t("settingsModels.defaultInheritHint", { items: defaultChain.items.join(" → ") }) : t("settingsModels.defaultInheritChain");
-
-	const renderRow = (r: { id: string; label: string; description: string }, isCustom = false, inheritHint = "") => (
-		<ChainRow
-			key={r.id}
-			roleId={r.id}
-			label={r.label}
-			description={r.description}
-			isCustom={isCustom}
-			inheritHint={inheritHint}
-			chains={chains}
-			models={models}
-			roleIds={allRoleIds}
-			onSaved={handleChanged}
-		/>
-	);
+	const renderRow = (r: { id: string; label: string; description: string }, isCustom = false, kind = false) => {
+		const value = Object.prototype.hasOwnProperty.call(chains, r.id) ? chains[r.id] : undefined;
+		const inherited = snapshot && value === undefined ? configuredFallbackChain(snapshot, r.id, !kind) : null;
+		const hint = inherited
+			? t(inherited.scope === "project" ? "settingsModels.fallbackInheritedProject" : "settingsModels.fallbackInheritedGlobal", {
+				key: inherited.key,
+				items: inherited.items.join(" → ") || t("settingsModels.noFallbackStop"),
+			})
+			: t(kind ? "settingsModels.useBuiltinCandidates" : "settingsModels.unconfiguredChain");
+		return (
+			<ChainRow
+				key={r.id}
+				roleId={r.id}
+				label={r.label}
+				description={r.description}
+				isCustom={isCustom}
+				inheritHint={hint}
+				value={value}
+				project={project}
+				models={models}
+				roleIds={allRoleIds}
+				onWrite={writeChain}
+			/>
+		);
+	};
 
 	const showSwitches = q === "" || /retry|fallback|usage|开关|额度|回退|冷却|切换|switch|quota|revert|cooling/i.test(q);
 	const showExplainer = q === "" || /优先|顺序|规则|agent|代理|继承|default|priority|order|rule|inherit/i.test(q);
+	const notice = error ?? (!project ? configError : null);
 
 	return (
 		<div className="space-y-6">
-			{error && (
+			{notice && (
 				<Notice tone="danger">
-					<span className="break-all">{error}</span>
+					<span className="break-all">{notice}</span>
 				</Notice>
 			)}
-			{!loaded && !error && (
-				<div className="text-xs text-[var(--text-dim)]">{loading ? t("settingsModels.readingConfig") : t("settingsModels.noConfigData")}</div>
+			{!snapshot && !error && (
+				<div className="text-xs text-[var(--text-dim)]">{t("settingsModels.readingConfig")}</div>
 			)}
 
-			{loaded && (
+			{!project && configsLoaded && showSwitches && <FallbackSwitchesCard onSaved={handleChanged} />}
+			{snapshot && !error && (
 				<>
-					{showSwitches && <FallbackSwitchesCard onSaved={handleChanged} />}
+					{project && <p className="px-1 text-xs text-[var(--text-muted)]">{t("settingsModels.fallbackFilePreview")}</p>}
 					<ModelRulesSection
 						chains={chains}
+						inherited={project ? snapshot.global : null}
 						models={models}
 						roleIds={allRoleIds}
 						query={q}
-						onSaved={handleChanged}
+						onWrite={writeChain}
 					/>
 
 					{chatRows.length > 0 && (
 						<RoleGroup title={t("settingsModels.groupChatRoles")} description={t("settingsModels.groupChatRolesDesc")} count={chatRows.length}>
 							{chatRows.map((r) =>
-								renderRow(
-									{ id: r.id, label: r.zhLabel, description: r.description },
-									false,
-									r.id === "default" ? t("settingsModels.unconfiguredChain") : defaultInherit,
-								),
+								renderRow({ id: r.id, label: r.zhLabel, description: r.description }),
 							)}
 						</RoleGroup>
 					)}
@@ -438,7 +470,7 @@ export function FallbackChainsSection({ query = "" }: { query?: string }) {
 							count={kindRows.length}
 						>
 							{kindRows.map((r) =>
-								renderRow({ id: r.id, label: r.zhLabel, description: r.description }, false, t("settingsModels.useBuiltinCandidates")),
+								renderRow({ id: r.id, label: r.zhLabel, description: r.description }, false, true),
 							)}
 						</RoleGroup>
 					)}
@@ -446,7 +478,7 @@ export function FallbackChainsSection({ query = "" }: { query?: string }) {
 					{customRows.length > 0 && (
 						<RoleGroup title={t("settingsModels.groupCustomRoles")} description={t("settingsModels.groupCustomRolesDesc")} count={customRows.length}>
 							{customRows.map((id) =>
-								renderRow({ id, label: id, description: t("settingsModels.customRoleDesc") }, true, defaultInherit),
+								renderRow({ id, label: id, description: t("settingsModels.customRoleDesc") }, true),
 							)}
 						</RoleGroup>
 					)}
@@ -457,13 +489,16 @@ export function FallbackChainsSection({ query = "" }: { query?: string }) {
 
 					{showExplainer && <PriorityExplainer />}
 
-					<SettingsCard title={t("settingsModels.inSessionSwitchCardTitle")} infoTip={t("settingsModels.inSessionSwitchCardDesc")} jump={t("settingsModels.inSessionSwitchCardTitle")}>
-						<div className="p-4">
-							<CycleOrderEditor value={cycle} availableRoles={allRoleIds} onSaved={handleChanged} />
-						</div>
-					</SettingsCard>
-
-					{showSwitches && <UsageAwareCard onSaved={handleChanged} />}
+					{!project && configsLoaded && (
+						<>
+							<SettingsCard title={t("settingsModels.inSessionSwitchCardTitle")} infoTip={t("settingsModels.inSessionSwitchCardDesc")} jump={t("settingsModels.inSessionSwitchCardTitle")}>
+								<div className="p-4">
+									<CycleOrderEditor value={cycle} availableRoles={allRoleIds} onSaved={handleChanged} />
+								</div>
+							</SettingsCard>
+							{showSwitches && <UsageAwareCard onSaved={handleChanged} />}
+						</>
+					)}
 				</>
 			)}
 		</div>

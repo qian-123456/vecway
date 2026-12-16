@@ -679,6 +679,9 @@ pub struct SubagentSummary {
     pub status: SubagentStatus,
     /// From `model_change` (e.g. "provider/model-id").
     pub model: Option<String>,
+    /// Only for the current switch; never forward raw provider errors.
+    pub fallback_from: Option<String>,
+    pub fallback_trigger: Option<String>,
     /// From `thinking_level_change`.
     pub thinking_level: Option<String>,
     /// omp agent type (scout / task / reviewer / ...) from `session_init.agent`.

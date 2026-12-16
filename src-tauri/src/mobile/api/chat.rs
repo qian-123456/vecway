@@ -1804,8 +1804,8 @@ fn status_text(id: &str, meta: &SessionMeta, st: Option<&Value>) -> String {
                 "- 状态：{}",
                 if streaming { "运行中" } else { "空闲" }
             ));
-            if let Some(p) = st.pointer("/contextUsage/percent").and_then(Value::as_f64) {
-                lines.push(format!("- 上下文占用：{:.0}%", p * 100.0));
+            if let Some(p) = context_usage(Some(st), None).percent {
+                lines.push(format!("- 上下文占用：{p:.0}%"));
             }
             if let Some((o, s)) = goal_of(st) {
                 lines.push(format!("- 目标：{}（{s}）", short(&o, 60)));
@@ -2151,11 +2151,15 @@ fn context_usage(state: Option<&Value>, snapshot_tokens: Option<u64>) -> Context
         .and_then(|u| u.get("tokens"))
         .and_then(Value::as_u64)
         .or(snapshot_tokens);
+    let positive_window = |value: &Value| value.as_u64().filter(|w| *w > 0);
     let window = live
         .and_then(|u| u.get("contextWindow"))
-        .or_else(|| state.and_then(|s| s.pointer("/model/contextWindow")))
-        .and_then(Value::as_u64)
-        .filter(|w| *w > 0);
+        .and_then(positive_window)
+        .or_else(|| {
+            state
+                .and_then(|s| s.pointer("/model/contextWindow"))
+                .and_then(positive_window)
+        });
     let percent = match (tokens, window) {
         (Some(t), Some(w)) => Some(t as f64 / w as f64 * 100.0),
         _ => live.and_then(|u| u.get("percent")).and_then(Value::as_f64),
@@ -2333,11 +2337,17 @@ async fn model_facts(state: &AppState, meta: &SessionMeta, id: &str) -> Value {
         .ok()
         .and_then(|s| s.thinking_level),
     };
+    let usage = context_usage(st.as_ref().filter(|_| !is_draft), None);
     json!({
         "live": st.is_some(),
         "current": if model_id.is_empty() { Value::Null } else { json!({"provider": provider, "id": model_id}) },
         "thinkingLevel": thinking_level,
         "liveThinking": extract_levels(model_v.and_then(|m| m.get("thinking"))),
+        "contextUsage": {
+            "contextTokens": usage.tokens,
+            "contextWindow": usage.window,
+            "contextPercent": usage.percent,
+        },
     })
 }
 
@@ -2961,6 +2971,17 @@ mod tests {
         let p = json!({"contextUsage": {"tokens": 10, "percent": 7.5}});
         assert_eq!(context_usage(Some(&p), None).percent, Some(7.5));
 
+        // Some OMP versions report zero for an unknown usage window, not for
+        // the selected model's capacity. Do not use the old percentage.
+        for unknown in [json!(null), json!(0), json!("unknown")] {
+            let state = json!({
+                "contextUsage": {"tokens": 90000, "contextWindow": unknown, "percent": 70.3},
+                "model": {"contextWindow": 4000000}
+            });
+            let u = context_usage(Some(&state), None);
+            assert_eq!(u.window, Some(4_000_000));
+            assert_eq!(u.percent, Some(2.25));
+        }
         // No process: snapshot tokens only; nothing at all stays null.
         let snap = context_usage(None, Some(1234));
         assert_eq!(

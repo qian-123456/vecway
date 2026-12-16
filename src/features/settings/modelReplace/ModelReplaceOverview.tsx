@@ -11,14 +11,14 @@
  * the row, so the columns above never shift.
  */
 import { AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, Loader2, PlayCircle, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { InfoTip } from "../../../components/InfoTip";
 import { NativeSelect } from "../../../components/NativeSelect";
 import { SearchInput } from "../../../components/SearchInput";
 import type { ModelProbeResult, ModelUsageScan } from "../../../lib/contracts";
 import { errMsg } from "../../../lib/dialogs";
 import { modelProbe } from "../../../lib/ipc";
-import { useModelKindCatalog } from "../../../stores/modelKinds";
+import { refreshReplacementModelCatalog, useReplacementModelCatalog } from "../../../stores/modelKinds";
 import { KIND_GROUP_ORDER, KIND_GROUP_TITLES, probeKindOf } from "./kinds";
 import { focusAndSelect, useSlashSearch } from "../../shortcuts/searchShortcut";
 import { useT } from "../../../stores/language";
@@ -255,16 +255,10 @@ export function ModelReplaceOverview({
 	onReplace: (row: OverviewRow) => void;
 }) {
 	const { t } = useT();
-	const kindEntries = useModelKindCatalog((s) => s.entries);
-	const kindBySelector = useModelKindCatalog((s) => s.kindBySelector);
-	const kindLoading = useModelKindCatalog((s) => s.loading);
-	const kindError = useModelKindCatalog((s) => s.error);
+	const { entries: kindEntries, kindBySelector, loading: kindLoading, error: kindError } = useReplacementModelCatalog();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	useSlashSearch(() => focusAndSelect(searchInputRef.current), { tier: "modal", scopeRef: rootRef });
-	useEffect(() => {
-		void useModelKindCatalog.getState().load();
-	}, []);
 
 	// Only a loaded catalogue says anything about a model: while loading or after an
 	// error no row is grouped or flagged as missing.
@@ -286,7 +280,7 @@ export function ModelReplaceOverview({
 
 	const rescan = () => {
 		onRescan();
-		void useModelKindCatalog.getState().load(true);
+		void refreshReplacementModelCatalog(true);
 	};
 
 	return (

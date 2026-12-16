@@ -236,11 +236,19 @@ export function resolveProviderMeta(providerId: string): { name: string; badge: 
 	return { name: brand.name, badge: brand.badge };
 }
 
+/** Codex primary/secondary identify slots, which can change with the plan. */
+export function quotaLimitKey(limit: OmpUsageLimit): string {
+	const duration = quotaWindowDuration(limit);
+	const meter = limit.scope?.sharedGroup || (duration === undefined ? limit.id
+		: limit.id.replace(/^(openai-codex(?::.+)?):(?:primary|secondary)$/, "$1"));
+	return JSON.stringify([meter, duration ?? (limit.window?.id || limit.scope?.windowId || "")]);
+}
+
 export function dedupeLimits(limits: OmpUsageLimit[]): OmpUsageLimit[] {
 	const seen = new Set<string>();
 	const res: OmpUsageLimit[] = [];
 	for (const lim of limits) {
-		const groupKey = lim.scope?.sharedGroup || lim.id;
+		const groupKey = quotaLimitKey(lim);
 		if (seen.has(groupKey)) continue;
 		seen.add(groupKey);
 		res.push(lim);
@@ -249,15 +257,13 @@ export function dedupeLimits(limits: OmpUsageLimit[]): OmpUsageLimit[] {
 }
 
 export function formatHumanWindowName(id: string): string {
-	const lower = id.toLowerCase();
-	if (lower.includes("5h") || lower.includes("5-hour")) return tNow("quota.helpers.window5h");
-	if (lower.includes("7d") || lower.includes("weekly") || lower.includes("1w"))
-		return tNow("quota.helpers.window7d");
-	if (lower.includes("1d") || lower.includes("daily") || lower.includes("day"))
-		return tNow("quota.helpers.window1d");
-	if (lower.includes("30d") || lower.includes("monthly") || lower.includes("1mo"))
-		return tNow("quota.helpers.window30d");
-	return id;
+	switch (windowDurationFromName(id)) {
+		case 5 * HOUR_MS: return tNow("quota.helpers.window5h");
+		case DAY_MS: return tNow("quota.helpers.window1d");
+		case 7 * DAY_MS: return tNow("quota.helpers.window7d");
+		case 30 * DAY_MS: return tNow("quota.helpers.window30d");
+		default: return id;
+	}
 }
 
 export function formatCountdown(ms: number): string {
@@ -314,33 +320,49 @@ export function localizeQuotaLabel(label: string): string {
 		.replace(/\bmonthly\b/gi, tNow("quota.helpers.monthly"));
 }
 
-const WINDOW_KEY_ALIASES: Record<string, string> = {
-	daily: "1d",
-	day: "1d",
-	"24h": "1d",
-	weekly: "7d",
-	week: "7d",
-	"5hour": "5h",
-	"5-hour": "5h",
-};
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 
-function normalizeWindowKey(key: string): string {
-	const k = key.trim().toLowerCase();
-	return WINDOW_KEY_ALIASES[k] ?? k;
+function windowDurationFromName(name: string | undefined): number | undefined {
+	const key = name?.trim().toLowerCase();
+	if (!key) return undefined;
+	if (key === "daily" || key === "day") return DAY_MS;
+	if (key === "weekly" || key === "week") return 7 * DAY_MS;
+	if (key === "monthly" || key === "month") return 30 * DAY_MS;
+	const match = /^(\d+)\s*-?\s*(mo(?:nths?)?|m(?:in(?:utes?)?)?|h(?:ours?)?|d(?:ays?)?|w(?:eeks?)?)$/.exec(key);
+	if (!match) return undefined;
+	const [, count, unit] = match;
+	const scale = unit.startsWith("mo") ? 30 * DAY_MS
+		: unit.startsWith("m") ? 60_000
+		: unit.startsWith("h") ? HOUR_MS
+		: unit.startsWith("w") ? 7 * DAY_MS
+		: DAY_MS;
+	return Number(count) * scale;
 }
 
-export function findWindowResetsAt(limits: OmpUsageLimit[], windowKey: string): number | null {
-	const key = normalizeWindowKey(windowKey);
+export function quotaWindowDuration(limit: OmpUsageLimit): number | undefined {
+	const duration = limit.window?.durationMs;
+	if (duration && duration > 0) return duration;
+	return windowDurationFromName(limit.window?.id) ?? windowDurationFromName(limit.scope?.windowId)
+		?? windowDurationFromName(limit.window?.label) ?? windowDurationFromName(limit.id.slice(limit.id.lastIndexOf(":") + 1));
+}
+
+export function findWindowResetsAt(limits: OmpUsageLimit[], windowKey: string, now = 0): number | null {
+	const key = windowKey.trim().toLowerCase();
 	if (!key) return null;
-	const matches = (candidate: string | undefined): boolean => {
-		if (!candidate) return false;
-		const c = candidate.toLowerCase();
-		return c === key || normalizeWindowKey(c) === key || c.includes(key);
-	};
-	const limit = limits.find(
-		(l) => matches(l.scope?.windowId) || matches(l.window?.id) || matches(l.window?.label) || matches(l.id),
-	);
-	return limit?.window?.resetsAt ?? null;
+	const duration = windowDurationFromName(key);
+	let earliest: number | null = null;
+	for (const limit of limits) {
+		const at = limit.window?.resetsAt;
+		if (at == null || at <= now || (earliest !== null && at >= earliest)) continue;
+		const matches = duration === undefined
+			? [limit.window?.id, limit.scope?.windowId, limit.window?.label, limit.id].some(
+				(candidate) => candidate?.trim().toLowerCase() === key,
+			)
+			: quotaWindowDuration(limit) === duration;
+		if (matches) earliest = at;
+	}
+	return earliest;
 }
 
 export interface LimitStatus {
@@ -355,20 +377,26 @@ export interface LimitStatus {
 	color: "rose" | "amber" | "neutral";
 }
 
-export function formatLimitStatus(usedPct: number, resetsAt: number | null, now: number): LimitStatus {
+export function limitIsExhausted(limit: OmpUsageLimit, usedPct: number): boolean {
+	if (limit.status === "exhausted") return true;
+	if (limit.status === "ok" || limit.status === "warning") return false;
+	return usedPct >= 100;
+}
+
+export function formatLimitStatus(usedPct: number, resetsAt: number | null, now: number, exhausted = usedPct >= 100): LimitStatus {
 	const remainingMs = resetsAt ? resetsAt - now : null;
 	const hasCountdown = remainingMs !== null && remainingMs > 0;
-	if (usedPct >= 100) {
+	if (exhausted) {
 		const resetText = hasCountdown
 			? tNow("quota.helpers.exhaustedResetCountdown", { time: formatCountdownCompact(remainingMs) })
 			: tNow("quota.helpers.recovering");
+		const badge = tNow("quota.helpers.exhaustedBadge");
+		const usedText = usedPct >= 100 ? tNow("quota.helpers.exhaustedUsedText") : badge;
 		return {
-			text: hasCountdown
-				? tNow("quota.helpers.exhaustedWithCountdown", { time: formatCountdownCompact(remainingMs) })
-				: tNow("quota.helpers.exhaustedRecovering"),
-			usedText: tNow("quota.helpers.exhaustedUsedText"),
+			text: `${usedText} · ${resetText}`,
+			usedText,
 			resetText,
-			badge: tNow("quota.helpers.exhaustedBadge"),
+			badge,
 			isExhausted: true,
 			isWarning: false,
 			color: "rose",

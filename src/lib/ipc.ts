@@ -58,6 +58,7 @@ import type {
 	OmpStaleness,
 	PromptComposition,
 	ModelRoleSnapshot,
+	FallbackChainSnapshot,
 	ModelSwitchRuleInput,
 	ModelTemplateInput,
 	OmpUsageReportData,
@@ -836,6 +837,13 @@ export const ompModelRoleDefinitionChange = (
 	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: DefinitionChange,
 	sessionModel: string | null,
 ) => invoke<ModelRoleSnapshot>("omp_model_role_definition_change", { cwd, scope, name, expected, change, sessionModel });
+
+export const ompFallbackChainsRead = (cwd: string | null) =>
+	invoke<FallbackChainSnapshot>("omp_fallback_chains_read", { cwd });
+
+/** `cwd` null selects global; a null chain removes that key, [] disables it. */
+export const ompFallbackChainsSet = (cwd: string | null, changes: Record<string, string[] | null>) =>
+	invoke<void>("omp_fallback_chains_set", { cwd, changes });
 
 // ---- D — settings (bulk model replace, §7 model_replace.rs) ----
 

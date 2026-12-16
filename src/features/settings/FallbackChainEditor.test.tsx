@@ -2,14 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelOption } from "../../lib/models";
-import { ompConfigSet } from "../../lib/ipc";
 import { useModelCatalog } from "../../stores/modelCatalog";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})), emit: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
-	ompConfigSet: vi.fn().mockResolvedValue(undefined),
 	ompConfigList: vi.fn().mockResolvedValue([]),
 }));
 
@@ -45,15 +43,15 @@ afterEach(cleanup);
 
 const KEY = "CTAI-luna+plus/gpt-5.6-luna";
 
-function renderEditor(items: string[], onSaved = vi.fn()) {
+function renderEditor(items: string[] | undefined, onWrite = vi.fn().mockResolvedValue(undefined)) {
 	useModelCatalog.setState({ loading: false, refresh: async () => {} });
 	render(
 		<FallbackChainEditor
 			chainKey={KEY}
-			chains={{ [KEY]: items }}
+			value={items}
 			models={MOCK_MODELS}
 			roleIds={["default"]}
-			onSaved={onSaved}
+			onWrite={onWrite}
 			onCollapse={vi.fn()}
 			unsetTitle="未设置"
 			emptyTitle="不回退"
@@ -86,29 +84,21 @@ describe("FallbackChainEditor grouped model picker", () => {
 	});
 
 	it("changing the thinking dropdown serializes selector:level on apply", async () => {
-		const onSaved = vi.fn();
-		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh"], onSaved);
+		const onWrite = vi.fn().mockResolvedValue(undefined);
+		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh"], onWrite);
 		fireEvent.change(screen.getByDisplayValue("xhigh"), { target: { value: "medium" } });
 		fireEvent.click(screen.getByRole("button", { name: "应用" }));
-		await waitFor(() => expect(onSaved).toHaveBeenCalled());
-		expect(ompConfigSet).toHaveBeenLastCalledWith(
-			"retry.fallbackChains",
-			JSON.stringify({ [KEY]: ["sub2api-gpt-pro/gpt-5.6-luna:medium"] }),
-		);
+		await waitFor(() => expect(onWrite).toHaveBeenLastCalledWith(KEY, ["sub2api-gpt-pro/gpt-5.6-luna:medium"]));
 	});
 
 	it("picking another model in the grouped picker keeps the chosen thinking level", async () => {
-		const onSaved = vi.fn();
-		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh"], onSaved);
+		const onWrite = vi.fn().mockResolvedValue(undefined);
+		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh"], onWrite);
 		pickInRow("sub2api-gpt-pro/gpt-5.6-luna", "zzz-pro");
 		expect(screen.getByRole("button", { name: "zzz-pro/gpt-5.6-luna" })).toBeTruthy();
 		expect(thinkingSelects()[0].value).toBe("xhigh");
 		fireEvent.click(screen.getByRole("button", { name: "应用" }));
-		await waitFor(() => expect(onSaved).toHaveBeenCalled());
-		expect(ompConfigSet).toHaveBeenLastCalledWith(
-			"retry.fallbackChains",
-			JSON.stringify({ [KEY]: ["zzz-pro/gpt-5.6-luna:xhigh"] }),
-		);
+		await waitFor(() => expect(onWrite).toHaveBeenLastCalledWith(KEY, ["zzz-pro/gpt-5.6-luna:xhigh"]));
 	});
 
 	it("offers the picked model's own catalog thinking levels", () => {
@@ -116,5 +106,12 @@ describe("FallbackChainEditor grouped model picker", () => {
 		pickInRow("sub2api-gpt-pro/gpt-5.6-luna", "openai/gpt-5");
 		const levels = Array.from(thinkingSelects()[0].options).map((o) => o.value);
 		expect(levels).toEqual(["", "off", "low", "medium", "high"]);
+	});
+
+	it("writes an explicit empty list when disabling an unset chain", async () => {
+		const onWrite = vi.fn().mockResolvedValue(undefined);
+		renderEditor(undefined, onWrite);
+		fireEvent.click(screen.getByRole("radio", { name: "不回退" }));
+		await waitFor(() => expect(onWrite).toHaveBeenCalledWith(KEY, []));
 	});
 });

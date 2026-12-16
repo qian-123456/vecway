@@ -237,7 +237,7 @@ function ProviderQuotaCard({
 			p.capacity.map((cap) => {
 				const usedPct =
 					cap.accounts > 0 ? Math.min(100, (cap.usedAccounts / cap.accounts) * 100) : 0;
-				const resetsAt = findWindowResetsAt(p.allLimits, cap.window);
+					const resetsAt = findWindowResetsAt(p.allLimits, cap.window, now);
 				const status = formatLimitStatus(usedPct, resetsAt, now);
 				return (
 					<QuotaBar

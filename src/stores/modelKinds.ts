@@ -1,7 +1,9 @@
 /** Registered models of every runtime kind, shared by settings surfaces. */
+import { useMemo } from "react";
 import { create } from "zustand";
 import type { ModelKindEntry } from "../lib/contracts";
 import { modelKindCatalog } from "../lib/ipc";
+import { useModelCatalog } from "./modelCatalog";
 
 export type ServiceModelRole = "image" | "web" | "speech" | "dictation" | "judge";
 
@@ -118,6 +120,34 @@ export const useModelKindCatalog = create<ModelKindCatalogState>((set, get) => {
 		},
 	};
 });
+
+/** Use the conversation snapshot for chat membership and metadata, never the
+ * independently discovered chat rows or previously available history. */
+export function useReplacementModelCatalog() {
+	const kinds = useModelKindCatalog();
+	const chat = useModelCatalog((s) => s.models);
+	const chatStatus = useModelCatalog((s) => s.status);
+	const chatLoading = useModelCatalog((s) => s.loading);
+	const chatError = useModelCatalog((s) => s.error);
+	const entries = useMemo(() => {
+		if (kinds.entries === null || chatStatus !== "unverified" || chat === null) return null;
+		const bySelector = new Map(kinds.entries.filter((row) => row.kind !== "chat").map((row) => [row.selector, row]));
+		for (const model of chat) {
+			const selector = `${model.provider}/${model.id}`;
+			// A known specialized kind must not become a chat model.
+			if (!bySelector.has(selector)) bySelector.set(selector, {
+				selector, kind: "chat", provider: model.provider, name: model.name, thinking: model.thinking ?? [],
+			});
+		}
+		return [...bySelector.values()];
+	}, [kinds.entries, chat, chatStatus]);
+	const kindBySelector = useMemo(() => new Map(entries?.map((row) => [row.selector, row.kind])), [entries]);
+	return { entries, kindBySelector, loading: kinds.loading || chatLoading, error: kinds.error ?? chatError };
+}
+
+export async function refreshReplacementModelCatalog(force = false): Promise<void> {
+	await Promise.all([useModelKindCatalog.getState().load(force), useModelCatalog.getState().refresh()]);
+}
 
 export interface ServiceModelConfigurationOrigin {
 	role: ServiceModelRole;

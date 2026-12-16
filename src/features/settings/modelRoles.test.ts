@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { configuredFallbackChain, withFallbackChain } from "../../lib/fallbackChains";
 import {
 	BUILTIN_ROLES,
 	buildWildcard,
@@ -10,12 +11,10 @@ import {
 	parseWildcard,
 	roleValue,
 	ruleKeys,
-	serializeChain,
 	splitChainEntry,
 	splitRoleValue,
 	validateChainEntry,
 	validateChainKey,
-	withChain,
 } from "./modelRoles";
 
 describe("BUILTIN_ROLES", () => {
@@ -175,37 +174,30 @@ describe("parseChain", () => {
 	});
 });
 
-describe("serializeChain", () => {
-	it("round-trips empty and list states through JSON", () => {
-		expect(serializeChain("empty", [])).toBe("[]");
-		const json = serializeChain("list", ["openai/x", "@smol"]);
-		expect(JSON.parse(json)).toEqual(["openai/x", "@smol"]);
-		expect(parseChain(JSON.parse(json))).toEqual({
-			state: "list",
-			items: ["openai/x", "@smol"],
-		});
+describe("configured fallback chain", () => {
+	it("keeps the global named chain ahead of the project default until an explicit project entry exists", () => {
+		const global = { backend: ["global/astra:high"], default: ["global/default"] };
+		const project = { default: ["project/default"] };
+		const roles = ["backend", "frontend"];
+		const snapshot = { global, project, roles };
+		expect(configuredFallbackChain(snapshot, "backend", true)).toEqual({ scope: "global", key: "backend", items: global.backend });
+		expect(configuredFallbackChain(snapshot, "frontend", true)).toEqual({ scope: "project", key: "default", items: project.default });
+		const local = { ...snapshot, project: withFallbackChain(project, "backend", ["project/sol:high"]) };
+		expect(configuredFallbackChain(local, "backend", true)).toEqual({ scope: "project", key: "backend", items: ["project/sol:high"] });
+		const disabled = { ...local, project: withFallbackChain(local.project, "backend", []) };
+		expect(configuredFallbackChain(disabled, "backend", true)).toEqual({ scope: "project", key: "backend", items: [] });
+		expect(configuredFallbackChain({ ...disabled, project: withFallbackChain(disabled.project, "backend", null) }, "backend", true))
+			.toEqual({ scope: "global", key: "backend", items: global.backend });
 	});
 
-	it("returns an empty string for unset (callers rewrite the record)", () => {
-		expect(serializeChain("unset", [])).toBe("");
-	});
-});
-
-describe("withChain", () => {
-	it("sets and removes a role's chain without mutating the input", () => {
-		const chains = { web: ["web/exa"], tiny: [] };
-		const added = withChain(chains, "judge", ["@smol"]);
-		expect(added).toEqual({
-			web: ["web/exa"],
-			tiny: [],
-			judge: ["@smol"],
-		});
-		expect(withChain(chains, "web", null)).toEqual({ tiny: [] });
-		expect(chains).toEqual({ web: ["web/exa"], tiny: [] });
+	it("does not inherit the default for an unmatched provider rule or functional role", () => {
+		const snapshot = { global: { default: ["global/backup"] }, project: {}, roles: ["web"] };
+		expect(configuredFallbackChain(snapshot, "p/*", false)).toBeNull();
+		expect(configuredFallbackChain(snapshot, "web", false)).toBeNull();
 	});
 });
 
-describe("withChain key preservation", () => {
+describe("withFallbackChain key preservation", () => {
 	it("keeps model/provider rule keys and their order on role writes", () => {
 		const chains = {
 			"openai/gpt-5": ["anthropic/x:high"],
@@ -213,10 +205,10 @@ describe("withChain key preservation", () => {
 			"openrouter/google/*": [],
 			"anthropic/*": ["openrouter/*"],
 		};
-		const next = withChain(chains, "default", ["@web"]);
+		const next = withFallbackChain(chains, "default", ["@web"]);
 		expect(Object.keys(next)).toEqual(["openai/gpt-5", "default", "openrouter/google/*", "anthropic/*"]);
 		expect(next["openrouter/google/*"]).toEqual([]);
-		expect(Object.keys(withChain(chains, "default", null))).toEqual([
+		expect(Object.keys(withFallbackChain(chains, "default", null))).toEqual([
 			"openai/gpt-5",
 			"openrouter/google/*",
 			"anthropic/*",

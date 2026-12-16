@@ -53,7 +53,7 @@ describe("selected model capabilities", () => {
 		const resolved = resolveModelCapabilities("sub2api-smart/gpt-6.1-sol", [stale], live);
 		expect(resolved?.reasoning).toBe(true);
 		expect(resolved?.thinking).toEqual(["medium", "high"]);
-		expect(resolved?.contextWindow).toBe(272000);
+		expect(resolved?.contextWindow).toBe(128000);
 		expect(resolved?.imageInput).toBe(false);
 		expect(resolveModelCapabilities("sub2api-smart/gpt-6.1-sol", null, live)?.thinking).toEqual(["medium", "high"]);
 	});

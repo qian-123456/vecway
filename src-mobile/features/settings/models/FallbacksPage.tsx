@@ -1,52 +1,55 @@
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { BUILTIN_ROLES } from "../../../../src/features/settings/modelRoles";
+import type { FallbackChainSnapshot } from "../../../../src/lib/contracts";
+import { configuredFallbackChain, withFallbackChain } from "../../../../src/lib/fallbackChains";
 import { api, errorMessage } from "../../../core/api";
+import { baseName } from "../../../core/lib/format";
 import type { PageProps } from "../../../core/nav";
 import { BottomSheet, Button, IconButton, ListGroup, ListRow, toast } from "../../../ui";
 import { ModelPicker, type PickerModel } from "../../../ui/ModelPicker";
-import { GroupBlock } from "../rows";
 import { OmpSettingsGroup, type Omp } from "../OmpSettings";
 import {
 	chainHas,
-	fallbackSetBody,
 	moveItem,
-	normalizeChains,
 	removeAt,
-	withChain,
 	type CatalogModel,
 	type DiffRow,
-	type FallbackChains,
 	type RolesResponse,
 } from "./logic";
 import { ConfirmDiffSheet, SettingsPageFrame, SheetFooter, useLoader } from "./shared";
 
-interface Loaded {
-	global: FallbackChains;
-	project: FallbackChains | null;
+interface Loaded extends FallbackChainSnapshot {
 	models: CatalogModel[];
 }
 
 const SMALL = { size: 18, strokeWidth: 1.75 } as const;
 const RETRY_KEYS = ["retry.enabled", "retry.maxRetries", "retry.maxDelayMs", "retry.waitForUsageReset"] as const;
 
-const listText = (chain: string[]): string => (chain.length ? chain.map((e, i) => `${i + 1}. ${e}`).join("\n") : "（空）");
+const KIND_ROLES = new Set(BUILTIN_ROLES.filter((r) => r.kind === "modelKind").map((r) => r.id));
+const EMPTY_CHAINS: Record<string, string[]> = {};
+const listText = (chain: string[] | undefined): string =>
+	chain === undefined ? "未设置（继承）" : chain.length ? chain.map((e, i) => `${i + 1}. ${e}`).join("\n") : "不回退";
 
 export function SettingsFallbacksPage({ route }: PageProps) {
 	const cwd = route.query.cwd || null;
+	return <FallbacksPage key={cwd ?? ""} cwd={cwd} />;
+}
+
+function FallbacksPage({ cwd }: { cwd: string | null }) {
 	const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
 	const { data, error, loading, reload } = useLoader<Loaded>(async () => {
 		const [fb, roles] = await Promise.all([
-			api<{ global?: unknown; project?: unknown }>("GET", `/left/fallbacks${q}`),
+			api<FallbackChainSnapshot>("GET", `/left/fallbacks${q}`),
 			api<RolesResponse>("GET", `/left/roles${q}`),
 		]);
 		return {
-			global: normalizeChains(fb.global),
-			project: fb.project ? normalizeChains(fb.project) : null,
+			...fb,
 			models: roles.models ?? [],
 		};
 	});
 
-	const [draft, setDraft] = useState<FallbackChains | null>(null);
+	const [draft, setDraft] = useState<Record<string, string[]> | null>(null);
 	const [adding, setAdding] = useState<string | null>(null);
 	const [pick, setPick] = useState<PickerModel | null>(null);
 	const [confirming, setConfirming] = useState(false);
@@ -55,6 +58,7 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 	// Retry settings come from a separate endpoint; a failure only hides that group.
 	const [omp, setOmp] = useState<Omp | undefined>(undefined);
 	useEffect(() => {
+		if (cwd) return;
 		const ctl = new AbortController();
 		api<{ omp?: Omp }>("GET", "/left/settings")
 			.then((r) => {
@@ -62,31 +66,41 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 			})
 			.catch(() => {});
 		return () => ctl.abort();
-	}, []);
+	}, [cwd]);
 
-	const saved = data?.global;
-	const chains = draft ?? saved ?? {};
+	const saved = cwd ? data?.project : data?.global;
+	const chains = draft ?? saved ?? EMPTY_CHAINS;
+	const preview = data && draft ? { ...data, ...(cwd ? { project: draft } : { global: draft }) } : data;
 	const roles = useMemo(() => {
-		const keys = new Set<string>(["default", ...Object.keys(saved ?? {}), ...Object.keys(chains)]);
-		return [...keys];
-	}, [saved, chains]);
+		if (!data) return [];
+		return [...new Set(["default", ...data.roles, ...Object.keys(data.global), ...Object.keys(chains)])];
+	}, [data, chains]);
 
-	const rows: DiffRow[] = useMemo(() => {
-		if (!draft || !saved) return [];
-		const keys = new Set([...Object.keys(saved), ...Object.keys(draft)]);
-		return [...keys]
-			.map((k) => ({ label: `${k} 备用链`, before: listText(saved[k] ?? []), after: listText(draft[k] ?? []) }))
-			.filter((r) => r.before !== r.after);
+	const { rows, changes } = useMemo(() => {
+		const rows: DiffRow[] = [];
+		const updates: [string, string[] | null][] = [];
+		if (draft && saved) {
+			for (const key of new Set([...Object.keys(saved), ...Object.keys(draft)])) {
+				const before = Object.prototype.hasOwnProperty.call(saved, key) ? saved[key] : undefined;
+				const after = Object.prototype.hasOwnProperty.call(draft, key) ? draft[key] : undefined;
+				if (before === after || (before && after && before.length === after.length && before.every((entry, i) => entry === after[i]))) continue;
+				rows.push({ label: `${key} 备用链`, before: listText(before), after: listText(after) });
+				updates.push([key, after ?? null]);
+			}
+		}
+		return { rows, changes: Object.fromEntries(updates) };
 	}, [draft, saved]);
 
-	const edit = (role: string, next: string[]) => setDraft(withChain(chains, role, next));
+	const edit = (role: string, next: string[] | null) => {
+		setDraft((current) => withFallbackChain(current ?? chains, role, next));
+	};
 
 	const save = async () => {
-		if (!draft) return;
+		if (rows.length === 0 || busy) return;
 		setBusy(true);
 		setSaveError(null);
 		try {
-			await api("POST", "/left/fallbacks/set", fallbackSetBody(draft));
+			await api("POST", "/left/fallbacks/set", { cwd, changes });
 			toast("备用链已更新", { kind: "success" });
 			setConfirming(false);
 			setDraft(null);
@@ -104,27 +118,41 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 	};
 
 	return (
-		<SettingsPageFrame title="备用模型与重试" loading={loading && !data} error={error} onRetry={reload}>
-			{data?.project && (
-				<ListGroup title="当前项目的专属备用链（只读）" note="手机端只能修改全局备用链；下方为全局配置。">
-					<GroupBlock>
-						<div className="m-selectable whitespace-pre-wrap break-all font-m-mono text-m-sm text-m-text-2">
-							{Object.entries(data.project)
-								.map(([k, v]) => `${k}:\n${listText(v)}`)
-								.join("\n")}
-						</div>
-					</GroupBlock>
-				</ListGroup>
+		<SettingsPageFrame
+			title="备用模型与重试"
+			subtitle={cwd ? `项目配置 · ${baseName(cwd)}` : "全局配置"}
+			loading={loading && !data}
+			error={error}
+			onRetry={reload}
+		>
+			{data && !error && cwd && (
+				<p className="mx-4 text-m-xs text-m-text-2">
+					项目链只覆盖同名条目。只改主模型仍会继承全局链；修改后请启动新会话及子代理。
+				</p>
 			)}
-			{data &&
+			{preview && !error &&
 				roles.map((role) => {
-					const chain = chains[role] ?? [];
+					const hasOwn = Object.prototype.hasOwnProperty.call(chains, role);
+					const chain = hasOwn ? chains[role] : [];
+					const inherited = !hasOwn
+						? configuredFallbackChain(
+							preview,
+							role,
+							!role.includes("/") && !KIND_ROLES.has(role),
+						)
+						: null;
 					return (
 						<ListGroup
 							key={role}
-							title={role === "default" ? "主力模型（default）出错时依次尝试" : `${role} 出错时依次尝试`}
+							title={<span className="whitespace-normal break-all">{role === "default" ? "主力模型（default）备用链" : `${role} 备用链`}</span>}
 						>
-							{chain.length === 0 && <ListRow title="尚未配置备用模型" subtitle="主力模型失败后直接报错" />}
+							{!hasOwn && (
+								<ListRow
+									title={inherited ? `继承${inherited.scope === "project" ? "项目" : "全局"} ${inherited.key}` : "未设置备用链"}
+									subtitle={inherited ? <span className="whitespace-pre-line break-all">{listText(inherited.items)}</span> : undefined}
+								/>
+							)}
+							{hasOwn && chain.length === 0 && <ListRow title="不回退" subtitle="此条目不继承备用模型" />}
 							{chain.map((entry, idx) => (
 								<ListRow
 									key={`${idx}:${entry}`}
@@ -165,11 +193,17 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 								chevron={false}
 								onClick={() => setAdding(role)}
 							/>
+							{(!hasOwn || chain.length > 0) && (
+								<ListRow title="禁用备用模型" chevron={false} onClick={() => edit(role, [])} />
+							)}
+							{hasOwn && (
+								<ListRow title={cwd ? "恢复继承" : "删除链条目"} chevron={false} onClick={() => edit(role, null)} />
+							)}
 						</ListGroup>
 					);
 				})}
 
-			{data && (
+			{data && !cwd && (
 				<OmpSettingsGroup
 					title="出错重试"
 					keys={RETRY_KEYS}
@@ -178,7 +212,7 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 				/>
 			)}
 
-			{draft && (
+			{draft && !error && (
 				<div
 					className="sticky bottom-[calc(var(--m-safe-bottom)+12px)] mx-4 mt-4 flex items-center gap-2 rounded-m-pill bg-m-card py-2 pr-2 pl-5 shadow-m-pop"
 					role="region"
@@ -236,7 +270,7 @@ export function SettingsFallbacksPage({ route }: PageProps) {
 
 			<ConfirmDiffSheet
 				open={confirming}
-				title="确认修改备用链"
+				title={cwd ? "确认修改项目备用链" : "确认修改备用链"}
 				rows={rows}
 				busy={busy}
 				error={saveError}

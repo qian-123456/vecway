@@ -68,6 +68,23 @@ describe("QuotaAccountSheet", () => {
 		expect(screen.getByText("Max")).toBeTruthy();
 	});
 
+	it("distinguishes an organization named plus from the Free account plan", async () => {
+		const freeProvider: AccountSheetProvider = {
+			...provider,
+			providerId: "openai-codex",
+			reports: [{
+				provider: "openai-codex",
+				fetchedAt: 1,
+				limits: [],
+				metadata: { email: "free@example.com", planType: "free", orgName: "plus" },
+			}],
+		};
+		render(<QuotaAccountSheet isOpen onClose={vi.fn()} provider={freeProvider} now={1000} refreshing={false} onRefresh={vi.fn()} />);
+		expect(await screen.findByText("组织：plus")).toBeTruthy();
+		expect(screen.getByText("free")).toBeTruthy();
+		expect(screen.queryByText("plus")).toBeNull();
+	});
+
 	it("logs out after confirm and refreshes", async () => {
 		confirmDialog.mockResolvedValue(true);
 		const { onRefresh } = setup();

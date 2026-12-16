@@ -111,6 +111,8 @@ fn fresh_enough(t: Option<SystemTime>) -> bool {
 struct AgentMeta {
     has_session_header: bool,
     model: Option<String>,
+    fallback_from: Option<String>,
+    fallback_trigger: Option<String>,
     thinking_level: Option<String>,
     system_prompt: Option<String>,
     /// True when `session_init.systemPrompt` was seen (lets cache drop the string
@@ -142,6 +144,13 @@ fn accumulate(meta: &mut AgentMeta, v: &Value) {
         }
         Some("model_change") => {
             meta.model = v.get("model").and_then(Value::as_str).map(str::to_string);
+            let fallback = v.get("fallback");
+            meta.fallback_from = fallback
+                .and_then(|f| f.get("from")?.as_str())
+                .map(str::to_owned);
+            meta.fallback_trigger = fallback
+                .and_then(|f| f.get("trigger")?.as_str())
+                .map(str::to_owned);
         }
         Some("thinking_level_change") => {
             meta.thinking_level = v
@@ -379,6 +388,8 @@ fn summary_from(
         id: id.to_string(),
         status,
         model: scan.meta.model.clone(),
+        fallback_from: scan.meta.fallback_from.clone(),
+        fallback_trigger: scan.meta.fallback_trigger.clone(),
         thinking_level: scan.meta.thinking_level.clone(),
         agent: scan.meta.agent.clone(),
         prompt: scan
@@ -1413,6 +1424,22 @@ mod tests {
         r#"{"type":"message","id":"z","timestamp":"T7","message":{"role":"assistant","content":[{"type":"text","text":"final answer"}],"stopReason":"stop","usage":{"input":3,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":5,"cost":{"total":0.1}}}}"#,
         "\n",
     );
+
+    #[test]
+    fn fallback_metadata_belongs_only_to_the_current_model_change() {
+        let mut meta = AgentMeta::default();
+        let switch = serde_json::json!({
+            "type": "model_change", "model": "other/backup",
+            "fallback": {"from": "original/primary:high", "trigger": "usage-preflight"}
+        });
+        accumulate(&mut meta, &switch);
+        assert_eq!(meta.fallback_from.as_deref(), Some("original/primary:high"));
+        assert_eq!(meta.fallback_trigger.as_deref(), Some("usage-preflight"));
+        let revert = serde_json::json!({"type": "model_change", "model": "original/primary"});
+        accumulate(&mut meta, &revert);
+        assert!(meta.fallback_from.is_none());
+        assert!(meta.fallback_trigger.is_none());
+    }
 
     #[test]
     fn parses_summary_and_statuses() {

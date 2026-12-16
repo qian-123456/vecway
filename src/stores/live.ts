@@ -939,6 +939,22 @@ export function noteModelSwitch(live: SessionLive, next: unknown): SessionLive {
 	};
 }
 
+// A model change keeps the last token count as an estimate until get_state
+// refreshes it, but must not carry the previous model's capacity or percentage.
+function usageAfterModelUpdate(previous: Record<string, unknown>, next: unknown): unknown {
+	const key = modelLabel(next);
+	const window = asFrame(next).contextWindow;
+	if (!key || (key === modelLabel(previous.model) && (window === undefined || window === asFrame(previous.model).contextWindow))) {
+		return previous.contextUsage;
+	}
+	const tokens = asFrame(previous.contextUsage).tokens;
+	return typeof tokens === "number" ? { tokens } : undefined;
+}
+
+function clearCompactedContext(live: SessionLive): SessionLive {
+	return live.state?.contextUsage == null ? live : { ...live, state: { ...live.state, contextUsage: undefined } };
+}
+
 /** Add a running compaction/handoff divider anchored after the last transcript item. */
 export function beginFlowNotice(
 	live: SessionLive,
@@ -1349,13 +1365,15 @@ function reduce(
 			return beginFlowNotice(live, kind, nextOutputId++, Date.now());
 		}
 		case "auto_compaction_end": {
+			const error = str(frame.errorMessage);
+			const successful = frame.skipped !== true && frame.aborted !== true && !error && frame.result != null;
+			const next = successful ? clearCompactedContext(live) : live;
 			const running = [...live.flowNotices].reverse().find((n) => n.status === "running");
-			if (!running) return live;
+			if (!running) return next;
 			const now = Date.now();
 			if (frame.skipped === true) {
 				return { ...live, flowNotices: live.flowNotices.filter((n) => n.id !== running.id) };
 			}
-			const error = str(frame.errorMessage);
 			if (frame.aborted === true || error) {
 				return finishFlowNotice(
 					live,
@@ -1366,7 +1384,7 @@ function reduce(
 			}
 			const before = asFrame(frame.result).tokensBefore;
 			return finishFlowNotice(
-				live,
+				next,
 				running.id,
 				{ status: "done", ...(typeof before === "number" ? { tokensBefore: before } : {}) },
 				now,
@@ -1481,8 +1499,10 @@ function reduce(
 		case "config_update": {
 			// `{model?, thinkingLevel?}` — refresh the cached get_state fields.
 			const state = { ...(live.state ?? {}) };
-			if ("model" in frame && frame.model !== undefined)
+			if ("model" in frame && frame.model !== undefined) {
+				state.contextUsage = usageAfterModelUpdate(state, frame.model);
 				state.model = frame.model;
+			}
 			if (typeof frame.thinkingLevel === "string")
 				state.thinkingLevel = frame.thinkingLevel;
 			return { ...live, state };
@@ -1681,16 +1701,12 @@ function reduce(
 					const oldModel = modelLabel(previous.model);
 					const newModel = modelLabel(data.model);
 					const changedModel = !!oldModel && !!newModel && oldModel !== newModel;
-					const oldUsage = asFrame(previous.contextUsage);
-					const preservedUsage = changedModel
-						? { ...oldUsage, contextWindow: undefined, percent: undefined }
-						: previous.contextUsage;
 					const state = {
 						...previous,
 						...data,
 						model: "model" in data ? data.model : previous.model,
 						thinkingLevel: "thinkingLevel" in data ? data.thinkingLevel : changedModel ? undefined : previous.thinkingLevel,
-						contextUsage: "contextUsage" in data ? data.contextUsage : preservedUsage,
+						contextUsage: "contextUsage" in data ? data.contextUsage : usageAfterModelUpdate(previous, data.model),
 					};
 					const ompQueue =
 						data.queuedMessages !== undefined
@@ -1742,11 +1758,15 @@ function reduce(
 								? normalizeCommands(data.commands)
 								: live.commands,
 					};
+				case "compact":
+					return frame.data == null ? live : clearCompactedContext(live);
 				case "set_model": {
 					// A successful set_model returns the selected Model: that is the
 					// confirmed switch, applied from the next request on.
+					if (!modelLabel(data)) return live;
 					const noted = noteModelSwitch(live, data);
-					return noted === live ? live : { ...noted, state: { ...(noted.state ?? {}), model: data } };
+					const previous = live.state ?? {};
+					return { ...noted, state: { ...previous, model: data, contextUsage: usageAfterModelUpdate(previous, data) } };
 				}
 				case "set_fast_mode": {
 					const prev = live.state ?? {};

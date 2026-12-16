@@ -13,7 +13,7 @@ describe("provider context defaults", () => {
 		expect(loadProviderWindows()).toEqual({ "provider-b": 128000 });
 	});
 	it("does not load malformed, nonpositive or fractional values", () => {
-		localStorage.setItem("ompws.providerContextWindows.v1", JSON.stringify({ a: 0, b: -1, c: 1.5, d: "128000", e: 32000 }));
-		expect(loadProviderWindows()).toEqual({ e: 32000 });
+		localStorage.setItem("ompws.providerContextWindows.v1", JSON.stringify({ a: 0, b: -1, c: 1.5, d: "128000", e: 4_000_000, f: 4_294_967_296 }));
+		expect(loadProviderWindows()).toEqual({ e: 4_000_000 });
 	});
 });

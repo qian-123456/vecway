@@ -1056,6 +1056,21 @@ describe("live reducer — compaction / handoff dividers", () => {
 		expect(live().flowNotices[0].endedAt).toBeTypeOf("number");
 	});
 
+	it("invalidates pre-compaction usage until omp reports the new active context", () => {
+		const getState = (tokens: number) => frame({
+			type: "response", command: "get_state", success: true,
+			data: { model: { provider: "p", id: "wide", contextWindow: 4_000_000 }, contextUsage: { tokens, contextWindow: 4_000_000 } },
+		});
+		getState(127_096);
+		frame({ type: "auto_compaction_end", aborted: true });
+		expect(live().state?.contextUsage).toMatchObject({ tokens: 127_096 });
+		// Attaching mid-run may miss the start event entirely.
+		frame({ type: "auto_compaction_end", result: { tokensBefore: 127_096 } });
+		expect(live().state?.contextUsage).toBeUndefined();
+		getState(35_000);
+		expect(live().state?.contextUsage).toMatchObject({ tokens: 35_000, contextWindow: 4_000_000 });
+	});
+
 	it("handoff action, abort, error and skipped end", () => {
 		frame({ type: "auto_compaction_start", reason: "x", action: "handoff" });
 		frame({ type: "auto_compaction_end", action: "handoff", aborted: true });

@@ -149,16 +149,12 @@
 
 ### 4.2 回退链与切换（「备用模型与重试」页）
 
-- **写入路径**：`omp config set` 只接受**顶层 schema 键**，`retry.fallbackChains` 是 record，因此每次修改都是「读取整份 record → 替换或删除该角色 → 整体写回」（`withChain`；移除某角色链 = 删键后整体写回）。
-
-```bash
-omp config set retry.fallbackChains '{"web":["web/parallel","web/exa"]}'   # 整份 record 重写
-omp config set cycleOrder '["default","smol"]'                              # 普通数组键
-```
+- **配置范围**：主模型与备用链独立继承。在项目里指定角色的主模型，不会自动取消同名全局备用链。编辑项目链只修改该项目中的对应条目；恢复继承删除该条目，不改全局。
+- **单模型子代理**：OMP 先合并同名设置，再找角色链，找不到才使用默认链。查找顺序是项目同名角色 → 全局同名角色 → 项目 `default` → 全局 `default`。第一个已设置的列表生效，空列表也会停止查找。已启动的子代理沿用启动时确定的候选项。普通会话还可能匹配模型或供应商规则，不能把角色链视作所有请求的许可名单。
 
 - **回退链三态**：未设置（model-kind 角色走内置优先级表，chat 角色可继承 `default` 链）/ `[]`（显式不回退）/ 自定义列表。链条目可为 `provider/id[:level]` 或 `@role` 别名（如 `@tiny`、`@default`）。
 - **切换顺序**：`cycleOrder` 是会话内切换模型时轮换的对话角色顺序。
-- **/model 保存位置**：`modelRoleStorage` 只决定终端 `/model` 把角色存到全局还是项目。`omp config set` 无论该取值如何都**一律写全局** `config.yml`，所以本页的回退链与切换只编辑全局。底部「高级」卡片名为「命令行 /model 保存位置」。
+- **/model 保存位置**：`modelRoleStorage` 只决定终端 `/model` 把角色存到全局还是项目，不影响这里选择的备用链范围。切换顺序和命令行保存位置仍为全局设置。
 - **清除语义**：`omp config reset` 把 schema 默认值**写回**而不是删键，UI 不用它做清除。
 
 ### 4.3 管理子代理（「子代理」页）

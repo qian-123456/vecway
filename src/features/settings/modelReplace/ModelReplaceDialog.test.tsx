@@ -101,16 +101,17 @@ beforeEach(() => {
 	undoMock.mockReset().mockRejectedValue(new Error("unused"));
 	probeMock.mockReset().mockResolvedValue({ ok: true, latencyMs: 12, detail: "pong" });
 	kindCatalogMock.mockReset().mockResolvedValue(KIND_ENTRIES);
-	listModelsMock.mockReset().mockResolvedValue([
-		{ provider: "openai", id: "gpt-5", name: "gpt-5", thinking: [], contextWindow: null },
-	]);
+	listModelsMock.mockReset().mockResolvedValue(KIND_ENTRIES.filter((entry) => entry.kind === "chat").map((entry) => ({
+		provider: entry.provider, id: entry.selector.slice(entry.provider.length + 1), name: entry.name,
+		thinking: entry.thinking, contextWindow: null,
+	})));
 	applyMock.mockReset().mockResolvedValue({ recordId: "rec-1", results: [] });
 	invalidateMock.mockReset();
 	localStorage.clear();
 	// Recent models live in a module-global store; start from an empty list.
 	useModelSelectPrefs.setState({ recent: [], dismissedGuides: [] });
 	// Both stores are module-global; start every test from "never loaded".
-	useModelCatalog.setState({ models: null, loading: false });
+	useModelCatalog.setState({ models: null, loading: false, status: "idle", error: null, unavailable: [], warnings: [] });
 	useModelKindCatalog.setState({ entries: null, kindBySelector: new Map(), loading: false, error: null });
 });
 
@@ -530,7 +531,7 @@ describe("back navigation", () => {
 });
 
 describe("target kinds", () => {
-	it("hides the thinking level for a search target and writes no suffix", async () => {
+	it("blocks a search target for conversation and fallback references", async () => {
 		await openConfigure();
 		await pickTarget(GPT);
 		fireEvent.change(screen.getByLabelText("思考等级"), { target: { value: "high" } });
@@ -544,14 +545,23 @@ describe("target kinds", () => {
 		expect(screen.queryByText(new RegExp(`${EXA}:`))).toBeNull();
 		expect(screen.queryByLabelText("「default」的思考等级")).toBeNull();
 
-		applyMock.mockResolvedValueOnce({ recordId: "rec-3", results: [{ edit: ROLE_EDIT, ok: true, error: null }] });
-		fireEvent.click(screen.getByRole("button", { name: "应用 2 项" }));
-		await screen.findByText("成功 1");
-		const edits = applyMock.mock.calls[0]?.[2] as ModelReplaceEdit[];
-		expect(applyMock.mock.calls[0]?.[1]).toBe(EXA);
-		expect(edits[0]).toMatchObject({ kind: "value", after: EXA });
-		// Live-session switching only exists for chat targets.
-		expect(screen.queryByText(/写入配置不会改变运行中的会话/)).toBeNull();
+		const apply = screen.getByRole("button", { name: "应用 2 项" });
+		expect((apply as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.getByText(/不适用于部分配置/)).toBeTruthy();
+		fireEvent.click(apply);
+		expect(applyMock).not.toHaveBeenCalled();
+	});
+
+	it("uses chat-only snapshot entries and excludes all-kind-only and historical chat entries", async () => {
+		kindCatalogMock.mockResolvedValue([KIND_ENTRIES[0], KIND_ENTRIES[3], {
+			selector: "openai/unlisted-chat", provider: "openai", kind: "chat", name: "unlisted-chat", thinking: [],
+		}]);
+		useModelCatalog.setState({ unavailable: [{ provider: "openai", id: "removed-chat", name: "removed-chat", contextWindow: null }] });
+		await openConfigure();
+		fireEvent.click(screen.getByTitle("选择目标模型"));
+		await screen.findByRole("button", { name: "gpt-plain" });
+		expect(screen.queryByRole("button", { name: "unlisted-chat" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "removed-chat" })).toBeNull();
 	});
 
 	it("opens the provider-grouped picker on the source's kind and switches kind tabs", async () => {

@@ -32,14 +32,51 @@ describe("buildQuotaRows", () => {
 			]);
 		const rows = buildQuotaRows([acct(10, 4 * H), acct(30, 2 * H)], NOW);
 		expect(rows.map((r) => r.label)).toEqual([
-			"Gemini · 7 天周期限额",
 			"Gemini · 5 小时滚动限额",
 			"Claude & GPT（共享）",
+			"Gemini · 7 天周期限额",
 		]);
-		const gemini5h = rows[1];
+		const gemini5h = rows[0];
 		expect(gemini5h.usedPct).toBeCloseTo(20); // mean of 10 and 30
 		expect(gemini5h.statusText).toBe("已用 20.0%");
 		expect(gemini5h.caption).toBe("2 小时后重置 · 2 个账号平均"); // earliest reset wins
+	});
+
+	it("sorts Free and Plus by period, with a separate mean, count and earliest reset for each window", () => {
+		const free = report("openai-codex", [pct("openai-codex:primary", "30 Days", "30d", 100, NOW + 48 * H)]);
+		const plus = (shortUsed: number, shortReset: number, weekReset: number) =>
+			report("openai-codex", [
+				pct("openai-codex:secondary", "7 Days", "7d", 100, weekReset),
+				pct("openai-codex:primary", "5 Hours", "5h", shortUsed, shortReset),
+			]);
+		const rows = buildQuotaRows([free, plus(20, NOW - H, NOW + 96 * H), plus(60, NOW + 2 * H, NOW + 72 * H)], NOW);
+		expect(rows).toMatchObject([
+			{ label: "5 小时", usedPct: 40, statusText: "已用 40.0%", caption: "2 小时后重置 · 2 个账号平均", tone: "neutral" },
+			{ label: "7 天", usedPct: 100, statusText: "100% 耗尽", caption: "3 天后恢复 · 2 个账号平均", tone: "rose" },
+			{ label: "30 天", usedPct: 100, statusText: "100% 耗尽", caption: "2 天后恢复 · 1 个账号", tone: "rose" },
+		]);
+	});
+
+	it("uses an arbitrary reported duration across Codex slots without merging other meters", () => {
+		const meter = (name: string, slot: string, hours: number, used: number): OmpUsageLimit => ({
+			...pct(`openai-codex:${name}${slot}`, name ? "Spark" : `${hours} Hours`, slot, used, NOW + H),
+			window: { id: slot, label: slot, durationMs: hours * H, resetsAt: NOW + H },
+		});
+		const rows = buildQuotaRows([
+			report("openai-codex", [meter("", "primary", 15, 60), meter("spark:", "primary", 15, 80)]),
+			report("openai-codex", [meter("", "primary", 2, 20), meter("", "secondary", 15, 20)]),
+		], NOW);
+		expect(rows.map(({ label, usedPct }) => [label, usedPct])).toEqual([["2 小时", 20], ["15 小时", 40], ["Spark", 80]]);
+	});
+
+	it("marks a window exhausted only when every contributing account is blocked", () => {
+		const account = (used: number, status: string) => report("openai-codex", [
+			{ ...pct("openai-codex:primary", "5 Hours", "5h", used, NOW + H), status },
+		]);
+		expect(buildQuotaRows([account(100, "exhausted"), account(100, "warning")], NOW)[0])
+			.toMatchObject({ statusText: "已用 100.0%", tone: "amber", caption: "1 小时后重置 · 2 个账号平均" });
+		expect(buildQuotaRows([account(100, "exhausted"), account(98, "exhausted")], NOW)[0])
+			.toMatchObject({ usedPct: 99, statusText: "已耗尽", tone: "rose", caption: "1 小时后恢复 · 2 个账号平均" });
 	});
 
 	it("shows non-percent credits as used / limit, summed across accounts", () => {
@@ -52,7 +89,7 @@ describe("buildQuotaRows", () => {
 		const [row] = buildQuotaRows([report("devin", [credits(500)]), report("devin", [credits(1000)])], NOW);
 		expect(row.statusText).toBe("已用 1500 / 5000");
 		expect(row.usedPct).toBeCloseTo(30);
-		expect(row.caption).toBe("2 个账号平均");
+		expect(row.caption).toBe("2 个账号合计");
 	});
 
 	it("marks exhausted rows", () => {

@@ -1076,6 +1076,80 @@ pub async fn model_usage_scan(state: tauri::State<'_, AppState>) -> Result<Model
     }))
 }
 
+fn target_kind_matches(kind: &str, role: Option<&str>) -> bool {
+    let conversation = matches!(kind, "chat" | "tiny");
+    match role {
+        Some("web") => kind == "search",
+        Some("image") => kind == "image",
+        Some("speech") => kind == "tts",
+        Some("dictation") => kind == "stt",
+        Some("judge") => kind == "judge" || conversation,
+        _ => conversation,
+    }
+}
+
+/// Validate only newly written selectors. An unchanged legacy selector or
+/// an existing entry carried over when merging two chains isn't a new target.
+fn validate_replacement_targets(
+    edits: &[ModelReplaceEdit],
+    kinds: &BTreeMap<&str, &str>,
+) -> Result<(), String> {
+    let verify = |value: &str, role: Option<&str>| {
+        let kind = kinds.get(value).or_else(|| {
+            let (selector, level) = value.rsplit_once(':')?;
+            match level {
+                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto"
+                | "inherit" => kinds.get(selector),
+                _ => None,
+            }
+        });
+        match kind {
+            Some(kind) if target_kind_matches(kind, role) => Ok(()),
+            Some(_) => Err(format!("目标模型类别不适用于此配置：{value}")),
+            None => Err(format!("目标模型不在当前可配置目录：{value}")),
+        }
+    };
+    for edit in edits {
+        match edit {
+            ModelReplaceEdit::Value {
+                location,
+                before,
+                after,
+                ..
+            } => {
+                let role = match location {
+                    ModelRefLocation::Role { name, .. } => Some(name.as_str()),
+                    _ => None,
+                };
+                for value in after.split(',').map(str::trim) {
+                    if !before.split(',').any(|old| old.trim() == value) {
+                        verify(value, role)?;
+                    }
+                }
+            }
+            ModelReplaceEdit::FallbackChain { changes, .. } => {
+                let old_items: std::collections::HashSet<&str> = changes
+                    .iter()
+                    .flat_map(|change| change.before.iter().flatten().map(|value| value.trim()))
+                    .collect();
+                for change in changes {
+                    if let Some(items) = &change.after {
+                        if change.before.is_none() {
+                            verify(&change.key, None)?;
+                        }
+                        for value in items.iter().map(|value| value.trim()) {
+                            if !old_items.contains(value) {
+                                verify(value, Some(&change.key))?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Applies one X→Y replacement. `record_id` appends to an existing record (retry).
 #[tauri::command]
 pub async fn model_replace_apply(
@@ -1085,6 +1159,26 @@ pub async fn model_replace_apply(
     edits: Vec<ModelReplaceEdit>,
     record_id: Option<String>,
 ) -> Result<ModelReplaceResult, String> {
+    let bin = state.settings.read().omp_binary.clone();
+    let (chat, special) = tokio::try_join!(
+        crate::catalog::commands::list_model_catalog(state.inner(), false),
+        kind_catalog(&bin),
+    )?;
+    let mut kinds: BTreeMap<String, &str> = special
+        .iter()
+        .filter(|entry| entry.kind != "chat")
+        .map(|entry| (entry.selector.clone(), entry.kind.as_str()))
+        .collect();
+    for model in chat.models {
+        kinds
+            .entry(format!("{}/{}", model.provider, model.id))
+            .or_insert("chat");
+    }
+    let kinds = kinds
+        .iter()
+        .map(|(selector, kind)| (selector.as_str(), *kind))
+        .collect();
+    validate_replacement_targets(&edits, &kinds)?;
     let backend = AppBackend {
         state: state.inner(),
     };
@@ -1156,7 +1250,7 @@ pub async fn model_kind_catalog(
 }
 
 async fn kind_catalog(bin: &str) -> Result<Vec<ModelKindEntry>, String> {
-    let cwd = std::env::temp_dir();
+    let cwd = std::env::current_dir().map_err(|error| format!("无法读取当前目录：{error}"))?;
     // Only `omp models` is queried here; `search` / `find` are separate subcommands.
     let args = vec!["models", "--kind", "all", "--json"];
     let run = run_omp(bin, &args, &cwd).await?;
@@ -2495,6 +2589,41 @@ mod tests {
         assert_eq!(entries[2].selector, "runner/future");
         assert_eq!(entries[2].kind, "future-runtime-kind");
         assert_eq!(entries[3].kind, "tiny");
+    }
+
+    #[test]
+    fn replacement_targets_validate_new_selectors_in_their_destination() {
+        let kinds = BTreeMap::from([("chat/current:free", "chat"), ("web/current", "search")]);
+        let edit = |role: &str, value: &str| ModelReplaceEdit::Value {
+            location: ModelRefLocation::Role {
+                scope: ModelRefScope::Global,
+                project_path: None,
+                name: role.into(),
+            },
+            before: "legacy/old,legacy/kept".into(),
+            after: format!("{value},legacy/kept"),
+            thinking_before: None,
+            thinking_after: None,
+        };
+        assert!(
+            validate_replacement_targets(&[edit("default", "chat/current:free:high")], &kinds)
+                .is_ok()
+        );
+        assert!(validate_replacement_targets(&[edit("web", "web/current")], &kinds).is_ok());
+        assert!(validate_replacement_targets(&[edit("default", "web/current")], &kinds).is_err());
+        assert!(validate_replacement_targets(&[edit("default", "removed/chat")], &kinds).is_err());
+        let chain = |key: &str| {
+            chain_edit(
+                key,
+                vec![ChainChange {
+                    key: key.into(),
+                    before: Some(vec!["legacy/old".into()]),
+                    after: Some(vec!["web/current".into()]),
+                }],
+            )
+        };
+        assert!(validate_replacement_targets(&[chain("web")], &kinds).is_ok());
+        assert!(validate_replacement_targets(&[chain("default")], &kinds).is_err());
     }
 
     #[test]

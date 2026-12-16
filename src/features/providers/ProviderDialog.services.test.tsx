@@ -86,22 +86,22 @@ it("persists a zero-model provider default on save and restores it on reopening"
  const builtin = { id: "empty-provider", origin: "builtin", models: [], extraModels: [], key: { kind: "missing" }, api: "openai-completions", authNone: false } as unknown as ProviderRow;
  const target = { mode: "edit" as const, row: builtin };
  const view = render(<ProviderDialog target={target} onClose={vi.fn()} />);
- fireEvent.change(screen.getByLabelText(tNow("providers.colContextWindow")), { target: { value: "64000" } });
+ fireEvent.change(screen.getByLabelText(tNow("providers.colContextWindow")), { target: { value: "4000000" } });
  expect(loadProviderWindows()).toEqual({});
  fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
- await waitFor(() => expect(loadProviderWindows()["empty-provider"]).toBe(64000));
+ await waitFor(() => expect(loadProviderWindows()["empty-provider"]).toBe(4_000_000));
  view.unmount();
  render(<ProviderDialog target={target} onClose={vi.fn()} />);
- expect((screen.getByLabelText(tNow("providers.colContextWindow")) as HTMLInputElement).value).toBe("64000");
+ expect((screen.getByLabelText(tNow("providers.colContextWindow")) as HTMLInputElement).value).toBe("4000000");
  fireEvent.change(screen.getByLabelText(tNow("providers.newModelInputAria")), { target: { value: "added-model" } });
  fireEvent.click(screen.getByRole("button", { name: tNow("providers.addModelBtn") }));
- expect((screen.getByLabelText(tNow("providers.contextWindowAria", { index: 1 })) as HTMLInputElement).value).toBe("64000");
+ expect((screen.getByLabelText(tNow("providers.contextWindowAria", { index: 1 })) as HTMLInputElement).value).toBe("4000000");
 });
 
 it("rejects an invalid provider window without persisting", async () => {
  const builtin = { id: "bad-window", origin: "builtin", models: [], extraModels: [], key: { kind: "missing" }, api: "openai-completions", authNone: false } as unknown as ProviderRow;
  render(<ProviderDialog target={{ mode: "edit", row: builtin }} onClose={vi.fn()} />);
- fireEvent.change(screen.getByLabelText(tNow("providers.colContextWindow")), { target: { value: "2000001" } });
+ fireEvent.change(screen.getByLabelText(tNow("providers.colContextWindow")), { target: { value: "4294967296" } });
  fireEvent.click(screen.getByRole("button", { name: tNow("common.save") }));
  expect(loadProviderWindows()).toEqual({});
  expect(saveBuiltin).not.toHaveBeenCalled();

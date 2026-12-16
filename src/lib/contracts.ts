@@ -470,6 +470,8 @@ export interface SubagentSummary {
 	id: string;
 	status: SubagentStatus;
 	model: string | null;
+	fallbackFrom?: string | null;
+	fallbackTrigger?: string | null;
 	thinkingLevel: string | null;
 	/** omp agent type (scout / task / reviewer / ...), from `session_init.agent`. */
 	agent: string | null;
@@ -1153,6 +1155,13 @@ export interface ModelRoleSnapshot {
 	global: ModelRoleLayer;
 	project: ModelRoleLayer | null;
 	agents: AgentModelAssignment[];
+}
+
+/** Native config file layers, before omp applies inheritance and runtime routing rules. */
+export interface FallbackChainSnapshot {
+	global: Record<string, string[]>;
+	project: Record<string, string[]> | null;
+	roles: string[];
 }
 
 // ---- D — bulk model replace (全局批量替换模型) ----

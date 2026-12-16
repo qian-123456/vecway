@@ -3181,134 +3181,37 @@ async fn providers_test<B: Backend>(
     Ok(Json(json!({ "ok": true, "result": res })))
 }
 
-fn validate_chain_scalar(raw: &str, label: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{label}不能为空"));
-    }
-    if trimmed.chars().count() > 256 {
-        return Err(format!("{label}过长"));
-    }
-    if trimmed
-        .chars()
-        .any(|c| c == '"' || c == '\\' || c.is_control())
-    {
-        return Err(format!("{label}包含非法字符"));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn parse_fallback_chains(raw: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let obj = raw
-        .as_object()
-        .ok_or_else(|| "回退链配置必须是 JSON 对象".to_string())?;
-    let mut out = BTreeMap::new();
-    for (k, v) in obj {
-        let key = validate_chain_scalar(k, "回退链源模型")?;
-        let arr = v
-            .as_array()
-            .ok_or_else(|| format!("回退链 {key} 的目标列表必须是数组"))?;
-        let mut items = Vec::with_capacity(arr.len());
-        for item in arr {
-            let s = item
-                .as_str()
-                .ok_or_else(|| format!("回退链 {key} 的目标必须是字符串"))?;
-            items.push(validate_chain_scalar(s, "回退链目标模型")?);
-        }
-        out.insert(key, items);
-    }
-    Ok(out)
-}
-
-/// Compute lossless `ChainStep` edits (creates & updates before deletes so the
-/// `retry.fallbackChains` header stays intact while entries remain).
-fn build_chain_steps(
-    current: &BTreeMap<String, Vec<String>>,
-    desired: &BTreeMap<String, Vec<String>>,
-) -> Vec<Vec<crate::settings_model_roles::ChainStep>> {
-    use crate::settings_model_roles::ChainStep;
-    let mut steps = Vec::new();
-    for (key, new_items) in desired {
-        match current.get(key) {
-            None => steps.push(vec![ChainStep {
-                key: key.clone(),
-                before: None,
-                after: Some(new_items.clone()),
-            }]),
-            Some(old_items) if old_items != new_items => steps.push(vec![ChainStep {
-                key: key.clone(),
-                before: Some(old_items.clone()),
-                after: Some(new_items.clone()),
-            }]),
-            Some(_) => {}
-        }
-    }
-    for (key, old_items) in current {
-        if !desired.contains_key(key) {
-            steps.push(vec![ChainStep {
-                key: key.clone(),
-                before: Some(old_items.clone()),
-                after: None,
-            }]);
-        }
-    }
-    steps
-}
-
 async fn fallbacks_get<B: Backend>(
     State(ctx): State<Arc<Ctx<B>>>,
     Query(q): Query<CwdQuery>,
 ) -> ApiResult<Value> {
     let st = app(&ctx)?;
     let cwd = authorize_optional_cwd(st, q.cwd.as_deref()).await?;
-    let global_chains = tokio::task::spawn_blocking(crate::settings_model_roles::read_chains)
+    let snapshot = crate::settings_model_roles::omp_fallback_chains_read(cwd)
         .await
-        .map_err(|e| bad_gateway(e.to_string()))?
         .map_err(bad_gateway)?;
-
-    let project_chains = if let Some(cwd) = cwd {
-        if let Ok(p_cfg) = crate::settings::omp_project_config_read(cwd).await {
-            if p_cfg.exists {
-                serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&p_cfg.content)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("retry")
-                            .and_then(|r| r.get("fallbackChains"))
-                            .cloned()
-                    })
-                    .and_then(|c| serde_json::to_value(c).ok())
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    Ok(Json(json!({
-        "global": global_chains,
-        "project": project_chains,
-    })))
+    Ok(Json(json!(snapshot)))
 }
 
 #[derive(Deserialize)]
 struct FallbackSetBody {
-    chains: Value,
+    cwd: Option<String>,
+    changes: BTreeMap<String, Option<Vec<String>>>,
 }
 
 async fn fallbacks_set<B: Backend>(
-    State(_ctx): State<Arc<Ctx<B>>>,
+    State(ctx): State<Arc<Ctx<B>>>,
     Json(body): Json<FallbackSetBody>,
 ) -> ApiResult<Value> {
-    let desired = parse_fallback_chains(&body.chains).map_err(bad_request)?;
-    tokio::task::spawn_blocking(move || {
-        crate::settings_model_roles::edit_chains(|current| build_chain_steps(current, &desired))
-    })
-    .await
-    .map_err(|e| bad_gateway(e.to_string()))?
-    .map_err(bad_request)?;
+    let st = app(&ctx)?;
+    let cwd = authorize_optional_cwd(st, body.cwd.as_deref()).await?;
+    if body.cwd.is_some() && cwd.is_none() {
+        return Err(bad_request("项目目录不能为空"));
+    }
+    crate::settings_model_roles::omp_fallback_chains_set(cwd, body.changes)
+        .await
+        .map_err(bad_request)?;
+    emit_settings_changed(st);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3739,30 +3642,19 @@ mod tests {
     }
 
     #[test]
-    fn fallback_chain_parsing_and_step_diffing() {
-        assert!(parse_fallback_chains(&json!(["not-object"])).is_err());
-        assert!(parse_fallback_chains(&json!({"": ["a/b"]})).is_err());
-        assert!(parse_fallback_chains(&json!({"a/b": "not-array"})).is_err());
-        assert!(parse_fallback_chains(&json!({"a/b": ["bad\"quote"]})).is_err());
-
-        let current = BTreeMap::from([
-            ("m1".to_string(), vec!["f1".to_string()]),
-            ("m2".to_string(), vec!["f2".to_string()]),
-        ]);
-        let desired = parse_fallback_chains(&json!({
-            "m2": ["f2", "f3"],
-            "m3": ["f4"],
+    fn fallback_patch_payload_distinguishes_empty_list_and_deletion() {
+        let body: FallbackSetBody = serde_json::from_value(json!({
+            "cwd": "/workspace/project",
+            "changes": {"backend": [], "frontend": null},
         }))
         .unwrap();
-        let steps = build_chain_steps(&current, &desired);
-        // Creates/updates precede deletes.
-        assert_eq!(steps.len(), 3);
-        assert_eq!(steps[0][0].key, "m2");
-        assert_eq!(steps[0][0].after, Some(vec!["f2".into(), "f3".into()]));
-        assert_eq!(steps[1][0].key, "m3");
-        assert_eq!(steps[1][0].before, None);
-        assert_eq!(steps[2][0].key, "m1");
-        assert_eq!(steps[2][0].after, None);
+        assert_eq!(body.changes["backend"], Some(Vec::new()));
+        assert_eq!(body.changes["frontend"], None);
+        assert!(!body.changes.contains_key("default"));
+        assert!(serde_json::from_value::<FallbackSetBody>(
+            json!({"changes": {"backend": "invalid"}})
+        )
+        .is_err());
     }
 
     #[test]

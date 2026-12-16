@@ -10,12 +10,11 @@ import { ModelSelect } from "../../components/ModelSelect";
 import { PopoverSelect } from "../../components/PopoverSelect";
 import { Segmented } from "../../components/Segmented";
 import { confirmDialog, errMsg } from "../../lib/dialogs";
-import { ompConfigSet } from "../../lib/ipc";
 import { tNow, useT } from "../../stores/language";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
 import { FallbackChainEditor, PICKER_BUTTON_CLASS } from "./FallbackChainEditor";
-import { buildWildcard, classifyChainKey, parseChain, ruleKeys, validateChainKey, withChain } from "./modelRoles";
+import { buildWildcard, classifyChainKey, parseChain, ruleKeys, validateChainKey } from "./modelRoles";
 import { Button, Chip, SettingsCard, type ChipTone } from "./ui";
 
 const KEY_CHIP: Record<string, { label: string; tone: ChipTone }> = {
@@ -52,26 +51,28 @@ function RuleRow({
 	ruleKey,
 	isDraft,
 	defaultOpen,
-	chains,
+	value,
+	inheritedValue,
 	models,
 	roleIds,
 	busy,
-	onSaved,
+	onWrite,
 	onDelete,
 }: {
 	ruleKey: string;
 	isDraft: boolean;
 	defaultOpen: boolean;
-	chains: Record<string, unknown>;
+	value: string[] | undefined;
+	inheritedValue: string[] | undefined;
 	models: ModelOption[];
 	roleIds: string[];
 	busy: boolean;
-	onSaved: () => void;
+	onWrite: (key: string, value: string[] | null) => Promise<void>;
 	onDelete: () => void;
 }) {
 	const { t } = useT();
 	const [open, setOpen] = useState(defaultOpen);
-	const chain = useMemo(() => parseChain(chains[ruleKey]), [chains, ruleKey]);
+	const chain = useMemo(() => parseChain(value), [value]);
 	const kind = KEY_CHIP[classifyChainKey(ruleKey)];
 	const preview = isDraft
 		? t("settingsModels.draftPreview")
@@ -79,7 +80,12 @@ function RuleRow({
 			? chain.items.join(" → ")
 			: chain.state === "empty"
 				? t("settingsModels.noFallbackStop")
-				: "";
+				: inheritedValue
+					? t("settingsModels.fallbackInheritedGlobal", {
+						key: ruleKey,
+						items: inheritedValue.join(" → ") || t("settingsModels.noFallbackStop"),
+					})
+					: "";
 
 	return (
 		<div>
@@ -100,7 +106,7 @@ function RuleRow({
 					)}
 				</span>
 				<Chip tone={isDraft ? "neutral" : chain.state === "empty" ? "warning" : chain.state === "list" ? "success" : "neutral"}>
-					{isDraft ? t("settingsModels.draftBadge") : chain.state === "empty" ? t("settingsModels.stateEmpty") : t("settingsModels.stateCount", { count: chain.items.length })}
+					{isDraft ? t("settingsModels.draftBadge") : chain.state === "empty" ? t("settingsModels.stateEmpty") : chain.state === "unset" ? t("settingsModels.stateUnset") : t("settingsModels.stateCount", { count: chain.items.length })}
 				</Chip>
 				<ChevronDown className={`mt-1 h-3 w-3 shrink-0 text-[var(--text-dim)] transition-transform ${open ? "rotate-180" : ""}`} />
 			</button>
@@ -108,17 +114,19 @@ function RuleRow({
 				<div className="space-y-2 px-4 pb-3">
 					<FallbackChainEditor
 						chainKey={ruleKey}
-						chains={chains}
+						value={value}
 						models={models}
 						roleIds={roleIds}
-						onSaved={onSaved}
+						onWrite={onWrite}
 						onCollapse={() => setOpen(false)}
-						unsetTitle={t("settingsModels.unsetRuleTitle")}
+						unsetTitle={inheritedValue ? t("settingsModels.fallbackProjectUnsetTitle") : t("settingsModels.unsetRuleTitle")}
 						emptyTitle={t("settingsModels.emptyRuleTitle")}
 					/>
-					<Button variant="danger" size="sm" icon={Trash2} disabled={busy} onClick={onDelete}>
-						{t("settingsModels.deleteRuleBtn")}
-					</Button>
+					{(isDraft || value !== undefined) && (
+						<Button variant="danger" size="sm" icon={Trash2} disabled={busy} onClick={onDelete}>
+							{t("settingsModels.deleteRuleBtn")}
+						</Button>
+					)}
 				</div>
 			)}
 		</div>
@@ -128,16 +136,18 @@ function RuleRow({
 /** Model / provider rules card: list, add flow, delete. */
 export function ModelRulesSection({
 	chains,
+	inherited,
 	models,
 	roleIds,
 	query,
-	onSaved,
+	onWrite,
 }: {
-	chains: Record<string, unknown>;
+	chains: Record<string, string[]>;
+	inherited: Record<string, string[]> | null;
 	models: ModelOption[];
 	roleIds: string[];
 	query: string;
-	onSaved: () => void;
+	onWrite: (key: string, value: string[] | null) => Promise<void>;
 }) {
 	const { t } = useT();
 	const [drafts, setDrafts] = useState<string[]>([]);
@@ -148,8 +158,8 @@ export function ModelRulesSection({
 	const [busy, setBusy] = useState(false);
 
 	const providers = useMemo(() => [...new Set(models.map((m) => m.provider))].sort(), [models]);
-	const saved = ruleKeys(chains);
-	const pending = drafts.filter((k) => !(k in chains));
+	const saved = new Set([...ruleKeys(chains), ...(inherited ? ruleKeys(inherited) : [])]);
+	const pending = drafts.filter((k) => !saved.has(k));
 	const visible = [...saved, ...pending].filter((k) => ruleMatchesQuery(k, query));
 	const searching = query.trim() !== "";
 	if (searching && visible.length === 0) return null;
@@ -164,13 +174,18 @@ export function ModelRulesSection({
 			toast.error(t("settingsModels.ruleFormatError"));
 			return;
 		}
-		if (key in chains || drafts.includes(key)) {
+		if (saved.has(key) || drafts.includes(key)) {
 			toast.error(t("settingsModels.ruleAlreadyExists", { key }));
 			setJustAdded(key);
 			return;
 		}
 		setDrafts([...drafts, key]);
 		setJustAdded(key);
+	};
+
+	const writeRule = async (key: string, value: string[] | null) => {
+		await onWrite(key, value);
+		setDrafts((existing) => existing.includes(key) ? existing.filter((draft) => draft !== key) : existing);
 	};
 
 	const removeRule = async (key: string) => {
@@ -181,11 +196,10 @@ export function ModelRulesSection({
 		});
 		if (!ok) return;
 		setDrafts(drafts.filter((k) => k !== key));
-		if (!(key in chains)) return;
+		if (!Object.prototype.hasOwnProperty.call(chains, key)) return;
 		setBusy(true);
 		try {
-			await ompConfigSet("retry.fallbackChains", JSON.stringify(withChain(chains, key, null)));
-			onSaved();
+			await onWrite(key, null);
 		} catch (e) {
 			toast.error(t("settingsModels.deleteRuleFailed", { error: errMsg(e) }));
 		} finally {
@@ -210,13 +224,14 @@ export function ModelRulesSection({
 					<RuleRow
 						key={k}
 						ruleKey={k}
-						isDraft={!(k in chains)}
+						isDraft={!saved.has(k)}
 						defaultOpen={k === justAdded}
-						chains={chains}
+						value={chains[k]}
+						inheritedValue={inherited?.[k]}
 						models={models}
 						roleIds={roleIds}
 						busy={busy}
-						onSaved={onSaved}
+						onWrite={writeRule}
 						onDelete={() => void removeRule(k)}
 					/>
 				))

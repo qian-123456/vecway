@@ -5,7 +5,7 @@
  */
 import type { OmpUsageLimit, OmpUsageProviderReport } from "../../../lib/contracts";
 import { limitUsedPct } from "./QuotaAccountSheet";
-import { dedupeLimits, formatHumanWindowName, formatLimitStatus, localizeQuotaLabel } from "./quotaHelpers";
+import { dedupeLimits, formatHumanWindowName, formatLimitStatus, limitIsExhausted, localizeQuotaLabel, quotaLimitKey, quotaWindowDuration } from "./quotaHelpers";
 import { tNow } from "../../../stores/language";
 
 export interface QuotaRow {
@@ -31,35 +31,41 @@ function earliestReset(limits: OmpUsageLimit[], now: number): number | null {
 }
 
 export function buildQuotaRows(reports: OmpUsageProviderReport[], now: number): QuotaRow[] {
-	// Same limit id across accounts = same quota; within one account shared
-	// groups (e.g. Claude & GPT) collapse to a single entry.
-	const groups = new Map<string, OmpUsageLimit[]>();
+	const groups = new Map<string, { duration: number | undefined; members: OmpUsageLimit[] }>();
 	for (const r of reports) {
 		for (const lim of dedupeLimits(r.limits ?? [])) {
-			const key = lim.scope?.sharedGroup || lim.id;
-			const list = groups.get(key);
-			if (list) list.push(lim);
-			else groups.set(key, [lim]);
+			const key = quotaLimitKey(lim);
+			const group = groups.get(key);
+			if (group) group.members.push(lim);
+			else groups.set(key, { duration: quotaWindowDuration(lim), members: [lim] });
 		}
 	}
 
-	const entries = Array.from(groups.entries());
+	const entries = Array.from(groups.entries()).sort(([, a], [, b]) =>
+		(a.duration ?? Number.MAX_VALUE) - (b.duration ?? Number.MAX_VALUE));
 	const labelCount = new Map<string, number>();
-	for (const [, members] of entries) {
+	for (const [, { members }] of entries) {
 		const l = members[0].label;
 		labelCount.set(l, (labelCount.get(l) ?? 0) + 1);
 	}
 
-	return entries.map(([key, members]) => {
+	return entries.map(([key, { members }]) => {
 		const first = members[0];
 		const n = members.length;
-		const percentLike = members.every(
-			(m) => m.amount.unit === "percent" || !(m.amount.limit && m.amount.limit > 0),
+		const absolute = first.amount.unit !== "percent" && members.every(
+			(m) => m.amount.unit === first.amount.unit && (m.amount.limit ?? 0) > 0,
 		);
 		let usedPct: number;
 		let usedText: string | null = null;
-		if (percentLike) {
-			usedPct = members.reduce((s, m) => s + limitUsedPct(m), 0) / n;
+		let totalPct = 0;
+		let exhausted = true;
+		for (const member of members) {
+			const pct = limitUsedPct(member);
+			totalPct += pct;
+			exhausted &&= limitIsExhausted(member, pct);
+		}
+		if (!absolute) {
+			usedPct = totalPct / n;
 		} else {
 			const used = members.reduce((s, m) => s + (m.amount.used ?? 0), 0);
 			const limit = members.reduce((s, m) => s + (m.amount.limit ?? 0), 0);
@@ -70,7 +76,7 @@ export function buildQuotaRows(reports: OmpUsageProviderReport[], now: number): 
 			});
 		}
 		const resetsAt = earliestReset(members, now);
-		const status = formatLimitStatus(usedPct, resetsAt, now);
+		const status = formatLimitStatus(usedPct, resetsAt, now, exhausted);
 
 		// Identical labels (e.g. "Gemini" 5h vs weekly) need the window to be told apart.
 		const windowId = first.scope?.windowId ?? first.window?.id;
@@ -79,16 +85,15 @@ export function buildQuotaRows(reports: OmpUsageProviderReport[], now: number): 
 				? `${localizeQuotaLabel(first.label)} · ${formatHumanWindowName(windowId)}`
 				: localizeQuotaLabel(first.label);
 
-		const caption = [status.resetText, n > 1 ? tNow("quota.sheet.accountAverageCaption", { count: n }) : null]
-			.filter(Boolean)
-			.join(" · ");
+		const accountCaption = n > 1
+			? tNow(absolute ? "quota.sheet.accountTotalCaption" : "quota.sheet.accountAverageCaption", { count: n })
+			: reports.length > 1 ? tNow("quota.sheet.singleAccountCaption") : null;
+		const caption = [status.resetText, accountCaption].filter(Boolean).join(" · ");
 		const accountInfo = n > 1
-			? percentLike
-				? tNow("quota.sheet.accountAverageInfo", { count: n })
-				: tNow("quota.sheet.accountTotalInfo", { count: n })
+			? tNow(absolute ? "quota.sheet.accountTotalInfo" : "quota.sheet.accountAverageInfo", { count: n })
 			: "";
 		const reset = status.resetText ? tNow("quota.sheet.resetSuffix", { text: status.resetText }) : "";
-		const title = percentLike
+		const title = !absolute
 			? tNow("quota.sheet.titlePercent", {
 					used: usedPct.toFixed(1),
 					remaining: (100 - usedPct).toFixed(1),
@@ -105,7 +110,7 @@ export function buildQuotaRows(reports: OmpUsageProviderReport[], now: number): 
 			key,
 			label,
 			usedPct,
-			statusText: usedText ?? status.usedText,
+			statusText: status.isExhausted || usedText === null ? status.usedText : usedText,
 			caption: caption || null,
 			tone: status.color,
 			title,

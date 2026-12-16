@@ -962,6 +962,13 @@ export function SubagentSheet({
 														{modelDisplay}
 													</div>
 												)}
+												{summary?.fallbackFrom && (
+													<div className="mt-1 break-words text-[12px] text-[var(--text-60)]">
+														{t(summary.fallbackTrigger === "usage-preflight"
+															? "subagents.quotaFallbackFrom"
+															: "subagents.fallbackFrom", { model: summary.fallbackFrom })}
+													</div>
+												)}
 											</div>
 										)}
 										{executionStats.length > 0 && (

@@ -2,8 +2,7 @@
  * [D] Inline editor for ONE `retry.fallbackChains` key — a role name, an exact
  * model, `provider/*` or a prefixed wildcard. Tri-state: 未设置 (key absent) ·
  * 不回退 (`[]`) · 自定义 (ordered list). Entries are structured rows that still
- * accept raw text. Every write rewrites the whole record via `withChain`, so
- * keys this editor does not touch are preserved verbatim.
+ * accept raw text. Saves patch one key in the selected scope.
  */
 import { Check, ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -12,7 +11,6 @@ import { ModelSelect, type ModelExtraOption } from "../../components/ModelSelect
 import { NativeSelect } from "../../components/NativeSelect";
 import { Segmented } from "../../components/Segmented";
 import { errMsg } from "../../lib/dialogs";
-import { ompConfigSet } from "../../lib/ipc";
 import { resolveThinkingLevels, toModelKey, type ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
 import {
@@ -22,7 +20,6 @@ import {
 	parseChain,
 	splitChainEntry,
 	validateChainEntry,
-	withChain,
 	type ChainEntryKind,
 } from "./modelRoles";
 import { Button, Chip, IconButton, type ChipTone } from "./ui";
@@ -56,12 +53,12 @@ function flashSaved(setter: (v: boolean) => void) {
 export interface FallbackChainEditorProps {
 	/** Chain key being edited: role name, `provider/model`, `provider/*`, `provider/prefix/*`. */
 	chainKey: string;
-	/** Whole `retry.fallbackChains` record (every write rewrites it). */
-	chains: Record<string, unknown>;
+	/** The selected scope's value, not any inherited list. */
+	value: string[] | undefined;
 	models: ModelOption[];
 	/** Role names offered by the @角色 chooser. */
 	roleIds: string[];
-	onSaved: () => void;
+	onWrite: (key: string, value: string[] | null) => Promise<void>;
 	onCollapse: () => void;
 	/** Tooltip for the 未设置 option. */
 	unsetTitle: string;
@@ -198,16 +195,16 @@ function EntryRow({
 /** Collapsed-by-default editor for one chain key, shown inline under its row. */
 export function FallbackChainEditor({
 	chainKey,
-	chains,
+	value,
 	models,
 	roleIds,
-	onSaved,
+	onWrite,
 	onCollapse,
 	unsetTitle,
 	emptyTitle,
 }: FallbackChainEditorProps) {
 	const { t } = useT();
-	const committed = useMemo(() => parseChain(chains[chainKey]), [chains, chainKey]);
+	const committed = useMemo(() => parseChain(value), [value]);
 	const [items, setItems] = useState<string[]>(committed.items);
 	const [busy, setBusy] = useState(false);
 	const [savedTick, setSavedTick] = useState(false);
@@ -229,14 +226,15 @@ export function FallbackChainEditor({
 	const hasError = cleaned.some((x) => validateChainEntry(x) !== null);
 	const dirty = JSON.stringify(cleaned) !== JSON.stringify(committed.items);
 
-	const writeRecord = async (next: Record<string, unknown>) => {
+	const write = async (next: string[] | null): Promise<boolean> => {
 		setBusy(true);
 		try {
-			await ompConfigSet("retry.fallbackChains", JSON.stringify(next));
+			await onWrite(chainKey, next);
 			flashSaved(setSavedTick);
-			onSaved();
+			return true;
 		} catch (e) {
 			toast.error(t("settingsModels.saveChainFailed", { error: errMsg(e) }));
+			return false;
 		} finally {
 			setBusy(false);
 		}
@@ -244,15 +242,13 @@ export function FallbackChainEditor({
 
 	const apply = async () => {
 		if (hasError || busy) return;
-		await writeRecord(withChain(chains, chainKey, cleaned));
+		await write(cleaned);
 	};
 
-	// withChain(key, null) removes the key; [] disables. "list" is not a mode
-	// switch — the editor drafts rows and 应用 writes them.
+	// Choosing a list adds candidates to the draft; unset and empty are saved immediately.
 	const pickMode = async (mode: string) => {
-		if (busy || mode === "list") return;
-		await writeRecord(withChain(chains, chainKey, mode === "unset" ? null : []));
-		onCollapse();
+		if (busy || mode === committed.state || mode === "list") return;
+		if (await write(mode === "unset" ? null : [])) onCollapse();
 	};
 
 	const move = (i: number, delta: number) => {
