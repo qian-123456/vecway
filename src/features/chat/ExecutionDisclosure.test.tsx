@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, invoke: vi.fn(async () => []) }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: () => false, invoke: vi.fn(async () => []) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import type { ToolResultInfo, TranscriptItem } from "../../lib/contracts";

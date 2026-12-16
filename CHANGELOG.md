@@ -4,6 +4,18 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.4] - 2026-12-16
+
+### 新特性 / Features
+- **合盖运行与手机救援 / Closed-Lid Sessions & Phone Rescue**：新增合盖后继续运行的代理会话，并支持通过已配对的 iPhone 恢复控制。 / Added agent sessions that keep running with the lid closed, plus paired-iPhone rescue controls.
+- **图片与视频预览 / Image & Video Previews**：对话可从本地链接和路径预览图片与视频，支持从侧边栏点开视频，并为链接提供上下文操作。 / Added inline previews for local images and videos referenced by links or paths, sidebar video playback, and contextual link actions.
+- **模型输入能力与回退 / Model Input Capabilities & Fallbacks**：可查看图片输入不匹配并选择可用的 OMP 更新；设置现支持模型回退链，并记录子代理回退情况。 / Added inline image-input mismatch guidance and available OMP update suggestions; settings now support model fallback chains and report subagent fallbacks.
+
+### 修复与性能 / Fixes & Performance
+- **对话流与批注 / Chat Streaming & Annotations**：稳定流式回复和批注交互，精简历史记录 IPC，并统一灵感导出行为。 / Stabilized streamed replies and annotation interactions, reduced history IPC overhead, and unified idea exports.
+- **对话与侧边栏 / Chat & Sidebar**：恢复尾部跟随与附件灵感标签布局，修复运行中的未接纳灵感显示；点击图片可放大视频，同时不影响播放控件。 / Restored tail-follow behavior and attached-idea label layout, kept unaccepted ideas visible while sessions run, and enabled video enlargement without intercepting playback controls.
+- **合盖设置与控制 / Lid Settings & Controls**：精简合盖状态说明，明确可执行操作，并仅在会话运行时显示合盖控制。 / Clarified lid status and available actions, and show lid controls only while a session is active.
+
 ## [v0.4.3] - 2026-12-11
 
 ### 新特性 / Features

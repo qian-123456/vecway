@@ -10,7 +10,6 @@ import React, { Suspense, lazy } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import { useUi } from "../../stores/ui";
-import type { SettingsOverlay as SettingsOverlayType } from "./SettingsOverlay";
 
 // --- mocks: everything Tauri/IPC-facing, keep the shell logic real ---
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
@@ -26,6 +25,8 @@ vi.mock("../../lib/ipc", () =>
 		{
 			get: (_t, prop) => {
 				if (prop === "__esModule") return true;
+				// Vitest awaits the mock factory's result. Avoid a synthetic then method.
+				if (prop === "then") return undefined;
 				return vi.fn(() => Promise.reject(new Error("no tauri")));
 			},
 		},
@@ -71,12 +72,17 @@ const SlowLazyA = lazy(
 const SlowLazyB = lazy(
 	() => new Promise<{ default: () => null }>((r) => setTimeout(() => r({ default: () => null }), 80)),
 );
-const SettingsOverlay = lazy(
-	() =>
-		new Promise<{ default: typeof SettingsOverlayType }>((r) =>
-			setTimeout(() => import("./SettingsOverlay").then((m) => r({ default: m.SettingsOverlay })), 30),
-		),
-);
+const SettingsOverlay = lazy(async () => {
+	let resolve!: () => void;
+	const promise = new Promise<void>((r) => {
+		resolve = r;
+	});
+	setTimeout(resolve, 30);
+	await promise;
+	// Keep the first request ahead of the lazy module load, as in the app.
+	const { SettingsOverlay } = await import("./SettingsOverlay");
+	return { default: SettingsOverlay };
+});
 
 function Harness() {
 	return (
@@ -149,7 +155,7 @@ describe("settings deep link", () => {
 	it("openSettings with omp-* focusKey lands on the page of that key", async () => {
 		render(<Harness />);
 		act(() => {
-			useUi.getState().openSettings("tools", { focusKey: "browser.enabled" });
+			useUi.getState().openSettings("general", { focusKey: "browser.enabled" });
 		});
 		await waitFor(() => expect(document.querySelector("[data-nav-id]")).toBeTruthy(), {
 			timeout: 3000,

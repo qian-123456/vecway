@@ -8,7 +8,7 @@ const m = vi.hoisted(() => ({
  clipboardFilePaths: vi.fn(async () => [] as string[]),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: m.open }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p, isTauri: () => false }));
 vi.mock("../../lib/ipc", () => ({ ...m, validatePath: vi.fn(async () => ({ exists: false })) }));
 vi.mock("../../lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 import { AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";

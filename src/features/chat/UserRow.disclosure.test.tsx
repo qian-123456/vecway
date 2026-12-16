@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PathCheck, TranscriptItem } from "../../lib/contracts";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: () => false }));
 vi.mock("./imageTokens", async (orig) => ({
 	...(await orig<Record<string, unknown>>()),
 	getImageTokenPalette: () => ({ hex: "#888" }),

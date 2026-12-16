@@ -11,6 +11,7 @@
  */
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { i18nLocaleSplit } from "./scripts/vite/i18n-locale-split";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
@@ -40,7 +41,7 @@ export default defineConfig({
 	define: {
 		__MOBILE_NATIVE_BUILD__: JSON.stringify(isNative),
 	},
-	plugins: [katexWoff2Only(), react(), tailwindcss()],
+	plugins: [i18nLocaleSplit(), katexWoff2Only(), react(), tailwindcss()],
 	clearScreen: false,
 	build: {
 		outDir: fileURLToPath(new URL(isNative ? "./dist-mobile-native" : "./src-tauri/mobile-dist", import.meta.url)),

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachedIdeaItem, BacklogItem } from "../../lib/contracts";
 
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => `asset://${path}`, isTauri: () => false }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn() }));
 vi.mock("../../lib/ipc", () => ({
 	saveClipboardImage: vi.fn(),
@@ -295,7 +295,7 @@ describe("AttachedIdeasList", () => {
 		expect(screen.getByText("2 / 2")).toBeTruthy();
 
 		// Close preview modal.
-		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+		fireEvent.click(screen.getByRole("button", { name: tNow("components.closeEsc") }));
 		expect(document.querySelector('[data-layer="lightbox"]')).toBeNull();
 
 		// Clicking thumbnail 1 opens ImagePreviewModal at image 1.
@@ -305,7 +305,7 @@ describe("AttachedIdeasList", () => {
 		expect(screen.getByText("1 / 2")).toBeTruthy();
 
 		// Removing image 1 from the thumbnail strip updates this item only via onUpdate.
-		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+		fireEvent.click(screen.getByRole("button", { name: tNow("components.closeEsc") }));
 		const removeImgBtns = screen.getAllByTitle(tNow("chat.removeImage"));
 		fireEvent.click(removeImgBtns[0]);
 		expect(onUpdate).toHaveBeenCalledWith("img-1", {
@@ -341,13 +341,13 @@ describe("AttachedIdeasList", () => {
 		fireEvent.click(token3Btn);
 		expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
 		expect(screen.getByText("3 / 3")).toBeTruthy();
-		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+		fireEvent.click(screen.getByRole("button", { name: tNow("components.closeEsc") }));
 
 		// Clicking unified thumbnail #2 opens preview at 2 / 3.
 		const thumb2 = screen.getByAltText(tNow("chat.imageNum", { index: 2 }));
 		fireEvent.click(thumb2.parentElement!);
 		expect(screen.getByText("2 / 3")).toBeTruthy();
-		fireEvent.click(document.querySelector('[data-layer="lightbox"]')!);
+		fireEvent.click(screen.getByRole("button", { name: tNow("components.closeEsc") }));
 
 		// Removing shared thumbnail #2 (/shared.png) updates both items containing it.
 		const removeImgBtns = screen.getAllByTitle(tNow("chat.removeImage"));

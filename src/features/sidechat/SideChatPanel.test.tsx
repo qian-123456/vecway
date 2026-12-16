@@ -30,7 +30,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => ({
 	markSeen: h.markSeen,
 	privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "ok", nativeError: null })),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, isTauri: () => false, invoke: vi.fn() }));
 vi.mock("../../lib/events", async (importOriginal) => ({
 	...(await importOriginal<typeof Events>()),
 	onPrivacyChanged: vi.fn(async () => () => {}),
