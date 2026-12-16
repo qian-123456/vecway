@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentModelAssignment } from "../../lib/contracts";
-import { agentFallbackRole, type AssignmentRow, buildAssignmentRows, checkAssignmentValue, checkName, describeAliasValue, referencedRoles, resolveRoleValue, roleUsers } from "./agentModelAssignments";
+import { type AssignmentRow, buildAssignmentRows, checkAssignmentValue, checkName, describeAliasValue, referencedRoles, resolveRoleValue, roleUsers } from "./agentModelAssignments";
 import { BUILTIN_ROLES } from "./modelRoles";
 
 function agent(name: string, declaredModel: string | null): AgentModelAssignment {
@@ -477,14 +477,3 @@ describe("roleUsers", () => {
 	});
 });
 
-describe("agentFallbackRole", () => {
-	it("returns the declared role without its level, else @task", () => {
-		const list = rows({
-			agents: [agent("a", "@smol:high"), agent("b", "p/literal"), agent("c", null), agent("d", "@x, @y")],
-		});
-		expect(agentFallbackRole(find(list, "a"))).toBe("@smol");
-		expect(agentFallbackRole(find(list, "b"))).toBe("@task");
-		expect(agentFallbackRole(find(list, "c"))).toBe("@task");
-		expect(agentFallbackRole(find(list, "d"))).toBe("@x");
-	});
-});

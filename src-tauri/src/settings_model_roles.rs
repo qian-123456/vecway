@@ -35,7 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_yaml_ng::Value;
-use yaml_edit::{AsYaml, Mapping, YamlFile, YamlNode};
+use yaml_edit::{AsYaml, Mapping, MappingEntry, SyntaxKind, YamlFile, YamlNode};
 
 const OMP_DIR: &str = ".omp";
 const GLOBAL_CONFIG_NAMES: [&str; 2] = ["config.yml", "config.yaml"];
@@ -696,17 +696,29 @@ struct Splice {
     text: String,
 }
 
-/// A block mapping's entry, or a table key whose value is absent or empty.
+/// One table key encountered while walking from the document root.
 enum Slot {
     Absent,
-    Null { key_start: usize },
-    Block { map: Mapping, key_start: usize },
+    Null(EntryHeader, Option<(usize, usize)>),
+    Map { map: Mapping, key_start: usize },
+}
+
+struct EntryHeader {
+    key_start: usize,
+    key_end: usize,
+    /// Flow maps may omit the colon on an implicit null entry (`{key}`).
+    colon_end: Option<usize>,
+}
+
+impl EntryHeader {
+    fn end(&self) -> usize {
+        self.colon_end.unwrap_or(self.key_end)
+    }
 }
 
 struct EntryParts {
-    key_start: usize,
-    colon_end: usize,
-    /// Byte range of a non-empty scalar value.
+    header: EntryHeader,
+    /// Byte range of a non-empty value.
     value: Option<(usize, usize)>,
     /// The value is a sequence (`[a, b]` or a block list), which a write replaces
     /// with the equivalent comma-joined scalar.
@@ -737,31 +749,49 @@ fn plan_edit(original: &str, op: &EditOp, label: &str) -> Result<Option<String>,
     } else {
         "\n"
     };
-    let splices = match file.document().and_then(|document| document.as_mapping()) {
-        Some(root) => {
-            if root.is_flow_style() {
-                return Err(format!("{label}根映射为 flow 样式，拒绝写入"));
+    let document = file.document();
+    if let Some(doc) = &document {
+        if doc.as_tagged().is_some()
+            || doc.as_node().is_some_and(|node| {
+                node.children_with_tokens()
+                    .any(|element| element.kind() == SyntaxKind::ANCHOR)
+            })
+        {
+            return Err(ambiguous_yaml(label));
+        }
+    }
+    let splices = match document.as_ref().and_then(|doc| doc.as_mapping()) {
+        Some(root) => match op {
+            EditOp::Set { table, name, value } => {
+                plan_set(original, &root, *table, name, value, eol, label)?
             }
+            EditOp::Remove { table, name } => plan_remove(original, &root, *table, name, label)?,
+        },
+        None if is_comment_only(original) => match op {
+            EditOp::Set { table, name, value } => vec![insertion(
+                original,
+                original.len(),
+                eol,
+                &block_entries(table.path(), name, value, 0, eol),
+            )],
+            EditOp::Remove { .. } => Vec::new(),
+        },
+        None => {
+            let scalar = document
+                .as_ref()
+                .and_then(|doc| doc.as_scalar())
+                .filter(|scalar| scalar.is_null())
+                .ok_or_else(|| format!("{label}根节点不是映射，拒绝写入"))?;
             match op {
                 EditOp::Set { table, name, value } => {
-                    plan_set(original, &root, *table, name, value, eol, label)?
+                    let (start, end) = scalar_span(original, &YamlNode::Scalar(scalar), label)?;
+                    let entry = flow_entries(table.path(), name, value);
+                    vec![Splice {
+                        start,
+                        end,
+                        text: format!("{{{entry}}}"),
+                    }]
                 }
-                EditOp::Remove { table, name } => {
-                    plan_remove(original, &root, *table, name, label)?
-                }
-            }
-        }
-        None => {
-            if !is_comment_only(original) {
-                return Err(format!("{label}根节点不是映射，拒绝写入"));
-            }
-            match op {
-                EditOp::Set { table, name, value } => vec![insertion(
-                    original,
-                    original.len(),
-                    eol,
-                    &fresh_block(*table, name, value, eol),
-                )],
                 EditOp::Remove { .. } => Vec::new(),
             }
         }
@@ -786,107 +816,91 @@ fn plan_set(
     eol: &str,
     label: &str,
 ) -> Result<Vec<Splice>, String> {
-    match table {
-        Table::ModelRoles => match slot(text, root, "modelRoles", label)? {
-            Slot::Absent => Ok(vec![insertion(
-                text,
-                text.len(),
-                eol,
-                &fresh_block(table, name, value, eol),
-            )]),
-            Slot::Null { key_start } => {
-                let indent = column(text, key_start) + 2;
-                let block = row(eol, indent, &entry_text(name, value));
-                Ok(vec![insert_after_line(text, key_start, eol, &block)])
+    let mut map = root.clone();
+    let mut keys = table.path();
+    while let Some((&key, rest)) = keys.split_first() {
+        match slot(text, &map, key, label)? {
+            Slot::Map { map: next, .. } => map = next,
+            Slot::Absent if map.is_flow_style() => {
+                return insert_flow_entry(text, &map, flow_entries(keys, name, value), eol, label);
             }
-            Slot::Block { map, .. } => set_in_block(text, &map, name, value, eol, label),
-        },
-        Table::AgentModelOverrides => match slot(text, root, "task", label)? {
-            Slot::Absent => Ok(vec![insertion(
-                text,
-                text.len(),
-                eol,
-                &fresh_block(table, name, value, eol),
-            )]),
-            Slot::Null { key_start } => {
-                let indent = column(text, key_start) + 2;
-                let block = [
-                    row(eol, indent, "agentModelOverrides:"),
-                    row(eol, indent + 2, &entry_text(name, value)),
-                ]
-                .concat();
-                Ok(vec![insert_after_line(text, key_start, eol, &block)])
+            Slot::Absent => {
+                let indent = first_key_column(text, &map, label)?;
+                let block = block_entries(keys, name, value, indent, eol);
+                return Ok(vec![insert_after_last(text, &map, eol, &block, label)?]);
             }
-            Slot::Block { map: task, .. } => {
-                let indent = first_key_column(text, &task, label)?;
-                match slot(text, &task, "agentModelOverrides", label)? {
-                    Slot::Absent => {
-                        let block = [
-                            row(eol, indent, "agentModelOverrides:"),
-                            row(eol, indent + 2, &entry_text(name, value)),
-                        ]
-                        .concat();
-                        Ok(vec![insert_after_last(text, &task, eol, &block, label)?])
-                    }
-                    Slot::Null { key_start } => {
-                        let inner = column(text, key_start) + 2;
-                        let block = row(eol, inner, &entry_text(name, value));
-                        Ok(vec![insert_after_line(text, key_start, eol, &block)])
-                    }
-                    Slot::Block { map: overrides, .. } => {
-                        set_in_block(text, &overrides, name, value, eol, label)
-                    }
+            Slot::Null(header, span) => {
+                if map.is_flow_style() || span.is_some() {
+                    let entry = flow_entries(rest, name, value);
+                    return Ok(vec![replace_entry_value(
+                        &header,
+                        span,
+                        format!("{{{entry}}}"),
+                    )]);
                 }
+                let indent = column(text, header.key_start) + 2;
+                let block = block_entries(rest, name, value, indent, eol);
+                return Ok(vec![insert_after_line(text, header.key_start, eol, &block)]);
             }
-        },
+        }
+        keys = rest;
     }
-}
-
-/// Replaces the value of an existing entry, or appends a new entry after the last one.
-fn set_in_block(
-    text: &str,
-    map: &Mapping,
-    name: &str,
-    value: &str,
-    eol: &str,
-    label: &str,
-) -> Result<Vec<Splice>, String> {
-    if let Some(parts) = entry_parts(text, map, name, label)? {
+    if map.is_flow_style() {
+        if let Some(entry) = editable_entry(&map, name, label)? {
+            let parts = entry_value_parts(text, &entry, label)?;
+            let splice = value_splice(text, &parts, value);
+            return Ok(vec![keep_flow_comments(text, &entry, splice)]);
+        }
+        return insert_flow_entry(text, &map, entry_text(name, value), eol, label);
+    }
+    if let Some(parts) = entry_parts(text, &map, name, label)? {
         return Ok(vec![value_splice(text, &parts, value)]);
     }
-    let indent = first_key_column(text, map, label)?;
+    let indent = first_key_column(text, &map, label)?;
     let block = row(eol, indent, &entry_text(name, value));
-    Ok(vec![insert_after_last(text, map, eol, &block, label)?])
+    Ok(vec![insert_after_last(text, &map, eol, &block, label)?])
 }
 
 fn value_splice(text: &str, parts: &EntryParts, value: &str) -> Splice {
-    let quoted = format!("\"{value}\"");
-    // A block sequence's span may end past the last item's newline; trimming the
-    // trailing whitespace keeps that newline so the next entry stays on its line.
-    let sequence_end = parts
-        .value
-        .map_or(parts.colon_end, |(_, end)| trim_end(text, end));
-    match parts.value {
-        // A sequence may span several lines; replacing from just after the colon
-        // rewrites the whole list as one inline scalar instead of leaving the
-        // value on the first item's line. A block list's own span stops at its
-        // last item, so the separator that follows is consumed too (a trailing
-        // comment stays and keeps its line).
-        Some((_, _)) if parts.sequence => Splice {
-            start: parts.colon_end,
-            end: sequence_end,
-            text: format!(" {quoted}"),
-        },
-        Some((start, end)) => Splice {
+    let span = if parts.sequence {
+        // A block sequence may span several lines; collapse it from the colon to
+        // its last item, but keep the newline and any trailing comment.
+        parts
+            .value
+            .map(|(_, end)| (parts.header.end(), trim_end(text, end)))
+    } else {
+        parts.value
+    };
+    let quoted = if parts.sequence {
+        format!(" \"{value}\"")
+    } else {
+        format!("\"{value}\"")
+    };
+    replace_entry_value(&parts.header, span, quoted)
+}
+
+fn replace_entry_value(
+    header: &EntryHeader,
+    span: Option<(usize, usize)>,
+    value: String,
+) -> Splice {
+    if let Some((start, end)) = span {
+        return Splice {
             start,
             end,
-            text: quoted,
-        },
-        None => Splice {
-            start: parts.colon_end,
-            end: parts.colon_end,
-            text: format!(" {quoted}"),
-        },
+            text: value,
+        };
+    }
+    let at = header.end();
+    let prefix = if header.colon_end.is_some() {
+        " "
+    } else {
+        ": "
+    };
+    Splice {
+        start: at,
+        end: at,
+        text: format!("{prefix}{value}"),
     }
 }
 
@@ -897,34 +911,22 @@ fn plan_remove(
     name: &str,
     label: &str,
 ) -> Result<Vec<Splice>, String> {
-    // Containers outermost first: (header key position, entry count before the removal).
-    let mut chain: Vec<(usize, usize)> = Vec::new();
-    let target = match table {
-        Table::ModelRoles => match slot(text, root, "modelRoles", label)? {
-            Slot::Block { map, key_start } => {
-                chain.push((key_start, map.len()));
-                map
-            }
-            _ => return Ok(Vec::new()),
-        },
-        Table::AgentModelOverrides => {
-            let (task, task_start) = match slot(text, root, "task", label)? {
-                Slot::Block { map, key_start } => (map, key_start),
-                _ => return Ok(Vec::new()),
-            };
-            let (overrides, overrides_start) =
-                match slot(text, &task, "agentModelOverrides", label)? {
-                    Slot::Block { map, key_start } => (map, key_start),
-                    _ => return Ok(Vec::new()),
-                };
-            chain.push((task_start, task.len()));
-            chain.push((overrides_start, overrides.len()));
-            overrides
-        }
-    };
-    let Some(parts) = entry_parts(text, &target, name, label)? else {
+    let mut target = root.clone();
+    let mut chain = Vec::with_capacity(table.path().len());
+    for &key in table.path() {
+        let Slot::Map { map, key_start } = slot(text, &target, key, label)? else {
+            return Ok(Vec::new());
+        };
+        chain.push((key_start, map.len()));
+        target = map;
+    }
+    let Some(entry) = editable_entry(&target, name, label)? else {
         return Ok(Vec::new());
     };
+    let parts = entry_value_parts(text, &entry, label)?;
+    if target.is_flow_style() {
+        return remove_flow_entry(text, &entry, &parts, label);
+    }
     let extent = entry_extent(text, &parts, label)?;
     let mut splices = vec![extent.splice];
     // A container that this removal empties loses its header line, unless a comment sits in
@@ -952,9 +954,9 @@ fn entry_extent(text: &str, parts: &EntryParts, label: &str) -> Result<EntryExte
         // whole multi-line entry from there.
         Some((_, end)) if parts.sequence => trim_end(text, end),
         Some((_, end)) => end,
-        None => parts.colon_end,
+        None => parts.header.end(),
     };
-    item_extent(text, parts.key_start, content_end, label)
+    item_extent(text, parts.header.key_start, content_end, label)
 }
 
 /// Removal of the line-leading token at `start` (a key or a `-` marker) whose content ends at
@@ -1016,23 +1018,91 @@ fn item_extent(
     Err(format!("{label}条目行尾含有未知内容，拒绝写入"))
 }
 
-/// Looks up `key` in a block mapping. A table whose value is empty counts as `Null`.
+fn ambiguous_yaml(label: &str) -> String {
+    format!("{label}含有无法安全编辑的锚点、别名、标签或合并键，拒绝写入")
+}
+
+fn editable_entry(map: &Mapping, key: &str, label: &str) -> Result<Option<MappingEntry>, String> {
+    // An unquoted merge can supply or re-expose a key without a local entry.
+    // A literal quoted `"<<"` has no such effect.
+    let mut found = None;
+    for entry in map.entries() {
+        if entry.key_node().is_some_and(|key| {
+            key.as_node().is_some_and(|node| {
+                node.kind() == SyntaxKind::ALIAS
+                    || node
+                        .children_with_tokens()
+                        .any(|token| token.kind() == SyntaxKind::MERGE_KEY)
+            })
+        }) {
+            return Err(ambiguous_yaml(label));
+        }
+        if entry.key_matches(key) && found.replace(entry).is_some() {
+            return Err(format!("{label}含有重复映射键，拒绝写入"));
+        }
+    }
+    Ok(found)
+}
+
 fn slot(text: &str, parent: &Mapping, key: &str, label: &str) -> Result<Slot, String> {
-    let Some(entry) = parent.find_entry_by_key(key) else {
+    let Some(entry) = editable_entry(parent, key, label)? else {
         return Ok(Slot::Absent);
     };
-    let key_node = entry
+    let header = entry_header(text, &entry, label)?;
+    match entry.value_node() {
+        None => Ok(Slot::Null(header, None)),
+        Some(node @ YamlNode::Scalar(_)) if node.as_scalar().is_some_and(|s| s.is_null()) => {
+            let (start, end) = scalar_span(text, &node, label)?;
+            Ok(Slot::Null(header, (start != end).then_some((start, end))))
+        }
+        Some(YamlNode::Mapping(map)) => Ok(Slot::Map {
+            map,
+            key_start: header.key_start,
+        }),
+        Some(_) => Err(format!("{label}中的 {key} 不是映射或空值，拒绝写入")),
+    }
+}
+
+fn entry_header(text: &str, entry: &MappingEntry, label: &str) -> Result<EntryHeader, String> {
+    let key = entry
         .key_node()
         .ok_or_else(|| format!("{label}存在无法定位的键，拒绝写入"))?;
-    let (key_start, _) = scalar_span(text, &key_node, label)?;
-    match entry.value_node() {
-        None => Ok(Slot::Null { key_start }),
-        Some(YamlNode::Scalar(scalar)) if scalar.value().trim().is_empty() => {
-            Ok(Slot::Null { key_start })
-        }
-        Some(YamlNode::Mapping(map)) if !map.is_flow_style() => Ok(Slot::Block { map, key_start }),
-        Some(_) => Err(format!("{label}中的 {key} 不是块状映射，拒绝写入")),
+    let (key_start, key_end) = scalar_span(text, &key, label)?;
+    let syntax = key
+        .as_node()
+        .and_then(|node| node.parent())
+        .and_then(|node| node.parent())
+        .filter(|node| node.kind() == SyntaxKind::MAPPING_ENTRY)
+        .ok_or_else(|| format!("{label}存在无法定位的条目，拒绝写入"))?;
+    if syntax
+        .children_with_tokens()
+        .any(|node| node.kind() == SyntaxKind::QUESTION)
+    {
+        return Err(format!("{label}含有显式映射键，拒绝写入"));
     }
+    // Anchors annotate the key or value wrapper, not its content node. Do not
+    // descend into a container here: an unrelated child may safely have one.
+    if syntax
+        .children()
+        .flat_map(|node| node.children_with_tokens())
+        .any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::ANCHOR | SyntaxKind::TAGGED_NODE | SyntaxKind::ALIAS
+            )
+        })
+    {
+        return Err(ambiguous_yaml(label));
+    }
+    let colon_end = syntax
+        .children_with_tokens()
+        .find(|node| node.kind() == SyntaxKind::COLON)
+        .map(|node| u32::from(node.text_range().end()) as usize);
+    Ok(EntryHeader {
+        key_start,
+        key_end,
+        colon_end,
+    })
 }
 
 fn entry_parts(
@@ -1041,42 +1111,217 @@ fn entry_parts(
     key: &str,
     label: &str,
 ) -> Result<Option<EntryParts>, String> {
-    let Some(entry) = map.find_entry_by_key(key) else {
-        return Ok(None);
-    };
-    let key_node = entry
-        .key_node()
-        .ok_or_else(|| format!("{label}存在无法定位的键，拒绝写入"))?;
-    let (key_start, key_end) = scalar_span(text, &key_node, label)?;
-    let rest = &text[key_end..];
-    let colon = rest
-        .find(':')
-        .ok_or_else(|| format!("{label}条目缺少冒号，拒绝写入"))?;
-    if rest[..colon].chars().any(|c| !is_inline_space(c)) {
-        return Err(format!("{label}键与冒号之间含有未知内容，拒绝写入"));
-    }
-    let colon_end = key_end + colon + 1;
-    let mut sequence = false;
-    let value = match entry.value_node() {
-        None => None,
-        Some(YamlNode::Scalar(scalar)) if scalar.value().trim().is_empty() => None,
-        Some(node @ YamlNode::Scalar(_)) => Some(scalar_span(text, &node, label)?),
-        // omp accepts a role as a list (`[a, b]` or a block sequence) and joins
-        // it with commas when it reads the value back, so such an entry must be
-        // editable too: the whole sequence is one span that a write replaces
-        // with the equivalent comma-joined scalar.
+    editable_entry(map, key, label)?
+        .map(|entry| entry_value_parts(text, &entry, label))
+        .transpose()
+}
+
+fn entry_value_parts(text: &str, entry: &MappingEntry, label: &str) -> Result<EntryParts, String> {
+    let header = entry_header(text, entry, label)?;
+    let (value, sequence) = match entry.value_node() {
+        None => (None, false),
+        Some(node @ YamlNode::Scalar(_)) => {
+            let (start, end) = scalar_span(text, &node, label)?;
+            ((start != end).then_some((start, end)), false)
+        }
+        // omp also accepts lists of selectors. Replacing one with a scalar
+        // must not erase anchors or change the meaning of an alias elsewhere.
         Some(node @ YamlNode::Sequence(_)) => {
-            sequence = true;
-            Some(node_span(text, &node, label)?)
+            if node.as_node().is_some_and(|node| {
+                node.descendants_with_tokens().any(|child| {
+                    matches!(
+                        child.kind(),
+                        SyntaxKind::ANCHOR | SyntaxKind::ALIAS | SyntaxKind::TAGGED_NODE
+                    )
+                })
+            }) {
+                return Err(ambiguous_yaml(label));
+            }
+            (Some(node_span(text, &node, label)?), true)
         }
         Some(_) => return Err(format!("{label}条目的值不是标量或序列，拒绝写入")),
     };
-    Ok(Some(EntryParts {
-        key_start,
-        colon_end,
+    Ok(EntryParts {
+        header,
         value,
         sequence,
-    }))
+    })
+}
+
+fn insert_flow_entry(
+    text: &str,
+    map: &Mapping,
+    entry: String,
+    eol: &str,
+    label: &str,
+) -> Result<Vec<Splice>, String> {
+    let refused = || format!("{label}无法定位 flow 映射边界，拒绝写入");
+    let syntax = map.as_node().ok_or_else(refused)?;
+    let tokens = || syntax.children_with_tokens();
+    if let Some(last) = syntax.children().last() {
+        let end = last
+            .children_with_tokens()
+            .filter_map(|node| {
+                let range = match node.kind() {
+                    SyntaxKind::KEY | SyntaxKind::COLON => node.text_range(),
+                    // An implicit null owns trivia before its zero-width scalar.
+                    // Place the separator before that trivia, at the key/colon.
+                    SyntaxKind::VALUE => node.as_node()?.children().next()?.text_range(),
+                    _ => return None,
+                };
+                (!range.is_empty()).then(|| u32::from(range.end()) as usize)
+            })
+            .max()
+            .ok_or_else(refused)?;
+        let close = tokens()
+            .find(|node| node.kind() == SyntaxKind::RIGHT_BRACE)
+            .ok_or_else(refused)?;
+        let close = u32::from(close.text_range().start()) as usize;
+        // A plain key with an implicit null needs a space between `:` and `,`.
+        let comma = if text[..end].ends_with(':') {
+            " ,"
+        } else {
+            ","
+        };
+        let line = line_start(text, close);
+        if line > end && text[line..close].bytes().all(|byte| byte == b' ') {
+            let mut splices = Vec::with_capacity(2);
+            if !last
+                .children_with_tokens()
+                .any(|node| node.kind() == SyntaxKind::COMMA)
+            {
+                // Keep the separator on the last entry's line, before its comment.
+                splices.push(Splice {
+                    start: end,
+                    end,
+                    text: comma.into(),
+                });
+            }
+            let start = u32::from(last.text_range().start()) as usize;
+            let start_line = line_start(text, start);
+            let indent = if text[start_line..start].bytes().all(|byte| byte == b' ') {
+                start - start_line
+            } else {
+                close - line + 2
+            };
+            splices.push(Splice {
+                start: line,
+                end: line,
+                text: row(eol, indent, &entry),
+            });
+            return Ok(splices);
+        }
+        return Ok(vec![Splice {
+            start: end,
+            end,
+            text: format!("{comma} {entry}"),
+        }]);
+    }
+    let open = tokens()
+        .find(|node| node.kind() == SyntaxKind::LEFT_BRACE)
+        .ok_or_else(refused)?;
+    let at = u32::from(open.text_range().end()) as usize;
+    let entry = if text[at..].starts_with('#') {
+        format!("{entry} ")
+    } else {
+        entry
+    };
+    Ok(vec![Splice {
+        start: at,
+        end: at,
+        text: entry,
+    }])
+}
+
+fn remove_flow_entry(
+    text: &str,
+    entry: &MappingEntry,
+    parts: &EntryParts,
+    label: &str,
+) -> Result<Vec<Splice>, String> {
+    let syntax = entry
+        .key_node()
+        .and_then(|key| key.as_node()?.parent()?.parent())
+        .ok_or_else(|| format!("{label}无法定位 flow 条目，拒绝写入"))?;
+    let start = parts.header.key_start;
+    let end = parts.value.map_or(parts.header.end(), |(_, end)| end);
+    // Entries own the comma that follows them. For the last of several
+    // entries, remove the preceding separator and retain any trailing comma.
+    let owner = if syntax.next_sibling().is_some() {
+        syntax
+    } else {
+        syntax.prev_sibling().unwrap_or(syntax)
+    };
+    let separator = owner
+        .children_with_tokens()
+        .find(|node| node.kind() == SyntaxKind::COMMA)
+        .map(|node| u32::from(node.text_range().start()) as usize);
+    let erase = |start, end| {
+        keep_flow_comments(
+            text,
+            entry,
+            Splice {
+                start,
+                end,
+                text: String::new(),
+            },
+        )
+    };
+    if let Some(separator) = separator {
+        if separator < start && text[separator + 1..start].chars().all(is_inline_space) {
+            return Ok(vec![erase(separator, end)]);
+        }
+        if separator >= end && text[end..separator].chars().all(is_inline_space) {
+            let after = separator + 1;
+            let rest = text[after..].trim_start_matches(is_inline_space);
+            let after = if rest.starts_with(['#', '\r', '\n', '}']) {
+                after
+            } else {
+                text.len() - rest.len()
+            };
+            return Ok(vec![erase(start, after)]);
+        }
+        return Ok(vec![erase(start, end), erase(separator, separator + 1)]);
+    }
+    Ok(vec![erase(start, end)])
+}
+
+/// Flow separators can follow a comment on the next line. When an edit spans
+/// such a comment (for example inside a selector list), retain the trivia in
+/// place around it so neither the comment nor its terminating newline is lost.
+fn keep_flow_comments(text: &str, entry: &MappingEntry, mut splice: Splice) -> Splice {
+    if !text[splice.start..splice.end].contains('\n') {
+        return splice;
+    }
+    let Some(syntax) = entry
+        .key_node()
+        .and_then(|key| key.as_node()?.parent()?.parent())
+    else {
+        return splice;
+    };
+    let covered = || {
+        syntax.descendants_with_tokens().filter_map(|node| {
+            let token = node.into_token()?;
+            let range = token.text_range();
+            let start = u32::from(range.start()) as usize;
+            let end = u32::from(range.end()) as usize;
+            (splice.start <= start && end <= splice.end).then_some((token.kind(), start, end))
+        })
+    };
+    if covered().any(|(kind, _, _)| kind == SyntaxKind::COMMENT) {
+        for (kind, start, end) in covered() {
+            if matches!(
+                kind,
+                SyntaxKind::COMMENT
+                    | SyntaxKind::WHITESPACE
+                    | SyntaxKind::INDENT
+                    | SyntaxKind::NEWLINE
+            ) {
+                splice.text.push_str(&text[start..end]);
+            }
+        }
+    }
+    splice
 }
 
 // ---------- positions and line helpers (all offsets are byte offsets into `text`) ----------
@@ -1274,21 +1519,22 @@ fn entry_text(name: &str, value: &str) -> String {
     format!("{}: \"{}\"", key_text(name), value)
 }
 
-/// Block for a table that does not exist yet, appended at the end of the file.
-fn fresh_block(table: Table, name: &str, value: &str, eol: &str) -> String {
-    match table {
-        Table::ModelRoles => [
-            row(eol, 0, "modelRoles:"),
-            row(eol, 2, &entry_text(name, value)),
-        ]
-        .concat(),
-        Table::AgentModelOverrides => [
-            row(eol, 0, "task:"),
-            row(eol, 2, "agentModelOverrides:"),
-            row(eol, 4, &entry_text(name, value)),
-        ]
-        .concat(),
+fn flow_entries(keys: &[&str], name: &str, value: &str) -> String {
+    let mut entry = entry_text(name, value);
+    for key in keys.iter().rev() {
+        entry = format!("{key}: {{{entry}}}");
     }
+    entry
+}
+
+fn block_entries(keys: &[&str], name: &str, value: &str, mut indent: usize, eol: &str) -> String {
+    let mut block = String::new();
+    for key in keys {
+        block.push_str(&row(eol, indent, &format!("{key}:")));
+        indent += 2;
+    }
+    block.push_str(&row(eol, indent, &entry_text(name, value)));
+    block
 }
 
 fn is_comment_only(text: &str) -> bool {
@@ -2376,20 +2622,171 @@ mod tests {
     }
 
     #[test]
-    fn flow_tables_and_multiline_targets_are_refused() {
-        assert!(plan(
-            "modelRoles: {smol: a}\n",
-            &set(Table::ModelRoles, "smol", "b")
-        )
-        .is_err());
-        assert!(plan(
-            "task:\n  agentModelOverrides: {scout: a}\n",
-            &set(Table::AgentModelOverrides, "scout", "b"),
-        )
-        .is_err());
-        assert!(plan(
+    fn empty_override_flow_table_round_trips_the_dedicated_model() {
+        let before = "modelRoles:\r\n  smol: p/fast\r\ntask:\r\n  spawns: '*' # keep\r\n  agentModelOverrides: {} # managed\r\n  maxConcurrency: 2\r\n";
+        let added = before.replace("{}", "{i18n-flash: \"p/flash\"}");
+        assert_eq!(
+            plan(
+                before,
+                &set(Table::AgentModelOverrides, "i18n-flash", "p/flash")
+            ),
+            Ok(Some(added.clone()))
+        );
+        assert_eq!(
+            plan(&added, &remove(Table::AgentModelOverrides, "i18n-flash")),
+            Ok(Some(before.to_owned()))
+        );
+    }
+
+    #[test]
+    fn populated_flow_table_edits_keep_siblings_and_trailing_comma() {
+        let before = "{modelRoles: {smol: [p/a, p/b], fast: 'p/c',}, task: {spawns: '*'}} # end";
+        let updated = before.replace("[p/a, p/b]", "\"p/new\"");
+        assert_eq!(
+            plan(before, &set(Table::ModelRoles, "smol", "p/new")),
+            Ok(Some(updated.clone()))
+        );
+        let added = updated.replace("fast: 'p/c'", "fast: 'p/c', slow: \"p/slow\"");
+        assert_eq!(
+            plan(&updated, &set(Table::ModelRoles, "slow", "p/slow")),
+            Ok(Some(added.clone()))
+        );
+        assert_eq!(
+            plan(&added, &remove(Table::ModelRoles, "slow")),
+            Ok(Some(updated.clone()))
+        );
+        assert_eq!(
+            plan(&updated, &remove(Table::ModelRoles, "smol")),
+            Ok(Some(
+                "{modelRoles: {fast: 'p/c',}, task: {spawns: '*'}} # end".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn flow_parent_can_create_missing_tables_and_replace_nulls() {
+        let op = set(Table::AgentModelOverrides, "scout", "p/scout");
+        for (before, after) in [
+            (
+                "{} # root",
+                "{task: {agentModelOverrides: {scout: \"p/scout\"}}} # root",
+            ),
+            (
+                "--- null # root\r\n...\r\n",
+                "--- {task: {agentModelOverrides: {scout: \"p/scout\"}}} # root\r\n...\r\n",
+            ),
+            (
+                "{modelRoles: {}, task: {spawns: '*'}}\n",
+                "{modelRoles: {}, task: {spawns: '*', agentModelOverrides: {scout: \"p/scout\"}}}\n",
+            ),
+            (
+                "task: {agentModelOverrides, spawns: '*'}\n",
+                "task: {agentModelOverrides: {scout: \"p/scout\"}, spawns: '*'}\n",
+            ),
+            (
+                "task: null # unset\r\nother: {}\r\n",
+                "task: {agentModelOverrides: {scout: \"p/scout\"}} # unset\r\nother: {}\r\n",
+            ),
+            (
+                "task:\n  agentModelOverrides: ~ # unset\n  spawns: '*'\n",
+                "task:\n  agentModelOverrides: {scout: \"p/scout\"} # unset\n  spawns: '*'\n",
+            ),
+            (
+                "{\"task\":{\"agentModelOverrides\":{}},\"keep\":1}\n",
+                "{\"task\":{\"agentModelOverrides\":{scout: \"p/scout\"}},\"keep\":1}\n",
+            ),
+            (
+                "defaults: &shared {spawns: '*'}\nelsewhere: *shared\ntask: {}\n",
+                "defaults: &shared {spawns: '*'}\nelsewhere: *shared\ntask: {agentModelOverrides: {scout: \"p/scout\"}}\n",
+            ),
+        ] {
+            assert_eq!(plan(before, &op), Ok(Some(after.into())), "{before}");
+        }
+        assert_eq!(
+            plan(
+                "modelRoles: NULL # unset\n",
+                &set(Table::ModelRoles, "smol", "p/fast")
+            ),
+            Ok(Some("modelRoles: {smol: \"p/fast\"} # unset\n".into()))
+        );
+    }
+
+    #[test]
+    fn multiline_flow_edits_keep_comment_bytes_and_crlf() {
+        let before = "task: {\r\n  agentModelOverrides: {\r\n    # first\r\n    scout: 'p/a', # scout\r\n    helper: 'p/b' # helper\r\n  },\r\n  spawns: '*' # sibling\r\n}\r\n";
+        let added = before.replace(
+            "'p/b' # helper\r\n",
+            "'p/b', # helper\r\n    worker: \"p/c\"\r\n",
+        );
+        assert_eq!(
+            plan(before, &set(Table::AgentModelOverrides, "worker", "p/c")),
+            Ok(Some(added))
+        );
+        let removed = before.replace("scout: 'p/a',", "");
+        assert_eq!(
+            plan(before, &remove(Table::AgentModelOverrides, "scout")),
+            Ok(Some(removed))
+        );
+        let only = "modelRoles: {\r\n  # first\r\n  smol: p/fast, # inline\r\n} # tail\r\n";
+        assert_eq!(
+            plan(only, &remove(Table::ModelRoles, "smol")),
+            Ok(Some(
+                "modelRoles: {\r\n  # first\r\n   # inline\r\n} # tail\r\n".into()
+            ))
+        );
+        assert_eq!(
+            plan(
+                "modelRoles: { old: # still unset\n }",
+                &set(Table::ModelRoles, "smol", "p/fast")
+            ),
+            Ok(Some(
+                "modelRoles: { old: , # still unset\n   smol: \"p/fast\"\n }".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn changing_or_removing_a_flow_selector_list_keeps_its_comments() {
+        let before =
+            "modelRoles: {\r\n  smol: [p/a, # preferred\r\n    p/b],\r\n  other: p/x\r\n}\r\n";
+        let list = "smol: [p/a, # preferred\r\n    p/b],";
+        assert_eq!(
+            plan(before, &set(Table::ModelRoles, "smol", "p/fast")),
+            Ok(Some(
+                before.replace(list, "smol: \"p/fast\"  # preferred\r\n    ,")
+            ))
+        );
+        assert_eq!(
+            plan(before, &remove(Table::ModelRoles, "smol")),
+            Ok(Some(before.replace(list, "  # preferred\r\n    ")))
+        );
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_tables_and_multiline_targets_are_refused() {
+        for before in [
+            "modelRoles: []\n",
+            "modelRoles: 'null'\n",
+            "modelRoles: {smol: {not: a selector}}\n",
+            "modelRoles: &shared {}\nother: *shared\n",
+            "defaults: &shared {smol: p/fast}\nmodelRoles: *shared\n",
+            "defaults: &shared {smol: p/fast}\nmodelRoles: {<<: *shared, smol: p/other}\n",
+            "modelRoles: {smol: p/a, smol: p/b}\n",
+            "modelRoles: {smol: &fast p/fast, other: *fast}\n",
             "modelRoles:\n  smol: |\n    a\n    b\n",
-            &set(Table::ModelRoles, "smol", "b"),
+        ] {
+            assert!(
+                plan(before, &set(Table::ModelRoles, "smol", "p/new")).is_err(),
+                "{before}"
+            );
+            assert!(
+                plan(before, &remove(Table::ModelRoles, "smol")).is_err(),
+                "{before}"
+            );
+        }
+        assert!(plan(
+            "task: {agentModelOverrides: false}\n",
+            &set(Table::AgentModelOverrides, "scout", "p/scout")
         )
         .is_err());
     }
@@ -2595,7 +2992,7 @@ mod tests {
         let project = root.join("repo");
         fs::create_dir_all(&agent_dir).expect("agent dir");
         fs::create_dir_all(project.join(".omp/agents")).expect("project agents dir");
-        let global_before = "theme: dark\nmodelRoles:\n  smol: \"g/fast\" # keep\n";
+        let global_before = "theme: dark\nmodelRoles:\n  smol: \"g/fast\" # keep\ntask:\n  spawns: '*'\n  agentModelOverrides: {} # keep table\n";
         fs::write(agent_dir.join("config.yml"), global_before).expect("global fixture");
         fs::write(
             project.join(".omp/agents/proj.md"),
@@ -2619,10 +3016,18 @@ mod tests {
             fs::read_to_string(agent_dir.join("config.yml")).expect("global file"),
             global_before
         );
+        let op =
+            parse_op("agentModelOverrides", "scout", Some("p/scout".into())).expect("override");
+        write_edit(&ctx, Scope::Global, &op).expect("global override");
+        assert_eq!(
+            fs::read_to_string(agent_dir.join("config.yml")).expect("global file"),
+            global_before.replace("{}", "{scout: \"p/scout\"}")
+        );
 
         let snapshot = build_snapshot(&ctx, Some("anthropic/session")).expect("snapshot");
         let json = serde_json::to_value(&snapshot).expect("json");
         assert_eq!(json["global"]["modelRoles"]["smol"], "g/fast");
+        assert_eq!(json["global"]["agentModelOverrides"]["scout"], "p/scout");
         assert_eq!(json["project"]["modelRoles"]["smol"], choice);
         let agents = json["agents"].as_array().expect("agents array");
         let proj = agents
@@ -2638,6 +3043,8 @@ mod tests {
             .find(|agent| agent["name"] == "scout")
             .expect("bundled scout discovered");
         assert_eq!(scout["source"], "builtin");
+        assert_eq!(scout["effectiveModel"], "p/scout");
+        assert_eq!(scout["effectiveSource"], "override");
     }
 
     fn batch_project_dir(tag: &str) -> PathBuf {

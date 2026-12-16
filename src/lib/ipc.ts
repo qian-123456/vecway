@@ -839,10 +839,26 @@ export const ompModelRolesSet = (
 	sessionModel: string | null,
 ) => invoke<ModelRoleSnapshot>("omp_model_roles_set", { cwd, scope, table, name, value, sessionModel });
 
+export type ModelRoleDefinitionChange =
+	| { action: "rename"; to: string }
+	| { action: "delete"; replacement?: string }
+	| { action: "reset" };
+
+export interface ModelRoleDefinitionPreview {
+	files: { path: string; changes: string[] }[];
+	blockers: string[];
+	canReplace: boolean;
+	token: string;
+}
+
+export const ompModelRoleDefinitionPreview = (
+	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: ModelRoleDefinitionChange,
+) => invoke<ModelRoleDefinitionPreview>("omp_model_role_definition_preview", { cwd, scope, name, expected, change });
+
 export const ompModelRoleDefinitionChange = (
-	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: DefinitionChange,
-	sessionModel: string | null,
-) => invoke<ModelRoleSnapshot>("omp_model_role_definition_change", { cwd, scope, name, expected, change, sessionModel });
+	cwd: string | null, scope: "global" | "project", name: string, expected: string, change: ModelRoleDefinitionChange,
+	sessionModel: string | null, token?: string,
+) => invoke<ModelRoleSnapshot>("omp_model_role_definition_change", { cwd, scope, name, expected, change, sessionModel, token });
 
 export const ompFallbackChainsRead = (cwd: string | null) =>
 	invoke<FallbackChainSnapshot>("omp_fallback_chains_read", { cwd });

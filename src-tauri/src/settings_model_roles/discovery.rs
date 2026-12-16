@@ -101,7 +101,7 @@ pub fn discover_agents_with_configs(
 }
 
 fn discover_agents_with(ctx: &DiscoveryCtx, config: ConfigFiles) -> Vec<DiscoveredAgent> {
-    let sources = agent_sources(ctx, config);
+    let sources = agent_sources(ctx, config, &crate::settings_plugins::user_plugins_root());
     let mut seen = HashSet::new();
     let mut agents = Vec::new();
     for source in &sources {
@@ -125,9 +125,20 @@ fn discover_agents_with(ctx: &DiscoveryCtx, config: ConfigFiles) -> Vec<Discover
 }
 
 pub(super) fn reference_dirs(ctx: &DiscoveryCtx, loaded: LoadedConfigs<'_>) -> Vec<PathBuf> {
-    agent_sources(ctx, ConfigFiles::from_loaded(loaded))
+    role_reference_dirs(ctx, loaded, &crate::settings_plugins::user_plugins_root())
         .into_iter()
-        .map(|source| source.dir)
+        .map(|(dir, _)| dir)
+        .collect()
+}
+
+pub(super) fn role_reference_dirs(
+    ctx: &DiscoveryCtx,
+    loaded: LoadedConfigs<'_>,
+    plugin_root: &Path,
+) -> Vec<(PathBuf, bool)> {
+    agent_sources(ctx, ConfigFiles::from_loaded(loaded), plugin_root)
+        .into_iter()
+        .map(|source| (source.dir, source.ignore_model))
         .collect()
 }
 
@@ -135,14 +146,13 @@ pub(super) fn is_builtin_agent(name: &str) -> bool {
     BUILTIN_AGENTS.iter().any(|(id, _)| *id == name)
 }
 
-fn agent_sources(ctx: &DiscoveryCtx, mut config: ConfigFiles) -> Vec<AgentDir> {
+fn agent_sources(ctx: &DiscoveryCtx, mut config: ConfigFiles, plugin_root: &Path) -> Vec<AgentDir> {
     let cwd = ctx.project_dir.as_deref();
     let disabled = provider_ids(config.pick(ConfigKey::DisabledProviders), cwd, &ctx.home);
     let enabled = provider_ids(config.pick(ConfigKey::EnabledProviders), cwd, &ctx.home);
     let extensions = config.pick(ConfigKey::Extensions);
 
-    let catalog =
-        crate::settings_plugins::scan_plugins(&crate::settings_plugins::user_plugins_root(), cwd);
+    let catalog = crate::settings_plugins::scan_plugins(plugin_root, cwd);
     let omp_plugins_root = catalog
         .roots
         .iter()

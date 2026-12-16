@@ -19,10 +19,9 @@ import { NativeSelect } from "../../components/NativeSelect";
 import { errMsg } from "../../lib/dialogs";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
-import type { DefinitionChange } from "../../lib/ipc";
+import type { ModelRoleDefinitionChange, ModelRoleDefinitionPreview } from "../../lib/ipc";
 import { isServiceModelRole, modelRoleCompatibility, useModelKindCatalog } from "../../stores/modelKinds";
 import {
-	agentFallbackRole,
 	type AssignmentRow,
 	type AssignmentScope,
 	type AssignmentTable,
@@ -34,7 +33,7 @@ import {
 import { splitRoleValue } from "./modelRoles";
 import { Button, Chip, MODEL_PICKER_BUTTON_CLASS } from "./ui";
 import { ServiceRoleModelSelect } from "./ServiceRoleModelSelect";
-import { DefinitionActions } from "./DefinitionActions";
+import { RoleDefinitionActions } from "./RoleDefinitionActions";
 import { useSettingsNav } from "./settingsNav";
 
 /** Shared state and actions for the table (owned by AgentModelAssignmentsPanel). */
@@ -55,7 +54,8 @@ export interface AssignmentContext {
 	/** A backend write is queued or running; every control is locked. */
 	busy: boolean;
 	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
-	changeDefinition: (name: string, expected: string, change: DefinitionChange) => Promise<void>;
+	previewDefinition: (name: string, expected: string, change: ModelRoleDefinitionChange) => Promise<ModelRoleDefinitionPreview>;
+	changeDefinition: (name: string, expected: string, change: ModelRoleDefinitionChange, token: string) => Promise<void>;
 	/** Role map for the shown scope (global, or project merged over global). */
 	roles: Record<string, string>;
 	/** Callers of each role in the shown scope (`roleUsers`): agents, other roles, `cycleOrder`. */
@@ -262,7 +262,7 @@ function CustomRoleUsage({ name, users, code }: { name: string; users: readonly 
 			{users.length > 0 ? (
 				<div className="text-[var(--text-muted)]">{t("settingsModels.customRoleUsersList", { users: users.join(t("settingsModels.listSep")) })}</div>
 			) : (
-				<div className="text-[var(--status-warning)]">{t("settingsModels.customRoleNoUsers")}</div>
+				<div className="text-[var(--text-muted)]">{t("settingsModels.customRoleNoUsers")}</div>
 			)}
 			<div className="text-[var(--text-dim)]">
 				{richT(t, "settingsModels.customRoleUsageExplainer", { role: code(`@${name}`), model: code(`model: "@${name}"`) })}
@@ -300,15 +300,21 @@ function RowEditor({
 	const committed = isAgent ? (project ? row.projectOverride : row.globalOverride) : project ? row.projectValue : row.globalValue;
 	const shown = isAgent ? (row.steps[0]?.value ?? null) : project ? row.projectValue : row.globalValue;
 	const pinned = isLiteral(shown);
-	const fallback = isAgent ? agentFallbackRole(row) : "";
-	// Neither way is "in use" while nothing is set: an unset row must not look like it picked a role.
-	const mode: "pinned" | "reuse" | "none" = pinned
-		? "pinned"
-		: shown !== null
-			? "reuse"
-			: isAgent && row.effective.level !== 4 && row.effective.model
-				? "reuse"
-				: "none";
+	const selected = isAgent ? committed : shown;
+	const alias = selected?.startsWith("@") ? selected : "";
+	// The global override survives clearing the project layer. Otherwise use the same
+	// resolved priority steps as the collapsed row, starting at the agent declaration.
+	const fallThrough = isAgent ? row.steps.find((step) =>
+		(step.level !== 1 || (project && step.layer === "global")) &&
+		(step.model !== null || step.error !== null || step.level === 4)
+	) : undefined;
+	const activeOverride = row.steps[0];
+	const explicitRoleActive = alias !== "" && row.effective.level === 1 && activeOverride?.layer === ctx.scope;
+	const fallbackRoleActive = alias === "" && row.effective.level === fallThrough?.level &&
+		(fallThrough?.level === 3 || row.effective.via !== null);
+	const usesRole = isAgent
+		? !pinned && row.effective.model !== null && (explicitRoleActive || fallbackRoleActive)
+		: shown !== null && !pinned;
 
 	const literal = useSave(ctx, table, row.name);
 	const reuse = useSave(ctx, table, row.name);
@@ -330,36 +336,37 @@ function RowEditor({
 
 	const pickRole = (v: string) => {
 		if (reuse.locked) return;
-		const next = v === fallback ? null : v;
+		const next = v === "" ? null : v;
 		if (next === committed) return;
 		if (!isAgent && next === null) return;
 		// Missing catalog data cannot establish that a new alias is safe for a service runner.
-		// Existing aliases remain visible; built-in roles reset via DefinitionActions.
+		// Existing aliases remain visible and built-in roles can still be reset.
 		if (next !== null && aliasCatalogUnavailable) return;
 		if (next !== null && incompatible(choices.find((choice) => `@${choice.name}` === next)?.model ?? null)) {
 			toast.error(t("settingsModels.servicePickerIncompatibleError"));
 			return;
 		}
-		void reuse.run(next, next === null ? t("settingsModels.restoredDefault") : t("settingsModels.savedWithScope", { scope: reuse.scopeLabel }));
+		void reuse.run(next, next === null ? t("settingsModels.clearedToast") : t("settingsModels.savedWithScope", { scope: reuse.scopeLabel }));
 	};
 
 	const roleChoices = choices.filter((c) => (c.name !== row.name || isAgent) && !incompatible(c.model));
-	const reuseValue = pinned ? "" : shown !== null && shown.startsWith("@") ? shown : fallback;
-	const known = new Set(roleChoices.map((c) => `@${c.name}`));
-	const verbatim = !pinned && shown !== null && shown.startsWith("@") && !known.has(shown);
-	const tagOf = (v: string): string => {
-		if (!isAgent || v !== fallback) return "";
-		if (row.agentSource === "builtin" && row.declared === v) return t("settingsModels.tagFactory");
-		if (row.declared === v) return t("settingsModels.tagDeclared");
-		return v === "@task" ? t("settingsModels.tagTaskDefault") : "";
-	};
-	const noneLabel = ctx.scope === "project" && !isAgent ? t("settingsModels.noneInheritGlobal") : t("common.none");
+	const verbatim = alias !== "" && !roleChoices.some((choice) => `@${choice.name}` === alias);
+	let noneLabel = project ? t("settingsModels.noneInheritGlobal") : t("common.none");
+	if (fallThrough) {
+		const { level, value, model, error } = fallThrough;
+		const resolved = error ?? model ?? t("settingsModels.notSet");
+		const detail = value && value !== resolved ? `${value} → ${resolved}` : resolved;
+		if (level === 1) noneLabel = t("settingsModels.agentFallbackGlobal", { detail });
+		else if (level === 2) noneLabel = t("settingsModels.agentFallbackDeclared", { detail });
+		else if (level === 3) noneLabel = t("settingsModels.agentFallbackTask", { detail: error ?? model ?? detail });
+		else noneLabel = model ? t("settingsModels.followSessionModel", { model }) : t(ctx.sessionSelected ? "settingsModels.followSessionUnset" : "settingsModels.followSessionNoSession");
+	}
 	const scopeLabel = scopeLabelOf(ctx, t);
 	const subject = isAgent ? t("settingsModels.subjectAgent", { name: row.name }) : t("settingsModels.subjectRole", { name: row.name });
 
 	return (
 		<div className="space-y-1.5">
-			<Step win={mode === "pinned"} label={t("settingsModels.stepDedicated")}>
+			<Step win={pinned && (!isAgent || row.effective.level === 1)} label={t("settingsModels.stepDedicated")}>
 				<div className="min-w-0 max-w-full flex-1">
 					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
 						{serviceRole !== null ? (
@@ -405,31 +412,29 @@ function RowEditor({
 					<StatusSlot state={literal.state} />
 				</div>
 			</Step>
-			<Step win={mode === "reuse"} label={t("settingsModels.stepReuse")}>
+			<Step win={usesRole} label={t("settingsModels.stepReuse")}>
 				<div className="min-w-0 max-w-full flex-1">
 					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
 						<NativeSelect
 							aria-label={t("settingsModels.reuseRoleAria", { subject, scope: scopeLabel })}
-							value={reuseValue}
+							value={alias}
 							disabled={reuse.locked}
 							onChange={(e) => pickRole(e.target.value)}
 							className="text-[11px]"
 							containerClassName="w-full max-w-[340px]"
 						>
-							{(!isAgent || pinned) && <option value="" disabled={!isAgent}>{noneLabel}</option>}
+							<option value="" disabled={!isAgent}>{noneLabel}</option>
 							{roleChoices.map((c) => {
 								const v = `@${c.name}`;
 								return (
-									<option key={c.name} value={v} disabled={aliasCatalogUnavailable && v !== reuseValue}>
-										{v}
-										{tagOf(v)} → {c.model ?? t("settingsModels.notSet")}
+									<option key={c.name} value={v} disabled={aliasCatalogUnavailable && v !== alias}>
+										{v} → {c.model ?? t("settingsModels.notSet")}
 									</option>
 								);
 							})}
-							{verbatim && shown !== null && (
-								<option value={shown}>
-									{shown}
-									{row.effective.model ? ` → ${row.effective.model}` : ""}
+							{verbatim && (
+								<option value={alias}>
+									{alias}{alias === shown && (!isAgent || row.effective.level === 1) && row.effective.model ? ` → ${row.effective.model}` : ""}
 								</option>
 							)}
 						</NativeSelect>
@@ -453,14 +458,18 @@ function RowEditor({
 			</Step>
 			{infoOpen && <InfoPanel row={row} ctx={ctx} />}
 			{!isAgent && committed !== null && (
-				<DefinitionActions
-					key={`${ctx.scope}:${ctx.projectPath ?? ""}:${row.name}`}
+				<RoleDefinitionActions
+					key={`${ctx.scope}:${ctx.projectPath ?? ""}:${ctx.projectCwd ?? ""}:${row.name}`}
 					subject={subject}
 					name={row.name}
 					builtin={row.group !== "custom"}
 					inherits={project && row.globalValue !== null}
-					locked={ctx.busy}
-					change={(op) => ctx.changeDefinition(row.name, committed, op)}
+					scopeLabel={scopeLabel}
+					locked={literal.locked || reuse.locked}
+					choices={roleChoices.filter((choice) => choice.model !== null)}
+					expected={committed}
+					preview={(op, expected) => ctx.previewDefinition(row.name, expected, op)}
+					change={(op, expected, token) => ctx.changeDefinition(row.name, expected, op, token)}
 				/>
 			)}
 		</div>
@@ -523,12 +532,12 @@ function Summary({ row, ctx }: { row: AssignmentRow; ctx: AssignmentContext }) {
 	);
 }
 
-/** Collapsed custom-role badge: who calls it, or a warning that nothing does. */
+/** Collapsed custom-role badge summarizes the references visible in this view. */
 function UsageChip({ users }: { users: readonly string[] }) {
 	const { t } = useT();
 	if (users.length === 0) {
 		return (
-			<Chip tone="warning" title={t("settingsModels.unreferencedRoleTitle")}>
+			<Chip title={t("settingsModels.unreferencedRoleTitle")}>
 				{t("settingsModels.unreferencedRoleBadge")}
 			</Chip>
 		);

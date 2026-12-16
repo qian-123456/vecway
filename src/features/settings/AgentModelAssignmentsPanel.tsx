@@ -11,7 +11,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useT } from "../../stores/language";
 import type { ModelRoleLayer, ModelRoleSnapshot } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
-import { type DefinitionChange, ompModelRoleDefinitionChange, ompModelRolesRead, ompModelRolesSet } from "../../lib/ipc";
+import { type ModelRoleDefinitionChange, type ModelRoleDefinitionPreview, ompModelRoleDefinitionChange, ompModelRoleDefinitionPreview, ompModelRolesRead, ompModelRolesSet } from "../../lib/ipc";
 import type { ModelOption } from "../../lib/models";
 import { toast } from "../../lib/toast";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
@@ -37,7 +37,8 @@ interface ModelRoleState {
 	writing: boolean;
 	reload: () => void;
 	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
-	changeDefinition: (scope: AssignmentScope, name: string, expected: string, change: DefinitionChange) => Promise<void>;
+	previewDefinition: (scope: AssignmentScope, name: string, expected: string, change: ModelRoleDefinitionChange) => Promise<ModelRoleDefinitionPreview>;
+	changeDefinition: (scope: AssignmentScope, name: string, expected: string, change: ModelRoleDefinitionChange, token: string) => Promise<void>;
 }
 
 /** Cache key of one read: the project whose layers it read plus the session model it resolved with. */
@@ -151,11 +152,26 @@ function useModelRoleState(
 	);
 	const write: ModelRoleState["write"] = useCallback((scope, table, name, value) =>
 		mutate(() => ompModelRolesSet(cwd, scope, table, name, value, sessionModel)), [mutate, cwd, sessionModel]);
-	const changeDefinition: ModelRoleState["changeDefinition"] = useCallback((scope, name, expected, change) =>
-		mutate(async () => {
-			const next = await ompModelRoleDefinitionChange(cwd ?? prefetchCwd, scope, name, expected, change, sessionModel);
-			return cwd === null && next.project ? ompModelRolesRead(null, sessionModel) : next;
-		}), [mutate, cwd, prefetchCwd, sessionModel]);
+	const definitionCwd = cwd ?? prefetchCwd;
+	const previewDefinition: ModelRoleState["previewDefinition"] = useCallback(async (scope, name, expected, change) => {
+		try {
+			return await enqueue(() => ompModelRoleDefinitionPreview(definitionCwd, scope, name, expected, change));
+		} catch (e) {
+			refresh();
+			throw e;
+		}
+	}, [enqueue, definitionCwd, refresh]);
+	const changeDefinition: ModelRoleState["changeDefinition"] = useCallback(async (scope, name, expected, change, token) => {
+		try {
+			await mutate(async () => {
+				const next = await ompModelRoleDefinitionChange(definitionCwd, scope, name, expected, change, sessionModel, token);
+				return cwd === null && next.project ? ompModelRolesRead(null, sessionModel) : next;
+			});
+		} catch (e) {
+			refresh();
+			throw e;
+		}
+	}, [mutate, cwd, definitionCwd, sessionModel, refresh]);
 
 	return {
 		snapshot: snapshots[key] ?? null,
@@ -164,6 +180,7 @@ function useModelRoleState(
 		writing: writes > 0,
 		reload: refresh,
 		write,
+		previewDefinition,
 		changeDefinition,
 	};
 }
@@ -192,7 +209,7 @@ export function AgentModelAssignmentsPanel({
 	const { scope, projectPath, projectName, pick } = roleScope;
 	// The scope the user can flip to next; warming its read keeps that flip from blanking the table.
 	const otherCwd = scope === "global" ? pick : null;
-	const { snapshot, loading, error, writing, reload, write, changeDefinition } = useModelRoleState(projectPath, sessionModel, otherCwd);
+	const { snapshot, loading, error, writing, reload, write, previewDefinition, changeDefinition } = useModelRoleState(projectPath, sessionModel, otherCwd);
 	// Height of the last rendered table, reserved by the loader so the card never collapses.
 	const tableRef = useRef<HTMLDivElement>(null);
 	const [tableHeight, setTableHeight] = useState<number | undefined>(undefined);
@@ -265,7 +282,8 @@ export function AgentModelAssignmentsPanel({
 		projectCwd: pick,
 		busy: writing,
 		write: guardedWrite,
-		changeDefinition: (name, expected, change) => changeDefinition(scope, name, expected, change),
+		previewDefinition: (name, expected, change) => previewDefinition(scope, name, expected, change),
+		changeDefinition: (name, expected, change, token) => changeDefinition(scope, name, expected, change, token),
 		roles: projectLayer ? { ...globalRoles, ...projectLayer.modelRoles } : globalRoles,
 		roleUsers: users,
 	};

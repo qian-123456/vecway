@@ -458,10 +458,3 @@ export function buildAssignmentRows(input: {
 	];
 }
 
-/** The @role chosen by "复用角色模型" when nothing is overridden: the agent's declared role, else "@task". */
-export function agentFallbackRole(row: AssignmentRow): string {
-	for (const candidate of splitCandidates(row.declared ?? "")) {
-		if (candidate.startsWith("@")) return `@${splitLevel(candidate.slice(1)).name}`;
-	}
-	return "@task";
-}

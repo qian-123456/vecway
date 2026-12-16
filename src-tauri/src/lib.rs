@@ -801,7 +801,8 @@ pub fn run() {
             settings::omp_project_config_read,
             settings_model_roles::omp_model_roles_read,
             settings_model_roles::omp_model_roles_set,
-            settings_model_roles::definitions::omp_model_role_definition_change,
+            settings_model_roles::definitions::role_migration::omp_model_role_definition_preview,
+            settings_model_roles::definitions::role_migration::omp_model_role_definition_change,
             settings_model_roles::omp_fallback_chains_read,
             settings_model_roles::omp_fallback_chains_set,
             // D — bulk model replace (全局批量替换模型)

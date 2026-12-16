@@ -13,10 +13,6 @@ import { type AssignmentContext, RoleAssignmentTable } from "./ModelRoleTables";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})), emit: vi.fn() }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(() => Promise.resolve("0.0.0-test")) }));
-vi.mock("../../lib/dialogs", async (importOriginal) => ({
-	...(await importOriginal<object>()),
-	confirmDialog: vi.fn(async () => true),
-}));
 
 const writes = vi.fn();
 const definitionChanges = vi.fn();
@@ -85,6 +81,10 @@ function Harness({
 			writes(targetScope, table, name, value);
 			updateRole(targetScope, name, value);
 		},
+		previewDefinition: async (name) => ({
+			files: [{ path: "/repo/alpha/.omp/config.yml", changes: [`移除 modelRoles.${name}`] }],
+			blockers: [], canReplace: false, token: "reset-preview",
+		}),
 		changeDefinition: async (name, expected, change) => {
 			definitionChanges(scope, name, expected, change);
 			if (change.action !== "reset") throw new Error("Expected a built-in role reset");
@@ -196,6 +196,7 @@ describe("service role model selection", () => {
 		render(<Harness scope="project" globalRoles={{ image: "catalog/paint" }} projectRoles={{ image: "old/unknown:high" }} />);
 		const row = expand("image");
 		fireEvent.click(within(row).getByRole("button", { name: "恢复全局继承" }));
+		fireEvent.click(await within(row).findByRole("button", { name: "确认变更" }));
 		await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", "old/unknown:high", { action: "reset" }));
 		expect(writes).not.toHaveBeenCalled();
 		expect(row.textContent).toContain("catalog/paint");
@@ -243,6 +244,7 @@ describe("service role model selection", () => {
 			fireEvent.change(select, { target: { value: "@speech" } });
 			expect(writes).not.toHaveBeenCalled();
 			fireEvent.click(within(row).getByRole("button", { name: "恢复默认" }));
+			fireEvent.click(await within(row).findByRole("button", { name: "确认变更" }));
 			await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("global", "image", "@saved", { action: "reset" }));
 			expect(writes).not.toHaveBeenCalled();
 			expect(select.value).toBe("");
@@ -257,6 +259,7 @@ describe("service role model selection", () => {
 				expect(select.value).toBe(stored);
 			}
 			fireEvent.click(within(row).getByRole("button", { name: "恢复全局继承" }));
+			fireEvent.click(await within(row).findByRole("button", { name: "确认变更" }));
 			await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", stored, { action: "reset" }));
 			expect(writes).not.toHaveBeenCalled();
 			expect(within(row).getByText("catalog/paint")).toBeTruthy();
