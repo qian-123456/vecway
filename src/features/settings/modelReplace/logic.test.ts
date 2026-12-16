@@ -554,6 +554,20 @@ describe("buildPlan value rows", () => {
 });
 
 describe("buildPlan fallback chains", () => {
+	it("preserves a spaced provider in both directions without disturbing adjacent models", () => {
+		const oldModel = "sub2-fast/gpt-6.2-astra";
+		const newModel = "聪明 AI-散户/gpt-6.3-astra";
+		for (const [fromModel, toModel] of [[oldModel, newModel], [newModel, oldModel]]) {
+			const before = [OPUS, fromModel];
+			const scan = scanOf([], { backend: before });
+			expect(buildOverview(scan, null).map(({ selector }) => selector)).toContain(fromModel);
+			const plan = buildPlan({ scan, fromModel, toModel, level: null, entries: null });
+			expect(plan.rows.map((row) => chainChanges(row.edit))).toEqual([
+				[{ key: "backend", before, after: [OPUS, toModel] }],
+			]);
+		}
+	});
+
 	it("replaces items and dedupes, keeping the key", () => {
 		const scan = scanOf([], { default: [`${OPUS}:high`, OPUS, "@smol"] });
 		const plan = buildPlan({ scan, fromModel: OPUS, toModel: SMOL, level: null, entries: null });

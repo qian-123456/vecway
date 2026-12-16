@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelOption } from "../../lib/models";
 import { useModelCatalog } from "../../stores/modelCatalog";
 import { FallbackChainEditor } from "./FallbackChainEditor";
+import { ModelRulesSection } from "./ModelRulesSection";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.reject(new Error("no tauri"))) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})), emit: vi.fn() }));
@@ -19,7 +20,7 @@ const MOCK_MODELS: ModelOption[] = [
 		thinking: ["minimal", "low", "medium", "high", "xhigh", "max"],
 	},
 	{
-		provider: "zzz-pro",
+		provider: "ZZZ Pro",
 		id: "gpt-5.6-luna",
 		name: "GPT 5.6 Luna",
 		thinking: ["minimal", "low", "medium", "high", "xhigh", "max"],
@@ -74,10 +75,10 @@ function pickInRow(currentLabel: string, query: string) {
 
 describe("FallbackChainEditor grouped model picker", () => {
 	it("shows the selector on the picker button and keeps the thinking level in its own select", () => {
-		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh", "zzz-pro/gpt-5.6-luna:xhigh"]);
+		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh", "ZZZ Pro/gpt-5.6-luna:xhigh"]);
 		expect(screen.queryByPlaceholderText(/供应商\/模型/)).toBeNull();
 		expect(screen.getByRole("button", { name: "sub2api-gpt-pro/gpt-5.6-luna" })).toBeTruthy();
-		expect(screen.getByRole("button", { name: "zzz-pro/gpt-5.6-luna" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "ZZZ Pro/gpt-5.6-luna" })).toBeTruthy();
 		const selects = thinkingSelects();
 		expect(selects).toHaveLength(2);
 		expect(selects.map((s) => s.value)).toEqual(["xhigh", "xhigh"]);
@@ -94,11 +95,11 @@ describe("FallbackChainEditor grouped model picker", () => {
 	it("picking another model in the grouped picker keeps the chosen thinking level", async () => {
 		const onWrite = vi.fn().mockResolvedValue(undefined);
 		renderEditor(["sub2api-gpt-pro/gpt-5.6-luna:xhigh"], onWrite);
-		pickInRow("sub2api-gpt-pro/gpt-5.6-luna", "zzz-pro");
-		expect(screen.getByRole("button", { name: "zzz-pro/gpt-5.6-luna" })).toBeTruthy();
+		pickInRow("sub2api-gpt-pro/gpt-5.6-luna", "ZZZ Pro");
+		expect(screen.getByRole("button", { name: "ZZZ Pro/gpt-5.6-luna" })).toBeTruthy();
 		expect(thinkingSelects()[0].value).toBe("xhigh");
 		fireEvent.click(screen.getByRole("button", { name: "应用" }));
-		await waitFor(() => expect(onWrite).toHaveBeenLastCalledWith(KEY, ["zzz-pro/gpt-5.6-luna:xhigh"]));
+		await waitFor(() => expect(onWrite).toHaveBeenLastCalledWith(KEY, ["ZZZ Pro/gpt-5.6-luna:xhigh"]));
 	});
 
 	it("offers the picked model's own catalog thinking levels", () => {
@@ -108,10 +109,33 @@ describe("FallbackChainEditor grouped model picker", () => {
 		expect(levels).toEqual(["", "off", "low", "medium", "high"]);
 	});
 
+	it("applies manually entered model and wildcard selectors with a spaced provider unchanged", async () => {
+		const onWrite = vi.fn().mockResolvedValue(undefined);
+		renderEditor(undefined, onWrite);
+		pickInRow("添加备用模型", "Private Gateway/org/gpt-5:high");
+		pickInRow("添加备用模型", "Private Gateway/org/*");
+		fireEvent.click(screen.getByRole("button", { name: "应用" }));
+		await waitFor(() => expect(onWrite).toHaveBeenCalledWith(KEY, ["Private Gateway/org/gpt-5:high", "Private Gateway/org/*"]));
+	});
+
 	it("writes an explicit empty list when disabling an unset chain", async () => {
 		const onWrite = vi.fn().mockResolvedValue(undefined);
 		renderEditor(undefined, onWrite);
 		fireEvent.click(screen.getByRole("radio", { name: "不回退" }));
 		await waitFor(() => expect(onWrite).toHaveBeenCalledWith(KEY, []));
 	});
+});
+
+describe("ModelRulesSection", () => {
+	it.each(["Private Gateway/org/gpt-5", "Private Gateway/*", "Private Gateway/org/*"])(
+		"saves the manually entered rule key %s unchanged",
+		async (key) => {
+			const onWrite = vi.fn().mockResolvedValue(undefined);
+			useModelCatalog.setState({ loading: false, refresh: async () => {} });
+			render(<ModelRulesSection chains={{}} inherited={null} models={MOCK_MODELS} roleIds={[]} query="" onWrite={onWrite} />);
+			pickInRow("选择要设规则的模型", key);
+			fireEvent.click(screen.getByRole("radio", { name: "不回退" }));
+			await waitFor(() => expect(onWrite).toHaveBeenCalledWith(key, []));
+		},
+	);
 });

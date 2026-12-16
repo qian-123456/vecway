@@ -231,9 +231,9 @@ describe("splitChainEntry / formatChainEntry", () => {
 
 describe("wildcards", () => {
 	it("parses provider and prefixed wildcards", () => {
-		expect(parseWildcard("openai/*")).toEqual({ provider: "openai", prefix: "" });
-		expect(parseWildcard("openrouter/google/*")).toEqual({ provider: "openrouter", prefix: "google" });
-		expect(parseWildcard("openrouter/a/b/*")).toEqual({ provider: "openrouter", prefix: "a/b" });
+		expect(parseWildcard("My Provider/*")).toEqual({ provider: "My Provider", prefix: "" });
+		expect(parseWildcard("My Provider/google/*")).toEqual({ provider: "My Provider", prefix: "google" });
+		expect(parseWildcard("My Provider/a/b/*")).toEqual({ provider: "My Provider", prefix: "a/b" });
 	});
 	it("rejects malformed wildcards", () => {
 		expect(parseWildcard("/*")).toBeNull();
@@ -242,6 +242,10 @@ describe("wildcards", () => {
 		expect(parseWildcard("openai")).toBeNull();
 		expect(parseWildcard("a//*")).toBeNull();
 	});
+	it.each([" My Provider/*", "My Provider /*", "My\tProvider/*", "My\nProvider/*", "My\u00a0Provider/*", "My Provider/a b/*"])(
+		"rejects whitespace outside the provider's internal ASCII spaces: %j",
+		(selector) => expect(parseWildcard(selector)).toBeNull(),
+	);
 	it("builds wildcards and trims stray slashes/stars", () => {
 		expect(buildWildcard("openai")).toBe("openai/*");
 		expect(buildWildcard("openrouter", "google")).toBe("openrouter/google/*");
@@ -252,10 +256,10 @@ describe("wildcards", () => {
 
 describe("chain entry validation", () => {
 	it("classifies entry kinds", () => {
-		expect(classifyChainEntry("openai/gpt-5:high")).toBe("model");
+		expect(classifyChainEntry("My Provider/gpt-5:high")).toBe("model");
 		expect(classifyChainEntry("@smol")).toBe("role");
-		expect(classifyChainEntry("anthropic/*")).toBe("wildcard");
-		expect(classifyChainEntry("openrouter/google/*")).toBe("wildcard");
+		expect(classifyChainEntry("My Provider/*")).toBe("wildcard");
+		expect(classifyChainEntry("My Provider/google/*")).toBe("wildcard");
 		expect(classifyChainEntry("gpt-5")).toBe("invalid");
 		expect(classifyChainEntry("")).toBe("invalid");
 	});
@@ -264,9 +268,8 @@ describe("chain entry validation", () => {
 		expect(validateChainEntry("/x")).not.toBeNull();
 		expect(validateChainEntry("@")).not.toBeNull();
 		expect(validateChainEntry("@a/b")).not.toBeNull();
-		expect(validateChainEntry("openai/*:high")).not.toBeNull();
+		expect(validateChainEntry("My Provider/*:high")).not.toBeNull();
 		expect(validateChainEntry("openai/gp*")).not.toBeNull();
-		expect(validateChainEntry("open ai/x")).not.toBeNull();
 		expect(validateChainEntry("ollama/qwen:7b")).toBeNull();
 	});
 });
@@ -274,18 +277,40 @@ describe("chain entry validation", () => {
 describe("chain key validation", () => {
 	it("classifies keys", () => {
 		expect(classifyChainKey("default")).toBe("role");
-		expect(classifyChainKey("openai/gpt-5")).toBe("model");
-		expect(classifyChainKey("openai/*")).toBe("provider");
-		expect(classifyChainKey("openrouter/google/*")).toBe("prefix");
+		expect(classifyChainKey("My Provider/gpt-5")).toBe("model");
+		expect(classifyChainKey("My Provider/*")).toBe("provider");
+		expect(classifyChainKey("My Provider/google/*")).toBe("prefix");
 		expect(classifyChainKey("a/gp*")).toBe("invalid");
 		expect(classifyChainKey("agent:x")).toBe("invalid");
 	});
 	it("rejects empty and suffixed keys", () => {
 		expect(validateChainKey("")).not.toBeNull();
-		expect(validateChainKey("openai/x:high")).not.toBeNull();
+		expect(validateChainKey("My Provider/x:high")).not.toBeNull();
 		expect(validateChainKey("ollama/qwen:7b")).toBeNull();
 	});
 	it("ruleKeys picks only slash keys", () => {
 		expect(ruleKeys({ smol: [], "a/b": [], "a/*": [] })).toEqual(["a/b", "a/*"]);
+	});
+});
+
+describe("fallback selector whitespace", () => {
+	it.each([
+		" My Provider/x",
+		"My Provider /x",
+		"My Provider/ x",
+		"My Provider/x ",
+		"My Provider/a/b c",
+		"My Provider/a b/*",
+		"My\tProvider/x",
+		"My\nProvider/x",
+		"My\u00a0Provider/x",
+	])("rejects invalid qualified entries and rule keys: %j", (selector) => {
+		expect(validateChainEntry(selector)).not.toBeNull();
+		expect(validateChainKey(selector)).not.toBeNull();
+	});
+
+	it("does not allow spaces in role aliases or role keys", () => {
+		expect(validateChainEntry("@my role:high")).not.toBeNull();
+		expect(validateChainKey("my role")).not.toBeNull();
 	});
 });

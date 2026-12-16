@@ -935,10 +935,11 @@ fn model_catalog_warnings(stderr: &[u8]) -> Vec<crate::contracts::ModelCatalogWa
                 continue;
             };
             if provider.is_empty()
-                || provider.len() > 96
+                || provider.trim() != provider
+                || provider.chars().count() > 96
                 || !provider
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.+@".contains(&c))
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_.+@ ".contains(c))
             {
                 continue;
             }
@@ -1372,6 +1373,8 @@ printf 'Warning: forbidden model discovery failed (unavailable): HTTP 403 Forbid
 printf 'Warning: quota model discovery failed (unavailable): HTTP 429 Too Many Requests\n' >&2
 printf 'Warning: slow model discovery failed (unavailable): request timed out\n' >&2
 printf 'Warning: other model discovery failed (unavailable): connection reset\n' >&2
+printf 'Warning: 聪明 AI-散户 model discovery failed (unavailable): HTTP 401 Unauthorized\n' >&2
+printf 'Warning: invalid\tprovider model discovery failed (unavailable): connection reset\n' >&2
 printf 'Warning: models.yml validation failed — custom providers disabled\nraw configuration detail\n' >&2
 "#,
         )
@@ -1410,6 +1413,9 @@ printf 'Warning: models.yml validation failed — custom providers disabled\nraw
                 },
                 ModelCatalogWarning::DiscoveryFailed {
                     provider: "other".into()
+                },
+                ModelCatalogWarning::AuthenticationRequired {
+                    provider: "聪明 AI-散户".into()
                 },
                 ModelCatalogWarning::InvalidConfig,
             ]

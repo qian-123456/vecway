@@ -20,6 +20,37 @@ it("reorders a fallback chain locally, restores it, then confirms persistence in
  expect(api).toHaveBeenCalledWith("POST","/left/fallbacks/set",{cwd:null,changes:{default:["fixture/second","fixture/first"]}});
 });
 
+it("adds a model from a spaced provider and reads the saved chain back in order", async () => {
+	const provider = "聪明 AI-散户";
+	const id = "gpt-6.3-astra";
+	const first = "fixture/first";
+	let global = { default: [first] };
+	vi.spyOn(apiModule, "api").mockImplementation(async (method, path, body) => {
+		if (method === "POST" && path === "/left/fallbacks/set") {
+			const patch = body as { changes: typeof global };
+			global = patch.changes;
+			return { ok: true };
+		}
+		if (path === "/left/fallbacks") return { global, project: null, roles: [] };
+		if (path === "/left/roles") return { models: [{ provider, id }] };
+		return { omp: {} };
+	});
+	const route = { name: "settingsFallbacks", path: "/settings/fallbacks", params: {}, query: {} } as const;
+	const view = render(<SettingsFallbacksPage route={route} />);
+	await screen.findByText(first);
+	const chain = within(screen.getByRole("heading", { name: /主力模型/ }).closest("section")!);
+	fireEvent.click(chain.getByRole("button", { name: "添加备用模型" }));
+	fireEvent.click(await screen.findByRole("option", { name: id }));
+	fireEvent.click(screen.getByRole("button", { name: "添加" }));
+	fireEvent.click(screen.getByRole("button", { name: "保存" }));
+	await act(async () => fireEvent.click(screen.getByRole("button", { name: "确认保存" })));
+	view.unmount();
+
+	render(<SettingsFallbacksPage route={route} />);
+	const second = await screen.findByText(`${provider}/${id}`);
+	expect(screen.getByText(first).compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("keeps project no-fallback distinct from deleting the override and inheriting global models", async () => {
 	const cwd = "/fixture/project";
 	const global = { backend: ["fixture/global-astra"], default: ["fixture/default"] };

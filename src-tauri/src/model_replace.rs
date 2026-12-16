@@ -446,11 +446,18 @@ fn validate_plain(raw: &str, what: &str) -> Result<(), EditError> {
             "不能为空、不能有首尾空白，且不超过 {MAX_PLAIN_CHARS} 字符"
         )));
     }
-    if raw
-        .chars()
-        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '\\'))
+    if raw.contains(['"', '\'', ',', '\\']) {
+        return Err(invalid("不能包含引号、逗号或反斜杠"));
+    }
+    let (provider, model) = raw
+        .split_once('/')
+        .filter(|(provider, _)| !provider.starts_with('@'))
+        .unwrap_or(("", raw));
+    if provider.ends_with(' ')
+        || provider.chars().any(|c| c != ' ' && c.is_whitespace())
+        || model.chars().any(char::is_whitespace)
     {
-        return Err(invalid("不能包含空白、引号或逗号"));
+        return Err(invalid("仅供应商名称内部可含普通空格"));
     }
     Ok(())
 }
@@ -1899,6 +1906,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_replace_app_setting_edit_guards_current_value() {
+        let target = "Open Router/openai/gpt-5";
         let backend = TempBackend::default();
         *backend.doctor_model.lock() = "smol".to_string();
         let edit = value_edit(
@@ -1906,19 +1914,19 @@ mod tests {
                 field: SettingField::DoctorModel,
             },
             "smol",
-            "openai/gpt-5",
+            target,
         );
         let stale = value_edit(
             ModelRefLocation::AppSetting {
                 field: SettingField::NewSessionModel,
             },
             "smol",
-            "openai/gpt-5",
+            target,
         );
         let results = run_edits(&backend, &[edit.clone(), stale], Direction::Forward).await;
         assert!(results[0].ok, "{:?}", results[0].error);
         assert!(!results[1].ok, "an unset setting must not match a value");
-        assert_eq!(backend.doctor_model.lock().as_str(), "openai/gpt-5");
+        assert_eq!(backend.doctor_model.lock().as_str(), target);
         let results = run_edits(&backend, std::slice::from_ref(&edit), Direction::Undo).await;
         assert!(results[0].ok, "{:?}", results[0].error);
         assert_eq!(backend.doctor_model.lock().as_str(), "smol");
@@ -1939,6 +1947,44 @@ mod tests {
             assert!(results[0].error.is_some());
         }
         assert_eq!(read(&config), "modelRoles:\n  web: \"web/exa\"\n");
+    }
+
+    #[tokio::test]
+    async fn model_replace_plain_values_reject_misplaced_whitespace_and_delimiters() {
+        let backend = TempBackend::default();
+        let before = "openai/gpt-5";
+        *backend.doctor_model.lock() = before.to_string();
+        let too_long = format!("Open Router/{}", "x".repeat(MAX_PLAIN_CHARS));
+        for after in [
+            "",
+            " Open Router/model",
+            "Open Router /model",
+            "Open Router/ model",
+            "Open Router/model ",
+            "Open Router/vendor name/model",
+            "Open\tRouter/model",
+            "Open\nRouter/model",
+            "Open\u{a0}Router/model",
+            "@role name",
+            "@role name/model",
+            "role name",
+            "Open Router/m'odel",
+            "Open Router/m\"odel",
+            "Open Router/m,odel",
+            "Open Router/m\\odel",
+            &too_long,
+        ] {
+            let edit = value_edit(
+                ModelRefLocation::AppSetting {
+                    field: SettingField::DoctorModel,
+                },
+                before,
+                after,
+            );
+            let results = run_edits(&backend, &[edit], Direction::Forward).await;
+            assert!(!results[0].ok, "accepted {after:?}");
+        }
+        assert_eq!(backend.doctor_model.lock().as_str(), before);
     }
 
     // ---- schedules ----
@@ -2020,17 +2066,18 @@ mod tests {
 
     #[tokio::test]
     async fn model_replace_schedule_edit_swaps_thinking_on_undo() {
+        let target = "Open Router/openai/gpt-5";
         let backend = TempBackend::default();
         backend
             .schedules
             .lock()
             .insert("s1".to_string(), schedule_value("web/exa", None));
-        let edit = schedule_edit("s1", "web/exa", "web/brave", None, Some("high"));
+        let edit = schedule_edit("s1", "web/exa", target, None, Some("high"));
         let results = run_edits(&backend, std::slice::from_ref(&edit), Direction::Forward).await;
         assert!(results[0].ok, "{:?}", results[0].error);
         assert_eq!(
             backend.schedules.lock().get("s1").unwrap(),
-            &schedule_value("web/brave", Some("high"))
+            &schedule_value(target, Some("high"))
         );
         let results = run_edits(&backend, std::slice::from_ref(&edit), Direction::Undo).await;
         assert!(results[0].ok, "{:?}", results[0].error);
@@ -2085,6 +2132,64 @@ mod tests {
             &vec!["web/brave".to_string(), "@smol".to_string()]
         );
         assert!(!backend.chains().contains_key("smol"));
+    }
+
+    #[tokio::test]
+    async fn model_replace_chain_spaced_provider_keys_and_items_round_trip() {
+        let old_key = "Old Vendor/old";
+        let new_key = "New  Vendor/vendor/model";
+        let wildcard = "Old Vendor/prefix/*";
+        let alias = || vec!["@default".to_string()];
+        let items = |model: &str| {
+            ["@smol", model, "other/last"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let backend = TempBackend::with_chains(&[
+            (old_key, &["@default"]),
+            (wildcard, &["@smol", old_key, "other/last"]),
+        ]);
+        let before = backend.chains();
+        let replacement_item = format!("{new_key}:high");
+        let edits = [
+            chain_edit(
+                old_key,
+                vec![
+                    ChainChange {
+                        key: new_key.to_string(),
+                        before: None,
+                        after: Some(alias()),
+                    },
+                    ChainChange {
+                        key: old_key.to_string(),
+                        before: Some(alias()),
+                        after: None,
+                    },
+                ],
+            ),
+            chain_edit(
+                wildcard,
+                vec![ChainChange {
+                    key: wildcard.to_string(),
+                    before: Some(items(old_key)),
+                    after: Some(items(&replacement_item)),
+                }],
+            ),
+        ];
+        validate_replacement_targets(&edits, &BTreeMap::from([(new_key, "chat")])).unwrap();
+        let results = run_edits(&backend, &edits, Direction::Forward).await;
+        assert!(results.iter().all(|result| result.ok), "{results:?}");
+        assert_eq!(
+            backend.chains(),
+            BTreeMap::from([
+                (new_key.to_string(), alias()),
+                (wildcard.to_string(), items(&replacement_item)),
+            ])
+        );
+        let results = run_edits(&backend, &edits, Direction::Undo).await;
+        assert!(results.iter().all(|result| result.ok), "{results:?}");
+        assert_eq!(backend.chains(), before);
     }
 
     #[tokio::test]

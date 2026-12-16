@@ -333,11 +333,20 @@ export interface WildcardParts {
 	prefix: string;
 }
 
+/** Only ASCII spaces inside the provider portion of a qualified selector are allowed. */
+function hasInvalidSelectorWhitespace(selector: string): boolean {
+	if (!/\s/.test(selector)) return false;
+	const slash = selector.indexOf("/");
+	if (slash === -1) return true;
+	const provider = selector.slice(0, slash);
+	return provider !== provider.trim() || /[^\S ]/.test(provider) || /\s/.test(selector.slice(slash + 1));
+}
+
 /** Parse `provider/*` or `provider/prefix/*`; null when the selector is not a well-formed wildcard. */
 export function parseWildcard(selector: string): WildcardParts | null {
-	if (!selector.endsWith("/*")) return null;
+	if (!selector.endsWith("/*") || hasInvalidSelectorWhitespace(selector)) return null;
 	const body = selector.slice(0, -2);
-	if (body.includes("*") || /\s/.test(body)) return null;
+	if (body.includes("*")) return null;
 	const slash = body.indexOf("/");
 	const provider = slash === -1 ? body : body.slice(0, slash);
 	const prefix = slash === -1 ? "" : body.slice(slash + 1);
@@ -367,9 +376,10 @@ function entryKind(selector: string): ChainEntryKind {
 export function validateChainEntry(entry: string): string | null {
 	const t = entry.trim();
 	if (!t) return tNow("settingsModels.errCannotBeEmpty");
-	if (/\s/.test(t)) return tNow("settingsModels.errCannotContainSpaces");
+	const alias = t.startsWith("@");
+	if (alias ? /\s/.test(t) : hasInvalidSelectorWhitespace(entry)) return tNow("settingsModels.errCannotContainSpaces");
 	const { selector, level } = splitChainEntry(t);
-	if (selector.startsWith("@")) {
+	if (alias) {
 		return /^@[^/*:@]+$/.test(selector) ? null : tNow("settingsModels.errRoleAliasFormat");
 	}
 	if (selector.includes("*")) {
@@ -395,7 +405,7 @@ export function classifyChainKey(key: string): ChainKeyKind {
 /** Plain-language problem with a chain key, or null when it is usable. */
 export function validateChainKey(key: string): string | null {
 	if (!key.trim()) return tNow("settingsModels.errCannotBeEmpty");
-	if (key !== key.trim() || /\s/.test(key)) return tNow("settingsModels.errCannotContainSpaces");
+	if (hasInvalidSelectorWhitespace(key)) return tNow("settingsModels.errCannotContainSpaces");
 	if (!key.includes("/")) {
 		return /[*:@]/.test(key) ? tNow("settingsModels.errRoleNameIllegalChars") : null;
 	}

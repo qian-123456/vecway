@@ -986,13 +986,16 @@ mod tests {
 
         patch(
             &ctx,
-            BTreeMap::from([("backend".into(), Some(strings(&["codex/alternate:high"])))]),
+            BTreeMap::from([(
+                "backend".into(),
+                Some(strings(&["codex/alternate:high", "Team AI/astra"])),
+            )]),
         )
         .unwrap();
         let saved = snapshot(&ctx).unwrap();
         assert_eq!(
             saved.project.unwrap()["backend"],
-            strings(&["codex/alternate:high"])
+            strings(&["codex/alternate:high", "Team AI/astra"])
         );
         assert_eq!(saved.global["backend"], strings(&["other/astra:high"]));
         assert_eq!(saved.roles, ["backend"]);

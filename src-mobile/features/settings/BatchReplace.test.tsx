@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SettingsRolesPage } from "./models/RolesPage";
 import * as apiModule from "../../core/api";
@@ -57,5 +57,29 @@ describe("SettingsRolesPage Batch Replace (批量替换)", () => {
 
 		// Check affected roles count for anthropic/claude-3-7-sonnet (default, task, reviewer = 3 roles)
 		expect(screen.getByText(/将影响以下 3 个角色/)).toBeDefined();
+	});
+
+	it("replaces a namespaced model without changing spaces in either provider", async () => {
+		const source = "Team AI";
+		const target = "聪明 AI-散户";
+		vi.mocked(apiModule.api).mockResolvedValue({
+			snapshot: {
+				global: { modelRoles: { default: `${source}/org/model:high`, scout: `${source}/org/other` } },
+				project: {},
+			},
+			models: [
+				{ provider: source, id: "org/model", thinking: ["high"] },
+				{ provider: source, id: "org/other" },
+				{ provider: target, id: "gpt-6.3-astra" },
+			],
+		});
+		render(<SettingsRolesPage route={{ name: "settingsRoles", path: "/settings/roles", params: {}, query: {} }} />);
+		fireEvent.click(await screen.findByText("批量替换"));
+		fireEvent.click(await screen.findByRole("button", { name: /^聪明 AI-散户/ }));
+		fireEvent.click(screen.getByRole("option", { name: "gpt-6.3-astra" }));
+		fireEvent.click(screen.getByRole("button", { name: "替换 1 个角色" }));
+		await waitFor(() => expect(vi.mocked(apiModule.api).mock.calls.filter(([method]) => method === "POST")).toEqual([
+			["POST", "/left/roles/set", { cwd: null, scope: "global", table: "roles", name: "default", value: `${target}/gpt-6.3-astra` }],
+		]));
 	});
 });

@@ -53,11 +53,10 @@ export function BatchReplaceSheet({
 	// Affected roles
 	const affectedRoles = useMemo(() => {
 		if (!sourceKey) return [];
-		const [srcProvider, srcModelId] = sourceKey.split("/");
 		return ROLE_KEYS.filter((rk) => {
 			const raw = roles[rk.id];
 			const parsed = parseRoleValue(raw, models);
-			return parsed.kind === "model" && parsed.provider === srcProvider && parsed.modelId === srcModelId;
+			return parsed.kind === "model" && `${parsed.provider}/${parsed.modelId}` === sourceKey;
 		});
 	}, [sourceKey, roles, models]);
 
