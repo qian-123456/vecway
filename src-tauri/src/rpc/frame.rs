@@ -15,9 +15,8 @@ struct Active {
     chunk_id: String,
     count: usize,
     byte_length: usize,
-    chunks: Vec<Option<Vec<u8>>>,
+    payload: Vec<u8>,
     received: usize,
-    bytes: usize,
 }
 
 pub struct ChunkReassembler {
@@ -69,12 +68,14 @@ impl ChunkReassembler {
             return Ok(Some(frame));
         }
 
+        // A failed chunk invalidates the sequence, including malformed fields
+        // and decoding errors. Restore the buffer only after a valid append.
+        let active = self.active.take();
         let chunk_id = frame
             .get("chunkId")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or("rpc_chunk missing chunkId")?
-            .to_string();
+            .ok_or("rpc_chunk missing chunkId")?;
         let index = frame
             .get("index")
             .and_then(Value::as_u64)
@@ -93,35 +94,25 @@ impl ChunkReassembler {
             .ok_or("rpc_chunk missing data")?;
 
         if count == 0 {
-            self.active = None;
             return Err("rpc_chunk count must be >= 1".into());
         }
         if index >= count {
-            self.active = None;
             return Err(format!(
                 "rpc_chunk index {index} out of range (count {count})"
             ));
         }
         if byte_length > self.max_reassembled {
-            self.active = None;
             return Err(format!(
                 "rpc_chunk byteLength {byte_length} exceeds reassembly limit {}",
                 self.max_reassembled
             ));
         }
         if count > self.max_reassembled || count > byte_length.max(1) {
-            self.active = None;
             return Err(format!(
                 "rpc_chunk count {count} exceeds reassembly bounds (byteLength {byte_length})"
             ));
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| format!("rpc_chunk invalid base64: {e}"))?;
-
-        // Validate against the in-progress sequence first (immutable borrow),
-        // then mutate.
-        let violation = match self.active.as_ref() {
+        let violation = match active.as_ref() {
             None if index != 0 => Some("rpc_chunk sequence must start at index 0".to_string()),
             None => None,
             Some(active) if active.chunk_id != chunk_id => {
@@ -137,49 +128,44 @@ impl ChunkReassembler {
             Some(_) => None,
         };
         if let Some(err) = violation {
-            self.active = None;
             return Err(err);
         }
-        if self.active.is_none() {
-            let mut chunks = Vec::new();
-            chunks.resize_with(count, || None);
-            self.active = Some(Active {
-                chunk_id,
-                count,
-                byte_length,
-                chunks,
-                received: 0,
-                bytes: 0,
-            });
-        }
-
-        let active = self.active.as_mut().expect("active chunk state");
-        active.bytes += bytes.len();
-        if active.bytes > active.byte_length {
-            self.active = None;
+        // Ordered chunks can decode straight into the final buffer. Base64's
+        // upper bound includes up to two padding bytes even on the last chunk.
+        let used = active.as_ref().map_or(0, |a| a.payload.len());
+        if base64::decoded_len_estimate(data.len()) > byte_length - used + 2 {
             return Err("rpc_chunk payload exceeds byteLength".into());
         }
-        active.chunks[index] = Some(bytes);
+        let mut active = active.unwrap_or_else(|| Active {
+            chunk_id: chunk_id.to_owned(),
+            count,
+            byte_length,
+            payload: Vec::with_capacity(byte_length + 2),
+            received: 0,
+        });
+        base64::engine::general_purpose::STANDARD
+            .decode_vec(data, &mut active.payload)
+            .map_err(|e| format!("rpc_chunk invalid base64: {e}"))?;
+        if active.payload.len() > byte_length {
+            return Err("rpc_chunk payload exceeds byteLength".into());
+        }
         active.received += 1;
 
         if active.received == active.count {
-            let done = self.active.take().expect("active chunk state");
-            if done.bytes != done.byte_length {
+            if active.payload.len() != byte_length {
                 return Err(format!(
                     "rpc_chunk reassembled {} bytes, expected {}",
-                    done.bytes, done.byte_length
+                    active.payload.len(),
+                    byte_length
                 ));
             }
-            let mut buf = Vec::with_capacity(done.byte_length);
-            for chunk in done.chunks.into_iter().flatten() {
-                buf.extend_from_slice(&chunk);
-            }
-            let text = String::from_utf8(buf)
+            let text = std::str::from_utf8(&active.payload)
                 .map_err(|_| "rpc_chunk payload is not valid UTF-8".to_string())?;
-            let value = serde_json::from_str(&text)
+            let value = serde_json::from_str(text)
                 .map_err(|e| format!("rpc_chunk payload is not valid JSON: {e}"))?;
             return Ok(Some(value));
         }
+        self.active = Some(active);
         Ok(None)
     }
 }
@@ -236,6 +222,37 @@ mod tests {
             out = r.feed(c).unwrap();
         }
         assert_eq!(out, Some(payload));
+    }
+
+    #[test]
+    fn exact_limit_with_utf8_split_across_padded_chunks() {
+        let text = r#"{"answer":"界"}"#;
+        let mut r = ChunkReassembler::new(text.len());
+        let mut out = None;
+        for (index, byte) in text.bytes().enumerate() {
+            let mut part = chunk(
+                "utf8",
+                index as u64,
+                text.len() as u64,
+                text.len() as u64,
+                "",
+            );
+            part["data"] = json!(base64::engine::general_purpose::STANDARD.encode([byte]));
+            out = r.feed(part).unwrap();
+        }
+        assert_eq!(out, Some(json!({"answer":"界"})));
+    }
+
+    #[test]
+    fn rejected_append_drops_the_partial_payload_before_the_next_frame() {
+        for data in ["!!!", "eHl6", "eHl6eHl6"] {
+            let mut r = ChunkReassembler::new(4);
+            assert_eq!(r.feed(chunk("bad", 0, 2, 4, "{ ")), Ok(None));
+            let mut bad = chunk("bad", 1, 2, 4, "");
+            bad["data"] = json!(data);
+            assert!(r.feed(bad).is_err());
+            assert_eq!(r.feed(chunk("good", 0, 1, 2, "{}")), Ok(Some(json!({}))));
+        }
     }
 
     #[test]

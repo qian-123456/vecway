@@ -19,9 +19,12 @@ fn get(conn: &Connection, session_id: &str) -> Result<serde_json::Value, String>
         )
         .optional()
         .map_err(|e| format!("read local rows: {e}"))?;
-    Ok(stored
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_else(|| serde_json::Value::Array(Vec::new())))
+    // Missing rows are empty. Unreadable rows must block subsequent saves:
+    // treating a decode failure as an empty session would overwrite its history.
+    match stored {
+        None => Ok(serde_json::Value::Array(Vec::new())),
+        Some(json) => serde_json::from_str(&json).map_err(|e| format!("decode local rows: {e}")),
+    }
 }
 
 fn set(conn: &Connection, session_id: &str, rows: &serde_json::Value) -> Result<(), String> {
@@ -86,6 +89,19 @@ mod tests {
         assert_eq!(get(&c, "s1").unwrap(), rows);
         set(&c, "s1", &json!([])).unwrap();
         assert_eq!(get(&c, "s1").unwrap(), json!([]));
+    }
+
+    #[test]
+    fn unreadable_rows_are_not_reported_as_an_empty_session() {
+        let c = conn();
+        set(&c, "s1", &json!([{"id":"a"}])).unwrap();
+        c.execute(
+            "UPDATE local_rows SET rows = '[' WHERE session_id = 's1'",
+            [],
+        )
+        .unwrap();
+        assert!(get(&c, "s1").unwrap_err().contains("decode local rows"));
+        assert_eq!(get(&c, "missing").unwrap(), json!([]));
     }
 
     #[test]

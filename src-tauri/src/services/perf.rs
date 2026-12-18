@@ -25,11 +25,11 @@ const CACHE_TTL: Duration = Duration::from_secs(3);
 /// `rss_kb` is None when the kernel hides it; `comm` is the executable name
 /// (macOS may print a path or a bare name), never argv.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PsRow {
+pub struct PsRow<'a> {
     pub pid: u32,
     pub ppid: u32,
     pub rss_kb: Option<u64>,
-    pub comm: String,
+    pub comm: &'a str,
 }
 
 /// Pids owned by this instance. `current` = everything it owns (including
@@ -38,37 +38,31 @@ pub struct PsRow {
 struct InstanceTrees {
     app: HashSet<u32>,
     current: HashSet<u32>,
+    external_omp: Vec<u32>,
+    other_instances: Vec<u32>,
 }
 
-/// Every pid reachable downward from `seeds` through `children`, never
-/// entering `blocked` pids.
-fn expand_down(
-    seeds: impl IntoIterator<Item = u32>,
-    children: &HashMap<u32, Vec<u32>>,
-    blocked: &HashSet<u32>,
-) -> HashSet<u32> {
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut stack: Vec<u32> = seeds.into_iter().collect();
-    while let Some(pid) = stack.pop() {
-        if !seen.insert(pid) {
-            continue;
-        }
-        if let Some(kids) = children.get(&pid) {
-            stack.extend(kids.iter().copied().filter(|k| !blocked.contains(k)));
-        }
+/// macOS launches framework XPC services (Metal, AppKit, audio, etc.) for
+/// this window. Keep them even when the helper name varies by OS version.
+/// A detached project worker or third-party XPC bundle isn't such a helper.
+fn is_ui_helper(comm: &str, exe: &str) -> bool {
+    if (comm.starts_with("/System/Library/Frameworks/")
+        || comm.starts_with("/System/Library/PrivateFrameworks/"))
+        && comm.contains("/XPCServices/")
+        && comm.contains(".xpc/Contents/MacOS/")
+    {
+        return true;
     }
-    seen
-}
-
-/// Detached build/cache daemons reparented to launchd (`ppid == 1`) inherit the
-/// GUI app's macOS responsibility when triggered from a session or terminal,
-/// but they are not part of the app's UI process tree.
-fn is_detached_build_daemon(row: &PsRow) -> bool {
-    row.ppid <= 1
-        && matches!(
-            exe_base(&row.comm),
-            "kache" | "kache-engine" | "sccache" | "rust-analyzer"
-        )
+    // Some ps rows carry only the executable name.
+    matches!(
+        exe,
+        "com.apple.WebKit.GPU"
+            | "com.apple.WebKit.WebContent"
+            | "com.apple.WebKit.Networking"
+            | "com.apple.appkit.xpc.openAndSavePanelService"
+            | "com.apple.SafariPlatformSupport.Helper"
+            | "RoutePickerViewService"
+    )
 }
 
 /// Isolate this instance from every other omp-workspace instance.
@@ -76,9 +70,9 @@ fn is_detached_build_daemon(row: &PsRow) -> bool {
 /// Ownership = self + its ppid descendants, never crossing another instance's
 /// root (same executable, different pid) — so a dev instance launched from the
 /// formal app is excluded from the formal app, and vice versa. macOS
-/// responsibility only adds reparented helpers (WebKit processes have ppid 1):
-/// candidates are processes charged to `self_pid`, minus any other instance's
-/// tree. Responsibility is inherited across launch chains, so it is used only
+/// responsibility only adds launchd-parented UI helpers and `omp` agents.
+/// Children of detached project services must not become independent seeds
+/// even when they inherit responsibility. Use this evidence only
 /// when this process is its own responsible pid and no other instance is
 /// charged to it; otherwise the reparented helpers are ambiguous and left out
 /// (an honest undercount beats charging another instance's memory to us).
@@ -89,81 +83,79 @@ fn prune_instance_trees(
     own_exe: &str,
     omp_exe: &str,
 ) -> InstanceTrees {
-    let other_roots: HashSet<u32> = rows
-        .iter()
-        .filter(|row| row.pid != self_pid && exe_base(&row.comm) == own_exe)
-        .map(|row| row.pid)
-        .collect();
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut children: HashMap<u32, Vec<&PsRow>> = HashMap::new();
+    let mut other_instances = Vec::new();
+    let mut external_omp = Vec::new();
+    let mut stack = vec![(self_pid, false)];
     for row in rows {
-        if row.pid != row.ppid {
-            children.entry(row.ppid).or_default().push(row.pid);
+        if row.pid == self_pid {
+            continue;
+        }
+        let exe = exe_base(row.comm);
+        if exe == own_exe {
+            // Omitting this edge cuts off the whole nested instance.
+            other_instances.push(row.pid);
+            continue;
+        }
+        if exe == omp_exe {
+            external_omp.push(row.pid);
+        }
+        if row.ppid > 1 {
+            children.entry(row.ppid).or_default().push(row);
+        } else if row.ppid == 1
+            && responsible.get(&row.pid) == Some(&self_pid)
+            && (exe == omp_exe || is_ui_helper(row.comm, exe))
+        {
+            stack.push((row.pid, exe == omp_exe));
         }
     }
-    let foreign = expand_down(
-        other_roots.iter().copied(),
-        &children,
-        &HashSet::from([self_pid]),
-    );
-
-    let self_is_responsible = responsible.get(&self_pid).is_none_or(|r| *r == self_pid);
-    let shares_responsibility = other_roots
-        .iter()
-        .any(|pid| responsible.get(pid) == Some(&self_pid));
-    let mut seeds = vec![self_pid];
-    if self_is_responsible && !shares_responsibility {
-        seeds.extend(
-            rows.iter()
-                .filter(|row| {
-                    row.pid != self_pid
-                        && responsible.get(&row.pid) == Some(&self_pid)
-                        && !foreign.contains(&row.pid)
-                        && !is_detached_build_daemon(row)
-                })
-                .map(|row| row.pid),
-        );
+    if responsible
+        .get(&self_pid)
+        .is_some_and(|&pid| pid != self_pid)
+        || other_instances
+            .iter()
+            .any(|pid| responsible.get(pid) == Some(&self_pid))
+    {
+        stack.truncate(1); // Only the real parent chain is unambiguous.
     }
-    let current = expand_down(seeds, &children, &other_roots);
-    let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-    let omp_seeds: Vec<u32> = current
-        .iter()
-        .copied()
-        .filter(|pid| {
-            by_pid
-                .get(pid)
-                .is_some_and(|row| exe_base(&row.comm) == omp_exe)
-        })
-        .collect();
-    let omp_subtree = expand_down(omp_seeds, &children, &other_roots);
-    let mut app = current.clone();
-    app.retain(|pid| !omp_subtree.contains(pid));
-    InstanceTrees { app, current }
+
+    // Carry agent ownership down the same walk, including every tool child.
+    let mut current = HashSet::new();
+    let mut app = HashSet::new();
+    while let Some((pid, in_omp)) = stack.pop() {
+        if !current.insert(pid) {
+            continue;
+        }
+        if !in_omp {
+            app.insert(pid);
+        }
+        if let Some(kids) = children.get(&pid) {
+            for child in kids {
+                stack.push((child.pid, in_omp || exe_base(child.comm) == omp_exe));
+            }
+        }
+    }
+    external_omp.retain(|pid| !current.contains(pid));
+    InstanceTrees {
+        app,
+        current,
+        external_omp,
+        other_instances,
+    }
 }
 
-/// `omp` agents split into (spawned by this instance, external). Both are
-/// physical-footprint buckets over PIDs disjoint from the app bucket.
+/// Probe disjoint sets directly: an owned `omp` must not be read again when
+/// enumerating external agents.
 fn aggregate_omp(
-    rows: &[PsRow],
-    self_pid: u32,
-    current: &HashSet<u32>,
-    footprints: &HashMap<u32, Option<u64>>,
-    own_exe: &str,
-    omp_exe: &str,
+    trees: &InstanceTrees,
+    mut footprint: impl FnMut(u32) -> Option<u64>,
 ) -> (PerfBucket, PerfBucket) {
-    let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-    let mut spawned: Vec<u32> = Vec::new();
-    let mut external: Vec<u32> = Vec::new();
-    for row in rows {
-        match classify(row, self_pid, current, own_exe, omp_exe, &by_pid) {
-            PerfClass::OmpSpawned => spawned.push(row.pid),
-            PerfClass::OmpExternal => external.push(row.pid),
-            _ => {}
-        }
-    }
-    (
-        aggregate_bucket(spawned, footprints),
-        aggregate_bucket(external, footprints),
-    )
+    let spawned = aggregate_bucket(
+        trees.current.difference(&trees.app).copied(),
+        &mut footprint,
+    );
+    let external = aggregate_bucket(trees.external_omp.iter().copied(), footprint);
+    (spawned, external)
 }
 
 /// Sum physical footprints. Members whose probe failed (typically exited
@@ -171,12 +163,12 @@ fn aggregate_omp(
 /// non-empty set with no readable member is unknown (`None`), never zero.
 fn aggregate_bucket(
     pids: impl IntoIterator<Item = u32>,
-    footprints: &HashMap<u32, Option<u64>>,
+    mut footprint: impl FnMut(u32) -> Option<u64>,
 ) -> PerfBucket {
     let (mut total, mut known, mut any) = (0u64, 0u32, false);
     for pid in pids {
         any = true;
-        if let Some(bytes) = footprints.get(&pid).copied().flatten() {
+        if let Some(bytes) = footprint(pid) {
             total = total.saturating_add(bytes);
             known += 1;
         }
@@ -191,23 +183,20 @@ fn aggregate_bucket(
 /// (macOS prints the full path, e.g. `.../Google Chrome Helper (Renderer)`), so
 /// an empty `rss` column folds into `comm` and a non-numeric third token is
 /// re-attached to `comm`.
-pub fn parse_ps_rows(text: &str) -> Vec<PsRow> {
+pub fn parse_ps_rows(text: &str) -> Vec<PsRow<'_>> {
     text.lines()
         .filter_map(|line| {
-            let mut it = line.split_whitespace();
-            let pid: u32 = it.next()?.parse().ok()?;
-            let ppid: u32 = it.next()?.parse().ok()?;
-            let third = it.next()?;
-            let (rss_kb, comm) = match third.parse::<u64>() {
-                Ok(kb) => (Some(kb), it.collect::<Vec<_>>().join(" ")),
-                // rss column empty (or "-"): `third` is already part of comm.
-                Err(_) => (
-                    None,
-                    std::iter::once(third)
-                        .chain(it)
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (ppid, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let pid = pid.parse().ok()?;
+            let ppid = ppid.parse().ok()?;
+            let rest = rest.trim();
+            let third = rest.split_whitespace().next()?;
+            let rss_kb = third.parse().ok();
+            let comm = if rss_kb.is_some() {
+                rest[third.len()..].trim_start()
+            } else {
+                rest
             };
             Some(PsRow {
                 pid,
@@ -227,128 +216,25 @@ pub fn exe_base(comm: &str) -> &str {
 }
 
 // ---------------------------------------------------------------------------
-// classification (pure)
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PerfClass {
-    /// Self + WebView/helper processes attributed to this app instance.
-    AppTree,
-    /// `omp` agent whose parent chain bottoms out inside this app's tree.
-    OmpSpawned,
-    /// `omp` running outside this app (terminals, other instances' children).
-    OmpExternal,
-    /// Another omp-workspace main process (same executable, different pid).
-    AppInstance,
-    Other,
-}
-
-/// Walk `row`'s ancestor chain via `ppid`; true when any ancestor (bounded
-/// walk) sits inside `app_pids`. The walk stops at another instance's root
-/// (same executable, not in `app_pids`) so its subtree is never ours.
-fn descendant_of(
-    row: &PsRow,
-    rows: &HashMap<u32, &PsRow>,
-    app_pids: &HashSet<u32>,
-    own_exe: &str,
-) -> bool {
-    let mut ppid = row.ppid;
-    for _ in 0..64 {
-        if ppid <= 1 {
-            return false;
-        }
-        if app_pids.contains(&ppid) {
-            return true;
-        }
-        match rows.get(&ppid) {
-            Some(parent) if exe_base(&parent.comm) == own_exe => return false,
-            Some(parent) if parent.ppid != ppid => ppid = parent.ppid,
-            _ => return false,
-        }
-    }
-    false
-}
-
-/// Walk `row`'s ancestor chain via `ppid`; returns the nearest `omp` ancestor
-/// pid before crossing another app instance's root (`own_exe`).
-fn nearest_omp_ancestor(
-    row: &PsRow,
-    rows: &HashMap<u32, &PsRow>,
-    own_exe: &str,
-    omp_exe: &str,
-) -> Option<u32> {
-    let mut ppid = row.ppid;
-    for _ in 0..64 {
-        if ppid <= 1 {
-            return None;
-        }
-        let parent = rows.get(&ppid)?;
-        let base = exe_base(&parent.comm);
-        if base == own_exe {
-            return None;
-        }
-        if base == omp_exe {
-            return Some(parent.pid);
-        }
-        if parent.ppid == ppid {
-            return None;
-        }
-        ppid = parent.ppid;
-    }
-    None
-}
-
-/// Classify one parsed row. `app_pids` = pids this app's footprint covers
-/// (macOS responsibility set, else just self); `own_exe`/`omp_exe` are the
-/// executable basenames. An `omp` inside the app tree (and its tool children)
-/// counts as `OmpSpawned` (never AppTree), so the buckets are disjoint.
-pub fn classify(
-    row: &PsRow,
-    self_pid: u32,
-    app_pids: &HashSet<u32>,
-    own_exe: &str,
-    omp_exe: &str,
-    rows: &HashMap<u32, &PsRow>,
-) -> PerfClass {
-    if row.pid == self_pid {
-        return PerfClass::AppTree;
-    }
-    let exe = exe_base(&row.comm);
-    if exe == own_exe {
-        return PerfClass::AppInstance;
-    }
-    if exe == omp_exe {
-        let inside = app_pids.contains(&row.pid) || descendant_of(row, rows, app_pids, own_exe);
-        return if inside {
-            PerfClass::OmpSpawned
-        } else {
-            PerfClass::OmpExternal
-        };
-    }
-    if let Some(omp_pid) = nearest_omp_ancestor(row, rows, own_exe, omp_exe) {
-        if let Some(omp_row) = rows.get(&omp_pid) {
-            let inside =
-                app_pids.contains(&omp_pid) || descendant_of(omp_row, rows, app_pids, own_exe);
-            if inside {
-                return PerfClass::OmpSpawned;
-            }
-        }
-    }
-    if app_pids.contains(&row.pid) || descendant_of(row, rows, app_pids, own_exe) {
-        return PerfClass::AppTree;
-    }
-    PerfClass::Other
-}
-
-// ---------------------------------------------------------------------------
 // collectors (platform)
 
-/// `ps` rows for the whole system; None when `ps` is missing/failed.
-fn collect_ps_rows() -> Option<Vec<PsRow>> {
+/// Borrow executable names from the `ps` buffer for the duration of the scan.
+fn collect_instance_trees(self_pid: u32) -> Option<InstanceTrees> {
     let mut cmd = Command::new("/bin/ps");
     cmd.args(["-axo", "pid=,ppid=,rss=,comm="]);
     let out = crate::git::cmd::run(cmd, COLLECT_TIMEOUT).ok()?;
-    let rows = parse_ps_rows(&out.text());
-    (!rows.is_empty()).then_some(rows)
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows = parse_ps_rows(&text);
+    if rows.is_empty() {
+        return None;
+    }
+    Some(prune_instance_trees(
+        &rows,
+        &super::commands::responsible_map(),
+        self_pid,
+        &own_exe_name(),
+        "omp",
+    ))
 }
 
 /// pid → cwd via `lsof -d cwd` for the given pids (batched; silent failures
@@ -469,37 +355,26 @@ fn own_exe_name() -> String {
         .unwrap_or_else(|| "omp-workspace".to_string())
 }
 
-/// Physical footprint per pid. This process uses the primary snapshot (the
-/// only source on platforms without a per-pid probe); others use
-/// `process_footprint`, which is None where no footprint API exists. RSS is
-/// never substituted.
-fn footprints_for(
-    pids: impl IntoIterator<Item = u32>,
-    self_pid: u32,
-    self_footprint: Option<u64>,
-) -> HashMap<u32, Option<u64>> {
-    pids.into_iter()
-        .map(|pid| {
-            let bytes = if pid == self_pid {
-                self_footprint
-            } else {
-                super::commands::process_footprint(pid)
-            };
-            (pid, bytes)
-        })
-        .collect()
+fn self_footprint(self_pid: u32) -> Option<u64> {
+    super::commands::app_memory_snapshot()
+        .members
+        .iter()
+        .find(|m| m.pid == self_pid)
+        .map(|m| m.footprint_bytes)
 }
 
 /// App bucket over this instance's own pids. Unknown when this process's own
 /// footprint cannot be read, since the total would silently omit the main
 /// process.
-fn app_bucket_from(
-    app: &HashSet<u32>,
-    self_pid: u32,
-    footprints: &HashMap<u32, Option<u64>>,
-) -> PerfBucket {
-    let mut bucket = aggregate_bucket(app.iter().copied(), footprints);
-    if footprints.get(&self_pid).copied().flatten().is_none() {
+fn app_bucket_from(app: &HashSet<u32>, self_pid: u32, self_footprint: Option<u64>) -> PerfBucket {
+    let mut bucket = aggregate_bucket(app.iter().copied(), |pid| {
+        if pid == self_pid {
+            self_footprint
+        } else {
+            super::commands::process_footprint(pid)
+        }
+    });
+    if self_footprint.is_none() {
         bucket.bytes = None;
     }
     bucket
@@ -507,32 +382,22 @@ fn app_bucket_from(
 
 fn compute_app_bucket() -> PerfBucket {
     let self_pid = std::process::id();
-    let snap = super::commands::app_memory_snapshot();
-    let self_footprint = snap
-        .members
-        .iter()
-        .find(|m| m.pid == self_pid)
-        .map(|m| m.footprint_bytes);
-    let Some(rows) = collect_ps_rows() else {
+    let self_footprint = self_footprint(self_pid);
+    let Some(trees) = collect_instance_trees(self_pid) else {
         return PerfBucket {
             bytes: self_footprint,
             processes: u32::from(self_footprint.is_some()),
         };
     };
-    let trees = prune_instance_trees(
-        &rows,
-        &super::commands::responsible_map(),
-        self_pid,
-        &own_exe_name(),
-        "omp",
-    );
-    let footprints = footprints_for(trees.app.iter().copied(), self_pid, self_footprint);
-    app_bucket_from(&trees.app, self_pid, &footprints)
+    app_bucket_from(&trees.app, self_pid, self_footprint)
 }
 
 /// This instance's app bucket (physical footprint, other instances excluded).
 /// Backs the bottom-bar number so it always matches `perf_breakdown().app`.
 pub async fn app_bucket() -> PerfBucket {
+    if let Some(app) = cached(|snap| snap.app.clone()) {
+        return app;
+    }
     tokio::task::spawn_blocking(compute_app_bucket)
         .await
         .unwrap_or_default()
@@ -540,12 +405,7 @@ pub async fn app_bucket() -> PerfBucket {
 
 fn collect() -> PerfBreakdown {
     let self_pid = std::process::id();
-    let snap = super::commands::app_memory_snapshot();
-    let self_footprint = snap
-        .members
-        .iter()
-        .find(|m| m.pid == self_pid)
-        .map(|m| m.footprint_bytes);
+    let self_footprint = self_footprint(self_pid);
     let (total_bytes, used_bytes) = super::commands::system_memory();
 
     let mut bd = PerfBreakdown {
@@ -559,7 +419,7 @@ fn collect() -> PerfBreakdown {
         _ => None,
     };
 
-    let Some(rows) = collect_ps_rows() else {
+    let Some(trees) = collect_instance_trees(self_pid) else {
         // ps failed: only this process is known; omp buckets stay unknown.
         bd.app = PerfBucket {
             bytes: self_footprint,
@@ -576,39 +436,8 @@ fn collect() -> PerfBreakdown {
         return bd;
     };
 
-    let own_exe = own_exe_name();
-    let omp_exe = "omp";
-    let trees = prune_instance_trees(
-        &rows,
-        &super::commands::responsible_map(),
-        self_pid,
-        &own_exe,
-        omp_exe,
-    );
-    let mut instance_pids: Vec<u32> = rows
-        .iter()
-        .filter(|row| row.pid != self_pid && exe_base(&row.comm) == own_exe)
-        .map(|row| row.pid)
-        .collect();
-
-    let footprints = footprints_for(
-        trees.current.iter().copied().chain(
-            rows.iter()
-                .filter(|r| exe_base(&r.comm) == omp_exe)
-                .map(|r| r.pid),
-        ),
-        self_pid,
-        self_footprint,
-    );
-    bd.app = app_bucket_from(&trees.app, self_pid, &footprints);
-    let (spawned, external) = aggregate_omp(
-        &rows,
-        self_pid,
-        &trees.current,
-        &footprints,
-        &own_exe,
-        omp_exe,
-    );
+    bd.app = app_bucket_from(&trees.app, self_pid, self_footprint);
+    let (spawned, external) = aggregate_omp(&trees, super::commands::process_footprint);
     bd.omp_spawned = spawned;
     bd.omp_external = external;
 
@@ -624,6 +453,7 @@ fn collect() -> PerfBreakdown {
     };
 
     // Running app instances (self + others), labelled by worktree/branch.
+    let mut instance_pids = trees.other_instances;
     instance_pids.push(self_pid);
     instance_pids.sort_unstable();
     instance_pids.dedup();
@@ -640,14 +470,16 @@ fn cache() -> &'static Mutex<Option<(Instant, PerfBreakdown)>> {
     CACHE.get_or_init(Default::default)
 }
 
+fn cached<T>(read: impl FnOnce(&PerfBreakdown) -> T) -> Option<T> {
+    let guard = cache().lock().ok()?;
+    let (at, snap) = guard.as_ref()?;
+    (at.elapsed() < CACHE_TTL).then(|| read(snap))
+}
+
 /// Cached memory breakdown; the expensive scan runs on a blocking thread.
 pub async fn breakdown() -> PerfBreakdown {
-    if let Ok(guard) = cache().lock() {
-        if let Some((at, snap)) = guard.as_ref() {
-            if at.elapsed() < CACHE_TTL {
-                return snap.clone();
-            }
-        }
+    if let Some(snap) = cached(Clone::clone) {
+        return snap;
     }
     let snap = tokio::task::spawn_blocking(collect)
         .await
@@ -662,21 +494,21 @@ pub async fn breakdown() -> PerfBreakdown {
 mod tests {
     use super::*;
 
-    fn row(pid: u32, ppid: u32, rss: &str, comm: &str) -> PsRow {
+    fn row<'a>(pid: u32, ppid: u32, rss: &str, comm: &'a str) -> PsRow<'a> {
         PsRow {
             pid,
             ppid,
             rss_kb: rss.parse().ok(),
-            comm: comm.to_string(),
+            comm,
         }
     }
 
-    fn rown(pid: u32, ppid: u32, comm: &str) -> PsRow {
+    fn rown(pid: u32, ppid: u32, comm: &str) -> PsRow<'_> {
         PsRow {
             pid,
             ppid,
             rss_kb: None,
-            comm: comm.to_string(),
+            comm,
         }
     }
 
@@ -696,11 +528,11 @@ mod tests {
     #[test]
     fn parse_ps_rows_missing_rss_and_spaced_comm() {
         // rss column empty → comm absorbs the token; spaced path kept whole.
-        let text = "  13757 49152  Google Chrome for Testing Helper (Renderer)\n  9   1   - Helper Agent (GPU)\n bad line\n";
+        let text = "  13757 49152  Google  Chrome for Testing Helper (Renderer)\n  9   1   - Helper Agent (GPU)\n bad line\n";
         let rows = parse_ps_rows(text);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].rss_kb, None);
-        assert_eq!(rows[0].comm, "Google Chrome for Testing Helper (Renderer)");
+        assert_eq!(rows[0].comm, "Google  Chrome for Testing Helper (Renderer)");
         assert_eq!(rows[1].rss_kb, None);
         assert_eq!(rows[1].comm, "- Helper Agent (GPU)");
     }
@@ -727,24 +559,10 @@ mod tests {
             rown(102, 100, "git"),
             row(201, 1, "5000", "zsh"),
         ];
-        let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-        let app_pids: HashSet<u32> = [100u32, 101].into_iter().collect();
-        assert_eq!(
-            classify(&rows[0], 100, &app_pids, "omp-workspace", "omp", &by_pid),
-            PerfClass::AppTree
-        );
-        assert_eq!(
-            classify(&rows[1], 100, &app_pids, "omp-workspace", "omp", &by_pid),
-            PerfClass::AppTree
-        );
-        assert_eq!(
-            classify(&rows[2], 100, &app_pids, "omp-workspace", "omp", &by_pid),
-            PerfClass::AppTree
-        );
-        assert_eq!(
-            classify(&rows[3], 100, &app_pids, "omp-workspace", "omp", &by_pid),
-            PerfClass::Other
-        );
+        let responsible = HashMap::from([(101, 100)]);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.app, HashSet::from([100, 101, 102]));
+        assert_eq!(trees.current, trees.app);
     }
 
     #[test]
@@ -759,28 +577,30 @@ mod tests {
             row(302, 900, "40000", "omp"),
             rown(900, 1, "SomeOtherApp"),
         ];
-        let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-        let app_pids: HashSet<u32> = [100u32].into_iter().collect();
-        let c = |r: &PsRow| classify(r, 100, &app_pids, "omp-workspace", "omp", &by_pid);
-        assert_eq!(c(&rows[1]), PerfClass::OmpSpawned);
-        assert_eq!(c(&rows[2]), PerfClass::OmpSpawned);
-        assert_eq!(c(&rows[4]), PerfClass::OmpExternal);
+        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        assert_eq!(trees.current, HashSet::from([100, 300, 301, 400]));
+        assert_eq!(trees.app, HashSet::from([100, 400]));
+        assert_eq!(trees.external_omp, [302]);
     }
 
     #[test]
     fn classify_omp_spawned_via_responsibility() {
-        // Packaged build: responsibility() can attribute a spawned omp
-        // directly (pid in app_pids) even though ppid chain shows it too.
+        // The reparented agent and its tools belong to the agent bucket only.
         let rows = [
             row(100, 1, "90000", "omp-workspace"),
             row(300, 1, "20000", "omp"), // ppid=1 but responsible→us
+            rown(301, 300, "node"),
         ];
-        let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-        let app_pids: HashSet<u32> = [100u32, 300].into_iter().collect();
-        assert_eq!(
-            classify(&rows[1], 100, &app_pids, "omp-workspace", "omp", &by_pid),
-            PerfClass::OmpSpawned
-        );
+        let mut responsible = HashMap::from([(100, 100), (300, 100)]);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.current, HashSet::from([100, 300, 301]));
+        assert_eq!(trees.app, HashSet::from([100]));
+        assert!(trees.external_omp.is_empty());
+
+        responsible.insert(100, 900);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.current, HashSet::from([100]));
+        assert_eq!(trees.external_omp, [300]);
     }
 
     #[test]
@@ -790,27 +610,91 @@ mod tests {
             row(100, 1, "90000", "target/debug/omp-workspace"),
             row(555, 1, "80000", "/opt/omp-workspace"),
             row(556, 1, "60000", "omp-workspace.exe"),
+            row(557, 555, "10000", "omp"),
         ];
-        let by_pid: HashMap<u32, &PsRow> = rows.iter().map(|r| (r.pid, r)).collect();
-        let app_pids: HashSet<u32> = [100u32].into_iter().collect();
-        let c = |r: &PsRow| classify(r, 100, &app_pids, "omp-workspace", "omp", &by_pid);
-        assert_eq!(c(&rows[1]), PerfClass::AppInstance);
-        // exe_base strips .exe only on windows paths; bare "omp-workspace.exe"
-        // also strips the suffix → still an instance.
-        assert_eq!(c(&rows[2]), PerfClass::AppInstance);
-        // An omp child of another instance is external, not spawned by us.
-        let extra = row(557, 555, "10000", "omp");
-        let mut bp = by_pid.clone();
-        bp.insert(557, &extra);
-        assert_eq!(
-            classify(&extra, 100, &app_pids, "omp-workspace", "omp", &bp),
-            PerfClass::OmpExternal
-        );
+        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        assert_eq!(trees.other_instances, [555, 556]);
+        assert_eq!(trees.current, HashSet::from([100]));
+        assert_eq!(trees.external_omp, [557]);
+    }
+
+    #[test]
+    fn inherited_responsibility_does_not_adopt_detached_project_stacks() {
+        let rows = [
+            rown(100, 1, "omp-workspace"),
+            rown(101, 100, "node"),
+            rown(102, 101, "postgres"),
+            rown(200, 1, "/opt/bin/postgres"),
+            rown(201, 200, "postgres"),
+            rown(202, 200, "node"),
+            rown(203, 202, "omp"),
+            rown(204, 202, "com.apple.WebKit.WebContent"),
+            rown(300, 1, "node"),
+            rown(301, 300, "api"),
+            rown(400, 1, "kache-engine"),
+            rown(401, 400, "rustc"),
+            rown(500, 1, "com.apple.WebKit.WebContent-worker"),
+            rown(501, 1, "/opt/XPCServices/server.xpc/Contents/MacOS/server"),
+            rown(502, 1, "/System/Library/Frameworks/test.framework/bin/tool"),
+        ];
+        let responsible = rows.iter().map(|r| (r.pid, 100)).collect();
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.current, HashSet::from([100, 101, 102]));
+        assert_eq!(trees.app, trees.current);
+        assert_eq!(trees.external_omp, [203]);
+    }
+
+    #[test]
+    fn system_framework_services_are_counted_for_their_own_window_only() {
+        let metal = "/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices/MTLCompilerService.xpc/Contents/MacOS/MTLCompilerService";
+        let theme = "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService";
+        let audio = "/System/Library/Frameworks/AudioToolbox.framework/XPCServices/com.apple.audio.SandboxHelper.xpc/Contents/MacOS/com.apple.audio.SandboxHelper";
+        let sets = "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService";
+        let rows = [
+            rown(100, 1, "vecway"),
+            rown(101, 1, metal),
+            rown(102, 1, theme),
+            rown(103, 1, audio),
+            rown(104, 1, sets),
+            rown(200, 1, "vecway"),
+            rown(201, 1, metal),
+        ];
+        let mut responsible: HashMap<_, _> = (100..=104).map(|pid| (pid, 100)).collect();
+        responsible.extend([(200, 200), (201, 200)]);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "vecway", "omp");
+        assert_eq!(trees.app, (100..=104).collect());
+    }
+
+    #[test]
+    fn launchd_helpers_require_our_unshared_responsibility() {
+        let rows = [
+            rown(100, 1, "omp-workspace"),
+            rown(101, 1, "/System/Library/Frameworks/com.apple.WebKit.GPU"),
+            rown(102, 1, "com.apple.WebKit.WebContent"),
+            rown(103, 1, "com.apple.WebKit.Networking"),
+            rown(104, 1, "com.apple.appkit.xpc.openAndSavePanelService"),
+            rown(105, 1, "com.apple.SafariPlatformSupport.Helper"),
+            rown(106, 1, "RoutePickerViewService"),
+            rown(107, 102, "tool"),
+            rown(108, 1, "com.apple.WebKit.WebContent"),
+            rown(200, 1, "omp-workspace"),
+            rown(201, 1, "omp"),
+        ];
+        let mut responsible: HashMap<_, _> = (100..=106).map(|pid| (pid, 100)).collect();
+        responsible.extend([(108, 200), (200, 200), (201, 100)]);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.app, (100..=107).collect());
+        assert!(trees.external_omp.is_empty());
+
+        responsible.insert(200, 100);
+        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        assert_eq!(trees.current, HashSet::from([100]));
+        assert_eq!(trees.external_omp, [201]);
     }
 
     /// Formal app 100 with a dev instance 300 launched from it. Both inherit
     /// responsibility 100; WebContent helpers are reparented to launchd.
-    fn nested_fixture() -> (Vec<PsRow>, HashMap<u32, u32>) {
+    fn nested_fixture() -> (Vec<PsRow<'static>>, HashMap<u32, u32>) {
         let rows = vec![
             row(100, 1, "1", "/Applications/omp-workspace"),
             rown(101, 1, "com.apple.WebKit.WebContent"),
@@ -871,12 +755,7 @@ mod tests {
         assert_eq!(trees.current, [100, 101, 200, 201].into_iter().collect());
         assert_eq!(trees.app, [100, 101].into_iter().collect());
 
-        let footprints = trees
-            .app
-            .iter()
-            .map(|&pid| (pid, Some(pid as u64 * 10)))
-            .collect();
-        let app = aggregate_bucket(trees.app.iter().copied(), &footprints);
+        let app = aggregate_bucket(trees.app.iter().copied(), |pid| Some(pid as u64 * 10));
         assert_eq!(app.bytes, Some(2010));
         assert_eq!(app.processes, 2);
     }
@@ -887,28 +766,34 @@ mod tests {
             row(100, 1, "999999", "omp-workspace"),
             row(200, 100, "999999", "omp"),
             row(300, 1, "999999", "omp"),
+            rown(201, 200, "node"),
         ];
-        let current: HashSet<u32> = [100, 200].into_iter().collect();
-        let footprints = [(200, Some(20)), (300, Some(30))].into_iter().collect();
-        let (spawned, external) =
-            aggregate_omp(&rows, 100, &current, &footprints, "omp-workspace", "omp");
+        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        let mut probed = HashSet::new();
+        let (spawned, external) = aggregate_omp(&trees, |pid| {
+            assert!(probed.insert(pid), "duplicate footprint probe: {pid}");
+            match pid {
+                200 => Some(20),
+                201 => None,
+                300 => Some(30),
+                _ => panic!("unexpected footprint probe: {pid}"),
+            }
+        });
+        assert_eq!(probed, HashSet::from([200, 201, 300]));
         assert_eq!(spawned.bytes, Some(20));
         assert_eq!(external.bytes, Some(30));
         assert_eq!((spawned.processes, external.processes), (1, 1));
 
         // Unreadable member: bucket with no readable member is unknown.
-        let footprints = [(200, None), (300, Some(30))].into_iter().collect();
-        let (spawned, external) =
-            aggregate_omp(&rows, 100, &current, &footprints, "omp-workspace", "omp");
+        let (spawned, external) = aggregate_omp(&trees, |pid| (pid == 300).then_some(30));
         assert_eq!(spawned.bytes, None);
         assert_eq!(spawned.processes, 0);
         assert_eq!(external.bytes, Some(30));
 
         // Partially readable: exited members are skipped, not counted as zero.
-        let footprints = [(1, Some(5)), (2, None)].into_iter().collect();
-        let bucket = aggregate_bucket([1, 2], &footprints);
+        let bucket = aggregate_bucket([1, 2], |pid| (pid == 1).then_some(5));
         assert_eq!((bucket.bytes, bucket.processes), (Some(5), 1));
-        let empty = aggregate_bucket(Vec::<u32>::new(), &footprints);
+        let empty = aggregate_bucket([], |_| None);
         assert_eq!((empty.bytes, empty.processes), (Some(0), 0));
     }
 

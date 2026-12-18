@@ -19,8 +19,8 @@ use crate::contracts::{LiveSessionInfo, PendingUiRequest, Settings, StartOpts};
 use crate::diagnostics::{self, DiagnosticEvent};
 use crate::rpc::frame::{ChunkReassembler, MAX_REASSEMBLED_CEILING};
 use crate::rpc::frame_batch::{
-    clear_live_tool_details, needs_desktop_projection, record_live_tool_frame, slim_rpc_frame,
-    slim_rpc_frame_legacy, DesktopFrame, FrameBatcher, DEFAULT_BATCH_WINDOW,
+    clear_live_tool_details, record_live_tool_frame, slim_rpc_frame_legacy, DesktopFrame,
+    FrameBatcher, DEFAULT_BATCH_WINDOW,
 };
 use crate::state::{AppEvent, AppState};
 use crate::{paths, rpc};
@@ -747,12 +747,11 @@ pub(crate) fn sink_from_state(state: &AppState) -> OutSink {
                 session_id: &'a str,
                 frame: DesktopFrame<'a>,
             }
-            let desktop = needs_desktop_projection(&frame).then(|| slim_rpc_frame(frame.clone()));
             let _ = state.app.emit(
                 "rpc:frame",
                 RpcFrameOut {
                     session_id: &session_id,
-                    frame: DesktopFrame(desktop.as_ref().unwrap_or(&frame)),
+                    frame: DesktopFrame(&frame),
                 },
             );
             state.emit(AppEvent::RpcFrame {
@@ -777,7 +776,7 @@ pub(crate) fn sink_from_state(state: &AppState) -> OutSink {
         }
     });
     let batcher = Arc::new(FrameBatcher::new(DEFAULT_BATCH_WINDOW, raw_sink));
-    Arc::new(move |ev| batcher.push_slimmed(ev))
+    Arc::new(move |ev| batcher.push(ev))
 }
 
 /// Correlated `response` commands that the frontend `rpc:frame` reducer

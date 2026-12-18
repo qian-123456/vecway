@@ -638,29 +638,35 @@ pub fn result_badge(cmd: &str, msg: &Value, ts: &str) -> ResultBadge {
     }
 }
 
+fn text_blocks(blocks: &[Value]) -> impl Iterator<Item = &str> {
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .map(|block| block["text"].as_str().unwrap_or_default())
+}
+
+/// Same separators as `content_text`, without materializing an omitted tool body.
+pub(crate) fn content_text_chars(content: Option<&Value>) -> u64 {
+    match content {
+        Some(Value::String(text)) => text.chars().count() as u64,
+        Some(Value::Array(blocks)) => text_blocks(blocks).fold(0, |count, text| {
+            count + u64::from(count != 0) + text.chars().count() as u64
+        }),
+        _ => 0,
+    }
+}
+
 /// Concatenate text blocks of a message `content` (string or block array).
 pub fn content_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(blocks)) => {
             let mut out = String::new();
-            for b in blocks {
-                let b_type = b.get("type").and_then(Value::as_str);
-                if b_type == Some("tool_result") || b_type == Some("toolResult") {
-                    continue;
+            for text in text_blocks(blocks) {
+                if !out.is_empty() {
+                    out.push('\n');
                 }
-                match b_type {
-                    Some("text") => {
-                        if !out.is_empty() {
-                            out.push('\n');
-                        }
-                        out.push_str(b.get("text").and_then(Value::as_str).unwrap_or_default());
-                    }
-                    Some("image") => {
-                        // Structured images are handled via parse_images
-                    }
-                    _ => {}
-                }
+                out.push_str(text);
             }
             out
         }
@@ -1672,6 +1678,21 @@ mod tests {
             {"type": "text", "text": "world"}
         ]);
         assert_eq!(content_text(Some(&v)), "hello\nworld");
+    }
+
+    #[test]
+    fn omitted_output_counts_unicode_and_empty_text_separators() {
+        let content = serde_json::json!([
+            {"type": "text", "text": ""},
+            {"type": "text", "text": "a界"},
+            {"type": "image", "data": "ignored"},
+            {"type": "text", "text": ""},
+            {"type": "toolResult", "text": "ignored"},
+            {"type": "text", "text": "end"}
+        ]);
+        assert_eq!(content_text(Some(&content)), "a界\n\nend");
+        assert_eq!(content_text_chars(Some(&content)), 7);
+        assert_eq!(content_text_chars(Some(&Value::from("a界"))), 2);
     }
 
     #[test]

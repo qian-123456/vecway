@@ -72,12 +72,17 @@ export function createFrameBatcher(
 
 /** Next animation frame, with a timer fallback for hidden windows (rAF pauses). */
 export function scheduleFlush(flush: () => void): void {
-	let done = false;
-	const run = () => {
-		if (done) return;
-		done = true;
+	// A hidden WebView can suspend animation frames for hours. Retire the
+	// losing callback rather than queuing a wake-up for every background batch.
+	let frame: number | undefined;
+	const timer = setTimeout(() => {
+		if (frame !== undefined) cancelAnimationFrame(frame);
 		flush();
-	};
-	if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-	setTimeout(run, 100);
+	}, 100);
+	if (typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function") {
+		frame = requestAnimationFrame(() => {
+			clearTimeout(timer);
+			flush();
+		});
+	}
 }

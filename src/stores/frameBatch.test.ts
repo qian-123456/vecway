@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createFrameBatcher } from "./frameBatch";
+import { describe, expect, it, vi } from "vitest";
+import { createFrameBatcher, scheduleFlush } from "./frameBatch";
 
 function setup() {
 	const out: { sessionId: string; frame: Record<string, unknown> }[] = [];
@@ -59,5 +59,32 @@ describe("frameBatch", () => {
 			"tool_execution_end",
 			"tool_execution_update",
 		]);
+	});
+
+	it("retires paused frames after background delivery and does not replay them on wake", () => {
+		vi.useFakeTimers();
+		const paused = new Map<number, FrameRequestCallback>();
+		let token = 0;
+		vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+			paused.set(token, cb);
+			return token++;
+		});
+		vi.stubGlobal("cancelAnimationFrame", (id: number) => paused.delete(id));
+		try {
+			const delivered: string[] = [];
+			const batcher = createFrameBatcher(({ sessionId }) => delivered.push(sessionId), scheduleFlush);
+			for (const sessionId of ["first", "second"]) {
+				batcher.push({ sessionId, frame: { type: "message_end" } });
+				vi.advanceTimersByTime(100);
+				expect(paused.size).toBe(0);
+			}
+			batcher.push({ sessionId: "awake", frame: { type: "agent_end" } });
+			for (const callback of paused.values()) callback(0);
+			expect(delivered).toEqual(["first", "second", "awake"]);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
 	});
 });

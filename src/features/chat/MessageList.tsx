@@ -51,7 +51,7 @@ import {
 import { formatTokens } from "./sessionStats";
 import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
-import { collectUserImages, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
+import { collectUserImages, holdTranscript, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
 import { useTurnNav } from "../../stores/turnNav";
@@ -1998,9 +1998,11 @@ const StreamingRow = React.memo(function StreamingRow({
 		}
 		for (const [requestId, prose] of proseByRequest) {
 			const request = requestId ? liveRequests.find((r) => r.id === requestId) : undefined;
+			const timing = request ? request.sourceTiming : streamingMessage;
 			evidence.push({
 				answerText: prose.join("\n\n"), toolIds: [],
-				streamingMessage: request ? { role: "assistant", content: [], ...request.sourceTiming } : streamingMessage,
+				// Coverage needs the request clock, not the in-flight tool arguments.
+				streamingMessage: timing && { timestamp: timing.timestamp, completedAt: timing.completedAt },
 			});
 		}
 		onLiveEvidence(evidence);
@@ -2343,6 +2345,7 @@ export function MessageList({
 		// A session switch is not a stream ending: never hold another session's frame.
 		setHoldSessionId(sessionId);
 		setWasStreaming(isStreamingActive);
+		liveEvidenceRef.current = [];
 		setHold(null);
 	} else if (wasStreaming !== isStreamingActive) {
 		setWasStreaming(isStreamingActive);
@@ -2391,8 +2394,11 @@ export function MessageList({
 	const handoffCovered = useValueFrozenWhileAnnotating(historyReady);
 	const holding = holdSessionId === sessionId && !isStreamingActive && hold !== null && !handoffCovered;
 	useEffect(() => {
-		if (handoffCovered) setHold(null);
-	}, [handoffCovered]);
+		if (handoffCovered && !isStreamingActive) {
+			liveEvidenceRef.current = [];
+			setHold(null);
+		}
+	}, [handoffCovered, isStreamingActive]);
 	// Bounded re-poll when disk flush lags `agent_end`: ask the parent view to
 	// re-read the committed transcript while NEVER dropping visible live prose
 	// until committed items actually cover `liveEvidenceRef`.
@@ -2645,6 +2651,8 @@ export function MessageList({
 	const localEchoes = useLive((s) => s.sessions[sessionId]?.localEchoes);
 	const commandOutputs = useLive((s) => s.sessions[sessionId]?.commandOutputs);
 	const hydrateLocalRows = useLive((s) => s.hydrateLocalRows);
+	// Own the hold where rows are actually read, including standalone fork views.
+	useEffect(() => holdTranscript(sessionId), [sessionId]);
 	useEffect(() => hydrateLocalRows(sessionId), [hydrateLocalRows, sessionId]);
 	// Restored half-answer of an interrupted run (crash / app restart), if any.
 	const hydrateStreamSnapshot = useLive((s) => s.hydrateStreamSnapshot);

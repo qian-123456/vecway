@@ -2815,25 +2815,32 @@ fn normalize_tool_result(msg: &Value, item: &mut TranscriptItem, compact: bool) 
     let tool_name = s(msg, "toolName");
     let content = msg.get("content");
     let raw_details = msg.get("details");
-    let full_text = content_text(content);
-    let text_chars = Some(full_text.chars().count() as u64);
     let raw_diff = raw_details
         .and_then(|d| d.get("diff"))
         .and_then(Value::as_str);
     let (diff_adds, diff_dels) = raw_diff.map_or((None, None), count_diff_lines);
     let (details, unknown_oversized) = slim_details_with_mode(&tool_name, raw_details, compact);
     let keep_full = !compact || is_surface_tool(&tool_name);
+    let text = if keep_full {
+        content_text(content)
+    } else {
+        String::new()
+    };
+    let text_chars = if keep_full {
+        text.chars().count() as u64
+    } else {
+        super::parse::content_text_chars(content)
+    };
 
-    let (text, images, image_count, body_omitted) = if keep_full {
+    let (images, image_count, body_omitted) = if keep_full {
         let images = tool_output_images(content);
         let image_count = (!images.is_empty()).then_some(images.len() as u32);
-        (full_text, images, image_count, compact && unknown_oversized)
+        (images, image_count, compact && unknown_oversized)
     } else {
         let img_count = count_tool_output_images(content);
         let image_count = (img_count > 0).then_some(img_count);
-        let omitted =
-            !full_text.is_empty() || raw_diff.is_some() || img_count > 0 || unknown_oversized;
-        (String::new(), Vec::new(), image_count, omitted)
+        let omitted = text_chars > 0 || raw_diff.is_some() || img_count > 0 || unknown_oversized;
+        (Vec::new(), image_count, omitted)
     };
 
     item.kind = TranscriptKind::ToolResult;
@@ -2845,7 +2852,7 @@ fn normalize_tool_result(msg: &Value, item: &mut TranscriptItem, compact: bool) 
         details,
         images,
         body_omitted,
-        text_chars,
+        text_chars: Some(text_chars),
         diff_adds,
         diff_dels,
         image_count,

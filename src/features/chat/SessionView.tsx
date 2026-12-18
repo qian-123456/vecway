@@ -18,7 +18,7 @@ import {
 import { onTreeNavigated } from "../../lib/events";
 import { useTree } from "../../stores/tree";
 import { TreeResendBanner } from "./TreeResendBanner";
-import { holdTranscript, isPartialHistoryWindow, markTreeNavigated, useLive } from "../../stores/live";
+import { isPartialHistoryWindow, markTreeNavigated, useLive } from "../../stores/live";
 import { loadCompleteTranscript, loadNewerTranscript, loadOlderTranscript, openTranscriptWindow, refreshTranscriptCache, trimTranscriptWindow } from "../../stores/transcript";
 import type { TrimPlan } from "./historyWindowPolicy";
 import { useSessions } from "../../stores/sessions";
@@ -148,9 +148,6 @@ export function SessionView({
 			turnsReq.current++;
 		};
 	}, [loadTurns]);
-
-	// Both full and compact readers release their hold; hand-back reads persisted history.
-	useEffect(() => holdTranscript(sessionId), [sessionId]);
 
 	const [isLoadingTranscript, setIsLoadingTranscript] = useState(true);
 	const [emptyState, setEmptyState] = useState(false);

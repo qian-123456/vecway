@@ -2499,7 +2499,7 @@ export const useLive = create<LiveState>((set) => ({
 			};
 		}),
 	hydrateLocalRows: (sessionId) => {
-		if (!useLive.getState().sessions[sessionId]?.localRowsLoaded) loadLocalRows(sessionId);
+		if (!useLive.getState().sessions[sessionId]?.localRowsLoaded) loadLocalRows(sessionId, true);
 	},
 	hydrateStreamSnapshot: (sessionId) => {
 		if (streamSnapshotsHydrated.has(sessionId)) return;
@@ -2940,6 +2940,9 @@ function keepActiveSubagentsOnly(live: SessionLive): Record<string, SubagentInfo
 export function holdTranscript(sessionId: string): () => void {
 	shownTranscripts.set(sessionId, (shownTranscripts.get(sessionId) ?? 0) + 1);
 	leftTranscripts = leftTranscripts.filter((entry) => entry.id !== sessionId);
+	if (useLive.getState().sessions[sessionId]?.localRowsLoaded === false || localRowsReadOnly.has(sessionId)) {
+		loadLocalRows(sessionId, true);
+	}
 	return () => {
 		const n = (shownTranscripts.get(sessionId) ?? 1) - 1;
 		if (n > 0) {
@@ -2966,11 +2969,14 @@ export function evictLeftTranscripts(now = Date.now()): void {
 	if (!leftTranscripts.length && !tailPreviewOrder.length) return;
 	let nextExpiryMs = Number.POSITIVE_INFINITY;
 	const evictedIds: string[] = [];
+	const newestLeft = leftTranscripts[leftTranscripts.length - 1];
+	const switchGraceMs = newestLeft ? Math.max(0, 16 - (now - newestLeft.leftAt)) : 0;
 
 	useLive.setState((s) => {
 		let sessions = s.sessions;
 		let keptWarm = 0;
 		let warmBytes = 0;
+		let keptWarmLocalRows = false;
 		const remaining: Array<{ id: string; leftAt: number }> = [];
 
 		for (let i = leftTranscripts.length - 1; i >= 0; i--) {
@@ -2978,6 +2984,27 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			const { id, leftAt } = entry;
 			if (shownTranscripts.has(id)) continue;
 			const live = sessions[id];
+			let keepLocalRows = localRowsLoading.has(id);
+			if (live?.localRowsLoaded && !localRowsReadOnly.has(id)) {
+				const ageMs = Math.max(0, now - leftAt);
+				if (!keptWarmLocalRows && ageMs < WARM_IDLE_TRANSCRIPT_MS) {
+					keptWarmLocalRows = true;
+					keepLocalRows = true;
+					nextExpiryMs = Math.min(nextExpiryMs, Math.max(1, WARM_IDLE_TRANSCRIPT_MS - ageMs));
+				} else if (ageMs < WARM_IDLE_TRANSCRIPT_MS && switchGraceMs > 0) {
+					// A tab swap can clean up the outgoing reader before the
+					// previous tab reclaims its hold in the same commit.
+					keepLocalRows = true;
+					nextExpiryMs = Math.min(nextExpiryMs, switchGraceMs);
+				} else {
+					const unloaded = unloadLocalRows(id, live);
+					if (unloaded === live) keepLocalRows = true;
+					else {
+						if (sessions === s.sessions) sessions = { ...sessions };
+						sessions[id] = unloaded;
+					}
+				}
+			}
 			const hasHeavyData =
 				live != null &&
 				(live.items.length > 0 ||
@@ -2985,7 +3012,10 @@ export function evictLeftTranscripts(now = Date.now()): void {
 					live.liveRequests.length > 0 ||
 					Object.keys(live.subagents).length > 0 ||
 					live.streamingMessage !== null);
-			if (!live || !hasHeavyData) continue;
+			if (!live || !hasHeavyData) {
+				if (keepLocalRows) remaining.push(entry);
+				continue;
+			}
 
 			const meta = useSessions.getState().sessions[id];
 			// Safety skip boundaries: never compress sessions without a backing file,
@@ -3031,7 +3061,7 @@ export function evictLeftTranscripts(now = Date.now()): void {
 						: [];
 			if (sessions === s.sessions) sessions = { ...sessions };
 			sessions[id] = {
-				...live,
+				...sessions[id],
 				items: [],
 				historyWindow: undefined,
 				nextOffset: 0,
@@ -3045,6 +3075,7 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			};
 			tailPreviewOrder = tailPreviewOrder.filter((pid) => pid !== id);
 			if (preview.length > 0) tailPreviewOrder.push(id);
+			if (keepLocalRows) remaining.push(entry);
 		}
 		leftTranscripts = remaining.reverse();
 
@@ -3120,6 +3151,11 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 		localRowsSavedJson.delete(id);
 		clearTimeout(localRowsTimers.get(id));
 		localRowsTimers.delete(id);
+		const pendingWrite = localRowsSaving.get(id);
+		if (pendingWrite) {
+			pendingWrite.cancelled = true;
+			pendingWrite.queued = false;
+		}
 		try {
 			// Same key as retryNotice.saveRetryHistory.
 			globalThis.localStorage?.removeItem(`omp.retryHistory.${id}`);
@@ -3181,21 +3217,12 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 const localRowsLoading = new Map<string, symbol>();
 /** Sessions whose stored rows could not be read: never overwrite them. */
 const localRowsReadOnly = new Set<string>();
-/** Dedup digest of the last persisted rows per session (the JSON itself is not kept). */
+/** Last acknowledged payload, for resident rows only; never retain the JSON itself. */
 const localRowsSavedJson = new Map<string, string>();
-const MAX_LOCAL_ROWS_DIGESTS = 100;
-
-function setLocalRowsDigest(sessionId: string, digest: string): void {
-	localRowsSavedJson.delete(sessionId);
-	localRowsSavedJson.set(sessionId, digest);
-	if (localRowsSavedJson.size > MAX_LOCAL_ROWS_DIGESTS) {
-		const oldest = localRowsSavedJson.keys().next().value;
-		if (oldest !== undefined) localRowsSavedJson.delete(oldest);
-	}
-}
 
 /** Length + 53-bit cyrb53 hash: enough to tell "unchanged" from "changed". */
-function jsonDigest(json: string): string {
+function localRowsDigest(rows: PersistedRow[]): string {
+	const json = JSON.stringify(rows);
 	let h1 = 0xdeadbeef;
 	let h2 = 0x41c6ce57;
 	for (let i = 0; i < json.length; i++) {
@@ -3208,12 +3235,53 @@ function jsonDigest(json: string): string {
 	return `${json.length}:${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
 }
 const localRowsTimers = new Map<string, Parameters<typeof clearTimeout>[0]>();
+interface LocalRowsSave {
+	done: Promise<void>;
+	queued: boolean;
+	cancelled: boolean;
+}
+const localRowsSaving = new Map<string, LocalRowsSave>();
 
-function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boolean): void {
+/** The reader is gone and its warm slot expired. Never unload a dirty payload. */
+function unloadLocalRows(sessionId: string, live: SessionLive): SessionLive {
+	const digest = localRowsSavedJson.get(sessionId);
+	if (!live.localRowsLoaded || digest === undefined ||
+		localRowsTimers.has(sessionId) || localRowsSaving.has(sessionId) ||
+		localRowsDigest(serializeLocalRows(live.localEchoes ?? [], live.commandOutputs, live.flowNotices)) !== digest
+	) return live;
+	localRowsSavedJson.delete(sessionId);
+	return {
+		...live,
+		localRowsLoaded: false,
+		localEchoes: undefined,
+		commandOutputs: live.commandOutputs.some((row) => row.status !== "running")
+			? live.commandOutputs.filter((row) => row.status === "running")
+			: live.commandOutputs,
+		flowNotices: live.flowNotices.some((row) => row.status !== "running")
+			? live.flowNotices.filter((row) => row.status === "running")
+			: live.flowNotices,
+	};
+}
+
+function evictHiddenLocalRows(sessionId: string): void {
+	if (!shownTranscripts.has(sessionId) && leftTranscripts.some((entry) => entry.id === sessionId)) {
+		evictLeftTranscripts();
+	}
+}
+
+function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boolean, reader: boolean): void {
 	localRowsLoading.delete(sessionId);
 	if (readable) localRowsReadOnly.delete(sessionId);
 	else localRowsReadOnly.add(sessionId);
-	setLocalRowsDigest(sessionId, jsonDigest(JSON.stringify(stored)));
+	// A cold session can receive RPC/app rows without getting a new reader.
+	// Reuse its cold status after the merge and drain it after the write.
+	if (!shownTranscripts.has(sessionId) && !leftTranscripts.some((entry) => entry.id === sessionId)) {
+		if (reader && useLive.getState().sessions[sessionId]?.localRowsLoaded !== false) {
+			leftTranscripts.push({ id: sessionId, leftAt: Date.now() });
+		} else {
+			leftTranscripts.unshift({ id: sessionId, leftAt: Date.now() - WARM_IDLE_TRANSCRIPT_MS });
+		}
+	}
 	const echoes: UserEcho[] = [];
 	const outputs: CommandOutputEntry[] = [];
 	const flows: FlowNotice[] = [];
@@ -3225,6 +3293,9 @@ function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boo
 				ts: r.ts,
 				anchorId: r.anchorId,
 			});
+			// Restored echoes use runtime-unique ids. Treat this identity change
+			// alone as durable, without rewriting the stored payload on reopen.
+			r.id = echoes[echoes.length - 1].id;
 		} else if (r.t === "output") {
 			outputs.push({
 				id: nextOutputId++,
@@ -3253,6 +3324,7 @@ function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boo
 			});
 		}
 	}
+	if (readable) localRowsSavedJson.set(sessionId, localRowsDigest(stored));
 	useLive.setState((s) => {
 		const live = s.sessions[sessionId] ?? emptySessionLive();
 		return {
@@ -3268,41 +3340,68 @@ function mergeLocalRows(sessionId: string, stored: PersistedRow[], readable: boo
 			},
 		};
 	});
+	if (!readable) evictHiddenLocalRows(sessionId);
 }
 
-/** Read a session's stored local rows once and merge them into its live state. */
-function loadLocalRows(sessionId: string): void {
+/** Merge stored rows on first view, after cold eviction, or before a background save. */
+function loadLocalRows(sessionId: string, reader = false): void {
 	if (localRowsLoading.has(sessionId)) return;
 	const request = Symbol(sessionId);
 	localRowsLoading.set(sessionId, request);
-	ipcMod ??= import("../lib/ipc");
-	void ipcMod
+	const ipc = ipcMod ??= import("../lib/ipc");
+	const previousWrite = localRowsSaving.get(sessionId)?.done;
+	void (previousWrite ? previousWrite.then(() => ipc) : ipc)
 		.then((m) => m.localRowsGet(sessionId))
 		.then(
 			(raw) => {
-				if (localRowsLoading.get(sessionId) === request) mergeLocalRows(sessionId, parseLocalRows(raw), true);
+				if (localRowsLoading.get(sessionId) !== request) return;
+				const rows = parseLocalRows(raw);
+				const readable = Array.isArray(raw) && rows.length === raw.length;
+				mergeLocalRows(sessionId, readable ? rows : [], readable, reader);
 			},
 			// Command missing (app not restarted since the update) or DB error:
 			// keep working in memory, leave the stored rows untouched.
 			() => {
-				if (localRowsLoading.get(sessionId) === request) mergeLocalRows(sessionId, [], false);
+				if (localRowsLoading.get(sessionId) === request) mergeLocalRows(sessionId, [], false, reader);
 			},
 		);
 }
 
 function saveLocalRows(sessionId: string): void {
+	localRowsTimers.delete(sessionId);
 	const live = useLive.getState().sessions[sessionId];
-	if (!live || localRowsReadOnly.has(sessionId)) return;
-	const rows = serializeLocalRows(
-		live.localEchoes ?? [],
-		live.commandOutputs ?? [],
-		live.flowNotices ?? [],
-	);
-	const digest = jsonDigest(JSON.stringify(rows));
-	if (digest === localRowsSavedJson.get(sessionId)) return;
-	setLocalRowsDigest(sessionId, digest);
-	ipcMod ??= import("../lib/ipc");
-	void ipcMod.then((m) => m.localRowsSet(sessionId, rows)).catch(() => {});
+	if (!live?.localRowsLoaded || localRowsReadOnly.has(sessionId)) return;
+	const inFlight = localRowsSaving.get(sessionId);
+	if (inFlight) {
+		inFlight.queued = true;
+		return;
+	}
+	const rows = serializeLocalRows(live.localEchoes ?? [], live.commandOutputs, live.flowNotices);
+	const digest = localRowsDigest(rows);
+	if (digest === localRowsSavedJson.get(sessionId)) {
+		evictHiddenLocalRows(sessionId);
+		return;
+	}
+	const ipc = ipcMod ??= import("../lib/ipc");
+	function finish(written: boolean): void {
+		localRowsSaving.delete(sessionId);
+		if (!request.cancelled) {
+			if (written) localRowsSavedJson.set(sessionId, digest);
+			else localRowsSavedJson.delete(sessionId);
+		}
+		// A debounce may have elapsed during the write. Save the newest full
+		// snapshot next (not the snapshot that was queued at that time).
+		if (request.queued && !localRowsTimers.has(sessionId)) saveLocalRows(sessionId);
+		else if (written && !request.cancelled) evictHiddenLocalRows(sessionId);
+	}
+	const request: LocalRowsSave = {
+		queued: false,
+		cancelled: false,
+		done: ipc
+			.then((m) => request.cancelled ? undefined : m.localRowsSet(sessionId, rows))
+			.then(() => finish(true), () => finish(false)),
+	};
+	localRowsSaving.set(sessionId, request);
 }
 
 // Persist each session's local rows whenever they change (debounced); a

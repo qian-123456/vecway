@@ -12,9 +12,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::catalog::parse::content_text;
+use crate::catalog::parse::{content_text, content_text_chars};
 use crate::catalog::transcript::{
     count_diff_lines, count_tool_output_images, guard_surface_details, is_surface_tool,
     json_exceeds_bytes, slim_details, slim_details_legacy, slim_tool_args, tool_output_images,
@@ -277,13 +277,12 @@ impl LiveToolDetailCache {
                             continue;
                         };
                         let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                        let args = block.get("arguments").cloned();
                         self.upsert(session_id, call_id, |d| {
                             if d.tool_name.is_empty() && !tool_name.is_empty() {
                                 d.tool_name = tool_name.to_string();
                             }
-                            if d.args.is_none() && args.is_some() {
-                                d.args = args;
+                            if d.args.is_none() {
+                                d.args = block.get("arguments").cloned();
                             }
                         });
                     }
@@ -329,112 +328,78 @@ fn is_surface_shaped_details(details: &Value) -> bool {
         || details.get("answers").is_some()
 }
 
-fn slim_tool_result_container(container: &mut Value, tool_name: &str) {
-    let Some(obj) = container.as_object_mut() else {
-        return;
-    };
-    let full_text = content_text(obj.get("content"));
-    let text_chars = full_text.chars().count() as u64;
-    let (has_diff, diff_adds, diff_dels) = match obj
-        .get("details")
-        .and_then(|d| d.get("diff"))
-        .and_then(Value::as_str)
-    {
-        Some(diff) => {
-            let (adds, dels) = count_diff_lines(diff);
-            (true, adds, dels)
-        }
-        None => (false, None, None),
-    };
-    let img_count = count_tool_output_images(obj.get("content"));
-
-    let fallback_surface =
-        tool_name.is_empty() && obj.get("details").is_some_and(is_surface_shaped_details);
-    let surface = is_surface_tool(tool_name) || fallback_surface;
-
-    let (kept_details, unknown_oversized) = if fallback_surface {
-        match obj.get("details") {
-            Some(d) => guard_surface_details("", d),
-            None => (None, false),
-        }
-    } else {
-        slim_details(tool_name, obj.get("details"))
-    };
-
-    match kept_details {
-        Some(det) => {
-            obj.insert("details".to_string(), det);
-        }
-        None => {
-            obj.remove("details");
-        }
-    }
-
-    if surface {
-        if unknown_oversized {
-            obj.insert("bodyOmitted".to_string(), Value::Bool(true));
-        }
-        if text_chars > 0 {
-            obj.insert("textChars".to_string(), json!(text_chars));
-        }
-    } else {
-        let omitted = !full_text.is_empty() || has_diff || img_count > 0 || unknown_oversized;
-        if omitted {
-            obj.remove("content");
-            obj.insert("bodyOmitted".to_string(), Value::Bool(true));
-        }
-        obj.insert("textChars".to_string(), json!(text_chars));
-    }
-
-    if let Some(adds) = diff_adds {
-        obj.insert("diffAdds".to_string(), json!(adds));
-    }
-    if let Some(dels) = diff_dels {
-        obj.insert("diffDels".to_string(), json!(dels));
-    }
-    if img_count > 0 {
-        obj.insert("imageCount".to_string(), json!(img_count));
-    }
+/// Build just the badges and inline card fields. Never clone the entire
+/// mobile frame (which can include multi-megabyte text, images and diffs).
+struct DesktopToolResult<'a> {
+    result: &'a Value,
+    tool_name: &'a str,
 }
 
-fn slim_args_field(container: &mut Value, tool_name: &str, key: &str) {
-    let Some(args) = container.get(key) else {
-        return;
-    };
-    let (slimmed, omitted) = slim_tool_args(tool_name, args);
-    if let Some(obj) = container.as_object_mut() {
-        obj.insert(key.to_string(), slimmed);
-        if omitted {
-            obj.insert("argsOmitted".to_string(), Value::Bool(true));
-        }
-    }
-}
-
-fn slim_message_object(msg: &mut Value) {
-    let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
-    if role == "toolResult"
-        || (role == "user" && (msg.get("toolCallId").is_some() || msg.get("toolName").is_some()))
-    {
-        let tool_name = msg
-            .get("toolName")
+impl serde::Serialize for DesktopToolResult<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let tool_name = self.tool_name;
+        let Some(fields) = self.result.as_object() else {
+            return self.result.serialize(serializer);
+        };
+        let text_chars = content_text_chars(fields.get("content"));
+        let (has_diff, diff_adds, diff_dels) = match fields
+            .get("details")
+            .and_then(|d| d.get("diff"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        slim_tool_result_container(msg, &tool_name);
-    } else if role == "assistant" {
-        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
-            for block in blocks {
-                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
-                    continue;
-                }
-                let tool_name = block
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                slim_args_field(block, &tool_name, "arguments");
+        {
+            Some(diff) => {
+                let (adds, dels) = count_diff_lines(diff);
+                (true, adds, dels)
+            }
+            None => (false, None, None),
+        };
+        let img_count = count_tool_output_images(fields.get("content"));
+
+        let fallback_surface =
+            tool_name.is_empty() && fields.get("details").is_some_and(is_surface_shaped_details);
+        let surface = is_surface_tool(tool_name) || fallback_surface;
+
+        let (kept_details, unknown_oversized) = if fallback_surface {
+            match fields.get("details") {
+                Some(d) => guard_surface_details("", d),
+                None => (None, false),
+            }
+        } else {
+            slim_details(tool_name, fields.get("details"))
+        };
+
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "details" => continue,
+                "content" if !surface => continue,
+                "textChars" | "bodyOmitted" | "diffAdds" | "diffDels" | "imageCount" => continue,
+                _ => map.serialize_entry(key, value)?,
             }
         }
+        if let Some(details) = kept_details {
+            map.serialize_entry("details", &details)?;
+        }
+        if unknown_oversized
+            || (!surface && (text_chars > 0 || has_diff || img_count > 0))
+            || self.result["bodyOmitted"] == true
+        {
+            map.serialize_entry("bodyOmitted", &true)?;
+        }
+        if !surface || text_chars > 0 {
+            map.serialize_entry("textChars", &text_chars)?;
+        }
+        if let Some(adds) = diff_adds {
+            map.serialize_entry("diffAdds", &adds)?;
+        }
+        if let Some(dels) = diff_dels {
+            map.serialize_entry("diffDels", &dels)?;
+        }
+        if img_count > 0 {
+            map.serialize_entry("imageCount", &img_count)?;
+        }
+        map.end()
     }
 }
 
@@ -445,7 +410,9 @@ fn slim_details_legacy_in_place(container: &mut Value, tool_name: &str) {
     let Some(details) = obj.get("details") else {
         return;
     };
-    if tool_name.is_empty() && is_surface_shaped_details(details) {
+    if matches!(tool_name, "task" | "agent" | "ask")
+        || (tool_name.is_empty() && is_surface_shaped_details(details))
+    {
         return;
     }
     match slim_details_legacy(tool_name, Some(details)) {
@@ -669,6 +636,97 @@ fn slim_subagent_progress_frame(frame: &mut Value) {
     }
 }
 
+/// The desktop paints ordered text, narration, thinking and calls. Provider
+/// replay data (signatures, raw blocks, inline image bytes) belongs on the bus.
+struct DesktopPart<'a> {
+    block: &'a Value,
+    streaming: bool,
+}
+
+impl serde::Serialize for DesktopPart<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(fields) = self.block.as_object() else {
+            return self.block.serialize(serializer);
+        };
+        serializer.collect_map(fields.iter().filter(|(key, _)| match key.as_str() {
+            "type" | "id" | "name" | "text" | "thinking" | "narration" => true,
+            // Pending tools (including task cards) need their in-progress
+            // arguments. After message_end the live row uses only the call ID.
+            "input" | "arguments" | "intent" => self.streaming,
+            _ => false,
+        }))
+    }
+}
+
+struct DesktopContent<'a> {
+    parts: &'a [Value],
+    streaming: bool,
+}
+
+impl serde::Serialize for DesktopContent<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.parts.iter().map(|block| DesktopPart {
+            block,
+            streaming: self.streaming,
+        }))
+    }
+}
+
+#[derive(serde::Serialize)]
+struct SkillPrompt<'a> {
+    prompt: &'a str,
+}
+
+struct DesktopMessage<'a> {
+    message: &'a Value,
+    event: &'a str,
+}
+
+impl serde::Serialize for DesktopMessage<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let Some(fields) = self.message.as_object() else {
+            return self.message.serialize(serializer);
+        };
+        let role = self.message["role"].as_str().unwrap_or("assistant");
+        let assistant = role == "assistant" && self.event != "message_start";
+        let mut message = serializer.serialize_map(None)?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "role" | "id" | "timestamp" | "toolCallId" | "toolName" | "isError" => {
+                    message.serialize_entry(key, value)?;
+                }
+                "content" if assistant || role == "user" => {
+                    if let Some(parts) = value.as_array() {
+                        message.serialize_entry(
+                            key,
+                            &DesktopContent {
+                                parts,
+                                streaming: self.event == "message_update",
+                            },
+                        )?;
+                    } else {
+                        message.serialize_entry(key, value)?;
+                    }
+                }
+                "details" if role == "custom" => {
+                    if let Some(prompt) = value["prompt"].as_str() {
+                        message.serialize_entry(key, &SkillPrompt { prompt })?;
+                    }
+                }
+                "responseId" | "completedAt" | "duration" | "ttft" | "usage" | "stopReason"
+                | "errorMessage" | "model" | "provider"
+                    if assistant =>
+                {
+                    message.serialize_entry(key, value)?;
+                }
+                _ => {}
+            }
+        }
+        message.end()
+    }
+}
+
 /// Desktop renders cumulative messages. Serialize without the duplicate event
 /// snapshot, borrowing the original so the bus still receives the full frame.
 #[derive(Clone, Copy)]
@@ -677,107 +735,105 @@ pub(crate) struct DesktopFrame<'a>(pub &'a Value);
 impl serde::Serialize for DesktopFrame<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let frame = self.0;
-        if frame.get("type").and_then(Value::as_str) == Some("message_update")
-            && frame.pointer("/message/content").is_some()
-        {
-            if let Some(fields) = frame.as_object() {
+        use serde::ser::SerializeMap;
+        let Some(fields) = frame.as_object() else {
+            return frame.serialize(serializer);
+        };
+        let event = frame["type"].as_str().unwrap_or_default();
+        match event {
+            "message_update" if frame["message"].get("content").is_none() => {}
+            "message_start" | "message_update" | "message_end" => {
+                let mut map = serializer.serialize_map(None)?;
+                for (key, value) in fields {
+                    match key.as_str() {
+                        "assistantMessageEvent" if event == "message_update" => continue,
+                        "message" => map.serialize_entry(
+                            key,
+                            &DesktopMessage {
+                                message: value,
+                                event,
+                            },
+                        )?,
+                        _ => map.serialize_entry(key, value)?,
+                    }
+                }
+                return map.end();
+            }
+            "turn_end" => {
                 return serializer.collect_map(
                     fields
                         .iter()
-                        .filter(|(key, _)| key.as_str() != "assistantMessageEvent"),
+                        .filter(|(k, _)| !matches!(k.as_str(), "message" | "toolResults")),
                 );
             }
+            "agent_end" => {
+                // The only desktop consumer of the replay is the abort check.
+                // Match the last assistant even if a tool result came after it.
+                let mut map = serializer.serialize_map(None)?;
+                for (key, value) in fields {
+                    if key == "messages" {
+                        let last = value.as_array().and_then(|messages| {
+                            messages.iter().rev().find(|m| m["role"] == "assistant")
+                        });
+                        if let Some(last) = last {
+                            #[derive(serde::Serialize)]
+                            struct LastAssistant<'a> {
+                                role: &'static str,
+                                #[serde(rename = "stopReason")]
+                                stop_reason: &'a Value,
+                            }
+                            map.serialize_entry(
+                                key,
+                                &[LastAssistant {
+                                    role: "assistant",
+                                    stop_reason: &last["stopReason"],
+                                }],
+                            )?;
+                        }
+                    } else {
+                        map.serialize_entry(key, value)?;
+                    }
+                }
+                return map.end();
+            }
+            "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
+                let tool = frame["toolName"].as_str().unwrap_or_default();
+                let mut map = serializer.serialize_map(None)?;
+                let mut omitted = frame["argsOmitted"] == true;
+                for (key, value) in fields {
+                    match key.as_str() {
+                        "args" => {
+                            let (args, trimmed) = slim_tool_args(tool, value);
+                            omitted |= trimmed;
+                            map.serialize_entry(key, &args)?;
+                        }
+                        "argsOmitted" => continue,
+                        "partialResult" | "result" => {
+                            map.serialize_entry(
+                                key,
+                                &DesktopToolResult {
+                                    result: value,
+                                    tool_name: tool,
+                                },
+                            )?;
+                        }
+                        _ => map.serialize_entry(key, value)?,
+                    }
+                }
+                if omitted {
+                    map.serialize_entry("argsOmitted", &true)?;
+                }
+                return map.end();
+            }
+            "subagent_progress" => {
+                let mut progress = frame.clone();
+                slim_subagent_progress_frame(&mut progress);
+                return progress.serialize(serializer);
+            }
+            _ => {}
         }
         frame.serialize(serializer)
     }
-}
-
-/// True when `slim_rpc_frame` transforms `frame` for the desktop webview.
-/// Allows the production sink to avoid cloning high-frequency non-tool frames
-/// (e.g. `message_update`) when splitting desktop vs. bus delivery.
-pub(crate) fn needs_desktop_projection(frame: &Value) -> bool {
-    matches!(
-        frame.get("type").and_then(Value::as_str),
-        Some(
-            "tool_execution_start"
-                | "tool_execution_update"
-                | "tool_execution_end"
-                | "message_end"
-                | "turn_end"
-                | "agent_end"
-                | "subagent_progress"
-        )
-    )
-}
-
-/// Apply Layer 1 + Layer 2 filtering to outbound tool-bearing RPC frames for
-/// the desktop webview, while preserving collapsed badge stats
-/// (`bodyOmitted`, `textChars`, `diffAdds`, `diffDels`, `imageCount`, `argsOmitted`).
-pub(crate) fn slim_rpc_frame(mut frame: Value) -> Value {
-    match frame.get("type").and_then(Value::as_str) {
-        Some("tool_execution_start") => {
-            let tool_name = frame
-                .get("toolName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            slim_args_field(&mut frame, &tool_name, "args");
-        }
-        Some("tool_execution_update") => {
-            let tool_name = frame
-                .get("toolName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            slim_args_field(&mut frame, &tool_name, "args");
-            if let Some(partial) = frame.get_mut("partialResult") {
-                slim_tool_result_container(partial, &tool_name);
-            }
-        }
-        Some("tool_execution_end") => {
-            let tool_name = frame
-                .get("toolName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            slim_args_field(&mut frame, &tool_name, "args");
-            if let Some(result) = frame.get_mut("result") {
-                slim_tool_result_container(result, &tool_name);
-            }
-        }
-        Some("message_end") => {
-            if let Some(msg) = frame.get_mut("message") {
-                slim_message_object(msg);
-            }
-        }
-        Some("turn_end") => {
-            if let Some(msg) = frame.get_mut("message") {
-                slim_message_object(msg);
-            }
-            if let Some(results) = frame.get_mut("toolResults").and_then(Value::as_array_mut) {
-                for res in results {
-                    let tool_name = res
-                        .get("toolName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    slim_tool_result_container(res, &tool_name);
-                }
-            }
-        }
-        Some("agent_end") => {
-            if let Some(msgs) = frame.get_mut("messages").and_then(Value::as_array_mut) {
-                for msg in msgs {
-                    slim_message_object(msg);
-                }
-            }
-        }
-        Some("subagent_progress") => {
-            slim_subagent_progress_frame(&mut frame);
-        }
-        _ => {}
-    }
-    frame
 }
 
 #[derive(PartialEq, Eq)]
@@ -938,19 +994,6 @@ impl FrameBatcher {
     }
 
     pub(crate) fn push(&self, ev: OutEvent) {
-        let ev = match ev {
-            OutEvent::Frame { session_id, frame } => OutEvent::Frame {
-                session_id,
-                frame: slim_rpc_frame(frame),
-            },
-            barrier @ OutEvent::Process { .. } => barrier,
-        };
-        self.push_slimmed(ev);
-    }
-
-    /// Enqueue an event whose `OutEvent::Frame` payload has already passed
-    /// through `slim_rpc_frame`, avoiding a redundant traversal on the hot path.
-    pub(crate) fn push_slimmed(&self, ev: OutEvent) {
         match ev {
             OutEvent::Frame { session_id, frame } => {
                 if let Some(key_ref) = coalesce_key_ref(&frame) {
@@ -1003,6 +1046,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn desktop(frame: Value) -> Value {
+        serde_json::to_value(DesktopFrame(&frame)).unwrap()
+    }
+
     fn capture_sink() -> (OutSink, Arc<Mutex<Vec<OutEvent>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink_log = Arc::clone(&log);
@@ -1045,7 +1092,7 @@ mod tests {
 
     #[test]
     fn slim_rpc_frame_filters_ordinary_tool_bodies_and_preserves_badges_and_surface_details() {
-        let start = slim_rpc_frame(json!({
+        let start = desktop(json!({
             "type": "tool_execution_start",
             "toolCallId": "tc0",
             "toolName": "write",
@@ -1054,7 +1101,7 @@ mod tests {
         assert_eq!(start["args"], json!({ "path": "src/app.ts" }));
         assert_eq!(start["argsOmitted"], json!(true));
 
-        let read_update = slim_rpc_frame(json!({
+        let read_update = desktop(json!({
             "type": "tool_execution_update",
             "toolCallId": "tc1",
             "toolName": "read",
@@ -1068,7 +1115,7 @@ mod tests {
         assert_eq!(read_update["partialResult"]["bodyOmitted"], json!(true));
         assert_eq!(read_update["partialResult"]["textChars"], json!(5));
 
-        let edit_end = slim_rpc_frame(json!({
+        let edit_end = desktop(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc2",
             "toolName": "edit",
@@ -1093,7 +1140,7 @@ mod tests {
         assert_eq!(edit_end["result"]["diffDels"], json!(1));
         assert_eq!(edit_end["result"]["imageCount"], json!(1));
 
-        let tool_result_msg = slim_rpc_frame(json!({
+        let tool_result_msg = desktop(json!({
             "type": "message_end",
             "message": {
                 "role": "toolResult",
@@ -1108,11 +1155,11 @@ mod tests {
         }));
         assert!(tool_result_msg["message"].get("details").is_none());
         assert!(tool_result_msg["message"].get("content").is_none());
-        assert_eq!(tool_result_msg["message"]["bodyOmitted"], json!(true));
-        assert_eq!(tool_result_msg["message"]["textChars"], json!(7));
-        assert_eq!(tool_result_msg["message"]["diffAdds"], json!(1));
-        assert_eq!(tool_result_msg["message"]["diffDels"], json!(1));
-        let task_end = slim_rpc_frame(json!({
+        assert_eq!(
+            tool_result_msg["message"],
+            json!({"role":"toolResult","toolName":"edit"})
+        );
+        let task_end = desktop(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc3",
             "toolName": "task",
@@ -1131,9 +1178,10 @@ mod tests {
             })
         );
 
-        let ask_msg = slim_rpc_frame(json!({
-            "type": "message_end",
-            "message": {
+        let ask_msg = desktop(json!({
+            "type": "tool_execution_end",
+            "toolName": "ask",
+            "result": {
                 "role": "toolResult",
                 "toolName": "ask",
                 "details": {
@@ -1143,14 +1191,14 @@ mod tests {
             }
         }));
         assert_eq!(
-            ask_msg["message"]["details"],
+            ask_msg["result"]["details"],
             json!({
                 "questions": [{"id": "q1"}],
                 "answers": {"q1": "yes"}
             })
         );
 
-        let missing_name_task = slim_rpc_frame(json!({
+        let missing_name_task = desktop(json!({
             "type": "tool_execution_update",
             "toolCallId": "tc4",
             "partialResult": {
@@ -1162,7 +1210,7 @@ mod tests {
             json!({ "progress": [{"step": 1}], "extra": "kept" })
         );
 
-        let missing_name_read = slim_rpc_frame(json!({
+        let missing_name_read = desktop(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc5",
             "result": {
@@ -1171,17 +1219,14 @@ mod tests {
         }));
         assert!(missing_name_read["result"].get("details").is_none());
 
-        let assistant_msg = slim_rpc_frame(json!({
+        let assistant_msg = desktop(json!({
             "type": "message_end",
             "message": {
                 "role": "assistant",
                 "details": { "displayContent": "untouched" }
             }
         }));
-        assert_eq!(
-            assistant_msg["message"]["details"],
-            json!({ "displayContent": "untouched" })
-        );
+        assert_eq!(assistant_msg["message"], json!({"role": "assistant"}));
     }
 
     #[test]
@@ -1224,7 +1269,11 @@ mod tests {
         };
         assert_eq!(tu["type"], "tool_execution_update");
         assert_eq!(tu["seq"], 3);
-        assert!(tu["partialResult"].get("details").is_none());
+        assert!(
+            serde_json::to_value(DesktopFrame(tu)).unwrap()["partialResult"]
+                .get("details")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1449,7 +1498,7 @@ mod tests {
     #[test]
     fn slim_rpc_frame_layer2_guardrail_drops_oversized_unknown_detail_field() {
         let huge = "q".repeat(5000);
-        let task_end = slim_rpc_frame(json!({
+        let task_end = desktop(json!({
             "type": "tool_execution_end",
             "toolCallId": "tc-task",
             "toolName": "task",
@@ -1471,7 +1520,7 @@ mod tests {
     #[test]
     fn slim_rpc_frame_closes_update_args_turn_end_and_agent_end_bypass_paths() {
         let huge = "x".repeat(4096);
-        let upd = slim_rpc_frame(json!({
+        let upd = desktop(json!({
             "type": "tool_execution_update",
             "toolCallId": "tc1",
             "toolName": "write",
@@ -1482,8 +1531,10 @@ mod tests {
         assert_eq!(upd["argsOmitted"], json!(true));
         assert_eq!(upd["partialResult"]["bodyOmitted"], json!(true));
 
-        let turn = slim_rpc_frame(json!({
+        let turn = desktop(json!({
             "type": "turn_end",
+            "timestamp": 123,
+            "message": {"role": "assistant", "content": huge},
             "toolResults": [{
                 "role": "toolResult",
                 "toolCallId": "tc1",
@@ -1492,13 +1543,11 @@ mod tests {
                 "details": { "diff": "-old\n+new" }
             }]
         }));
-        assert!(turn["toolResults"][0].get("content").is_none());
-        assert!(turn["toolResults"][0].get("details").is_none());
-        assert_eq!(turn["toolResults"][0]["bodyOmitted"], json!(true));
-        assert_eq!(turn["toolResults"][0]["diffAdds"], json!(1));
+        assert_eq!(turn, json!({"type":"turn_end","timestamp":123}));
 
-        let agent = slim_rpc_frame(json!({
+        let agent = desktop(json!({
             "type": "agent_end",
+            "isTerminal": false, "awaitingAsyncWork": true,
             "messages": [
                 {
                     "role": "assistant",
@@ -1520,20 +1569,115 @@ mod tests {
                 }
             ]
         }));
-        assert_eq!(agent["messages"][0]["stopReason"], "error");
-        assert_eq!(agent["messages"][0]["errorMessage"], "boom");
-        assert_eq!(agent["messages"][0]["usage"]["input"], 10);
         assert_eq!(
-            agent["messages"][0]["content"][0]["arguments"],
-            json!({ "path": "b.rs" })
+            agent,
+            json!({
+                "type":"agent_end", "isTerminal":false, "awaitingAsyncWork":true,
+                "messages":[{"role":"assistant","stopReason":"error"}]
+            })
+        );
+    }
+
+    #[test]
+    fn desktop_replay_size_is_independent_of_the_answer_length() {
+        let mut frame = json!({
+            "type":"agent_end", "isTerminal":true,
+            "messages":[{"role":"assistant","stopReason":"stop",
+                "content":[{"type":"text","text":"short"}]}]
+        });
+        let short = serde_json::to_vec(&DesktopFrame(&frame)).unwrap();
+        frame["messages"][0]["content"][0]["text"] = json!("x".repeat(1024 * 1024));
+        let replay = serde_json::to_vec(&frame).unwrap();
+        let wire = serde_json::to_vec(&DesktopFrame(&frame)).unwrap();
+        eprintln!(
+            "assistant-only replay: {} bytes, desktop: {} bytes",
+            replay.len(),
+            wire.len()
+        );
+        assert_eq!(wire, short);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&wire).unwrap()["messages"][0]["stopReason"],
+            "stop"
+        );
+    }
+
+    #[test]
+    fn desktop_keeps_the_last_stop_reason_and_explicit_abort_without_replaying_history() {
+        for reason in ["stop", "aborted"] {
+            let frame = json!({
+                "type":"agent_end","isTerminal":true,"aborted":false,
+                "messages":[
+                    {"role":"assistant","stopReason":"aborted","content":"earlier"},
+                    {"role":"assistant","stopReason":reason,"content":"answer".repeat(8192)},
+                    {"role":"toolResult","content":"output".repeat(8192)}
+                ]
+            });
+            let wire = serde_json::to_vec(&DesktopFrame(&frame)).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&wire).unwrap(),
+                json!({
+                    "type":"agent_end","isTerminal":true,"aborted":false,
+                    "messages":[{"role":"assistant","stopReason":reason}]
+                })
+            );
+            assert_eq!(
+                frame["messages"][2]["content"].as_str().unwrap().len(),
+                49152
+            );
+        }
+        assert_eq!(
+            desktop(json!({"type":"agent_end","aborted":true,"messages":[]})),
+            json!({"type":"agent_end","aborted":true})
+        );
+    }
+
+    #[test]
+    fn desktop_keeps_delivery_text_and_live_tool_arguments_but_not_opaque_payloads() {
+        for event in ["message_start", "message_end"] {
+            let user = desktop(json!({
+                "type":event,"messageId":"u","message":{"role":"user","timestamp":12,
+                "content":[{"type":"text","text":"question"},{"type":"image","data":"x".repeat(32768)}]}
+            }));
+            assert_eq!(
+                user["message"],
+                json!({"role":"user","timestamp":12,
+                "content":[{"type":"text","text":"question"},{"type":"image"}]})
+            );
+            let skill = desktop(json!({"type":event,"message":{"role":"custom",
+                "details":{"prompt":"/skill:x","body":"not the echo"},"content":"skill body"}}));
+            assert_eq!(
+                skill["message"],
+                json!({"role":"custom","details":{"prompt":"/skill:x"}})
+            );
+        }
+        let mut frame = json!({"type":"message_update","messageId":"a","message":{
+            "role":"assistant","responseId":"r","completedAt":456,"usage":{"output":9},
+            "content":[{"type":"thinking","thinking":"note","narration":true,"thinkingSignature":"x".repeat(65536)},
+                {"type":"text","text":"answer","textSignature":"metadata"},
+                {"type":"toolCall","id":"tc","name":"task","arguments":{"tasks":[{"task":"review"}]}}]
+        }});
+        let update = serde_json::to_value(DesktopFrame(&frame)).unwrap();
+        assert_eq!(
+            update["message"]["content"][0],
+            json!({"type":"thinking","thinking":"note","narration":true})
         );
         assert_eq!(
-            agent["messages"][0]["content"][0]["argsOmitted"],
-            json!(true)
+            update["message"]["content"][1],
+            json!({"type":"text","text":"answer"})
         );
-        assert!(agent["messages"][1].get("content").is_none());
-        assert_eq!(agent["messages"][1]["bodyOmitted"], json!(true));
-        assert_eq!(agent["messages"][1]["textChars"], json!(11));
+        assert_eq!(
+            update["message"]["content"][2],
+            frame["message"]["content"][2]
+        );
+        frame["type"] = json!("message_end");
+        let end = desktop(frame);
+        assert_eq!(
+            end["message"]["content"][2],
+            json!({"type":"toolCall","name":"task","id":"tc"})
+        );
+        assert_eq!(end["message"]["usage"]["output"], 9);
+        assert_eq!(end["message"]["completedAt"], 456);
+        assert_eq!(end["message"]["responseId"], "r");
     }
 
     #[test]
@@ -1601,8 +1745,7 @@ mod tests {
             }
         });
 
-        assert!(needs_desktop_projection(&raw));
-        let slim = slim_rpc_frame(raw.clone());
+        let slim = serde_json::to_value(DesktopFrame(&raw)).unwrap();
         let p = &slim["payload"];
         assert_eq!(
             p["task"].as_str().unwrap().chars().count(),

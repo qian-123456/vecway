@@ -293,38 +293,42 @@ const MIN_PREFIX_LEN = 16;
  * excludes older replies; active prose without timing is retained.
  */
 export function snapshotInItems(
-	snap: Pick<StreamSnapshot, "answerText" | "toolIds"> & Partial<Pick<StreamSnapshot, "streamingMessage">>,
+	snap: Pick<StreamSnapshot, "answerText" | "toolIds"> & {
+		streamingMessage?: { timestamp?: number; completedAt?: unknown } | null;
+	},
 	items: readonly TranscriptItem[],
 	active = false,
 ): boolean {
 	const prefix = norm(snap.answerText);
 	if (prefix) {
+		const completedAt = snap.streamingMessage?.completedAt;
+		const startedAt = snap.streamingMessage?.timestamp;
+		const hasCompletion = typeof completedAt === "number" && Number.isFinite(completedAt);
+		const hasStart = typeof startedAt === "number" && Number.isFinite(startedAt);
+		if (active && !hasCompletion && !hasStart) return false;
 		for (const item of items) {
 			if (item.kind !== "assistant") continue;
-			const text = norm(item.text ?? "");
-			if (!text) continue;
 			// A committed tool call or a shared opening cannot prove that every
 			// saved word reached disk. Keep the remainder until the full text lands.
-			const completedAt = snap.streamingMessage?.completedAt;
-			const startedAt = snap.streamingMessage?.timestamp;
-			if (typeof completedAt === "number" && Number.isFinite(completedAt)) {
+			if (hasCompletion) {
 				if (item.completedAt !== completedAt) continue;
-			} else if (typeof startedAt === "number" && Number.isFinite(startedAt)) {
+			} else if (hasStart) {
 				const itemTime = typeof item.completedAt === "number" && Number.isFinite(item.completedAt)
 					? item.completedAt : Date.parse(item.ts);
 				if (!Number.isFinite(itemTime) || itemTime < startedAt) continue;
-			} else {
-				if (active) continue;
-				if (prefix.length < MIN_PREFIX_LEN && text !== prefix) continue;
 			}
+			// Most older replies fail the timing test. Don't copy and normalize
+			// their prose for every request in a long turn.
+			const text = norm(item.text ?? "");
+			if (!hasCompletion && !hasStart && prefix.length < MIN_PREFIX_LEN && text !== prefix) continue;
 			if (text.startsWith(prefix)) return true;
 		}
 	}
 	if (!prefix && snap.toolIds.length > 0) {
-		const ids = new Set(snap.toolIds);
+		const ids = snap.toolIds.length > 1 ? new Set(snap.toolIds) : null;
 		for (const item of items) {
 			for (const call of item.toolCalls ?? []) {
-				if (ids.has(call.id)) return true;
+				if (ids ? ids.has(call.id) : call.id === snap.toolIds[0]) return true;
 			}
 		}
 	}
