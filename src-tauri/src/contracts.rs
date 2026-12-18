@@ -645,6 +645,9 @@ pub struct TranscriptWindowPage {
     pub requires_full: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub delta: bool,
+    /// Opted-in latest read: the resident rows and stats still match `snapshot`.
+    #[serde(skip_serializing_if = "is_false")]
+    pub unchanged: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub stats_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

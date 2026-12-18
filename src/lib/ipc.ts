@@ -202,6 +202,7 @@ export interface TranscriptWindowOptions {
 	after?: TranscriptWindowAfterCursor | null;
 	maxRows?: number | null;
 	fastTail?: boolean;
+	reuseIfUnchanged?: boolean;
 }
 
 export const getTranscriptWindow = (
@@ -219,6 +220,7 @@ export const getTranscriptWindow = (
 		deltaFrom,
 		maxRows: options?.maxRows ?? null,
 		fastTail: options?.fastTail ?? null,
+		reuseIfUnchanged: options?.reuseIfUnchanged ?? null,
 	});
 
 /** Fetch full args, output text, diff details, and images for one expanded tool call. */

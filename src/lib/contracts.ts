@@ -449,6 +449,8 @@ export interface TranscriptWindowPage extends TranscriptPage {
 	snapshot: TranscriptWindowSnapshot | null;
 	requiresFull: boolean;
 	delta?: boolean;
+	/** Opted-in latest read: keep the resident rows and stats for this exact snapshot. */
+	unchanged?: boolean;
 	statsPending?: boolean;
 	statsItems?: TranscriptStatItem[];
 }

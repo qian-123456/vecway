@@ -92,13 +92,20 @@ pub async fn get_transcript_window(
     delta_from: Option<TranscriptWindowDelta>,
     max_rows: Option<usize>,
     fast_tail: Option<bool>,
+    reuse_if_unchanged: Option<bool>,
 ) -> Result<TranscriptWindowPage, String> {
     let file = crate::catalog::file_of(&session_id)
         .ok_or_else(|| format!("session not found: {session_id}"))?;
     let error_session = session_id.clone();
     let warm_file = file.clone();
     let warm_session = session_id.clone();
-    let allow_fast_tail = fast_tail == Some(true);
+    let mode = if reuse_if_unchanged == Some(true) && known_snapshot.is_some() {
+        transcript::WindowOpenMode::ReuseIfUnchanged
+    } else if fast_tail == Some(true) {
+        transcript::WindowOpenMode::FastTail
+    } else {
+        transcript::WindowOpenMode::Regular
+    };
     let page = tokio::task::spawn_blocking(move || {
         let read = if let Some(delta) = delta_from
             .as_ref()
@@ -113,7 +120,7 @@ pub async fn get_transcript_window(
                 after.as_ref(),
                 known_snapshot.as_ref(),
                 max_rows,
-                allow_fast_tail,
+                mode,
             )
         };
         read.map_err(|e| format!("read transcript window {session_id}: {e}"))

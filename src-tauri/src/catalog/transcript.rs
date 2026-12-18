@@ -423,6 +423,8 @@ struct FileIdentity {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
+    changed: (i64, i64),
 }
 
 impl FileIdentity {
@@ -435,6 +437,7 @@ impl FileIdentity {
                 modified: meta.modified().ok(),
                 dev: meta.dev(),
                 ino: meta.ino(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
             }
         }
         #[cfg(not(unix))]
@@ -514,12 +517,10 @@ impl WindowIndex {
                 .sum::<usize>();
         let side_bytes = self.side_ids.capacity() * (std::mem::size_of::<String>() + 8)
             + self.side_ids.iter().map(String::capacity).sum::<usize>();
-        let snapshot_bytes = self.snapshots.capacity() * std::mem::size_of::<(u64, String)>()
-            + self
-                .snapshots
-                .iter()
-                .map(|(_, s)| s.capacity())
-                .sum::<usize>();
+        // Reserve the bounded ring of SHA-256 stamps in the estimate. Verifying
+        // an older cursor can then add a snapshot without recounting the index.
+        let snapshot_bytes =
+            WINDOW_INDEX_MAX_SNAPSHOTS * (std::mem::size_of::<(u64, String)>() + 64);
         let stats_bytes = self.stats.capacity() * std::mem::size_of::<TranscriptStatsItem>()
             + self
                 .stats
@@ -593,7 +594,6 @@ impl WindowIndexCache {
         index.last_accessed = now;
         self.next_seq = self.next_seq.wrapping_add(1);
         index.access_seq = self.next_seq;
-        index.recompute_approx_bytes();
         if let Some(old) = self.entries.remove(&session_id) {
             self.total_bytes = self.total_bytes.saturating_sub(old.approx_bytes);
         }
@@ -1013,6 +1013,9 @@ fn ensure_window_index(
     if let Some(mut index) = cached {
         let reusable = index.path == path
             && identity.same_node(&index.identity)
+            // A same-size rewrite can fall between the large-file probe slices.
+            // Rebuild if metadata changed without an append, even for a warm hit.
+            && (identity.len > index.identity.len || identity == index.identity)
             && identity.len >= index.scanned_offset
             && is_line_boundary(file, index.scanned_offset)?
             && probe_prefix(file, index.scanned_offset)? == index.prefix_probe;
@@ -1365,6 +1368,7 @@ fn try_read_fast_tail(
         reset: false,
         requires_full: false,
         delta: false,
+        unchanged: false,
         stats_pending: true,
         stats_items: None,
     }))
@@ -1380,7 +1384,22 @@ pub fn read_window(
     before: Option<&TranscriptWindowCursor>,
     known_snapshot: Option<&TranscriptWindowSnapshot>,
 ) -> std::io::Result<TranscriptWindowPage> {
-    read_window_with_options(path, session_id, before, None, known_snapshot, None, false)
+    read_window_with_options(
+        path,
+        session_id,
+        before,
+        None,
+        known_snapshot,
+        None,
+        WindowOpenMode::Regular,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowOpenMode {
+    Regular,
+    FastTail,
+    ReuseIfUnchanged,
 }
 
 /// Bidirectional windowed transcript reader with optional row cap and fast-tail
@@ -1392,7 +1411,7 @@ pub fn read_window_with_options(
     after: Option<&TranscriptWindowAfterCursor>,
     known_snapshot: Option<&TranscriptWindowSnapshot>,
     max_rows: Option<usize>,
-    allow_fast_tail: bool,
+    mode: WindowOpenMode,
 ) -> std::io::Result<TranscriptWindowPage> {
     match read_window_once(
         path,
@@ -1401,7 +1420,7 @@ pub fn read_window_with_options(
         after,
         known_snapshot,
         max_rows,
-        allow_fast_tail,
+        mode,
     ) {
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => read_window_once(
             path,
@@ -1410,7 +1429,7 @@ pub fn read_window_with_options(
             after,
             known_snapshot,
             max_rows,
-            allow_fast_tail,
+            mode,
         ),
         result => result,
     }
@@ -1423,7 +1442,7 @@ fn read_window_once(
     after: Option<&TranscriptWindowAfterCursor>,
     known_snapshot: Option<&TranscriptWindowSnapshot>,
     max_rows: Option<usize>,
-    allow_fast_tail: bool,
+    mode: WindowOpenMode,
 ) -> std::io::Result<TranscriptWindowPage> {
     let empty = || TranscriptWindowPage {
         session_id: session_id.to_string(),
@@ -1486,7 +1505,7 @@ fn read_window_once(
     }
 
     // Fast-tail cold open for large files when no warm index is cached yet.
-    if allow_fast_tail
+    if mode == WindowOpenMode::FastTail
         && before.is_none()
         && after.is_none()
         && known_snapshot.is_none()
@@ -1605,6 +1624,7 @@ fn read_window_once(
                         reset: false,
                         requires_full: false,
                         delta: false,
+                        unchanged: false,
                         stats_pending: false,
                         stats_items: None,
                     }
@@ -1674,11 +1694,25 @@ fn read_window_once(
                         reset: false,
                         requires_full: false,
                         delta: false,
+                        unchanged: false,
                         stats_pending: false,
                         stats_items: reached_tail.then(|| index.stats.clone()),
                     }
                 }
             }
+        }
+    } else if mode == WindowOpenMode::ReuseIfUnchanged
+        && known_snapshot
+            .is_some_and(|known| known.offset == index.scanned_offset && known.stamp == index.stamp)
+    {
+        // The verified, current prefix must match, not just a valid pre-append
+        // snapshot. Keep the final concurrent-write check below on this path.
+        TranscriptWindowPage {
+            unchanged: true,
+            next_offset: index.scanned_offset,
+            tail_id: index.tail_id.clone(),
+            snapshot: known_snapshot.cloned(),
+            ..empty()
         }
     } else {
         let known_matches = match known_snapshot {
@@ -1716,6 +1750,7 @@ fn read_window_once(
                     reset: !known_matches,
                     requires_full: false,
                     delta: false,
+                    unchanged: false,
                     stats_pending: false,
                     stats_items: Some(index.stats.clone()),
                 }
@@ -3262,6 +3297,7 @@ fn opt(s: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use WindowOpenMode::{FastTail, Regular, ReuseIfUnchanged};
 
     struct WindowFixture(std::path::PathBuf);
 
@@ -3391,6 +3427,94 @@ mod tests {
             serde_json::to_vec(&full.items[5_000 - WINDOW_ROWS..]).unwrap(),
         );
         assert!(latest_bytes < full_bytes / 10);
+    }
+
+    #[test]
+    fn window_unchanged_reopen_skips_rows_and_stats_only_for_an_exact_snapshot() {
+        let sid = format!("warm-{}", uuid::Uuid::new_v4());
+        for count in [500, 5_000] {
+            let rows = (0..count)
+                .map(|index| window_entry(index, "warm history"))
+                .collect::<Vec<_>>();
+            let fixture = WindowFixture::new(&rows);
+            let first = read_window(&fixture.0, &sid, None, None).unwrap();
+            let known = first.snapshot.as_ref().unwrap();
+            let reopen = |snapshot: &TranscriptWindowSnapshot| {
+                read_window_with_options(
+                    &fixture.0,
+                    &sid,
+                    None,
+                    None,
+                    Some(snapshot),
+                    None,
+                    ReuseIfUnchanged,
+                )
+                .unwrap()
+            };
+            let legacy = read_window(&fixture.0, &sid, None, Some(known)).unwrap();
+            assert!(!legacy.unchanged);
+            assert_eq!(legacy.stats_items.as_ref().unwrap().len(), count);
+            assert_eq!(legacy.items.len(), WINDOW_ROWS);
+            let before = serde_json::to_vec(&legacy).unwrap().len();
+            let hit = reopen(known);
+            assert!(hit.unchanged && !hit.reset && !hit.requires_full);
+            assert_eq!(hit.next_offset, known.offset);
+            assert_eq!(hit.snapshot.as_ref().unwrap().stamp, known.stamp);
+            assert_eq!(hit.tail_id, first.tail_id);
+            assert!(hit.items.is_empty() && hit.stats_items.is_none());
+            let after = serde_json::to_vec(&hit).unwrap().len();
+            println!("Warm reopen, {count} rows: {before} B -> {after} B");
+            assert!(after < 512 && after < before / 100);
+
+            let stale = reopen(&TranscriptWindowSnapshot {
+                offset: known.offset,
+                stamp: "wrong".into(),
+            });
+            assert!(!stale.unchanged && stale.reset);
+            assert_eq!(stale.stats_items.unwrap().len(), count);
+            fixture.append(format!("{}\n", window_entry(count, "new")).as_bytes());
+            let appended = reopen(known);
+            assert!(!appended.unchanged && !appended.reset);
+            assert_eq!(appended.stats_items.unwrap().len(), count + 1);
+            assert_eq!(appended.items.last().unwrap().id, format!("entry-{count}"));
+            evict_window_index(&sid);
+        }
+    }
+
+    #[test]
+    fn window_unchanged_reopen_detects_same_size_rewrite_between_probes() {
+        let sid = format!("rewrite-{}", uuid::Uuid::new_v4());
+        let mut rows = (0..1_000)
+            .map(|index| window_entry(index, "original"))
+            .collect::<Vec<_>>();
+        let fixture = WindowFixture::new(&rows);
+        let first = read_window(&fixture.0, &sid, None, None).unwrap();
+        assert!(first.next_offset > PROBE_FULL_THRESHOLD);
+        rows[900] = window_entry(900, "modified");
+        fixture.write(&rows);
+        // Avoid relying on the filesystem's timestamp resolution.
+        File::options()
+            .write(true)
+            .open(&fixture.0)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let page = read_window_with_options(
+            &fixture.0,
+            &sid,
+            None,
+            None,
+            first.snapshot.as_ref(),
+            None,
+            ReuseIfUnchanged,
+        )
+        .unwrap();
+        assert_eq!(page.next_offset, first.next_offset);
+        assert_eq!(page.tail_id, first.tail_id);
+        assert!(page.reset && !page.unchanged);
+        assert_eq!(page.stats_items.unwrap().len(), rows.len());
+        assert_eq!(page.items[150].text.as_deref(), Some("modified"));
+        evict_window_index(&sid);
     }
 
     #[test]
@@ -3659,6 +3783,8 @@ mod tests {
                     dev: 1,
                     #[cfg(unix)]
                     ino: 1,
+                    #[cfg(unix)]
+                    changed: (0, 0),
                 },
                 scanned_offset: 100,
                 prefix_probe: [0u8; 32],
@@ -3767,7 +3893,8 @@ mod tests {
         let fixture = WindowFixture::new(&rows);
 
         let initial =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(60), false).unwrap();
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(60), Regular)
+                .unwrap();
         let snap = initial.snapshot.clone().unwrap();
         assert_eq!(initial.items.last().unwrap().id, "entry-179");
         assert!(initial.newer_cursor.is_none());
@@ -3786,7 +3913,7 @@ mod tests {
             None,
             None,
             Some(50),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!older.reset);
@@ -3807,7 +3934,7 @@ mod tests {
             Some(&bottom_trimmed_cursor),
             None,
             Some(50),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!newer1.reset);
@@ -3833,7 +3960,7 @@ mod tests {
             Some(next_after),
             None,
             Some(100),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!newer2.reset);
@@ -3856,7 +3983,7 @@ mod tests {
             Some(&bottom_trimmed_cursor),
             None,
             Some(50),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(stale.reset);
@@ -3893,8 +4020,8 @@ mod tests {
         assert!(std::fs::metadata(&fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
 
         // Fast-tail cold open returns immediately with stats_pending = true and provisional cursor.
-        let fast =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), true).unwrap();
+        let fast = read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), FastTail)
+            .unwrap();
         assert!(!fast.reset);
         assert!(!fast.requires_full);
         assert!(fast.stats_pending);
@@ -3916,7 +4043,7 @@ mod tests {
             None,
             None,
             Some(60),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!older_from_provisional.reset);
@@ -3933,7 +4060,8 @@ mod tests {
         warm_window_index(&fixture.0, &sid).unwrap();
         assert!(WINDOW_INDEX_CACHE.lock().entries.contains_key(&sid));
         let hydrated =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), true).unwrap();
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), FastTail)
+                .unwrap();
         assert!(!hydrated.stats_pending);
         assert!(hydrated.snapshot.is_some());
         assert_eq!(hydrated.stats_items.unwrap().len(), 340);
@@ -3984,8 +4112,8 @@ mod tests {
         assert!(std::fs::metadata(&fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
 
         // Cold open from the linear tail succeeds immediately with stats_pending = true.
-        let fast =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), true).unwrap();
+        let fast = read_window_with_options(&fixture.0, &sid, None, None, None, Some(80), FastTail)
+            .unwrap();
         assert!(fast.stats_pending);
         assert!(!fast.requires_full);
 
@@ -3993,7 +4121,7 @@ mod tests {
         // subsequent hydration probe transitions cleanly to the full transcript reader.
         warm_window_index(&fixture.0, &sid).unwrap();
         let hydrated =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), false).unwrap();
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(1), Regular).unwrap();
         assert!(hydrated.requires_full);
         assert!(hydrated.items.is_empty());
         evict_window_index(&sid);
@@ -4044,7 +4172,7 @@ mod tests {
         // Full indexed read stays windowed, keeps on-spine `mu-spine` as a hidden
         // ancestor, and omits off-spine side-entries from display items and stats.
         let latest =
-            read_window_with_options(&fixture.0, &sid, None, None, None, Some(3), false).unwrap();
+            read_window_with_options(&fixture.0, &sid, None, None, None, Some(3), Regular).unwrap();
         assert!(!latest.requires_full);
         assert!(!latest.reset);
         let latest_ids: Vec<&str> = latest.items.iter().map(|i| i.id.as_str()).collect();
@@ -4060,7 +4188,7 @@ mod tests {
             None,
             None,
             Some(10),
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!older.requires_full);
@@ -4120,7 +4248,7 @@ mod tests {
             None,
             latest.snapshot.as_ref(),
             None,
-            false,
+            Regular,
         )
         .unwrap();
         assert!(!refreshed.requires_full);
@@ -4181,18 +4309,32 @@ mod tests {
         let big_fixture = WindowFixture::new(&big_rows);
         assert!(std::fs::metadata(&big_fixture.0).unwrap().len() > FAST_TAIL_MIN_BYTES);
 
-        let fast =
-            read_window_with_options(&big_fixture.0, &fast_sid, None, None, None, Some(80), true)
-                .unwrap();
+        let fast = read_window_with_options(
+            &big_fixture.0,
+            &fast_sid,
+            None,
+            None,
+            None,
+            Some(80),
+            FastTail,
+        )
+        .unwrap();
         assert!(!fast.requires_full);
         assert!(fast.stats_pending);
         assert_eq!(fast.items.last().unwrap().id, "row-159");
         assert_eq!(fast.tail_id.as_deref(), Some("mu-side-eof"));
 
         warm_window_index(&big_fixture.0, &fast_sid).unwrap();
-        let hydrated =
-            read_window_with_options(&big_fixture.0, &fast_sid, None, None, None, Some(1), false)
-                .unwrap();
+        let hydrated = read_window_with_options(
+            &big_fixture.0,
+            &fast_sid,
+            None,
+            None,
+            None,
+            Some(1),
+            Regular,
+        )
+        .unwrap();
         assert!(!hydrated.requires_full);
         assert!(!hydrated.stats_pending);
         assert_eq!(hydrated.stats_items.as_ref().unwrap().len(), 160);

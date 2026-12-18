@@ -250,6 +250,15 @@ function hydrateTranscriptWindowStats(sessionId: string): Promise<boolean> {
 	return flight;
 }
 
+function matchesWindowSnapshot(page: TranscriptWindowPage, known: TranscriptWindowPage["snapshot"]): boolean {
+	return Boolean(
+		known?.stamp &&
+			known.offset === page.nextOffset &&
+			known.offset === page.snapshot?.offset &&
+			known.stamp === page.snapshot.stamp,
+	);
+}
+
 /** Open a regular desktop chat at the latest page. Tree/side-chat readers use the full reader. */
 export async function openTranscriptWindow(
 	sessionId: string,
@@ -261,18 +270,55 @@ export async function openTranscriptWindow(
 	const request = Symbol(sessionId);
 	requests.set(sessionId, request);
 	newerRequests.delete(sessionId);
-	const known = useLive.getState().sessions[sessionId]?.historyWindow?.snapshot ?? null;
+	const cached = useLive.getState().sessions[sessionId];
+	const history = cached?.historyWindow;
+	const known = history?.snapshot ?? null;
+	// A delta can advance nextOffset past the last indexed snapshot. A trimmed
+	// bottom needs a real latest page even if the journal itself is unchanged.
+	const residentTail =
+		known?.stamp &&
+		known.offset === cached.nextOffset &&
+		history?.olderCursor &&
+		!history.newerCursor &&
+		!history.statsPending &&
+		history.statsItems.length > 0
+			? cached.items[cached.items.length - 1]
+			: undefined;
 	const allowFastTail = !known && options?.fastTail !== false;
 	try {
 		const page: TranscriptWindowPage = allowFastTail
 			? await getTranscriptWindow(sessionId, null, null, null, { fastTail: true })
-			: await getTranscriptWindow(sessionId, null, known);
+			: residentTail
+				? await getTranscriptWindow(sessionId, null, known, null, { reuseIfUnchanged: true })
+				: await getTranscriptWindow(sessionId, null, known);
 		if (requests.get(sessionId) !== request) return false;
 		const current = useLive.getState().sessions[sessionId];
 		const previous = current?.historyWindow;
 		const leaf = useTree.getState().leaf[sessionId];
 		const saved = current?.tailScrollAnchor;
 		const savedItem = saved && !saved.atBottom ? saved.anchorItemId : null;
+		if (page.requiresFull || isTreeNavigatedSession(sessionId)) return readTranscriptCache(sessionId, false);
+		if (page.unchanged) {
+			// A trim raced this read. Reopen without opting in so the new gap
+			// is filled by the actual latest page, not an unbounded full read.
+			if (residentTail && previous?.newerCursor) return openTranscriptWindow(sessionId);
+			// An independent prepend may have completed (even the last page).
+			// Never overwrite its cursor, anchors or stats with an empty response.
+			if (
+				!residentTail || !previous || previous.snapshot !== known ||
+				page.sessionId !== sessionId || page.reset || page.delta || page.statsPending ||
+				!matchesWindowSnapshot(page, known) ||
+				current.nextOffset !== page.nextOffset || current.tailId !== page.tailId ||
+				current.items[current.items.length - 1] !== residentTail ||
+				previous.statsPending || (previous.olderCursor && previous.statsItems !== history?.statsItems) ||
+				(leaf && !current.items.some((item) => item.id === leaf)) ||
+				(savedItem && !current.items.some((item) => item.id === savedItem))
+			) {
+				return readTranscriptCache(sessionId, false);
+			}
+			useTree.getState().invalidateStaleLeaf(sessionId, current.items);
+			return true;
+		}
 		const latestIds = new Set(page.items.map((item) => item.id));
 		const keep = Boolean(
 			known &&
@@ -283,11 +329,7 @@ export async function openTranscriptWindow(
 		);
 		const canShow = (id: string) =>
 			latestIds.has(id) || (keep && current?.items.some((item) => item.id === id));
-		if (
-			page.requiresFull ||
-			isTreeNavigatedSession(sessionId) ||
-			(page.olderCursor && ((leaf && !canShow(leaf)) || (!previous && savedItem && !canShow(savedItem))))
-		) {
+		if (page.olderCursor && ((leaf && !canShow(leaf)) || (!previous && savedItem && !canShow(savedItem)))) {
 			return readTranscriptCache(sessionId, false);
 		}
 		const store = useLive.getState();
@@ -306,8 +348,9 @@ export async function openTranscriptWindow(
 				previous &&
 				previous.olderCursor &&
 				!previous.statsPending &&
+				previous.statsItems.length > 0 &&
 				current?.nextOffset === page.nextOffset &&
-				previous.snapshot?.stamp === page.snapshot?.stamp
+				matchesWindowSnapshot(page, previous.snapshot)
 					? previous.statsItems
 					: statsItems,
 			statsPending,

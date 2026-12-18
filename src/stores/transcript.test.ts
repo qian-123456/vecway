@@ -70,6 +70,9 @@ describe("desktop history window", () => {
 	const older: TranscriptWindowPage = {
 		...page(sid, [item("earlier")], 100), olderCursor: null, snapshot, requiresFull: false,
 	};
+	const unchanged: TranscriptWindowPage = {
+		...page(sid, [], 100), tailId: "recent", olderCursor: null, snapshot, requiresFull: false, unchanged: true,
+	};
 	const delta = (id: string): TranscriptWindowPage => ({
 		...page(sid, [item(id)], 120), olderCursor: null, snapshot: null, requiresFull: false, delta: true,
 		statsItems: [{ id, kind: "user", ts: item(id).ts }],
@@ -92,6 +95,97 @@ describe("desktop history window", () => {
 		expect(beforeApply).toHaveBeenCalledTimes(1);
 		expect(ids()).toEqual(["earlier", "recent"]);
 		expect(current()).toMatchObject({ nextOffset: 100, tailId: "recent", historyWindow: { olderCursor: null, statsItems: [], prependVersion: 1 } });
+	});
+
+	it("keeps the resident page, anchor and complete stats on an exact warm reopen", async () => {
+		await open();
+		const anchor = { atBottom: false, distanceFromBottom: 42, anchorItemId: "recent" };
+		useLive.setState({ sessions: { [sid]: { ...current(), tailScrollAnchor: anchor } } });
+		const resident = current();
+		h.getTranscriptWindow.mockResolvedValueOnce({ ...unchanged, snapshot: { ...snapshot } });
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot, null, { reuseIfUnchanged: true });
+		expect(current()).toBe(resident);
+		expect(current().historyWindow?.statsItems).toBe(stats);
+		expect(current().tailScrollAnchor).toBe(anchor);
+		expect(h.getTranscript).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["missing stats without a marker", { ...latest, statsItems: undefined }],
+		["different stamp", { ...unchanged, snapshot: { ...snapshot, stamp: "other" } }],
+		["different snapshot offset", { ...unchanged, snapshot: { ...snapshot, offset: 90 } }],
+		["different tail offset", { ...unchanged, nextOffset: 120 }],
+		["different tail id", { ...unchanged, tailId: "other" }],
+		["branch", { ...unchanged, requiresFull: true }],
+	] as const)("does not reuse cached stats with %s", async (_, response) => {
+		await open();
+		h.getTranscriptWindow.mockResolvedValueOnce(response);
+		h.getTranscript.mockResolvedValueOnce(page(sid, [item("authoritative")], 120));
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(ids()).toEqual(["authoritative"]);
+		expect(current().historyWindow).toBeUndefined();
+	});
+
+	it("retains an independent prepend that reaches the head during revalidation", async () => {
+		await open();
+		const hit = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(hit.promise).mockResolvedValueOnce(older);
+		const reopening = openTranscriptWindow(sid);
+		expect(await loadOlderTranscript(sid, vi.fn())).toBe(true);
+		hit.resolve(unchanged);
+		expect(await reopening).toBe(true);
+		expect(ids()).toEqual(["earlier", "recent"]);
+		expect(current().historyWindow).toMatchObject({ olderCursor: null, statsItems: [], prependVersion: 1 });
+		expect(h.getTranscript).not.toHaveBeenCalled();
+	});
+
+	it("discards a superseded hit and requests a real page after a delta advances the offset", async () => {
+		await open();
+		const hit = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(hit.promise).mockResolvedValueOnce(delta("new"));
+		const reopening = openTranscriptWindow(sid);
+		expect(await refreshTranscriptCache(sid, true)).toBe(true);
+		hit.resolve(unchanged);
+		expect(await reopening).toBe(false);
+		const extended = [...stats, { id: "new", kind: "user", ts: item("new").ts }];
+		h.getTranscriptWindow.mockResolvedValueOnce({
+			...latest, ...page(sid, [item("recent"), item("new")], 120),
+			snapshot: { offset: 120, stamp: "extended" }, statsItems: extended,
+		});
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot);
+		expect(ids()).toEqual(["recent", "new"]);
+		expect(current().historyWindow?.statsItems).toEqual(extended);
+	});
+
+	it("requests a real latest page when the bottom was trimmed", async () => {
+		const tail = { ...latest, items: [item("middle"), item("recent")] };
+		h.getTranscriptWindow.mockResolvedValueOnce(tail).mockResolvedValueOnce(tail);
+		await openTranscriptWindow(sid);
+		expect(trimTranscriptWindow(sid, {
+			side: "bottom", keepItemEnd: 1, lastKeptItemId: "middle", trimmedPx: 2000,
+		})).toBe(true);
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot);
+		expect(ids()).toEqual(["middle", "recent"]);
+		expect(current().historyWindow?.newerCursor).toBeNull();
+	});
+
+	it("revalidates the local window when a bottom trim races a warm hit", async () => {
+		const tail = { ...latest, items: [item("middle"), item("recent")] };
+		const hit = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockResolvedValueOnce(tail).mockReturnValueOnce(hit.promise).mockResolvedValueOnce(tail);
+		await openTranscriptWindow(sid);
+		const reopening = openTranscriptWindow(sid);
+		expect(trimTranscriptWindow(sid, {
+			side: "bottom", keepItemEnd: 1, lastKeptItemId: "middle", trimmedPx: 2000,
+		})).toBe(true);
+		hit.resolve(unchanged);
+		expect(await reopening).toBe(true);
+		expect(ids()).toEqual(["middle", "recent"]);
+		expect(current().historyWindow?.newerCursor).toBeNull();
+		expect(h.getTranscript).not.toHaveBeenCalled();
 	});
 
 	it.each([true, false])("combines append and prepend in either order (append first: %s)", async (appendFirst) => {
@@ -142,7 +236,7 @@ describe("desktop history window", () => {
 			.mockResolvedValueOnce({ ...older, ...page(sid, [item("replacement")], 30), reset: true });
 		const prepend = loadOlderTranscript(sid, vi.fn());
 		expect(await refreshTranscriptCache(sid, true)).toBe(true);
-		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot);
+		expect(h.getTranscriptWindow).toHaveBeenLastCalledWith(sid, null, snapshot, null, { reuseIfUnchanged: true });
 		previous.resolve(older);
 		expect(await prepend).toBe(false);
 		expect(ids()).toEqual(["replacement"]);
