@@ -123,6 +123,29 @@ describe("mergeDiskAndLive", () => {
 	});
 });
 
+it("ignores prose churn but immediately shows and retires a streamed dispatch", () => {
+	const sessionId = "dispatch";
+	const previous = useLive.getState().sessions;
+	const update = (part: object) => act(() => useLive.getState().reduceFrame({
+		sessionId, frame: { type: "message_update", message: { role: "assistant", content: [part] } },
+	}));
+	useLive.getState().reduceFrame({ sessionId, frame: { type: "agent_start" } });
+	const { result, unmount } = renderHook(() => useSessionSubagents(sessionId));
+	try {
+		const initial = result.current;
+		for (let i = 0; i < 100; i++) update({ type: "text", text: `writing ${i}` });
+		expect(result.current).toBe(initial);
+		update({ type: "tool_use", id: "dispatch-1", name: "agent", input: { tasks: [{ id: "Review" }] } });
+		expect(result.current.rows.Review.status).toBe("pending");
+		update({ type: "text", text: "changed course" });
+		expect(result.current.rows.Review).toBeUndefined();
+	} finally {
+		unmount();
+		useLive.getState().reduceFrame({ sessionId, frame: { type: "agent_end" } });
+		useLive.setState({ sessions: previous });
+	}
+});
+
 it("shows the same subagent running after it wakes under an idle parent, until it finishes", async () => {
 	const id = "0-Explore";
 	const sessionId = "parent";

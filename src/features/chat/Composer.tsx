@@ -18,6 +18,7 @@ import {
 	X,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useVoiceInput } from "./useVoiceInput";
 import { clipboardFilePaths, clipboardTextBesideFiles, importImageFile, ompConfigList, ompModelRolesRead, ompModelRolesSet, readTextFile, rpcSend, saveClipboardFile, saveClipboardImage, sessionSnapshot, sessionUsage, skillsList, validatePath } from "../../lib/ipc";
 import { useModelCatalog, useModelOptions } from "../../stores/modelCatalog";
@@ -439,7 +440,13 @@ export function Composer({
 	const pushHistory = useComposer((s) => s.pushHistory);
 	const focusNonce = useComposer((s) => s.focusNonce[sessionId]);
 
-	const live = useLive((s) => s.sessions[sessionId]);
+	// Answer tokens and tool output belong to the transcript, not the editor.
+	const live = useLive(useShallow((s) => {
+		const current = s.sessions[sessionId];
+		if (!current) return undefined;
+		const { streaming, interruption, items, commands, alive, state, plan, flowNotices } = current;
+		return { streaming, interruption, items, commands, alive, state, plan, flowNotices };
+	}));
 	const streaming = live?.streaming === true;
 	// An aborted or disconnected turn can be resumed manually with ▶.
 	const canResume = useMemo(() => {
@@ -670,7 +677,7 @@ export function Composer({
 	// while its transcript is still loading — that painted a 全局 pill over a
 	// real conversation. A fork draft has no catalog meta and inherits its
 	// parent's project, so it never offers the selector.
-	const showContextPills = isBlankComposerSession(sessionMeta, live);
+	const showContextPills = useLive((s) => isBlankComposerSession(sessionMeta, s.sessions[sessionId]));
 	// Kept for the picker anchor: a blank draft opens the picker from its pill.
 	const sessionHasMessages = !showContextPills;
 	const workspacePickerIgnoreRefs = useMemo(

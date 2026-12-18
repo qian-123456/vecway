@@ -174,6 +174,23 @@ export function useSpaceDraftsBadge(sessionId: string | null): number {
 	);
 }
 
+// The immutable transcript and tool map change far less often than the
+// streaming message. Cache counts only, never ask forms or their contents.
+const openAskCounts = new WeakMap<SessionLive["items"], WeakMap<SessionLive["tools"], number>>();
+
+function openAskCount({ items, tools }: SessionLive): number {
+	let byTools = openAskCounts.get(items);
+	const cached = byTools?.get(tools);
+	if (cached !== undefined) return cached;
+	const count = findOpenAsks(Object.values(tools), items).length;
+	if (!byTools) {
+		byTools = new WeakMap();
+		openAskCounts.set(items, byTools);
+	}
+	byTools.set(tools, count);
+	return count;
+}
+
 export function useTabBadges(
 	selectedSessionId: string | null,
 ): Record<RightTab, number> {
@@ -186,7 +203,7 @@ export function useTabBadges(
 	const askCount = useLive(useCallback((s) => {
 		const live = selectedSessionId ? s.sessions[selectedSessionId] : undefined;
 		if (!live) return 0;
-		const open = findOpenAsks(Object.values(live.tools), live.items).length;
+		const open = openAskCount(live);
 		const hasPendingForm = live.pendingUi.some(({ request }) =>
 			typeof request === "object" && request !== null && "method" in request && request.method === "form",
 		);

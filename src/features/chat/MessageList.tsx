@@ -90,6 +90,7 @@ import {
 	LiveWaitingRow,
 } from "./ExecutionDisclosure";
 import type { ImageAttachment } from "../../lib/contracts";
+import { useVisibleSecond } from "../../lib/visibleClock";
 import { parseInlineFiles } from "./fileAttach";
 import { Markdown } from "../../components/Markdown";
 import { isContextOverflowError, splitModelRef } from "./contextOverflow";
@@ -658,16 +659,9 @@ function CompactionProtocolRow({
 }) {
 	const { t } = useT();
 	const status = isFlowItem(item) ? meta.status : "done";
-	const [now, setNow] = useState(() => Date.now());
+	const now = useVisibleSecond(status === "running");
 	const [cancelling, setCancelling] = useState(false);
 	const [showDoneInstructions, setShowDoneInstructions] = useState(false);
-
-	useEffect(() => {
-		if (status !== "running") return;
-		setNow(Date.now());
-		const timer = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(timer);
-	}, [status]);
 
 	const streaming = useLive((s) => s.sessions[sessionId]?.streaming === true);
 	const manualCompacting = useCompaction((s) => s.active[sessionId] === true);
@@ -1710,13 +1704,16 @@ const StreamingRow = React.memo(function StreamingRow({
 	);
 	const retryNotices = useLive((s) => s.sessions[sessionId]?.retryNotices);
 	const retryFallback = useLive((s) => s.sessions[sessionId]?.retryFallback);
-	/** Which completed request each rendered tool call belongs to. */
-	const requestOfCall = useMemo(() => {
-		const byCall = new Map<string, string>();
+	// Index requests once at a message boundary. Streaming tokens must not
+	// rescan every prior request once for each paragraph in the handoff.
+	const { requestOfCall, requestById } = useMemo(() => {
+		const requestOfCall = new Map<string, string>();
+		const requestById = new Map<string, LiveRequest>();
 		for (const req of liveRequests) {
-			for (const callId of req.toolCallIds) byCall.set(callId, req.id);
+			if (!requestById.has(req.id)) requestById.set(req.id, req);
+			for (const callId of req.toolCallIds) requestOfCall.set(callId, req.id);
 		}
-		return byCall;
+		return { requestOfCall, requestById };
 	}, [liveRequests]);
 	const statsPlan = useMemo<TurnStatsPlan>(
 		() => ({
@@ -1931,6 +1928,29 @@ const StreamingRow = React.memo(function StreamingRow({
 		thinkingEndedAt,
 	]);
 
+	// Coverage changes when a request finishes or history advances, not when
+	// another token arrives. Preserve request indices and steer anchors.
+	const coverage = useMemo(() => {
+		const plan = liveRequests.length > 0 ? statsPlan : undefined;
+		if (!persistedCallIds.size && !persistedRequestTimes.size) return { plan, covered: EMPTY_STRING_SET };
+		const uncovered = uncoveredLiveRequests(liveRequests, persistedCallIds, persistedRequestTimes);
+		if (uncovered.length === liveRequests.length) return { plan, covered: EMPTY_STRING_SET };
+		const covered = new Set(requestById.keys());
+		for (const req of uncovered) covered.delete(req.id);
+		return {
+			plan: plan && { requests: plan.requests.filter((r) => !covered.has(r.id)) },
+			covered,
+		};
+	}, [statsPlan, persistedCallIds, persistedRequestTimes, liveRequests, requestById]);
+	const filterCommitted = useCallback((rows: LivePseudoStep[]) => {
+		if (!coverage.covered.size && !persistedCallIds.size) return rows;
+		return rows.filter((s) => {
+			if (s.kind === "tool" && persistedCallIds.has(s.call.id)) return false;
+			return !("requestId" in s && s.requestId && coverage.covered.has(s.requestId));
+		});
+	}, [coverage, persistedCallIds]);
+	const visiblePrefix = useMemo(() => filterCommitted(completedPrefix.steps), [completedPrefix.steps, filterCommitted]);
+
 	const steps = useMemo<LivePseudoStep[]>(() => {
 		const anchors = steerAnchors.current;
 		const queued = ompQueue
@@ -1941,9 +1961,10 @@ const StreamingRow = React.memo(function StreamingRow({
 		const steers = echoes.filter((e) => e.steer && !queued.has(e.id));
 		if (steers.length === 0) {
 			if (anchors.size > 0) anchors.clear();
-			if (tailSteps.length === 0) return completedPrefix.steps;
-			if (completedPrefix.steps.length === 0) return tailSteps;
-			return [...completedPrefix.steps, ...tailSteps];
+			if (!tailSteps.length) return visiblePrefix;
+			const tail = filterCommitted(tailSteps);
+			if (!visiblePrefix.length) return tail;
+			return tail.length ? [...visiblePrefix, ...tail] : visiblePrefix;
 		}
 		const out = [...completedPrefix.steps, ...tailSteps];
 		for (const id of anchors.keys()) {
@@ -1963,26 +1984,10 @@ const StreamingRow = React.memo(function StreamingRow({
 			const { at, step } = placed[i];
 			out.splice(Math.min(at, out.length), 0, step);
 		}
-		return out;
-	}, [completedPrefix.steps, tailSteps, echoes, ompQueue]);
+		return filterCommitted(out);
+	}, [completedPrefix.steps, tailSteps, echoes, ompQueue, visiblePrefix, filterCommitted]);
 
-	// Requests whose tool calls the committed turn already shows: their live
-	// rows (and stats lines) would repeat those steps, so they are dropped.
-	const liveVisible = useMemo(() => {
-		const plan = liveRequests.length > 0 ? statsPlan : undefined;
-		if (persistedCallIds.size === 0 && persistedRequestTimes.size === 0) return { visibleSteps: steps, visiblePlan: plan };
-		const uncovered = uncoveredLiveRequests(liveRequests, persistedCallIds, persistedRequestTimes);
-		const uncoveredIds = new Set(uncovered.map((r) => r.id));
-		const covered = new Set(liveRequests.filter((r) => !uncoveredIds.has(r.id)).map((r) => r.id));
-		const visibleSteps = steps.filter((s) => {
-			if (s.kind === "tool" && persistedCallIds.has(s.call.id)) return false;
-			return !("requestId" in s && s.requestId && covered.has(s.requestId));
-		});
-		const visiblePlan = plan
-			? { ...plan, requests: plan.requests.filter((r) => !covered.has(r.id)) }
-			: undefined;
-		return { visibleSteps, visiblePlan };
-	}, [steps, statsPlan, persistedCallIds, persistedRequestTimes, liveRequests]);
+	const liveVisible = useMemo(() => ({ visibleSteps: steps, visiblePlan: coverage.plan }), [steps, coverage.plan]);
 	useLayoutEffect(() => {
 		if (holding) return;
 		const evidence: LiveHandoffEvidence = [];
@@ -1997,7 +2002,7 @@ const StreamingRow = React.memo(function StreamingRow({
 			}
 		}
 		for (const [requestId, prose] of proseByRequest) {
-			const request = requestId ? liveRequests.find((r) => r.id === requestId) : undefined;
+			const request = requestId ? requestById.get(requestId) : undefined;
 			const timing = request ? request.sourceTiming : streamingMessage;
 			evidence.push({
 				answerText: prose.join("\n\n"), toolIds: [],
@@ -2006,7 +2011,7 @@ const StreamingRow = React.memo(function StreamingRow({
 			});
 		}
 		onLiveEvidence(evidence);
-	}, [holding, liveVisible, liveRequests, streamingMessage, onLiveEvidence]);
+	}, [holding, liveVisible, requestById, streamingMessage, onLiveEvidence]);
 
 	// While `holding` (the stream ended, the transcript has not caught up) the
 	// store is already cleared: keep painting the last live snapshot (already

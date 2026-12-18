@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useVisibleSecond } from "../../../lib/visibleClock";
 import { Z_LAYER } from "../../../components/FloatingLayer";
 import type {
 	SubagentRunSegment,
@@ -381,13 +382,7 @@ export function SubagentSheet({
 
 	const isLive = effectiveStatus === "running" || effectiveStatus === "pending";
 
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		if (!open || !isLive) return;
-		setNow(Date.now());
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
-	}, [open, isLive]);
+	const now = useVisibleSecond(open && effectiveStatus === "running");
 
 	const { Icon, color, spin } = ICON[effectiveStatus];
 
@@ -508,20 +503,30 @@ export function SubagentSheet({
 		if (!open || !file) return;
 		const includeItems = tab === "process";
 		const includeOutput = tab === "output";
-		if (tab === "overview" && overviewDoneRef.current) return;
-		if (tab === "process" && processDoneRef.current) return;
-		if (tab === "output" && outputDoneRef.current) return;
+		const done = includeItems ? processDoneRef : includeOutput ? outputDoneRef : overviewDoneRef;
+		if (done.current) return;
 
 		let cancelled = false;
+		let inflight = false;
+		let refreshPending = false;
+		let retry = isLiveRef.current;
 		let timer: number | undefined;
+		const hidden = () => document.visibilityState === "hidden";
 		const tick = async () => {
+			if (cancelled || inflight || done.current) return;
+			if (hidden()) {
+				refreshPending = true;
+				return;
+			}
+			inflight = true;
+			refreshPending = false;
 			try {
 				const t = await subagentTranscript(file, row.id, nextByteRef.current, {
 					includeItems,
 					includeOutput,
 					includeSystemPrompt: false,
 				});
-				if (cancelled) return;
+				if (cancelled || refreshPending) return;
 				setData(t);
 				setError(null);
 				if (t.output != null) {
@@ -544,22 +549,36 @@ export function SubagentSheet({
 				const terminal =
 					isTerminalStatus(t?.summary?.status) ||
 					(!t?.summary?.status && !isLiveRef.current);
-				if (terminal) {
-					if (tab === "overview") overviewDoneRef.current = true;
-					else if (tab === "process") processDoneRef.current = true;
-					else if (tab === "output") outputDoneRef.current = true;
-				} else if (isLiveRef.current) {
-					timer = window.setTimeout(tick, POLL_MS);
-				}
+				done.current = terminal;
+				// The live row can finish before the final transcript is on disk.
+				retry = t?.summary?.status === "running";
 			} catch (e) {
-				if (cancelled) return;
+				if (cancelled || refreshPending) return;
 				setError(errMsg(e));
-				if (isLiveRef.current) timer = window.setTimeout(tick, POLL_MS);
+			} finally {
+				inflight = false;
+				if (done.current) document.removeEventListener("visibilitychange", onVisibilityChange);
+				else if (!cancelled) {
+					if (hidden()) refreshPending = true;
+					else if (refreshPending) void tick();
+					else if (retry || isLiveRef.current) timer = window.setTimeout(tick, POLL_MS);
+				}
 			}
 		};
+		const onVisibilityChange = () => {
+			if (done.current) return;
+			if (hidden()) {
+				clearTimeout(timer);
+				refreshPending = true;
+			} else if (refreshPending) {
+				void tick();
+			}
+		};
+		document.addEventListener("visibilitychange", onVisibilityChange);
 		void tick();
 		return () => {
 			cancelled = true;
+			document.removeEventListener("visibilitychange", onVisibilityChange);
 			clearTimeout(timer);
 		};
 	}, [open, file, row.id, tab]);

@@ -189,19 +189,29 @@ export function mergeDiskAndLive(
 	return { subagents, rows };
 }
 
+// Plain answer tokens must not rebuild every subagent row or wake the parent
+// message list. A streamed dispatch is relevant before the tool starts.
+function pendingDispatch(message: AgentMessage | null | undefined): AgentMessage | null {
+	if (!Array.isArray(message?.content)) return null;
+	for (const part of message.content) {
+		if ((part?.type === "toolCall" || part?.type === "tool_use") &&
+			(part.name === "task" || part.name === "agent") && String(part.id ?? "")) return message;
+	}
+	return null;
+}
+
 export function useSessionSubagents(sessionId: string | null): {
 	parentFile: string | undefined;
 	subagents: Record<string, SubagentInfo>;
 	rows: Record<string, AgentRow>;
 } {
 	const meta = useSessions((s) => (sessionId ? s.sessions[sessionId] : undefined));
-	const live = useLive((s) => (sessionId ? s.sessions[sessionId] : undefined));
+	const liveSubagents = useLive((s) => sessionId ? s.sessions[sessionId]?.subagents : undefined);
+	const liveTools = useLive((s) => sessionId ? s.sessions[sessionId]?.tools : undefined);
+	const streamingMessage = useLive((s) => pendingDispatch(sessionId ? s.sessions[sessionId]?.streamingMessage : null));
 	const parentFile = meta?.file;
 	const [disk, setDisk] = useState<SubagentSummary[]>([]);
 	const sub = useRef<DiskSubscription | null>(null);
-	const liveSubagents = live?.subagents;
-	const liveTools = live?.tools;
-	const streamingMessage = live?.streamingMessage;
 	const merged = useMemo(
 		() => mergeDiskAndLive(disk, liveSubagents ?? {}, liveTools, streamingMessage),
 		[disk, liveSubagents, liveTools, streamingMessage],

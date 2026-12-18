@@ -520,13 +520,16 @@ export function findOpenAsks(
 		const spec = parseAskArgs(id, args);
 		if (spec) out.push(spec);
 	};
-	for (const t of [...liveTools].reverse()) {
+	for (let i = liveTools.length - 1; i >= 0; i--) {
+		const t = liveTools[i];
 		if (t.toolName === "ask" && t.status === "running") push(t.toolCallId, t.args);
 	}
-	const answered = new Set(
-		items.flatMap((it) => (it.toolResult ? [it.toolResult.toolCallId] : [])),
-	);
-	for (const it of [...items].reverse()) {
+	const answered = new Set<string>();
+	for (const item of items) {
+		if (item.toolResult) answered.add(item.toolResult.toolCallId);
+	}
+	for (let i = items.length - 1; i >= 0; i--) {
+		const it = items[i];
 		for (const c of it.toolCalls) {
 			if (c.name === "ask" && !answered.has(c.id)) push(c.id, c.args);
 		}

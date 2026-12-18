@@ -22,6 +22,11 @@ const agent = (status: SubagentSummary["status"]): SubagentSummary =>
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const tick = () => vi.advanceTimersByTimeAsync(DISK_POLL_MS);
 
+function setVisibility(state: DocumentVisibilityState) {
+	vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+	document.dispatchEvent(new Event("visibilitychange"));
+}
+
 describe("subscribeDiskSubagents", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
@@ -30,6 +35,7 @@ describe("subscribeDiskSubagents", () => {
 	afterEach(() => {
 		clearDiskSubagentCache();
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	it("two consumers share one subagentList call per tick", async () => {
@@ -86,6 +92,71 @@ describe("subscribeDiskSubagents", () => {
 		expect(subagentList).toHaveBeenCalledTimes(3);
 		expect(vi.getTimerCount()).toBe(0);
 		s.unsubscribe();
+	});
+
+	it("coalesces hidden parent and child completion into one prompt disk refresh", async () => {
+		subagentList.mockResolvedValue([agent("running")]);
+		const a = vi.fn();
+		const b = vi.fn();
+		const parent = subscribeDiskSubagents("/hidden.jsonl", a, true);
+		const child = subscribeDiskSubagents("/hidden.jsonl", b, false);
+		await flush();
+		expect(a).toHaveBeenLastCalledWith([agent("running")]);
+		await tick();
+		expect(subagentList).toHaveBeenCalledTimes(2);
+
+		setVisibility("hidden");
+		parent.setParentActive(false);
+		subagentList.mockResolvedValue([agent("completed")]);
+		await vi.advanceTimersByTimeAsync(60 * DISK_POLL_MS);
+		expect(subagentList).toHaveBeenCalledTimes(2);
+		expect(vi.getTimerCount()).toBe(0);
+
+		setVisibility("visible");
+		await flush();
+		expect(subagentList).toHaveBeenCalledTimes(3);
+		expect(a).toHaveBeenLastCalledWith([agent("completed")]);
+		expect(b).toHaveBeenLastCalledWith([agent("completed")]);
+		await tick();
+		expect(subagentList).toHaveBeenCalledTimes(3);
+		parent.unsubscribe();
+		child.unsubscribe();
+	});
+
+	it("waits for an obsolete read to settle before catching up and drops its result", async () => {
+		let resolveOld!: (list: SubagentSummary[]) => void;
+		// The ES2021 lib target does not provide Promise.withResolvers.
+		const oldRead = new Promise<SubagentSummary[]>((resolve) => { resolveOld = resolve; });
+		subagentList.mockReturnValueOnce(oldRead).mockResolvedValue([agent("completed")]);
+		const listener = vi.fn();
+		const sub = subscribeDiskSubagents("/overlap.jsonl", listener, false);
+
+		setVisibility("hidden");
+		setVisibility("visible");
+		expect(subagentList).toHaveBeenCalledTimes(1);
+		resolveOld([agent("running")]);
+		await flush();
+		expect(subagentList).toHaveBeenCalledTimes(2);
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(listener).toHaveBeenLastCalledWith([agent("completed")]);
+		sub.unsubscribe();
+	});
+
+	it("defers the initial read when hidden and does not resume an unsubscribed parent", async () => {
+		setVisibility("hidden");
+		subagentList.mockResolvedValue([agent("completed")]);
+		const listener = vi.fn();
+		subscribeDiskSubagents("/gone.jsonl", vi.fn(), true).unsubscribe();
+		const sub = subscribeDiskSubagents("/kept.jsonl", listener, false);
+		await tick();
+		expect(subagentList).not.toHaveBeenCalled();
+
+		setVisibility("visible");
+		await flush();
+		expect(subagentList).toHaveBeenCalledTimes(1);
+		expect(subagentList).toHaveBeenCalledWith("/kept.jsonl");
+		expect(listener).toHaveBeenLastCalledWith([agent("completed")]);
+		sub.unsubscribe();
 	});
 
 	it("clears the timer when the last consumer leaves", async () => {

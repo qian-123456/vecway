@@ -33,6 +33,30 @@ beforeEach(() => {
 });
 
 describe("held queue drain", () => {
+	it("leaves inactive queues alone across long streams and honors a persisted stop at settlement", () => {
+		const sessions = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`idle-${i}`, emptySessionLive()]));
+		useLive.setState({ sessions: { ...sessions, [SID]: { ...emptySessionLive(), alive: true } } });
+		const { reduceFrame } = useLive.getState();
+		reduceFrame({ sessionId: SID, frame: { type: "agent_start" } });
+		useHeldQueue.getState().push(SID, "wait for my next prompt");
+		mem.set(`ompws-held:${SID}:paused`, "1");
+		const read = vi.spyOn(globalThis.localStorage, "getItem");
+		try {
+			for (let i = 0; i < 100; i++) {
+				reduceFrame({ sessionId: SID, frame: {
+					type: "message_update", message: { role: "assistant", content: [{ type: "text", text: `part ${i}` }] },
+				} });
+			}
+			expect(read.mock.calls.filter(([key]) => key.endsWith(":paused"))).toEqual([]);
+			reduceFrame({ sessionId: SID, frame: { type: "agent_end" } });
+			expect(read.mock.calls.filter(([key]) => key.endsWith(":paused"))).toEqual([[`ompws-held:${SID}:paused`]]);
+			expect(sendPrompt).not.toHaveBeenCalled();
+			expect(useHeldQueue.getState().queues[SID][0].text).toBe("wait for my next prompt");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it("drains when the session becomes alive while idle", async () => {
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: false } } });
 		useHeldQueue.getState().push(SID, "queued one", undefined, [{ id: "idea-one", start: 0, end: 10 }]);

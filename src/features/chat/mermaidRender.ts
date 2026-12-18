@@ -14,10 +14,27 @@ let mermaidLoad: Promise<MermaidApi> | null = null;
 let initializedFor: "dark" | "light" | null = null;
 let seq = 0;
 /** Mermaid renders through a shared scratch element; run one render at a time. */
-let queue: Promise<unknown> = Promise.resolve();
+let queue = Promise.resolve();
 
 const CACHE_LIMIT = 100;
+// Count UTF-16 code units in both the source key and serialized SVG.
+const CACHE_TEXT_LIMIT = 1024 * 1024;
+let cachedText = 0;
 const cache = new Map<string, string>();
+const inFlight = new Map<string, Promise<string>>();
+
+function cacheSvg(key: string, svg: string): void {
+	const weight = key.length + svg.length;
+	if (weight > CACHE_TEXT_LIMIT) return;
+
+	cache.set(key, svg);
+	cachedText += weight;
+	while (cache.size > CACHE_LIMIT || cachedText > CACHE_TEXT_LIMIT) {
+		const [oldestKey, oldestSvg] = cache.entries().next().value!;
+		cache.delete(oldestKey);
+		cachedText -= oldestKey.length + oldestSvg.length;
+	}
+}
 
 function load(): Promise<MermaidApi> {
 	mermaidLoad ??= import("mermaid").then(
@@ -59,23 +76,28 @@ export function currentMermaidMode(): "dark" | "light" {
 export function renderMermaidSvg(source: string, mode: "dark" | "light"): Promise<string> {
 	const key = `${mode}\0${source}`;
 	const hit = cache.get(key);
-	if (hit !== undefined) return Promise.resolve(hit);
-	const run = async (): Promise<string> => {
-		const cached = cache.get(key);
-		if (cached !== undefined) return cached;
+	if (hit !== undefined) {
+		cache.delete(key);
+		cache.set(key, hit);
+		return Promise.resolve(hit);
+	}
+	const pending = inFlight.get(key);
+	if (pending !== undefined) return pending;
+
+	const result = queue.then(async () => {
 		const mermaid = await load();
 		configure(mermaid, mode);
 		const { svg: rawSvg } = await mermaid.render(`omp-mermaid-${++seq}`, source);
 		const svg = serializeMermaidSvg(rawSvg);
-		cache.set(key, svg);
-		if (cache.size > CACHE_LIMIT) {
-			const oldest = cache.keys().next().value;
-			if (oldest !== undefined) cache.delete(oldest);
-		}
+		cacheSvg(key, svg);
 		return svg;
+	});
+	inFlight.set(key, result);
+	const finish = () => {
+		inFlight.delete(key);
 	};
-	const result = queue.then(run, run);
-	queue = result.catch(() => undefined);
+	// The queue is only a completion signal; it must not retain the SVG or error.
+	queue = result.then(finish, finish);
 	return result;
 }
 

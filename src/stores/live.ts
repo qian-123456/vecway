@@ -472,13 +472,36 @@ function normalizeCommand(raw: unknown): SlashCommand | null {
 	};
 }
 
+// Most processes advertise the same commands and skills. Reuse the last
+// matching immutable catalog without keeping a closed session's data alive.
+let lastCommands: WeakRef<SlashCommand[]> | undefined;
+
+function sameCommand(a: SlashCommand, b: SlashCommand): boolean {
+	return a.name === b.name && a.description === b.description && a.source === b.source &&
+		a.hint === b.hint && a.input?.hint === b.input?.hint &&
+		a.aliases?.length === b.aliases?.length &&
+		(!a.aliases || a.aliases.every((alias, i) => alias === b.aliases?.[i])) &&
+		a.subcommands?.length === b.subcommands?.length &&
+		(!a.subcommands || a.subcommands.every((sub, i) => {
+			const other = b.subcommands?.[i];
+			return other && sub.name === other.name && sub.description === other.description && sub.usage === other.usage;
+		}));
+}
+
 function normalizeCommands(list: unknown): SlashCommand[] {
-	if (!Array.isArray(list)) return [];
+	if (!Array.isArray(list) || !list.length) return [];
+	const previous = lastCommands?.deref();
 	const out: SlashCommand[] = [];
 	for (const raw of list) {
 		const c = normalizeCommand(raw);
-		if (c) out.push(c);
+		if (!c) continue;
+		const old = previous?.[out.length];
+		out.push(old && sameCommand(c, old) ? old : c);
 	}
+	if (previous && previous.length === out.length && out.every((command, i) => command === previous[i])) {
+		return previous;
+	}
+	if (out.length) lastCommands = new WeakRef(out);
 	return out;
 }
 
@@ -1178,8 +1201,9 @@ function reduce(
 				(typeof live.streamingMessage?.id === "string"
 					? live.streamingMessage.id
 					: "");
-			const thinkingDurations = { ...(live.thinkingDurations ?? {}) };
+			let thinkingDurations = live.thinkingDurations;
 			if (msgId && live.thinkingStartedAt && thinkingEndedAt) {
+				thinkingDurations = { ...thinkingDurations };
 				thinkingDurations[msgId] = {
 					startedAt: live.thinkingStartedAt,
 					endedAt: thinkingEndedAt,
@@ -1187,25 +1211,20 @@ function reduce(
 			}
 			// Record the finished model request even when we never saw its
 			// streaming snapshot (no message_update for this message).
-			const liveRequests = isAssistant
-				? [
-						...live.liveRequests,
-						liveRequestFromMessage(
-							ended,
-							ts,
-							live.liveRequests,
-							live.thinkingStartedAt && thinkingEndedAt
-								? thinkingEndedAt - live.thinkingStartedAt
-								: undefined,
-						),
-					]
-				: live.liveRequests;
+			const request = liveRequestFromMessage(
+				ended,
+				ts,
+				live.liveRequests,
+				live.thinkingStartedAt && thinkingEndedAt
+					? thinkingEndedAt - live.thinkingStartedAt
+					: undefined,
+			);
 			return {
 				...live,
 				streamingMessage: null,
 				thinkingEndedAt,
 				thinkingDurations,
-				liveRequests,
+				liveRequests: [...live.liveRequests, request],
 			};
 		}
 		case "tool_execution_start": {
@@ -1437,7 +1456,8 @@ function reduce(
 			};
 		}
 		case "available_commands_update": {
-			return { ...live, commands: normalizeCommands(frame.commands) };
+			const commands = normalizeCommands(frame.commands);
+			return commands === live.commands ? live : { ...live, commands };
 		}
 		case "auto_retry_start":
 		case "auto_retry_end":

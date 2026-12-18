@@ -17,7 +17,7 @@ import { getAppMemoryUsage, gitBadge, perfBreakdown, type ProcessMemoryInfo } fr
 import { useZoom } from "../lib/zoom";
 import { useDisplayPrefs } from "../stores/displayPrefs";
 import { useT } from "../stores/language";
-import { isPartialHistoryWindow, useLive } from "../stores/live";
+import { isPartialHistoryWindow, useLive, type LiveTool } from "../stores/live";
 import { useSessions } from "../stores/sessions";
 import { useUi } from "../stores/ui";
 import { useBottomBarFit } from "./useBottomBarFit";
@@ -46,6 +46,10 @@ function BarPart({
 		</span>
 	);
 }
+
+// Immutable tool maps survive many assistant tokens and updates to other
+// sessions. Build their timing signature once, not on every store emission.
+const toolTimingKeys = new WeakMap<Record<string, LiveTool>, string>();
 
 export function BottomBar() {
 	const { t } = useT();
@@ -90,6 +94,8 @@ export function BottomBar() {
 		if (!bottomBarVisible || !selectedSessionId) return "";
 		const tools = s.sessions[selectedSessionId]?.tools;
 		if (!tools) return "";
+		const cached = toolTimingKeys.get(tools);
+		if (cached !== undefined) return cached;
 		let key = "";
 		for (const id in tools) {
 			const tool = tools[id];
@@ -99,6 +105,7 @@ export function BottomBar() {
 					: -1;
 			key += `${id}:${dur};`;
 		}
+		toolTimingKeys.set(tools, key);
 		return key;
 	});
 

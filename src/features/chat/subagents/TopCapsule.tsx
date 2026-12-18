@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, X } from "lucide-react";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { claimEscape, isEscapeClaimed } from "../../../lib/escapeClaim";
+import { useVisibleSecond } from "../../../lib/visibleClock";
 import type { SubagentInfo } from "../../../stores/live";
 import { useT } from "../../../stores/language";
 import { useUi } from "../../../stores/ui";
@@ -256,7 +257,6 @@ export function TopCapsule() {
 	const [showAll, setShowAll] = useState(false);
 	const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 	const [hover, setHover] = useState<{ id: string; el: Element } | null>(null);
-	const [now, setNow] = useState(() => Date.now());
 	const anchorRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const seenRef = useRef<Set<string>>(new Set());
@@ -287,13 +287,7 @@ export function TopCapsule() {
 	const counts = subagentCounts(subagents);
 	const total = counts.running + counts.queued + counts.done + counts.failed;
 
-	// Tick running elapsed times while the panel is open.
-	useEffect(() => {
-		if (!open || counts.running === 0) return;
-		setNow(Date.now());
-		const t = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(t);
-	}, [open, counts.running]);
+	const now = useVisibleSecond(open && counts.running > 0);
 
 	const tree = useMemo(() => buildSubagentTree(subagents, rows), [subagents, rows]);
 	const stats = useMemo(() => descendantStats(tree), [tree]);

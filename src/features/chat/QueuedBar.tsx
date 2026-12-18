@@ -82,17 +82,21 @@ const autoSendEnabled = (): boolean => useSettings.getState().settings?.queueAut
  * Installed once at module load. */
 useLive.subscribe((state, prev) => {
 	if (state.sessions === prev.sessions) return;
-	for (const sid of Object.keys(state.sessions)) {
+	for (const sid in state.sessions) {
 		const cur = state.sessions[sid];
 		const was = prev.sessions[sid];
-		if (!cur || !was || !autoSendEnabled() || isHeldAutoSendPaused(sid)) continue;
-		const turnEnded = was.streaming && cur.streaming === false;
+		if (cur === was || !cur || !was || cur.streaming) continue;
+		const turnEnded = was.streaming;
 		// A compaction/handoff that ended while idle releases held items too.
-		const flowCleared = isFlowBusy(was) && !isFlowBusy(cur) && !cur.streaming && cur.alive === true;
+		const flowCleared = cur.alive && isFlowBusy(was) && !isFlowBusy(cur);
 		// A session brought alive while idle (resume, start-on-type) releases
 		// items queued before it was running.
-		const becameAlive = was.alive !== true && cur.alive === true && !cur.streaming && !isFlowBusy(cur);
-		if (turnEnded || flowCleared || becameAlive) void drainNext(sid);
+		const becameAlive = !was.alive && cur.alive && !isFlowBusy(cur);
+		// Checking the stop latch can synchronously read WebKit storage. Only
+		// consult it for a session that could actually release its queue.
+		if ((turnEnded || flowCleared || becameAlive) && autoSendEnabled() && !isHeldAutoSendPaused(sid)) {
+			void drainNext(sid);
+		}
 	}
 });
 

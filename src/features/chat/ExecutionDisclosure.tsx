@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/contracts";
+import { useVisibleSecond } from "../../lib/visibleClock";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { AttachmentThumb, FileChip } from "./ImageChips";
 import { parseInlineFiles } from "./fileAttach";
@@ -258,13 +259,7 @@ export function UserMessageBubble({
 
 /** Milliseconds since `startedAt`, re-rendering every second while `active`. */
 export function useElapsedMs(startedAt: number | undefined, active: boolean): number {
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		if (!active || startedAt === undefined) return;
-		setNow(Date.now());
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
-	}, [active, startedAt]);
+	const now = useVisibleSecond(active && startedAt !== undefined);
 	return startedAt === undefined ? 0 : Math.max(0, now - startedAt);
 }
 

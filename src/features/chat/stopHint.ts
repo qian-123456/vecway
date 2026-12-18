@@ -38,17 +38,10 @@ export const useStopHint = create<StopHintState>((set) => ({
 // without user action. Guarded: tests mock the live store partially.
 if (typeof useLive.subscribe === "function") {
 	useLive.subscribe((s, prev) => {
-		const { clear } = useStopHint.getState();
-		for (const [sid, live] of Object.entries(s.sessions)) {
-			const wasStreaming = prev.sessions[sid]?.streaming === true;
-			if (live.streaming) {
-				if (wasStreaming) continue;
-				// A new turn started: the backend is alive again.
-				clear(sid);
-			} else if (wasStreaming) {
-				// The turn really ended.
-				clear(sid);
-			}
+		const { timedOut, clear } = useStopHint.getState();
+		for (const sid in timedOut) {
+			const live = s.sessions[sid];
+			if (live && live.streaming !== (prev.sessions[sid]?.streaming === true)) clear(sid);
 		}
 	});
 }

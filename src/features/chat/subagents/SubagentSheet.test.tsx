@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const subagentTranscript = vi.fn();
@@ -31,11 +31,24 @@ const transcript = (output: string) => ({
 	reset: false,
 });
 
+const advance = (ms: number) => act(async () => {
+	await vi.advanceTimersByTimeAsync(ms);
+});
+
+function setVisibility(state: DocumentVisibilityState) {
+	vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+	act(() => document.dispatchEvent(new Event("visibilitychange")));
+}
+
 beforeEach(() => {
 	subagentTranscript.mockReset();
 	subagentToolDetail.mockReset();
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 describe("SubagentSheet", () => {
 	it("explains a quota fallback without confusing the source with the active model", async () => {
@@ -378,6 +391,76 @@ describe("SubagentSheet", () => {
 			includeOutput: false,
 			includeSystemPrompt: false,
 		});
+	});
+
+	it("resumes the process tail at the same byte and still applies a terminal reset after a long hide", async () => {
+		vi.useFakeTimers();
+		const agent = row("paused-process");
+		const live = { ...agent, status: "running" } as const;
+		const props = { parentFile: "/s/parent.jsonl", onClose: () => {} };
+		const running = { ...transcript(""), summary: { status: "running" }, nextByte: 42 };
+		const oldItem = { id: "old", text: "Pre-hide transcript", kind: "assistant", ts: "2026-10-26T22:16:54.000Z" };
+		subagentTranscript
+			.mockResolvedValueOnce(running)
+			.mockResolvedValueOnce({ ...running, items: [oldItem] })
+			.mockResolvedValueOnce(running)
+			.mockResolvedValueOnce({
+				...running,
+				summary: { status: "completed" },
+				reset: true,
+				items: [{ ...oldItem, id: "new", text: "Final replacement transcript" }],
+				nextByte: 16,
+			});
+		const { rerender } = render(<SubagentSheet {...props} row={live} />);
+		await advance(0);
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+		await advance(0);
+		expect(screen.getByText("Pre-hide transcript")).toBeTruthy();
+		expect(subagentTranscript).toHaveBeenCalledTimes(2);
+
+		setVisibility("hidden");
+		rerender(<SubagentSheet {...props} row={agent} />);
+		await advance(180_000);
+		expect(subagentTranscript).toHaveBeenCalledTimes(2);
+
+		setVisibility("visible");
+		await advance(0);
+		expect(subagentTranscript).toHaveBeenCalledTimes(3);
+		const processOptions = { includeItems: true, includeOutput: false, includeSystemPrompt: false };
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", agent.id, 42, processOptions);
+		expect(screen.getByText("Pre-hide transcript")).toBeTruthy();
+
+		// The live row has already finished, but the first resumed read was still running.
+		await advance(1500);
+		expect(subagentTranscript).toHaveBeenCalledTimes(4);
+		expect(subagentTranscript).toHaveBeenLastCalledWith("/s/parent.jsonl", agent.id, 42, processOptions);
+		expect(screen.getByText("Final replacement transcript")).toBeTruthy();
+		expect(screen.queryByText("Pre-hide transcript")).toBeNull();
+		setVisibility("hidden");
+		setVisibility("visible");
+		await advance(3000);
+		expect(subagentTranscript).toHaveBeenCalledTimes(4);
+	});
+
+	it("replaces a visibility-interrupted request without publishing a stale result", async () => {
+		vi.useFakeTimers();
+		const stale = { ...transcript("Old output"), prompt: "Stale prompt" };
+		let resolveOld!: (value: typeof stale) => void;
+		// The ES2021 lib target does not provide Promise.withResolvers.
+		const oldRead = new Promise<typeof stale>((resolve) => { resolveOld = resolve; });
+		subagentTranscript
+			.mockReturnValueOnce(oldRead)
+			.mockResolvedValueOnce({ ...transcript(""), prompt: "Current prompt" });
+		render(<SubagentSheet row={row("overlap")} onClose={() => {}} />);
+
+		setVisibility("hidden");
+		setVisibility("visible");
+		expect(subagentTranscript).toHaveBeenCalledTimes(1);
+		resolveOld(stale);
+		await advance(0);
+		expect(subagentTranscript).toHaveBeenCalledTimes(2);
+		expect(screen.getByText("Current prompt")).toBeTruthy();
+		expect(screen.queryByText("Stale prompt")).toBeNull();
 	});
 
 	it("virtualizes the process tab so only visible rows mount for long transcripts", async () => {

@@ -5,10 +5,9 @@
  * every hook consumer (TopCapsule, MessageList, ...) must share ONE poll per
  * parent file instead of each running its own timer.
  *
- * Polling continues while any consumer reports the parent turn as active
- * (working / external) OR while the latest list still has a running subagent
- * (subagents routinely outlive the parent turn). Otherwise the timer stops; no
- * idle timers remain.
+ * While visible, poll while a consumer reports an active parent turn or the
+ * latest list has a running child. If interrupted by hiding the window, read
+ * once on return even if the parent turn has since ended.
  */
 
 import type { SubagentSummary } from "../../../lib/contracts";
@@ -25,19 +24,39 @@ interface Entry {
 	last: SubagentSummary[] | null;
 	timer: number | undefined;
 	inflight: boolean;
+	discardResult: boolean;
 	dirty: boolean;
 	dead: boolean;
 }
 
 const entries = new Map<string, Entry>();
 
-function disposeEntry(file: string, entry: Entry): void {
-	entry.dead = true;
+function stopTimer(entry: Entry): void {
 	clearTimeout(entry.timer);
 	entry.timer = undefined;
+}
+
+function onVisibilityChange(): void {
+	if (document.visibilityState === "hidden") {
+		for (const entry of entries.values()) {
+			if (entry.inflight || shouldPoll(entry)) entry.dirty = true;
+			if (entry.inflight) entry.discardResult = true;
+			stopTimer(entry);
+		}
+		return;
+	}
+	for (const [file, entry] of entries) {
+		if (entry.dirty) request(file, entry);
+	}
+}
+
+function disposeEntry(file: string, entry: Entry): void {
+	entry.dead = true;
+	stopTimer(entry);
 	entry.last = null;
 	entry.listeners.clear();
 	if (entries.get(file) === entry) entries.delete(file);
+	if (entries.size === 0) document.removeEventListener("visibilitychange", onVisibilityChange);
 }
 
 function evictOverflow(protectFile?: string): void {
@@ -75,18 +94,20 @@ export function diskSubagentCacheSize(): number {
 }
 
 function shouldPoll(e: Entry): boolean {
-	if ([...e.listeners.values()].some(Boolean)) return true;
+	for (const active of e.listeners.values()) {
+		if (active) return true;
+	}
 	return e.last?.some((s) => s.status === "running") ?? false;
 }
 
 function fetchNow(file: string, e: Entry): void {
-	clearTimeout(e.timer);
-	e.timer = undefined;
+	stopTimer(e);
 	e.inflight = true;
 	e.dirty = false;
+	e.discardResult = false;
 	subagentList(file)
 		.then((list) => {
-			if (e.dead) return;
+			if (e.dead || e.discardResult) return;
 			e.last = list;
 			for (const l of [...e.listeners.keys()]) l(list);
 		})
@@ -94,14 +115,18 @@ function fetchNow(file: string, e: Entry): void {
 		.finally(() => {
 			e.inflight = false;
 			if (e.dead) return;
-			if (e.dirty) fetchNow(file, e);
-			else if (shouldPoll(e)) e.timer = window.setTimeout(() => fetchNow(file, e), DISK_POLL_MS);
+			if (e.dirty) request(file, e);
+			else if (shouldPoll(e)) {
+				if (document.visibilityState === "hidden") e.dirty = true;
+				else e.timer = window.setTimeout(() => request(file, e), DISK_POLL_MS);
+			}
 		});
 }
 
 /** Ask for a fresh list now (coalesced with an in-flight fetch). */
 function request(file: string, e: Entry): void {
-	if (e.inflight) e.dirty = true;
+	if (e.dead) return;
+	if (e.inflight || document.visibilityState === "hidden") e.dirty = true;
 	else fetchNow(file, e);
 }
 
@@ -124,9 +149,11 @@ export function subscribeDiskSubagents(
 			last: null,
 			timer: undefined,
 			inflight: false,
+			discardResult: false,
 			dirty: false,
 			dead: false,
 		};
+		if (entries.size === 0) document.addEventListener("visibilitychange", onVisibilityChange);
 		entries.set(file, e);
 		evictOverflow(file);
 	} else {
@@ -137,15 +164,16 @@ export function subscribeDiskSubagents(
 	const entry = e;
 	entry.listeners.set(listener, parentActive);
 	if (isNew) {
-		fetchNow(file, entry);
+		request(file, entry);
 	} else if (entry.last) {
 		listener(entry.last);
 		// A newly active consumer on an idle entry restarts polling.
-		if (parentActive && !entry.timer && !entry.inflight) fetchNow(file, entry);
+		if (parentActive && !entry.timer && !entry.inflight) request(file, entry);
 	}
 	return {
 		setParentActive(active) {
-			if (entry.dead || entry.listeners.get(listener) === active) return;
+			const previous = entry.listeners.get(listener);
+			if (previous === undefined || previous === active) return;
 			entry.listeners.set(listener, active);
 			request(file, entry);
 		},

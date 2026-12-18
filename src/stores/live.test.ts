@@ -928,6 +928,32 @@ describe("live reducer — command_output / config_update / session_info_update"
 		expect(c.source).toBe("file");
 	});
 
+	it("shares repeated catalogs without leaking project-specific commands into other sessions", () => {
+		const commands = Array.from({ length: 100 }, (_, i) => ({
+			name: `skill:${i}`, aliases: [`alias-${i}`], input: { hint: "args" },
+			subcommands: [{ name: "go", usage: "global" }],
+		}));
+		frame({ type: "available_commands_update", commands });
+		const original = live().commands;
+		for (let i = 0; i < 100; i++) {
+			useLive.getState().reduceFrame({ sessionId: `project-${i}`, frame: {
+				type: "response", command: "get_available_commands", success: true, data: { commands: structuredClone(commands) },
+			} });
+		}
+		const catalogs = new Set(Object.values(useLive.getState().sessions).map((session) => session.commands));
+		expect(catalogs.size).toBe(1);
+		commands[10].subcommands[0].usage = "local";
+		commands[20].aliases[0] = "local-alias";
+		commands[30].input.hint = "other args";
+		frame({ type: "available_commands_update", commands });
+		expect(live().commands[10].subcommands?.[0].usage).toBe("local");
+		expect(live().commands[20].aliases).toEqual(["local-alias"]);
+		expect(live().commands[30].hint).toBe("other args");
+		expect(original[10].subcommands?.[0].usage).toBe("global");
+		expect(original[20].aliases).toEqual(["alias-20"]);
+		expect(original[30].hint).toBe("args");
+	});
+
 	it("get_available_commands response normalizes and keeps old list when empty", () => {
 		frame({
 			type: "available_commands_update",
