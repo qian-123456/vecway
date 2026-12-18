@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -73,9 +74,50 @@ pub fn activity_cache_db_path() -> PathBuf {
     data_dir().join("activity-cache.sqlite")
 }
 
-/// `~/.omp` — OMP global directory.
+// Only the isolated macOS test bundle changes the session catalog root.
+// Ordinary dev windows still share the user's catalog with the installed app.
+static ACCEPTANCE_OMP_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn configure_acceptance_paths(identifier: &str) -> io::Result<()> {
+    let Some(slug) = identifier.strip_prefix("ai.omp.workspace.acceptance.") else {
+        return Ok(());
+    };
+    let root = acceptance_omp_root(slug, &home(), &data_dir(), &agent_dir())?;
+    ACCEPTANCE_OMP_ROOT
+        .set(root)
+        .map_err(|_| io::Error::other("acceptance paths already initialized"))
+}
+
+fn acceptance_omp_root(
+    slug: &str,
+    home: &std::path::Path,
+    data: &std::path::Path,
+    agent: &std::path::Path,
+) -> io::Result<PathBuf> {
+    let expected = home
+        .join("Library/Caches/vecway-acceptance")
+        .join(slug)
+        .join("data");
+    let root = expected.join("omp");
+    let sessions = agent.join("sessions");
+    if data != expected
+        || agent != root.join("agent")
+        || !sessions.is_dir()
+        || sessions.canonicalize()? != sessions
+    {
+        return Err(io::Error::other(
+            "missing or mismatched sandbox paths; launch via scripts/test-bundle.mjs",
+        ));
+    }
+    Ok(root)
+}
+
+/// OMP global directory, isolated for acceptance bundles only.
 pub fn omp_root_dir() -> PathBuf {
-    home().join(".omp")
+    ACCEPTANCE_OMP_ROOT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| home().join(".omp"))
 }
 
 /// `~/.vecway/images/` — durable store for pasted/dropped images.
@@ -213,9 +255,9 @@ pub fn automation_dir(id: &str) -> PathBuf {
     automations_dir().join(name)
 }
 
-/// `~/.omp/agent/sessions/`
+/// Session catalog used by scanning, watching, and transcript storage.
 pub fn omp_sessions_dir() -> PathBuf {
-    home().join(".omp").join("agent").join("sessions")
+    omp_root_dir().join("agent").join("sessions")
 }
 
 /// Move entries from `src` into an existing `dst` directory without overwriting
@@ -339,6 +381,34 @@ mod tests {
             data_dir_from(Some("  /tmp/vecway-isolated  "), h),
             PathBuf::from("/tmp/vecway-isolated")
         );
+    }
+
+    #[test]
+    fn acceptance_requires_matching_isolated_sessions_before_startup() {
+        let dir = std::env::temp_dir().join(format!("vecway-sandbox-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let home = dir.canonicalize().unwrap();
+        let data = home.join("Library/Caches/vecway-acceptance/fixture/data");
+        let agent = data.join("omp/agent");
+        let sessions = agent.join("sessions");
+        let real = home.join(".omp/agent");
+        std::fs::create_dir_all(real.join("sessions")).unwrap();
+        assert!(acceptance_omp_root("fixture", &home, &data, &agent).is_err());
+        std::fs::create_dir_all(&sessions).unwrap();
+        assert_eq!(
+            acceptance_omp_root("fixture", &home, &data, &agent).unwrap(),
+            data.join("omp")
+        );
+        assert!(acceptance_omp_root("fixture", &home, &data, &real).is_err());
+        assert!(acceptance_omp_root("fixture", &home, &home.join(".vecway"), &agent).is_err());
+        assert!(acceptance_omp_root("other", &home, &data, &agent).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&sessions).unwrap();
+            std::os::unix::fs::symlink(real.join("sessions"), &sessions).unwrap();
+            assert!(acceptance_omp_root("fixture", &home, &data, &agent).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

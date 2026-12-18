@@ -181,6 +181,7 @@ Module boundary rules:
 
 `paths.rs` exposes `agent_dir()` (omp agent dir: `PI_CODING_AGENT_DIR` / profile env aware, default `~/.omp/agent`), `data_dir()`, `db_path()`, `global_dir()`, `spaces_dir()`, `global_dir_for(mode)`, `status_dir()`, `extension_path()`,
 `oneshot_dir()`, `omp_sessions_dir()`, `search_db_path()`; `ensure_dirs()` is called at startup.
+macOS acceptance bundles require the matching sandbox `data` and `data/omp/agent` roots before opening the database. Their catalog, watcher and storage use `data/omp/agent/sessions` instead of the shared catalog. Installed and worktree launches are unchanged.
 
 ## 4. Shared types (`contracts.rs` ⇄ `lib/contracts.ts`)
 

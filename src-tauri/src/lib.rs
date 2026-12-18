@@ -547,6 +547,11 @@ fn fatal_startup(what: &str, err: &dyn std::fmt::Display) -> ! {
 pub fn run() {
     #[cfg(target_os = "macos")]
     lid::watchdog_entry();
+    let context = tauri::generate_context!();
+    if let Err(err) = paths::configure_acceptance_paths(&context.config().identifier) {
+        eprintln!("Vecway acceptance startup refused: {err}");
+        std::process::exit(1);
+    }
     paths::ensure_dirs().unwrap_or_else(|e| fatal_startup("无法创建数据目录 ~/.omp-workspace", &e));
     schedules::daemon::hold_gui_lock();
     let conn = db::open().unwrap_or_else(|e| fatal_startup("无法打开应用数据库", &e));
@@ -932,7 +937,7 @@ pub fn run() {
             privacy::commands::privacy_delete,
             privacy::commands::privacy_session_entry_ids,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

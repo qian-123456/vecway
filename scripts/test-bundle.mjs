@@ -4,8 +4,8 @@
  *
  * Guarantees three-layer isolation from the installed `/Applications/Vecway.app`:
  *   1. Distinct bundle identifier (`ai.omp.workspace.acceptance.<slug>`) and product name.
- *   2. Isolated `OMPWS_DATA_DIR` under `~/Library/Caches/vecway-acceptance/<slug>/data`
- *      (never touches `~/.vecway` or `HOME`).
+ *   2. Isolated app data and OMP agent/session directories under the sandbox,
+ *      without changing HOME or using the installed app's session catalog.
  *   3. Staged under `~/Library/Caches/vecway-acceptance/<slug>/` (never `/Applications`,
  *      and outside `/tmp` because macOS LaunchServices ignores `/tmp`, which breaks
  *      `tccutil reset`), with `--clean` removing only the test bundle, data dir, and
@@ -56,6 +56,7 @@ export function resolveSandboxSpec(rawSlug = "acceptance", opts = {}) {
 	const rootDir = path.join(baseDir, slug);
 	const appPath = path.join(rootDir, `${productName}.app`);
 	const dataDir = path.join(rootDir, "data");
+	const agentDir = path.join(dataDir, "omp", "agent");
 	const screenshotsDir = path.join(rootDir, "screenshots");
 	const configPath = path.join(rootDir, "tauri.acceptance.conf.json");
 	const statePath = path.join(rootDir, "state.json");
@@ -67,6 +68,7 @@ export function resolveSandboxSpec(rawSlug = "acceptance", opts = {}) {
 		rootDir,
 		appPath,
 		dataDir,
+		agentDir,
 		screenshotsDir,
 		configPath,
 		statePath,
@@ -108,6 +110,9 @@ export function assertSafeSandboxSpec(spec, homeDir = os.homedir()) {
 		throw new Error(
 			`refusing to use production data dir: "${resolvedData}"`,
 		);
+	}
+	if (spec.agentDir !== path.join(resolvedData, "omp", "agent")) {
+		throw new Error("test agent directory must be inside this sandbox's data directory");
 	}
 }
 
@@ -278,12 +283,15 @@ function launchBundle(spec) {
 			`test bundle does not exist at ${spec.appPath}; build it first`,
 		);
 	}
-	fs.mkdirSync(spec.dataDir, { recursive: true });
+	fs.mkdirSync(path.join(spec.agentDir, "sessions"), { recursive: true });
 	fs.mkdirSync(spec.screenshotsDir, { recursive: true });
 
 	const openRes = sh("/usr/bin/open", [
+		"-g",
 		"--env",
 		`OMPWS_DATA_DIR=${spec.dataDir}`,
+		"--env",
+		`PI_CODING_AGENT_DIR=${spec.agentDir}`,
 		spec.appPath,
 	]);
 	if (openRes.status !== 0) {

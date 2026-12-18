@@ -51,7 +51,7 @@
 ### 4.2 三层强制隔离原则（零干扰日常正式版）
 
 1. **独立应用身份**：使用临时配置生成独立的应用名与身份标识（`ai.omp.workspace.acceptance.<slug>`），绝不复用正式版 `ai.omp.workspace`，避免覆盖本机已授权的 TCC 权限记录或与启动服务冲突。
-2. **独立数据目录（且重启不丢隔离）**：通过 `OMPWS_DATA_DIR=~/Library/Caches/vecway-acceptance/<slug>/data` 启动，绝不修改系统主目录 `HOME`（修改 `HOME` 会导致 macOS 找不到登录钥匙串并弹出重置提示）。macOS 重启脚本已通过 `/usr/bin/open --env` 自动保留 `OMPWS_DATA_DIR` 和 `PI_CODING_AGENT_DIR`，在测试包内点击「立即重启」后仍保持隔离，不会回落到 `~/.vecway`。
+2. **独立数据目录**：脚本同时指定沙盒内的 `data` 和 `data/omp/agent`，不修改 `HOME`。合成会话放在 `data/omp/agent/sessions/<bucket>/`。测试包在打开数据库前核对两个目录与应用身份；缺失、不匹配或会话目录链接到沙盒外时拒绝启动。重启时保留这两个目录。请使用脚本启动，不要直接双击测试包。
 3. **临时运行位置与测后清理**：测试 `.app` 存放在 `~/Library/Caches/vecway-acceptance/<slug>/` 运行（绝不拷入 `/Applications`，也不放 `/tmp`——macOS 启动服务会忽略 `/tmp` 中的应用包导致 `tccutil reset` 找不到对应标识）；测完后优雅关闭、先用 `tccutil reset All <测试标识>` 仅清理测试身份权限，再反注册并删除测试 `.app` 与临时数据目录（严禁对 `ai.omp.workspace` 执行 `tccutil`）。
 
 ### 4.3 一键脚本用法

@@ -26,6 +26,7 @@ test("sanitizes slugs and derives a distinct test bundle identity", () => {
 		def.dataDir,
 		"/Users/tester/Library/Caches/vecway-acceptance/acceptance/data",
 	);
+	assert.equal(def.agentDir, path.join(def.dataDir, "omp", "agent"));
 	assert.equal(
 		def.screenshotsDir,
 		"/Users/tester/Library/Caches/vecway-acceptance/acceptance/screenshots",
@@ -58,6 +59,12 @@ test("rejects production identifier, product name, /Applications, or ~/.vecway",
 			{ ...safe, dataDir: path.join(os.homedir(), ".vecway") },
 			os.homedir(),
 		),
+	);
+	assert.throws(() =>
+		assertSafeSandboxSpec({ ...safe, agentDir: path.join(os.homedir(), ".omp", "agent") }),
+	);
+	assert.throws(() =>
+		assertSafeSandboxSpec({ ...safe, agentDir: resolveSandboxSpec("other").agentDir }),
 	);
 });
 
