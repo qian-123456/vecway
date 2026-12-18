@@ -6,6 +6,7 @@
 //! - [`derive`] maps runtime + persisted + transcript facts to (status, pending).
 
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::parse::TailState;
 use crate::contracts::{Attention, PendingKind, SessionStatus};
@@ -57,7 +58,7 @@ impl Runtime {
 /// Bus events relevant to status, decoupled from `AppEvent` for testing.
 #[derive(Debug, Clone)]
 pub enum LiveEvent {
-    Frame(Value),
+    Frame(Arc<Value>),
     Process {
         running: bool,
         exit_code: Option<i32>,
@@ -486,7 +487,7 @@ mod tests {
     }
 
     fn frame(v: Value) -> LiveEvent {
-        LiveEvent::Frame(v)
+        LiveEvent::Frame(Arc::new(v))
     }
 
     fn live(rt: &Runtime, pending: Option<PendingKind>) -> (SessionStatus, Option<PendingKind>) {
@@ -556,7 +557,7 @@ mod tests {
     #[test]
     fn quiet_settle_drops_unread_and_review_but_keeps_error() {
         let mut rt = Runtime::default();
-        let end = LiveEvent::Frame(json!({"type": "agent_end", "messages": []}));
+        let end = frame(json!({"type": "agent_end", "messages": []}));
         let mut c = apply(&mut rt, None, &end);
         assert_eq!(c.unread, Some(true));
         assert_eq!(c.pending, Some(Some(P::Review)));
@@ -610,6 +611,21 @@ mod tests {
         ]
         .concat());
         assert_eq!(live(&rt, pending), (S::Working, Some(P::Review)));
+    }
+
+    #[test]
+    fn shared_agent_end_uses_last_assistant_before_tool_result() {
+        let replay = Arc::new(json!({
+            "type": "agent_end",
+            "messages": [
+                {"role": "assistant", "stopReason": "stop"},
+                {"role": "assistant", "stopReason": "error"},
+                {"role": "toolResult", "content": "done"}
+            ]
+        }));
+        let (_, pending, unread) = run(&[LiveEvent::Frame(Arc::clone(&replay))]);
+        assert_eq!(pending, Some(P::Error));
+        assert!(unread);
     }
 
     #[test]

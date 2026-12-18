@@ -1,9 +1,15 @@
 //! [A] Background loops: watcher, external process detection (lsof + status files),
 //! and AppState event bus subscription.
 
-use notify_debouncer_full::{new_debouncer, notify::RecursiveMode, DebounceEventResult};
+use notify_debouncer_full::{
+    new_debouncer, notify::RecursiveMode, DebounceEventResult, DebouncedEvent,
+};
+use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 use tracing::warn;
 
 use super::cat;
@@ -74,7 +80,10 @@ async fn run_watcher(state: AppState) {
     let _ = std::fs::create_dir_all(&sessions_dir);
     let _ = std::fs::create_dir_all(&status_dir);
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WatchBatch>();
+    let pending = Arc::new(Mutex::new(WatchBatch::default()));
+    let incoming = Arc::clone(&pending);
+    // Only the callback owns a sender: its exit closes the loop after the last batch.
+    let (wake, mut rx) = mpsc::channel(1);
 
     let watch_root = sessions_dir.clone();
     let status_root = status_dir.clone();
@@ -92,14 +101,9 @@ async fn run_watcher(state: AppState) {
                 }) {
                     super::activity::invalidate();
                 }
-                let batch = classify_events(
-                    &watch_root,
-                    &status_root,
-                    events.iter().flat_map(|ev| ev.paths.iter()),
-                );
-                if !batch.is_empty() {
-                    let _ = tx.send(batch);
-                }
+                incoming
+                    .lock()
+                    .enqueue(&wake, &watch_root, &status_root, events);
             } else {
                 // An incomplete event stream cannot validate cached history.
                 super::activity::set_watching(false);
@@ -124,13 +128,11 @@ async fn run_watcher(state: AppState) {
         warn!("failed to watch status dir {status_dir:?}: {e}");
     }
 
-    while let Some(mut batch) = rx.recv().await {
-        // Coalesce rapid bursts of file modifications
+    while rx.recv().await.is_some() {
+        // Keep the pending batch open during debounce, then detach it before
+        // doing any work so even a rewrite of the same path gets a new wake.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        while let Ok(more) = rx.try_recv() {
-            batch.merge(more);
-        }
-        let notify_external = !batch.is_empty();
+        let batch = std::mem::take(&mut *pending.lock());
         if batch.full {
             super::search::request_rescan();
             super::rebuild(&state).await;
@@ -138,21 +140,22 @@ async fn run_watcher(state: AppState) {
             super::search::request_paths(batch.sessions.iter().cloned().collect());
             super::refresh_paths(&state, batch.sessions.into_iter().collect()).await;
         }
-        if notify_external {
-            notify_external_check();
-        }
+        notify_external_check();
     }
     super::activity::set_watching(false);
 }
 
+// Beyond this many distinct files, both catalog and FTS can reconcile the
+// directory instead of retaining more paths while the consumer is busy.
+const MAX_WATCH_PATHS: usize = 1024;
+
 /// Watcher events reduced to what the catalog must do.
 #[derive(Default)]
 struct WatchBatch {
-    /// Something other than a plain change to a known-shaped session file
-    /// or status file (e.g. unexpected locations): rescan everything.
+    /// A full rescan supersedes individual paths and also wakes the external sweep.
     full: bool,
     /// Changed `<sessions>/<bucket>/<name>.jsonl` files.
-    sessions: std::collections::HashSet<std::path::PathBuf>,
+    sessions: std::collections::HashSet<PathBuf>,
     /// Changed `.json` files under `<status_dir>`.
     status_changed: bool,
 }
@@ -161,35 +164,52 @@ impl WatchBatch {
     fn is_empty(&self) -> bool {
         !self.full && self.sessions.is_empty() && !self.status_changed
     }
-    fn merge(&mut self, other: WatchBatch) {
-        self.full |= other.full;
-        self.sessions.extend(other.sessions);
-        self.status_changed |= other.status_changed;
-    }
-}
 
-fn classify_events<'a>(
-    sessions_dir: &std::path::Path,
-    status_dir: &std::path::Path,
-    paths: impl Iterator<Item = &'a std::path::PathBuf>,
-) -> WatchBatch {
-    let mut batch = WatchBatch::default();
-    for p in paths {
-        let ext = p.extension().and_then(|x| x.to_str());
-        if !matches!(ext, Some("jsonl" | "json")) {
-            continue;
+    fn enqueue(
+        &mut self,
+        wake: &mpsc::Sender<()>,
+        sessions_dir: &Path,
+        status_dir: &Path,
+        events: Vec<DebouncedEvent>,
+    ) {
+        if self.full {
+            return;
         }
-        if ext == Some("json") && p.starts_with(status_dir) {
-            batch.status_changed = true;
-        } else if ext == Some("jsonl") && super::scan::is_session_file(sessions_dir, p) {
-            batch.sessions.insert(p.clone());
-        } else if ext == Some("jsonl") && p.starts_with(sessions_dir) {
-            // Subagent / artifact logs below a session dir: not catalog input.
-        } else {
-            batch.full = true;
+        let was_empty = self.is_empty();
+        'events: for event in events {
+            if event.need_rescan() {
+                self.full = true;
+                break;
+            }
+            for path in event.event.paths {
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("json") if path.starts_with(status_dir) => self.status_changed = true,
+                    Some("jsonl") if super::scan::is_session_file(sessions_dir, &path) => {
+                        self.sessions.insert(path);
+                        if self.sessions.len() > MAX_WATCH_PATHS {
+                            self.full = true;
+                            break 'events;
+                        }
+                    }
+                    // Subagent / artifact logs below a session dir: not catalog input.
+                    Some("jsonl") if path.starts_with(sessions_dir) => {}
+                    Some("jsonl" | "json") => {
+                        self.full = true;
+                        break 'events;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.full {
+            self.sessions = Default::default();
+        }
+        // One wake per empty -> nonempty transition, even if the consumer
+        // already received the signal and is still in its debounce window.
+        if was_empty && !self.is_empty() {
+            let _ = wake.try_send(());
         }
     }
-    batch
 }
 
 async fn run_external_loop(state: AppState) {
@@ -325,11 +345,7 @@ async fn run_bus_loop(state: AppState, mut bus: tokio::sync::broadcast::Receiver
                     continue;
                 }
                 let refresh_file = matches!(kind, Some("message_end" | "agent_end"));
-                (
-                    session_id,
-                    LiveEvent::Frame(frame.as_ref().clone()),
-                    refresh_file,
-                )
+                (session_id, LiveEvent::Frame(frame), refresh_file)
             }
             AppEvent::RpcProcess {
                 session_id,
@@ -361,6 +377,7 @@ async fn run_bus_loop(state: AppState, mut bus: tokio::sync::broadcast::Receiver
             }
             change
         };
+        drop(live_ev); // Release the shared replay payload before awaiting storage or scans.
 
         if change.pending.is_some() || change.unread.is_some() {
             let st = state.clone();
@@ -405,36 +422,116 @@ async fn run_bus_loop(state: AppState, mut bus: tokio::sync::broadcast::Receiver
 
 #[cfg(test)]
 mod watch_tests {
-    use super::classify_events;
-    use std::path::PathBuf;
+    use super::{mpsc, DebouncedEvent, WatchBatch, MAX_WATCH_PATHS};
+    use notify_debouncer_full::notify::{event::Flag, Event};
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    fn enqueue(batch: &mut WatchBatch, wake: &mpsc::Sender<()>, paths: Vec<PathBuf>) {
+        let event = Event {
+            paths,
+            ..Event::default()
+        };
+        batch.enqueue(
+            wake,
+            Path::new("/s"),
+            Path::new("/status"),
+            vec![DebouncedEvent::new(event, Instant::now())],
+        );
+    }
 
     #[test]
     fn classify_routes_session_subagent_and_status_events() {
-        let dir = PathBuf::from("/s");
-        let status_dir = PathBuf::from("/status");
+        let classify = |paths| {
+            let (wake, _rx) = mpsc::channel(1);
+            let mut batch = WatchBatch::default();
+            enqueue(&mut batch, &wake, paths);
+            batch
+        };
         let session = PathBuf::from("/s/b/one.jsonl");
         let subagent = PathBuf::from("/s/b/one/sub.jsonl");
         let status = PathBuf::from("/status/x.json");
         let other = PathBuf::from("/s/b/readme.txt");
 
-        let b = classify_events(&dir, &status_dir, [&session, &subagent, &other].into_iter());
+        let b = classify(vec![session.clone(), subagent.clone(), other.clone()]);
         assert!(!b.full);
         assert!(!b.status_changed);
         assert_eq!(b.sessions.len(), 1);
         assert!(b.sessions.contains(&session));
 
-        let sb = classify_events(&dir, &status_dir, [&status].into_iter());
+        let sb = classify(vec![status]);
         assert!(!sb.full);
         assert!(sb.status_changed);
         assert!(sb.sessions.is_empty());
         assert!(!sb.is_empty());
 
-        assert!(classify_events(&dir, &status_dir, [&other, &subagent].into_iter()).is_empty());
+        assert!(classify(vec![other, subagent]).is_empty());
         // Outside the sessions/status dirs (e.g. a symlinked root or stray json): rescan everything.
         let elsewhere = PathBuf::from("/private/s/b/one.jsonl");
         let stray_json = PathBuf::from("/other/x.json");
-        assert!(classify_events(&dir, &status_dir, [&elsewhere].into_iter()).full);
-        assert!(classify_events(&dir, &status_dir, [&stray_json].into_iter()).full);
+        assert!(classify(vec![elsewhere]).full);
+        assert!(classify(vec![stray_json]).full);
+    }
+
+    #[test]
+    fn stalled_watcher_coalesces_writes_and_rearms_after_take() {
+        let (wake, mut rx) = mpsc::channel(1);
+        let mut pending = WatchBatch::default();
+        let session = PathBuf::from("/s/b/one.jsonl");
+        let status = PathBuf::from("/status/x.json");
+        enqueue(&mut pending, &wake, vec![status]);
+        rx.try_recv()
+            .expect("status alone wakes the external sweep");
+
+        // The consumer has received the wake but hasn't taken its batch yet.
+        for _ in 0..4096 {
+            enqueue(&mut pending, &wake, vec![session.clone()]);
+        }
+        assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        let in_flight = std::mem::take(&mut pending);
+        assert!(in_flight.status_changed);
+        assert_eq!(in_flight.sessions, [session.clone()].into());
+
+        // A rewrite during the refresh must survive, even if the callback
+        // exits before the consumer returns.
+        let next = PathBuf::from("/s/b/two.jsonl");
+        enqueue(&mut pending, &wake, vec![session.clone()]);
+        enqueue(&mut pending, &wake, vec![next.clone()]);
+        drop(wake);
+        rx.try_recv().expect("updates during work get a fresh wake");
+        assert_eq!(pending.sessions, [session, next].into());
+        assert!(!pending.status_changed);
+        assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn distinct_path_overflow_and_lost_events_force_one_full_scan() {
+        let (wake, mut rx) = mpsc::channel(1);
+        let mut pending = WatchBatch::default();
+        let paths = (0..MAX_WATCH_PATHS)
+            .map(|i| PathBuf::from(format!("/s/b/{i}.jsonl")))
+            .collect();
+        enqueue(&mut pending, &wake, paths);
+        enqueue(&mut pending, &wake, vec!["/s/b/0.jsonl".into()]);
+        assert!(!pending.full);
+        assert_eq!(pending.sessions.len(), MAX_WATCH_PATHS);
+        rx.try_recv().unwrap();
+        enqueue(&mut pending, &wake, vec!["/s/b/extra.jsonl".into()]);
+        enqueue(&mut pending, &wake, vec!["/s/b/later.jsonl".into()]);
+        assert!(pending.full);
+        assert!(pending.sessions.is_empty());
+        assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+        let mut pending = WatchBatch::default();
+        let lost = Event::default().set_flag(Flag::Rescan);
+        pending.enqueue(
+            &wake,
+            Path::new("/s"),
+            Path::new("/status"),
+            vec![DebouncedEvent::new(lost, Instant::now())],
+        );
+        rx.try_recv().expect("pathless rescan wakes the watcher");
+        assert!(pending.full);
     }
 
     #[test]

@@ -643,12 +643,12 @@ pub struct ModelContextWindowEdit { pub provider_id: String, pub model_id: Strin
 pub struct AppState {
   pub app: tauri::AppHandle,
   pub db: Arc<parking_lot::Mutex<rusqlite::Connection>>,
-  pub bus: tokio::sync::broadcast::Sender<AppEvent>,   // capacity 1024
+  pub bus: EventBus, // independent native and mobile broadcast channels, 1024 events each
   pub settings: Arc<parking_lot::RwLock<Settings>>,
   // modules keep their own private state in OnceLock/Arc inside their module
 }
 pub enum AppEvent {
-  RpcFrame { session_id: String, frame: serde_json::Value },       // every stdout frame except `ready`
+  RpcFrame { session_id: String, frame: Arc<serde_json::Value> },
   RpcProcess { session_id: String, running: bool, exit_code: Option<i32> },
   UiResponded { session_id: String, request_id: String },          // after a UI response was written
   PromptSent { session_id: String },                               // user sent prompt/steer/follow_up
@@ -660,7 +660,7 @@ pub enum AppEvent {
 }
 ```
 `AppState` is managed by Tauri (`app.manage(state)`), cloneable (`Arc` inside). Background tasks
-subscribe with `state.bus.subscribe()`.
+subscribe with `state.bus.subscribe()`. Native subscribers receive `agent_start`, `message_end` and `agent_end` clocks, roles, stop reasons and settlement flags, `session_settled` / `subagent_lifecycle` signals, prompt-result correlation and settlement fields, and complete interactive requests and cancellations. They never queue answer deltas, tool bodies or replay arrays. `state.bus.subscribe_mobile()` receives the original allowed frames for connected SSE clients, in order with mobile status and touch events. The mobile allowlist and lag resync contract are unchanged.
 
 Frontend events (`app.emit`), names are exact:
 
@@ -1416,12 +1416,13 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   If `parent_session_id` set: `new_session {parentSession}` then `get_state` again. Correlate responses by id with a oneshot map.
   Emit live events as `rpc:frame` + `AppEvent::RpcFrame`. Desktop `message_update` with cumulative `message.content` omits the redundant `assistantMessageEvent`; the bus retains it. Track outstanding dialog requests for `rpc_pending_ui`
   (remove on response, or on `extension_ui_request method:"cancel"` with matching target). Emit `rpc:process` + `AppEvent::RpcProcess` on start/exit.
-  The desktop projection keeps input text and skill prompts for delivery, ordered assistant content, in-flight tool arguments and request metrics, not provider replay data or duplicate attachment bodies. Tool cards use `tool_execution_*` and on-demand details. Desktop `turn_end` omits `message` and `toolResults`; `agent_end` retains only the last assistant role and stop reason from `messages` when available. Settlement flags, errors on `message_end`, native event consumers, mobile and journal contents are unchanged.
+  Retention at the bus input does not imply queueing: only frames allowed on the mobile stream retain their original payload for connected receivers. Native subscriptions receive the lifecycle projection in §5.
+  The desktop projection keeps input text and skill prompts for delivery, ordered assistant content, in-flight tool arguments and request metrics, not provider replay data or duplicate attachment bodies. Tool cards use `tool_execution_*` and on-demand details. Desktop `turn_end` omits `message` and `toolResults`; `agent_end` retains only the last assistant role and stop reason from `messages` when available. Settlement flags, errors on desktop `message_end`, mobile and journal contents are unchanged.
   `agent_end` settles catalog status and RPC/frontend streaming when `isTerminal != false` or `awaitingAsyncWork == true`; the latter is idle until a background result wakes the agent. Other non-terminal ends keep the run active. `turn_end` has no terminal flag and does not settle a run. Idle ends clear the previous turn's live request/tool activity so the next `agent_start` cannot replay it; background children remain separately observable.
 - Approval verified shape: `{"type":"extension_ui_request","id":"…","method":"select","title":"Allow tool: bash\nCommand: echo hi","options":["Approve","Deny"]}`
   → respond `{"type":"extension_ui_response","id":"…","value":"Approve"}`.
 - Modern `ask` takes an HTML `<form>` (and historical calls take `{ questions }`). Both are parsed by `askDriver` and rendered in `AskPanel`: main sessions at viewport widths >= 860 px open the ephemeral `RightTab "ask"` in `RightAside`, leaving the chat stream unobstructed. The aside has a fixed header, independently scrolling question/context body, pinned options (scrolling only when oversized), and a pinned footer. Narrow viewports and `compact` side chats use a resizable bottom dock with one unified question/options scroll region, fixed header/footer, and expandable long context. Closing or switching away from the aside leaves a one-line pending-question bar with skip/reopen actions; auto-opening happens only once per session/tool-call/request. Draft answers, option notes, current question, collapsed/context state, and dock height survive layout remounts and tab switches in a session/tool-call-keyed in-memory map, cleared on submit/cancel or session pruning; ask tabs are never restored from localStorage. The bottom `Composer` stays hidden while any pending UI / ask dialog is active. Both layouts share local `上一步`/`下一步`/`提交` navigation (no auto-advance on click), numbered `1`–`9` keyboard selection, per-option inline notes, and replay over OMP's `select`/`input`/`editor` field-by-field RPC frames (or direct `method: "form"` one-shot submission). Unmatched extension UI requests fall back to `PendingUiCard` (preserving raw option strings, multiline context, radio/checkbox markers, and `prefill`/`value` defaults).
-- Idle suspend: settlement schedules a countdown, with a 60 s fallback sweep. Unretained sessions without activity for `idle_suspend_minutes` undergo the dispatch-serialized authoritative idle checks described in §8.2 before shutdown and setting `session_meta.suspended=1`; `rpc_ensure_live` clears it.
+- Idle suspend: settlement arms one replaceable countdown per process, with a 60 s fallback sweep. Waiting does not keep an exited process alive. Unretained sessions without activity for `idle_suspend_minutes` undergo the dispatch-serialized authoritative idle checks described in §8.2 before shutdown and setting `session_meta.suspended=1`; `rpc_ensure_live` clears it.
 - Side chat: parent must have `fork_depth < 3`. Label = parent label + "." + (count of existing children + 1). `create` starts
   `StartOpts{cwd: parent cwd, parent_session_id, label, fork_file}` (all tools stay enabled; the boundary text
   `prompts/side_chat_boundary.md` — answer only the question, never continue the parent's pending/inherited work, use tools only when

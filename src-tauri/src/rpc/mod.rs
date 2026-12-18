@@ -43,8 +43,6 @@ static STARTUP_LOCKS: std::sync::LazyLock<ResumeLocks> = std::sync::LazyLock::ne
 static STOPPING_HANDLES: std::sync::LazyLock<
     parking_lot::Mutex<HashMap<String, Arc<SessionHandle>>>,
 > = std::sync::LazyLock::new(Default::default);
-static IDLE_TIMERS: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, u64>>> =
-    std::sync::LazyLock::new(Default::default);
 static ACTIVITY_GUARDS: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, HashSet<String>>>> =
     std::sync::LazyLock::new(Default::default);
 static IDLE_EVICTION_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
@@ -280,6 +278,15 @@ pub fn init(state: AppState) {
     autotitle::spawn(state.clone());
     let mut events = state.bus.subscribe();
     let event_state = state.clone();
+    // A sweep already checks all idle processes. During slow probes at most
+    // one follow-up sweep is needed, even if many children finish together.
+    let (wake, mut pending) = tokio::sync::mpsc::channel(1);
+    let evict_state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        while pending.recv().await.is_some() {
+            evict_excess_idle_sessions(&evict_state).await;
+        }
+    });
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
@@ -290,11 +297,8 @@ pub fn init(state: AppState) {
                         frame.get("type").and_then(Value::as_str),
                         Some("session_settled" | "agent_end" | "subagent_lifecycle")
                     ) {
-                        schedule_idle_suspend(event_state.clone(), session_id, None).await;
-                        let evict_state = event_state.clone();
-                        tauri::async_runtime::spawn(async move {
-                            evict_excess_idle_sessions(&evict_state).await;
-                        });
+                        schedule_idle_suspend(&event_state, session_id, None);
+                        let _ = wake.try_send(());
                     }
                 }
                 Ok(AppEvent::RpcProcess { running: false, .. }) => {}
@@ -317,7 +321,7 @@ pub fn init(state: AppState) {
 async fn sweep_idle(state: &AppState) {
     let ids: Vec<String> = registry().read().keys().cloned().collect();
     for id in ids {
-        schedule_idle_suspend(state.clone(), id, Some(Duration::ZERO)).await;
+        schedule_idle_suspend(state, id, Some(Duration::ZERO));
     }
     evict_excess_idle_sessions(state).await;
 }
@@ -409,7 +413,7 @@ fn idle_suspendable(handle: &SessionHandle, threshold: Duration) -> bool {
         && handle.last_activity.lock().elapsed() >= threshold
 }
 
-async fn schedule_idle_suspend(state: AppState, session_id: String, delay: Option<Duration>) {
+fn schedule_idle_suspend(state: &AppState, session_id: String, delay: Option<Duration>) {
     let Some(handle) = get_handle(&session_id) else {
         return;
     };
@@ -421,31 +425,34 @@ async fn schedule_idle_suspend(state: AppState, session_id: String, delay: Optio
         return;
     };
     let delay = delay.unwrap_or(configured_delay);
-    let version = handle.activity_version.load(Ordering::SeqCst);
-    if IDLE_TIMERS.lock().insert(session_id.clone(), version) == Some(version) {
+    let Some((version, mut cancelled)) = handle.arm_idle_timer() else {
         return;
-    }
+    };
+    // Sleeping must not retain a stopped process's queues, plans or dialogs.
+    let process = Arc::downgrade(&handle);
+    let state = state.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(delay).await;
-        {
-            let resume = session_resume_lock(&session_id);
-            let _resume_guard = resume.lock().await;
-            let idle_minutes = state.settings.read().idle_suspend_minutes;
-            if let Some(threshold) = idle_suspend_threshold(idle_minutes) {
-                if get_handle(&session_id).is_some_and(|current| Arc::ptr_eq(&current, &handle)) {
-                    let suspended = idle_suspendable(&handle, threshold)
-                        && suspend_if_idle(&handle, version).await;
-                    if suspended {
-                        set_suspended(&state, &session_id, true);
-                    }
-                }
+        tokio::select! {
+            _ = &mut cancelled => return,
+            _ = tokio::time::sleep(delay) => {}
+        }
+        let Some(handle) = process.upgrade() else {
+            return;
+        };
+        if !handle.is_usable() || handle.activity_version.load(Ordering::SeqCst) != version {
+            return;
+        }
+        let resume = session_resume_lock(&session_id);
+        let _resume_guard = resume.lock().await;
+        let idle_minutes = state.settings.read().idle_suspend_minutes;
+        if let Some(threshold) = idle_suspend_threshold(idle_minutes) {
+            if get_handle(&session_id).is_some_and(|current| Arc::ptr_eq(&current, &handle))
+                && idle_suspendable(&handle, threshold)
+                && suspend_if_idle(&handle, version).await
+            {
+                set_suspended(&state, &session_id, true);
             }
         }
-        let mut timers = IDLE_TIMERS.lock();
-        if timers.get(&session_id) == Some(&version) {
-            timers.remove(&session_id);
-        }
-        drop(timers);
     });
 }
 
@@ -1566,6 +1573,25 @@ mod tests {
         reply(&handle, &subagents, json!({"subagents":[]}));
         assert!(!maintenance.await.unwrap());
         assert!(!*shutdown.borrow());
+    }
+
+    #[test]
+    fn idle_countdown_is_replaced_on_activity_and_released_on_exit() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let (handle, _commands, _shutdown) = maintenance_test_handle();
+        let (_, mut waiting) = handle.arm_idle_timer().unwrap();
+        for _ in 0..1000 {
+            assert!(handle.arm_idle_timer().is_none());
+            handle.touch();
+            let (_, next) = handle.arm_idle_timer().unwrap();
+            assert_eq!(waiting.try_recv(), Err(TryRecvError::Closed));
+            waiting = next;
+        }
+        drop(waiting);
+        let (_, mut last) = handle.arm_idle_timer().unwrap();
+        assert_eq!(last.try_recv(), Err(TryRecvError::Empty));
+        drop(handle);
+        assert_eq!(last.try_recv(), Err(TryRecvError::Closed));
     }
 
     #[test]

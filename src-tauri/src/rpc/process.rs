@@ -363,6 +363,8 @@ pub struct SessionHandle {
     /// Monotonic user/background activity version. Idle timers capture it and
     /// must recheck it after their delay and after the authoritative probe.
     pub activity_version: AtomicU64,
+    /// Dropping the sender cancels the previous sleep, not an in-progress probe.
+    pub(crate) idle_timer: parking_lot::Mutex<Option<(u64, oneshot::Sender<()>)>>,
     /// Serializes every host command against conditional suspension. Without
     /// this, a prompt can slip between the idle check and stdin close.
     pub dispatch_lock: tokio::sync::Mutex<()>,
@@ -404,6 +406,7 @@ impl SessionHandle {
             alive: AtomicBool::new(true),
             last_activity: parking_lot::Mutex::new(Instant::now()),
             activity_version: AtomicU64::new(1),
+            idle_timer: Default::default(),
             dispatch_lock: tokio::sync::Mutex::new(()),
             awaiting_async_work: AtomicBool::new(false),
             settled: AtomicBool::new(true),
@@ -445,6 +448,20 @@ impl SessionHandle {
     pub fn touch(&self) {
         *self.last_activity.lock() = Instant::now();
         self.activity_version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn arm_idle_timer(&self) -> Option<(u64, oneshot::Receiver<()>)> {
+        let mut timer = self.idle_timer.lock();
+        let version = self.activity_version.load(Ordering::SeqCst);
+        if timer
+            .as_ref()
+            .is_some_and(|(v, cancel)| *v == version && !cancel.is_closed())
+        {
+            return None;
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        *timer = Some((version, cancel));
+        Some((version, cancelled))
     }
 
     fn enqueue_stdin(&self, msg: StdinMessage) -> Result<(), String> {
@@ -808,8 +825,8 @@ pub(crate) fn should_emit_response_command(command: &str) -> bool {
 
 /// Emit a raw incoming frame to the frontend (`rpc:frame`) and the bus
 /// (`AppEvent::RpcFrame`). Captures raw active-run tool payloads in
-/// `LiveToolDetailCache` once, then applies legacy details-only slimming for
-/// the bus/mobile SSE; desktop compact projection runs in `sink_from_state`.
+/// `LiveToolDetailCache` once, then applies legacy details-only slimming.
+/// The desktop, native and mobile views diverge in `sink_from_state`.
 fn emit_frame(sink: &OutSink, handle: &SessionHandle, frame: Value) {
     if frame.get("type").and_then(Value::as_str) == Some("response")
         && !frame
@@ -1686,6 +1703,7 @@ pub async fn spawn_with_sink(
             alive: AtomicBool::new(true),
             last_activity: parking_lot::Mutex::new(Instant::now()),
             activity_version: AtomicU64::new(1),
+            idle_timer: Default::default(),
             dispatch_lock: tokio::sync::Mutex::new(()),
             awaiting_async_work: AtomicBool::new(false),
             settled: AtomicBool::new(false),

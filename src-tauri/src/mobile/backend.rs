@@ -106,7 +106,7 @@ impl Backend for AppBackend {
         super::api::voice::transcribe_audio(audio).await
     }
     fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
-        self.0.bus.subscribe()
+        self.0.bus.subscribe_mobile()
     }
     fn app_state(&self) -> Option<&AppState> {
         Some(&self.0)

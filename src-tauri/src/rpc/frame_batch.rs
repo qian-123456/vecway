@@ -425,8 +425,8 @@ fn slim_details_legacy_in_place(container: &mut Value, tool_name: &str) {
     }
 }
 
-/// Legacy details-only slimming for the internal bus (`AppEvent::RpcFrame` /
-/// mobile SSE): drops redundant `displayContent`/`oldText`/`newText` while
+/// Legacy details-only slimming before desktop and mobile projection:
+/// drop redundant `displayContent`/`oldText`/`newText` while
 /// preserving full `content`, `args`, and `details.diff`.
 pub(crate) fn slim_rpc_frame_legacy(mut frame: Value) -> Value {
     match frame.get("type").and_then(Value::as_str) {
@@ -637,7 +637,7 @@ fn slim_subagent_progress_frame(frame: &mut Value) {
 }
 
 /// The desktop paints ordered text, narration, thinking and calls. Provider
-/// replay data (signatures, raw blocks, inline image bytes) belongs on the bus.
+/// replay data (signatures, raw blocks, inline image bytes) stays out of that view.
 struct DesktopPart<'a> {
     block: &'a Value,
     streaming: bool,
