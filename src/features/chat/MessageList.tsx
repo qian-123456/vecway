@@ -982,6 +982,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	versions,
 	holdingLiveTurn = false,
 	liveAnswerFolded = false,
+	liveDisclosure,
 	joinsNextAnswer = false,
 }: {
 	sessionId: string;
@@ -1006,6 +1007,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	holdingLiveTurn?: boolean;
 	/** Persisted steps can fold once StreamingRow below begins streaming the final answer. */
 	liveAnswerFolded?: boolean;
+	liveDisclosure?: React.ComponentProps<typeof ExecutionDisclosure>["liveDisclosure"];
 	/** The next virtual slice or the streaming row continues this answer. */
 	joinsNextAnswer?: boolean;
 }) {
@@ -1286,6 +1288,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								isStreaming={streamingThisTurn && !block.turn.answerItem && (inProgress ? isFirst : isLast)}
 								awaitingSubagents={isFirst && awaitingSubagents}
 								liveOpen={inProgress && !liveAnswerFolded}
+								liveDisclosure={liveDisclosure}
 								hideHeader={inProgress && !liveAnswerFolded && !isFirst}
 								startedAt={turnStartedAt}
 								forceExpanded={hasHighlightedStep || forceOpenSteps ? true : null}
@@ -1642,6 +1645,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	toolResultsByCallId,
 	onScrollRequest,
 	showTimer,
+	liveDisclosure,
 	holding,
 	joinPreviousRow,
 	traceGutter,
@@ -1659,6 +1663,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	onScrollRequest?: () => void;
 	/** False when the latest turn's disclosure already shows the live timer. */
 	showTimer: boolean;
+	liveDisclosure: { open: boolean; toggle: () => void };
 	joinPreviousRow: boolean;
 	traceGutter?: boolean;
 	annotationTurnId?: string;
@@ -2064,6 +2069,7 @@ const StreamingRow = React.memo(function StreamingRow({
 					sessionId={sessionId}
 					steps={activity}
 					liveOpen
+					liveDisclosure={liveDisclosure}
 					isStreaming={!holding}
 					startedAt={streamStartedAt}
 					durationMs={heldDurationMs}
@@ -2077,7 +2083,7 @@ const StreamingRow = React.memo(function StreamingRow({
 				<TurnSteps
 					key="live-steps"
 					sessionId={sessionId}
-					steps={activity}
+					steps={liveDisclosure.open ? activity : activity.filter((step) => step.kind === "steer")}
 					toolResultsByCallId={toolResultsByCallId}
 					statsPlan={stepsPlan}
 				/>,
@@ -2099,7 +2105,7 @@ const StreamingRow = React.memo(function StreamingRow({
 					(liveTools[s.call.id]?.status === "running" ||
 						(i === activity.length - 1 && !liveTools[s.call.id]))),
 			);
-		if (!busy && !holding && !answer && (canWaitForModel || activity.length > 0)) {
+		if (liveDisclosure.open && !busy && !holding && !answer && (canWaitForModel || activity.length > 0)) {
 			nodes.push(<LiveWaitingRow key="live-waiting" />);
 		}
 	} else {
@@ -3339,6 +3345,15 @@ export function MessageList({
 	// steps, no answer yet); StreamingRow must not add a second timer under it.
 	const liveTurnOwnsTail = liveVisible && bottomEchoes.length === 0 && lastTurnBlock !== null && !lastTurnBlock.answerItem;
 	const latestDisclosureLive = liveTurnOwnsTail && lastTurnBlock.intermediateSteps.some(isExecutionStep);
+	// Keep one choice across the handoff from live steps to transcript rows.
+	const [collapsedSession, setCollapsedSession] = useState<string | null>(null);
+	if (collapsedSession !== null && (!liveVisible || collapsedSession !== sessionId)) {
+		setCollapsedSession(null);
+	}
+	const liveDisclosure = useMemo(() => ({
+		open: collapsedSession !== sessionId,
+		toggle: () => setCollapsedSession((current) => current === sessionId ? null : sessionId),
+	}), [collapsedSession, sessionId]);
 	const tailRow = rows[rows.length - 1];
 	const joinedRowId = liveTurnOwnsTail && tailRow?.type === "turn" && tailRow.turnId === lastTurnId && !hasNewerHistory
 		? tailRow.id
@@ -4526,6 +4541,7 @@ export function MessageList({
 												holdingLiveTurn={liveTurnOwnsTail && block.turnId === lastTurnId}
 												joinsNextAnswer={joinsNextAnswer}
 												liveAnswerFolded={latestDisclosureLive && block.turnId === lastTurnId && foldedSessionId === sessionId}
+												liveDisclosure={liveTurnOwnsTail && block.turnId === lastTurnId ? liveDisclosure : undefined}
 												onTurnsChange={onTurnsChange}
 												highlightedId={highlightedId}
 											/>
@@ -4577,6 +4593,7 @@ export function MessageList({
 							toolResultsByCallId={toolResultsByCallId}
 							onScrollRequest={scrollToBottomThrottled}
 							showTimer={!latestDisclosureLive}
+							liveDisclosure={liveDisclosure}
 							holding={holding}
 							joinPreviousRow={joinedRowId !== null}
 							traceGutter={traceGutter}

@@ -749,6 +749,7 @@ export function ExecutionDisclosure({
 	statsPlan,
 	/** Whole-turn totals shown as the first rows once expanded. */
 	turnStats,
+	liveDisclosure,
 	liveOpen: liveOpenProp,
 	hideHeader,
 	awaitingSubagents: awaitingSubagentsProp,
@@ -765,6 +766,7 @@ export function ExecutionDisclosure({
 	turnStats?: RequestStat[];
 	/** The turn is still in progress: the body stays open and no divider is drawn. */
 	liveOpen?: boolean;
+	liveDisclosure?: { open: boolean; toggle: () => void };
 	/** Continuation segment of an in-progress turn: body only, no title. */
 	hideHeader?: boolean;
 	/** The parent's turn ended but subagents it dispatched still run: the title
@@ -783,8 +785,9 @@ export function ExecutionDisclosure({
 	const [choice, setChoice] = useState<{ defaultOpen: boolean; open: boolean } | null>(null);
 	const defaultOpen = forceExpanded ?? Boolean(liveOpen);
 	if (choice && choice.defaultOpen !== defaultOpen) setChoice(null);
-	const expanded = choice?.defaultOpen === defaultOpen ? choice.open : defaultOpen;
-	const toggle = () => setChoice({ defaultOpen, open: !expanded });
+	const shared = liveOpen && forceExpanded == null ? liveDisclosure : undefined;
+	const expanded = shared?.open ?? (choice?.defaultOpen === defaultOpen ? choice.open : defaultOpen);
+	const toggle = shared?.toggle ?? (() => setChoice({ defaultOpen, open: !expanded }));
 	const live = Boolean(isStreaming) || Boolean(awaitingSubagents);
 	const failedCount = useMemo(
 		() => (turnStats ?? []).filter((s) => Boolean(s.error)).length,

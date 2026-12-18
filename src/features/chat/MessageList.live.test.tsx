@@ -247,6 +247,13 @@ describe("MessageList live turn", () => {
 		expect(headers[0].textContent).toMatch(/正在处理/);
 		expect(headers[0].getAttribute("aria-expanded")).toBe("true");
 		expect(screen.queryByText(/已处理/)).toBeNull();
+		const thinkingRows = () => screen.queryAllByRole("button", { name: /思考/ });
+		expect(thinkingRows()).toHaveLength(2);
+		fireEvent.click(headers[0]);
+		expect(thinkingRows()).toHaveLength(0);
+		expect(screen.getByText("do it")).toBeTruthy();
+		fireEvent.click(headers[0]);
+		expect(thinkingRows()).toHaveLength(2);
 	});
 
 	it("keeps one confirmed input above the newer live answer during history handoff", () => {
