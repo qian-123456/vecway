@@ -32,22 +32,19 @@ function fitMathToWidth(root: HTMLElement): () => void {
 	for (const block of root.querySelectorAll<HTMLElement>(".katex-display")) {
 		const inner = block.querySelector<HTMLElement>(":scope > .katex");
 		if (!inner) continue;
-		// `.katex` is display:block inside a display formula, so its box is always
-		// the container width; the natural (unwrapped) width is the content overflow.
+		// The display wrapper stays at the available width while the formula
+		// grows to its unwrapped width.
 		const available = block.clientWidth;
 		const needed = inner.scrollWidth;
 		if (available <= 0 || needed <= available) continue;
-		// The framed MathBlock body scrolls too; neutralise it so no scrollbar is painted.
+		// Remove the scrollport for the snapshot once the formula is scaled.
 		const body = block.closest<HTMLElement>("[data-math-body]");
 		const prevBodyOverflow = body?.style.overflow ?? "";
-		const prevOverflow = block.style.overflow;
 		const prevZoom = inner.style.zoom;
 		if (body) body.style.overflow = "visible";
-		block.style.overflow = "visible";
 		inner.style.zoom = String(available / needed);
 		restores.push(() => {
 			if (body) body.style.overflow = prevBodyOverflow;
-			block.style.overflow = prevOverflow;
 			inner.style.zoom = prevZoom;
 		});
 	}

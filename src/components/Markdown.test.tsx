@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: vi.fn(() => false) }));
 vi.mock("../features/chat/mermaidRender", () => ({
@@ -32,6 +34,7 @@ afterEach(() => {
 	vi.mocked(isTauri).mockReturnValue(false);
 	vi.mocked(useImageThumbnail).mockReturnValue(undefined);
 	vi.mocked(resolveLocalImage).mockReset();
+	vi.mocked(writeText).mockClear();
 });
 
 const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
@@ -220,10 +223,6 @@ describe("Markdown inline HTML", () => {
 		const out = html("`<details>`\n\n```html\n<summary>s</summary>\n```");
 		expect(out).not.toContain("<summary>");
 		expect(out).toContain("&lt;");
-	});
-	it("keeps math", async () => {
-		await pendingMarkdownAssets("$x^2$");
-		expect(html("$$x^2$$")).toContain("katex");
 	});
 
 	it("turns prose and inline-code file paths into preview links", () => {
@@ -499,6 +498,37 @@ describe("Markdown images", () => {
 	it("still renders a data: image", () => {
 		const out = html("![p](data:image/png;base64,AAAA)");
 		expect(out).toContain('src="data:image/png;base64,AAAA"');
+	});
+});
+
+describe("Markdown display math", () => {
+	const fraction = String.raw`\frac{\text{实际使用量}}{\frac{\text{可用余额}}{\text{总额度}}}`;
+
+	it("shows a bare, tall Chinese fraction and lets the focused action copy its TeX", async () => {
+		const text = `$$\n${fraction}\n$$`;
+		await pendingMarkdownAssets(text);
+		const view = render(<Markdown text={text} />);
+		const visual = view.container.querySelector(".katex-display .katex-html");
+		expect(visual?.textContent).toContain("实际使用量");
+		expect(visual?.textContent).toContain("可用余额");
+		expect(visual?.textContent).toContain("总额度");
+		expect(view.queryByText("LaTeX")).toBeNull();
+
+		const copy = view.getByRole("button", { name: tNow("components.copyLatex") });
+		copy.focus();
+		expect(document.activeElement).toBe(copy);
+		fireEvent.click(copy);
+		await view.findByRole("button", { name: tNow("common.copied") });
+		expect(writeText).toHaveBeenCalledWith(fraction);
+	});
+
+	it("keeps inline math inline and omits the display copy action from image exports", async () => {
+		const text = `行内 $x^2$ 保留。\n\n$$\n${fraction}\n$$`;
+		await pendingMarkdownAssets(text);
+		const view = render(<Markdown text={text} exportMode />);
+		expect(view.container.querySelector("p > .katex")).not.toBeNull();
+		expect(view.container.querySelector(".katex-display .katex")).not.toBeNull();
+		expect(view.queryByRole("button", { name: tNow("components.copyLatex") })).toBeNull();
 	});
 });
 

@@ -2,7 +2,7 @@
  * Rehype plugin (run after rehype-katex): wrap every rendered display formula
  * (`.katex-display`) in a `<math-block data-tex="…">` element, carrying the
  * original LaTeX source (read back from KaTeX's MathML `<annotation>`). The
- * markdown renderer maps that tag to a framed block with a copy button.
+ * markdown renderer maps that tag to a display formula with a copy action.
  */
 
 /** Tag emitted by `rehypeMathBlocks`; markdown maps it to `MathBlock`. */

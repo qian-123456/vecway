@@ -595,29 +595,32 @@ function MarkdownImage({ src, alt, chatLink }: React.ImgHTMLAttributes<HTMLImage
 	</>;
 }
 
-/** Display formula in the same framed card as code blocks; copies the LaTeX source. */
+/** A display formula with an optional copy action, independent of its scroll area. */
 function MathBlock({
 	children,
 	...props
 }: React.ComponentPropsWithoutRef<"div"> & { node?: unknown; "data-tex"?: string }) {
-	const tex = props["data-tex"] ?? "";
+	const { exportMode } = React.useContext(MarkdownContext);
+	const tex = exportMode ? "" : props["data-tex"];
 	const { t } = useT();
 	return (
-		<div className="group/codeblock my-2 overflow-hidden rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)]">
-			<div className="flex h-7 items-center justify-between border-b border-[var(--line)] px-3 font-mono text-[11px] text-[var(--text-40)]">
-				<span className="truncate">LaTeX</span>
-				{tex && (
-					<CopyButton
-						text={tex}
-						label={t("common.copy")}
-						copiedLabel={t("common.copied")}
-						title={t("components.copyLatex")}
-						resetMs={2000}
-						className="flex items-center gap-1 rounded px-1 py-0.5 text-[11px] text-[var(--text-40)] opacity-0 transition-opacity hover:text-[var(--text)] focus:opacity-100 group-hover/codeblock:opacity-100"
-					/>
-				)}
+		<div className={clsx("group/math relative my-0.5 min-w-0", tex && "px-6")}>
+			{/* Only this box scrolls. Block padding protects glyphs that paint beyond KaTeX's font metrics.
+			    The formula fills the box when short and grows from its start edge when wide. */}
+			<div
+				data-math-body
+				className="overflow-x-auto py-[0.4em] [&>.katex-display]:m-0 [&>.katex-display>.katex]:w-max [&>.katex-display>.katex]:min-w-full"
+			>
+				{children}
 			</div>
-			<div data-math-body className="overflow-x-auto p-3 [&_.katex-display]:m-0">{children}</div>
+			{tex && (
+				<CopyButton
+					text={tex}
+					title={t("components.copyLatex")}
+					resetMs={2000}
+					className="pointer-events-none absolute top-1/2 right-0 grid size-6 -translate-y-1/2 place-items-center rounded text-[var(--text-40)] opacity-0 hover:text-[var(--text)] focus:pointer-events-auto focus:opacity-100 group-hover/math:pointer-events-auto group-hover/math:opacity-100"
+				/>
+			)}
 		</div>
 	);
 }
@@ -913,9 +916,6 @@ export const Markdown = React.memo(function Markdown({
 				// Inline code & pre block overrides
 				"[&_code]:rounded [&_code]:bg-[var(--well-bg)] [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-[length:var(--chat-code-font-size)] [&_code]:font-mono",
 				"[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:rounded-none",
-				// Math: KaTeX never wraps, so a long formula scrolls inside its own block
-				// instead of widening the whole message stream.
-				"[&_.katex-display]:max-w-full [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden",
 			)}
 		>
 			{headBlocks.map((block, index) => (

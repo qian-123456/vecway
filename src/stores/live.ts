@@ -188,6 +188,10 @@ export type UserEcho = TranscriptItem & {
 	delivered?: boolean;
 	/** OMP's input timestamp learned from the corresponding delivery frame. */
 	deliveredAt?: number;
+	/** When the app saw this steer leave the queue, not when it was submitted. */
+	steerStartedAt?: number;
+	/** Completed request boundary before delivery; independent of React rendering. */
+	steerRequestCount?: number;
 	/** Local lower bound, set before the prompt is dispatched. */
 	dispatchedAt?: number;
 	/** RPC acknowledgement id; prompt_result may still reject the submission. */
@@ -311,6 +315,8 @@ export interface SessionLive {
 	/** Optimistic user bubbles waiting for the transcript fetch to confirm
 	 * them (rpc prompt accepted but not yet visible in the jsonl page). */
 	pendingUserEchoes: UserEcho[];
+	/** Recent steer deliveries keyed by OMP submission time for transcript handoff. */
+	steerDeliveryTimes?: ReadonlyMap<number, number>;
 	/** Inputs whose start already delivered an echo; their end must not deliver another. */
 	startedInputMessages?: string[];
 	/** History already consumed these inputs; late live frames must not consume another echo. */
@@ -850,6 +856,22 @@ function deliveredInputText(msg: Frame): string | null {
 	return null;
 }
 
+function rememberSteerDelivery(
+	previous: SessionLive["steerDeliveryTimes"],
+	submittedAt: number | undefined,
+	startedAt: number,
+) {
+	if (submittedAt === undefined) return previous;
+	const recent = new Map(previous);
+	recent.delete(submittedAt);
+	recent.set(submittedAt, startedAt);
+	if (recent.size > 32) {
+		const oldest = recent.keys().next().value;
+		if (oldest !== undefined) recent.delete(oldest);
+	}
+	return recent;
+}
+
 /** One user/skill message has two boundaries but consumes only one queued echo. */
 function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLive {
 	const stamp = asFrame(frame.message).timestamp;
@@ -869,12 +891,22 @@ function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLiv
 	}
 
 	const echoes = live.pendingUserEchoes;
+	const startedAt = Date.now();
 	const i = findPendingInputEcho(echoes, [text], submittedAt, live.ompQueue);
 	return {
 		...live,
 		startedInputMessages,
+		steerDeliveryTimes: echoes[i]?.steer
+			? rememberSteerDelivery(live.steerDeliveryTimes, submittedAt, startedAt)
+			: live.steerDeliveryTimes,
 		pendingUserEchoes: i < 0 ? echoes : echoes.map((e, j) =>
-			j === i ? { ...e, delivered: true, deliveredAt: submittedAt, deliveryPhase: undefined } : e),
+			j === i ? {
+				...e, delivered: true, deliveredAt: submittedAt, deliveryPhase: undefined,
+				...(e.steer && {
+					steerStartedAt: startedAt,
+					steerRequestCount: live.streamingMessage ? undefined : live.liveRequests.length,
+				}),
+			} : e),
 	};
 }
 

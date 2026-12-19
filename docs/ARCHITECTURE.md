@@ -1521,6 +1521,8 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   skill → 技能, custom/file → 自定义命令, extension/mcp_prompt → 扩展, other builtins → 更多 OMP 命令). `SlashMenu` is the Codex-style
   popup (gear "去设置" → `openSettingsTarget`). Unknown `/x` is sent to omp as a prompt; `command_output` frames render as result cards
   inline in the thread (see "Local rows" below), not pinned to the tail.
+  On the desktop timeline, only the current processing segment ticks. Delivering a steer freezes the preceding segment's elapsed time without resetting the run clock. Queuing a message does not start a segment.
+  The desktop file-change summary appears only after the turn ends (including stops and failures), not when the first answer token arrives.
 - Local rows (`features/chat/localRows.ts`, table `local_rows`): echoes + result cards of slash commands omp handles without writing a
   transcript item (`/shake`, `/tools`, `/jobs`, … — detected by `command_output` / `agentInvoked:false` / error on the prompt response;
   agent-invoked commands such as `/review` keep their normal pending echo), app-local result cards (`pushOutput`, `track`) and settled

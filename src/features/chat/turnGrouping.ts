@@ -396,7 +396,7 @@ function splitItemThinkTags(item: TranscriptItem): TranscriptItem {
  * 4. Protocol items outside a running turn (or with no agent activity after them), and any
  *    other kind with no active turn, form standalone ProtocolBlocks.
  */
-export function groupTurnBlocks(rawItems: TranscriptItem[]): DisplayBlock[] {
+export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?: ReadonlyMap<number, number>): DisplayBlock[] {
 	const items = rawItems.map(splitItemThinkTags);
 	const blocks: DisplayBlock[] = [];
 
@@ -532,7 +532,8 @@ export function groupTurnBlocks(rawItems: TranscriptItem[]): DisplayBlock[] {
 
 		// User message starts a turn
 		if (item.kind === "user") {
-			if (currentTurn && isSteer(i)) {
+			const deliveredSteer = item.userSubmittedAt !== undefined && steerDeliveryTimes?.has(item.userSubmittedAt);
+			if (currentTurn && (deliveredSteer || isSteer(i))) {
 				currentTurn.intermediateSteps.push({
 					id: `steer-${item.id}`,
 					kind: "steer",

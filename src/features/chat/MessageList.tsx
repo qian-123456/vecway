@@ -115,7 +115,9 @@ import {
 	liveAnswerCandidate,
 	noticeLabel,
 	noticeSummary,
+	splitAroundSteers,
 	splitInterimProseBySteer,
+	splitInterimProseSlices,
 	turnRequestItems,
 	type HistoryTurnRow,
 	type TurnBlock,
@@ -200,6 +202,41 @@ function isExecutionStep(step: StepShape): boolean {
 		(step.kind !== "text" && step.kind !== "narration") ||
 		Boolean(step.item && step.item.kind !== "assistant")
 	);
+}
+
+function steerTime(item: UserEcho | undefined, steerDeliveryTimes?: ReadonlyMap<number, number>): number | undefined {
+	if (!item) return undefined;
+	const deliveredAt = item.userSubmittedAt === undefined ? undefined : steerDeliveryTimes?.get(item.userSubmittedAt);
+	const time = item.steerStartedAt ?? deliveredAt ?? Date.parse(item.ts ?? "");
+	return Number.isFinite(time) ? time : undefined;
+}
+
+function segmentDuration(startedAt: number | undefined, endedAt: number | undefined) {
+	return startedAt === undefined || endedAt === undefined ? undefined : Math.max(0, endedAt - startedAt);
+}
+
+/** Map persisted activity to its steer-delimited clock, across virtual slices. */
+function persistedSegmentClocks(
+	steps: readonly StepShape[],
+	startedAt: number | undefined,
+	endedAt: number | undefined,
+	steerDeliveryTimes: ReadonlyMap<number, number> | undefined,
+) {
+	type Clock = { startedAt?: number; endedAt?: number; firstStepId?: string };
+	const byStep = new Map<string, Clock>();
+	let clock: Clock = { startedAt };
+	for (const step of steps) {
+		if (step.kind === "steer") {
+			const boundary = steerTime(step.item, steerDeliveryTimes);
+			clock.endedAt = boundary;
+			clock = { startedAt: boundary };
+		} else if (isExecutionStep(step)) {
+			clock.firstStepId ??= step.id;
+			byStep.set(step.id, clock);
+		}
+	}
+	clock.endedAt = endedAt;
+	return { byStep, current: clock };
 }
 
 const asObj = (v: unknown): Record<string, unknown> =>
@@ -963,6 +1000,10 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	sessionId,
 	block,
 	isLatestTurn,
+	streamingThisTurn = false,
+	nextSteerAt,
+	steerDeliveryTimes,
+	liveEndedAt,
 	toolResultsByCallId,
 	sessionCwd,
 	sessionFile,
@@ -983,6 +1024,11 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	/** One part of a turn (the whole turn when it is not split). */
 	block: HistoryTurnRow;
 	isLatestTurn?: boolean;
+	streamingThisTurn?: boolean;
+	/** The next delivered live steer already ended the last persisted stretch. */
+	nextSteerAt?: number;
+	steerDeliveryTimes?: ReadonlyMap<number, number>;
+	liveEndedAt?: number;
 	toolResultsByCallId?: Map<string, ToolResultInfo>;
 	sessionCwd: string;
 	sessionFile: string;
@@ -1008,9 +1054,6 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	const { t } = useT();
 	const [forceOpenSteps, setForceOpenSteps] = useState(false);
 	const [retryingTurn, setRetryingTurn] = useState(false);
-	const streamingThisTurn = useLive(
-		(s) => isLatestTurn === true && Boolean(s.sessions[sessionId]?.streaming || s.sessions[sessionId]?.streamingMessage),
-	);
 	const selecting = useShareSelection((s) => s.sessionId === sessionId);
 	const userSelected = useShareSelection(
 		(s) => !!block.userItem && s.selectedIds.includes(block.userItem.id),
@@ -1029,7 +1072,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	// The in-flight turn ticks on the live store's clock, the same one the
 	// streaming row used before this header took over.
 	const liveTurnStartedAt = useLive((s) =>
-		streamingThisTurn || (isLatestTurn === true && awaitingSubagents)
+		streamingThisTurn || holdingLiveTurn || (isLatestTurn === true && awaitingSubagents)
 			? (s.sessions[sessionId]?.turnStartedAt ?? null)
 			: null,
 	);
@@ -1065,15 +1108,18 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 		() => splitInterimProseBySteer(block.intermediateSteps),
 		[block.intermediateSteps],
 	);
-	// Segments that carry a fold own the header (first) and the live state (last).
 	const firstStepsSeg = block.ownsFirstFold
 		? segments.findIndex((s) => s.type === "steps" && s.folded.length > 0)
 		: -1;
-	const lastStepsSeg = block.ownsLastFold
-		? segments.reduce((acc, s, i) => (s.type === "steps" && s.folded.length > 0 ? i : acc), -1)
-		: -1;
-	const inProgress =
-		(streamingThisTurn || holdingLiveTurn) && !block.turn.answerItem && block.turn.intermediateSteps.some(isExecutionStep);
+	const segmentClocks = useMemo(() => {
+		const steps = block.turn.intermediateSteps;
+		return nextSteerAt !== undefined || steps.some((s) => s.kind === "steer")
+			? persistedSegmentClocks(steps, turnStartedAt, nextSteerAt ?? liveEndedAt ?? (
+				streamingThisTurn && !block.turn.answerItem ? undefined : block.turn.endedAtMs
+			), steerDeliveryTimes)
+			: undefined;
+	}, [block.turn, turnStartedAt, nextSteerAt, liveEndedAt, streamingThisTurn, steerDeliveryTimes]);
+	const inProgress = (streamingThisTurn || holdingLiveTurn) && !block.turn.answerItem;
 	const clampBriefProse = useValueFrozenWhileAnnotating(!awaitingSubagents && (!streamingThisTurn || liveAnswerFolded));
 
 	// One model request per assistant message in the turn; the answer's own
@@ -1271,20 +1317,27 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 					);
 				}
 				const isFirst = si === firstStepsSeg;
-				const isLast = si === lastStepsSeg;
+				const firstStep = seg.folded[0];
+				const clock = firstStep && segmentClocks?.byStep.get(firstStep.id);
+				const ownsSegmentHeader = clock ? clock.firstStepId === firstStep.id : isFirst;
+				const currentSegment = !segmentClocks || (clock === segmentClocks.current && nextSteerAt === undefined);
+				const liveOpen = inProgress && currentSegment && !liveAnswerFolded;
+				const durationMs = clock
+					? ownsSegmentHeader ? segmentDuration(clock.startedAt, clock.endedAt) : undefined
+					: isFirst ? segmentDuration(turnStartedAt, liveEndedAt) ?? turnDurationMs : undefined;
 				return (
 					<React.Fragment key={`seg-${seg.folded[0]?.id ?? seg.prose[0]?.id ?? si}`}>
 						{seg.folded.length > 0 && (
 							<ExecutionDisclosure
 								sessionId={sessionId}
 								steps={seg.folded}
-								durationMs={isFirst ? turnDurationMs : undefined}
-								isStreaming={streamingThisTurn && !block.turn.answerItem && (inProgress ? isFirst : isLast)}
+								durationMs={durationMs}
+								isStreaming={streamingThisTurn && inProgress && currentSegment && ownsSegmentHeader}
 								awaitingSubagents={isFirst && awaitingSubagents}
-								liveOpen={inProgress && !liveAnswerFolded}
+								liveOpen={liveOpen}
 								liveDisclosure={liveDisclosure}
-								hideHeader={inProgress && !liveAnswerFolded && !isFirst}
-								startedAt={turnStartedAt}
+								hideHeader={liveOpen && !ownsSegmentHeader}
+								startedAt={clock ? clock.startedAt : turnStartedAt}
 								forceExpanded={hasHighlightedStep || forceOpenSteps ? true : null}
 								toolResultsByCallId={toolResultsByCallId}
 								highlightedStepId={hasHighlightedStep ? highlightedId : null}
@@ -1325,7 +1378,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								{answerTime}
 							</span>
 						)}
-						{block.isLastTurnPart && hasTurnDiff && (
+						{isTurnSettled && hasTurnDiff && (
 							<TurnDiffCard
 								sessionId={sessionId}
 								steps={block.turn.intermediateSteps}
@@ -1404,7 +1457,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 						/>
 					)}
 
-					{block.isLastTurnPart && hasTurnDiff && (
+					{isTurnSettled && hasTurnDiff && (
 						<TurnDiffCard
 							sessionId={sessionId}
 							steps={block.turn.intermediateSteps}
@@ -1639,6 +1692,9 @@ const StreamingRow = React.memo(function StreamingRow({
 	toolResultsByCallId,
 	onScrollRequest,
 	showTimer,
+	segmentStartedAt,
+	pendingSteers,
+	liveEndedAt,
 	liveDisclosure,
 	holding,
 	joinPreviousRow,
@@ -1655,8 +1711,11 @@ const StreamingRow = React.memo(function StreamingRow({
 	sessionCwd?: string;
 	toolResultsByCallId?: Map<string, ToolResultInfo>;
 	onScrollRequest?: () => void;
-	/** False when the latest turn's disclosure already shows the live timer. */
+	/** False when persisted steps already own the disclosure for the first stretch. */
 	showTimer: boolean;
+	segmentStartedAt?: number;
+	pendingSteers: readonly UserEcho[];
+	liveEndedAt?: number;
 	liveDisclosure: { open: boolean; toggle: () => void };
 	joinPreviousRow: boolean;
 	traceGutter?: boolean;
@@ -1680,10 +1739,6 @@ const StreamingRow = React.memo(function StreamingRow({
 		(s) => s.sessions[sessionId]?.streamingMessage ?? null,
 	);
 	const selecting = useShareSelection((s) => s.sessionId === sessionId);
-	const echoes = useLive(
-		(s) => s.sessions[sessionId]?.pendingUserEchoes ?? EMPTY_ECHOES,
-	);
-	const ompQueue = useLive((s) => s.sessions[sessionId]?.ompQueue);
 	// Step index each in-flight steer was sent at, scoped to the streaming
 	// message it interrupted: the steer stays where persisted grouping will
 	// later place it (after the steps already emitted when it was sent).
@@ -1725,12 +1780,11 @@ const StreamingRow = React.memo(function StreamingRow({
 		}),
 		[liveRequests],
 	);
-	// One clock per turn (live store), so leaving and reopening the session or
-	// the hand-off to the committed turn's header never restarts the timer.
-	// Mount time only when the turn began before this app saw it start.
+	// Use the same clock as the persisted disclosure, including a steer
+	// which has already moved to the transcript.
 	const [mountedAt] = useState(() => Date.now());
 	const liveTurnStartedAt = useLive((s) => s.sessions[sessionId]?.turnStartedAt ?? null);
-	const streamStartedAt = liveTurnStartedAt ?? mountedAt;
+	const streamStartedAt = segmentStartedAt ?? liveTurnStartedAt ?? mountedAt;
 
 	// Reuse the normalized content cached per streamingMessage snapshot so
 	// re-renders triggered by unrelated state do not re-run think-tag parsing.
@@ -1771,6 +1825,7 @@ const StreamingRow = React.memo(function StreamingRow({
 		// Finished requests first, in arrival order: their thinking / prose /
 		// tool rows stay where they happened instead of collapsing to the top.
 		pushRetry(0);
+		const requestBoundaries = [out.length];
 		liveRequests.forEach((req, reqIdx) => {
 			// A failed request (retried by omp) produced nothing: show its
 			// failure line right here, before the later requests' rows.
@@ -1812,8 +1867,9 @@ const StreamingRow = React.memo(function StreamingRow({
 				}
 			});
 			pushRetry(reqIdx + 1);
+			requestBoundaries.push(out.length);
 		});
-		return { steps: out, seenToolIds };
+		return { steps: out, seenToolIds, requestBoundaries };
 	}, [
 		liveRequests,
 		retryNotices,
@@ -1953,12 +2009,7 @@ const StreamingRow = React.memo(function StreamingRow({
 
 	const steps = useMemo<LivePseudoStep[]>(() => {
 		const anchors = steerAnchors.current;
-		const queued = ompQueue
-			? queuedEchoIds({ pendingUserEchoes: echoes, ompQueue })
-			: EMPTY_STRING_SET;
-		// A queued steer is not part of the running request yet: it shows as a
-		// grey queued bubble below and joins the steps once delivered.
-		const steers = echoes.filter((e) => e.steer && !queued.has(e.id));
+		const steers = pendingSteers;
 		if (steers.length === 0) {
 			if (anchors.size > 0) anchors.clear();
 			if (!tailSteps.length) return visiblePrefix;
@@ -1973,7 +2024,10 @@ const StreamingRow = React.memo(function StreamingRow({
 		const placed = steers.map((echo) => {
 			let anchor = anchors.get(echo.id);
 			if (!anchor) {
-				anchor = { at: out.length };
+				const at = echo.steerRequestCount === undefined
+					? out.length
+					: completedPrefix.requestBoundaries[echo.steerRequestCount] ?? out.length;
+				anchor = { at };
 				anchors.set(echo.id, anchor);
 			}
 			// Rows of finished requests keep their order, so the anchor stays
@@ -1985,7 +2039,7 @@ const StreamingRow = React.memo(function StreamingRow({
 			out.splice(Math.min(at, out.length), 0, step);
 		}
 		return filterCommitted(out);
-	}, [completedPrefix.steps, tailSteps, echoes, ompQueue, visiblePrefix, filterCommitted]);
+	}, [completedPrefix, tailSteps, pendingSteers, visiblePrefix, filterCommitted]);
 
 	const liveVisible = useMemo(() => ({ visibleSteps: steps, visiblePlan: coverage.plan }), [steps, coverage.plan]);
 	useLayoutEffect(() => {
@@ -2024,9 +2078,6 @@ const StreamingRow = React.memo(function StreamingRow({
 	const frozenToolsRef = useRef(liveTools);
 	if (!holding) frozenToolsRef.current = liveTools;
 	const effectiveLiveTools = holding ? frozenToolsRef.current : liveTools;
-	const endedAtRef = useRef<number | null>(null);
-	if (!holding) endedAtRef.current = null;
-	else if (endedAtRef.current === null) endedAtRef.current = Date.now();
 
 	// Prose enters the same answer slot on its first token. If more work
 	// follows, it becomes interim prose; agent_end alone never reclassifies it.
@@ -2045,7 +2096,7 @@ const StreamingRow = React.memo(function StreamingRow({
 		() => answer ? visibleSteps.slice(0, -1) : visibleSteps,
 		[visibleSteps, answer],
 	);
-	const hasAnswer = answer !== null;
+	const showHeldDiff = holding && answer !== null;
 	const stepsPlan = useMemo<TurnStatsPlan | undefined>(
 		() =>
 			visiblePlan && candidateRequestId ? { ...visiblePlan, answerRequestId: candidateRequestId } : visiblePlan,
@@ -2053,129 +2104,108 @@ const StreamingRow = React.memo(function StreamingRow({
 	);
 	const diffSteps = useMemo(
 		() => {
-			if (!hasAnswer || persistedSteps.length === 0) return activity;
+			if (!showHeldDiff) return EMPTY_STEPS;
+			if (persistedSteps.length === 0) return activity;
 			return activity.length > 0 ? [...persistedSteps, ...activity] : persistedSteps;
 		},
-		[hasAnswer, persistedSteps, activity],
+		[showHeldDiff, persistedSteps, activity],
 	);
-	const heldDurationMs =
-		holding && endedAtRef.current !== null
-			? Math.max(0, endedAtRef.current - streamStartedAt)
-			: undefined;
 
 	useEffect(() => {
 		if (!holding) onScrollRequest?.();
 	}, [visibleSteps.length, folded, holding, onScrollRequest]);
 
 	const nodes: React.ReactNode[] = [];
-	if (!folded) {
-		if (showTimer && activity.some(isExecutionStep)) {
+	const stretches = splitAroundSteers(activity);
+	let startedAt = streamStartedAt;
+	let segmentId = "live-disclosure";
+	let firstStretch = true;
+	for (let i = 0; i < stretches.length; i++) {
+		const stretch = stretches[i];
+		if (stretch.type === "steer") {
+			const step = stretch.step;
+			if (step.kind !== "steer") continue;
 			nodes.push(
-				<ExecutionDisclosure
-					key="live-disclosure"
-					sessionId={sessionId}
-					steps={activity}
-					liveOpen
-					liveDisclosure={liveDisclosure}
-					isStreaming={!holding}
-					startedAt={streamStartedAt}
-					durationMs={heldDurationMs}
-					toolResultsByCallId={toolResultsByCallId}
-					statsPlan={stepsPlan}
-					turnStats={liveTurnStats}
-				/>,
+				<div key={step.id} id={`msg-${step.id}`} className="flex flex-col items-end gap-1.5 py-1">
+					<UserMessageBubble text={step.item?.text ?? step.text} images={step.item?.images} />
+				</div>,
 			);
-		} else if (activity.length > 0) {
-			nodes.push(
-				<TurnSteps
-					key="live-steps"
-					sessionId={sessionId}
-					steps={liveDisclosure.open ? activity : activity.filter((step) => step.kind === "steer")}
-					toolResultsByCallId={toolResultsByCallId}
-					statsPlan={stepsPlan}
-				/>,
-			);
+			startedAt = steerTime(step.item) ?? startedAt;
+			segmentId = `live-disclosure-${step.id}`;
+			firstStretch = false;
+			continue;
 		}
+
+		const next = stretches[i + 1];
+		const nextSteer = next?.type === "steer" && next.step.kind === "steer" ? next.step : undefined;
+		const endedAt = nextSteer ? steerTime(nextSteer.item) : liveEndedAt;
+		const currentStretch = !nextSteer;
+		const ownsHeader = !firstStretch || showTimer;
+		const slices = folded ? splitInterimProseSlices(stretch.steps) : [{ folded: stretch.steps, prose: EMPTY_STEPS }];
+		let firstFold = true;
+		for (const slice of slices) {
+			const steps = slice.folded;
+			if (steps.some(isExecutionStep) && (ownsHeader || folded)) {
+				const hasClock = firstFold && ownsHeader;
+				nodes.push(
+					<ExecutionDisclosure
+						key={firstFold ? segmentId : `fold-${steps[0].id}`}
+						sessionId={sessionId}
+						steps={steps}
+						liveOpen={!folded && currentStretch}
+						liveDisclosure={liveDisclosure}
+						isStreaming={hasClock && currentStretch && !holding}
+						startedAt={startedAt}
+						durationMs={hasClock ? segmentDuration(startedAt, endedAt) : undefined}
+						toolResultsByCallId={toolResultsByCallId}
+						statsPlan={stepsPlan}
+						turnStats={firstStretch && hasClock ? liveTurnStats : undefined}
+					/>,
+				);
+				firstFold = false;
+			} else if (steps.length > 0 && (liveDisclosure.open || !currentStretch)) {
+				nodes.push(
+					<TurnSteps
+						key={`steps-${segmentId}`}
+						sessionId={sessionId}
+						steps={steps}
+						toolResultsByCallId={toolResultsByCallId}
+						statsPlan={stepsPlan}
+					/>,
+				);
+			}
+			for (const step of slice.prose) {
+				if (step.kind !== "text" && step.kind !== "narration") continue;
+				nodes.push(
+					<div key={step.id} id={`msg-${step.id}`} className="py-1 text-[length:var(--chat-font-size)] text-[var(--text)]">
+						<Markdown text={stripImageMarkers(step.text)} sessionId={sessionId} />
+					</div>,
+				);
+			}
+		}
+	}
+	if (!folded) {
 		// Between model moves nothing is running: keep a 「正在思考」 row at the
 		// bottom, like Codex, so the turn never looks stalled.
 		// A tool counts as running when omp says so, or when it is the trailing
 		// call still being written (no live entry, no result yet). Older
 		// result-less rows are finished history and must not hide the wait row.
+		const tail = stretches[stretches.length - 1];
+		const currentSteps = tail?.type === "steps" ? tail.steps : EMPTY_STEPS;
 		const busy =
 			Object.values(liveTools).some((t) => t.status === "running") ||
-			activity.some(
-			(s, i) =>
-				(s.kind === "thinking" && s.running) ||
-				((s.kind === "text" || s.kind === "narration") && s.streaming) ||
-				(s.kind === "tool" &&
-					!s.result &&
-					(liveTools[s.call.id]?.status === "running" ||
-						(i === activity.length - 1 && !liveTools[s.call.id]))),
+			currentSteps.some(
+				(s, i) =>
+					(s.kind === "thinking" && s.running) ||
+					((s.kind === "text" || s.kind === "narration") && s.streaming) ||
+					(s.kind === "tool" &&
+						!s.result &&
+						(liveTools[s.call.id]?.status === "running" ||
+							(i === currentSteps.length - 1 && !liveTools[s.call.id]))),
 			);
 		if (liveDisclosure.open && !busy && !holding && !answer && (canWaitForModel || activity.length > 0)) {
 			nodes.push(<LiveWaitingRow key="live-waiting" />);
 		}
-	} else {
-		// Per steer-delimited segment: fold, then that stretch's interim prose,
-		// then the steer (same order the committed turn renders).
-		const segments = splitInterimProseBySteer(activity);
-		const firstSteps = segments.findIndex((s) => s.type === "steps" && s.folded.length > 0);
-		segments.forEach((seg, si) => {
-			if (seg.type === "steer") {
-				nodes.push(
-					<div
-						key={seg.step.id}
-						id={`msg-${seg.step.id}`}
-						className="flex flex-col items-end gap-1.5 py-1"
-					>
-						<UserMessageBubble
-							text={seg.step.kind === "steer" ? (seg.step.item?.text ?? seg.step.text) : ""}
-							images={seg.step.kind === "steer" ? seg.step.item?.images : undefined}
-						/>
-					</div>,
-				);
-				return;
-			}
-			if (seg.folded.length > 0) {
-				if (si === firstSteps) {
-					nodes.push(
-						<ExecutionDisclosure
-							key="live-disclosure"
-							sessionId={sessionId}
-							steps={seg.folded}
-							isStreaming={showTimer && !holding}
-							startedAt={streamStartedAt}
-							durationMs={showTimer ? heldDurationMs : undefined}
-							toolResultsByCallId={toolResultsByCallId}
-							statsPlan={stepsPlan}
-							turnStats={showTimer ? liveTurnStats : undefined}
-						/>,
-					);
-				} else {
-					nodes.push(
-						<ExecutionDisclosure
-							key={`fold-${seg.folded[0]?.id ?? si}`}
-							sessionId={sessionId}
-							steps={seg.folded}
-							toolResultsByCallId={toolResultsByCallId}
-							statsPlan={stepsPlan}
-						/>,
-					);
-				}
-			}
-			for (const step of seg.prose) {
-				if (step.kind !== "text" && step.kind !== "narration") continue;
-				nodes.push(
-					<div
-						key={step.id}
-						id={`msg-${step.id}`}
-						className="py-1 text-[length:var(--chat-font-size)] text-[var(--text)]"
-					>
-						<Markdown text={stripImageMarkers(step.text)} sessionId={sessionId} />
-					</div>,
-				);
-			}
-		});
 	}
 	if (answer?.kind === "text") {
 		nodes.push(
@@ -2343,7 +2373,7 @@ export function MessageList({
 	const rememberLiveEvidence = useCallback((evidence: LiveHandoffEvidence) => {
 		liveEvidenceRef.current = evidence;
 	}, []);
-	const [hold, setHold] = useState<{ page: TranscriptItem[] } | null>(null);
+	const [hold, setHold] = useState<{ page: TranscriptItem[]; endedAt: number } | null>(null);
 	const [wasStreaming, setWasStreaming] = useState(isStreamingActive);
 	const [holdSessionId, setHoldSessionId] = useState(sessionId);
 	if (holdSessionId !== sessionId) {
@@ -2354,7 +2384,7 @@ export function MessageList({
 		setHold(null);
 	} else if (wasStreaming !== isStreamingActive) {
 		setWasStreaming(isStreamingActive);
-		setHold(isStreamingActive ? null : { page: lastPaintedPageRef.current });
+		setHold(isStreamingActive ? null : { page: lastPaintedPageRef.current, endedAt: Date.now() });
 	}
 	lastPaintedPageRef.current = rawItems;
 	// The transcript file holds every sibling branch after a navigation; only
@@ -2441,17 +2471,18 @@ export function MessageList({
 	const ompQueue = useLive((s) => s.sessions[sessionId]?.ompQueue);
 	const flowNotices = useLive((s) => s.sessions[sessionId]?.flowNotices);
 	const modelNotices = useLive((s) => s.sessions[sessionId]?.modelNotices);
-	// In-turn steers render inside StreamingRow at their step position; only
-	// next-turn echoes (or steers orphaned after the stream ends) sit here.
-	const bottomEchoes = useMemo(() => {
-		// Queued echoes are drawn by QueuedBubbles (grey, "排队中").
+	const sentEchoes = useMemo(() => {
 		const queued = ompQueue
 			? queuedEchoIds({ pendingUserEchoes: pendingEchoes, ompQueue })
-			: new Set<string>();
-		const sent = pendingEchoes.filter((e) => !queued.has(e.id));
-		// The held live row still paints delivered steers: do not repeat them.
-		return isStreamingActive || holding ? sent.filter((e) => !e.steer) : sent;
-	}, [pendingEchoes, ompQueue, isStreamingActive, holding]);
+			: EMPTY_STRING_SET;
+		return pendingEchoes.filter((e) => !queued.has(e.id));
+	}, [pendingEchoes, ompQueue]);
+	// Queued messages belong to QueuedBubbles; delivered steers belong between activity stretches.
+	const pendingSteers = useMemo(() => sentEchoes.filter((e) => e.steer), [sentEchoes]);
+	const bottomEchoes = useMemo(
+		() => isStreamingActive || holding ? sentEchoes.filter((e) => !e.steer) : sentEchoes,
+		[sentEchoes, isStreamingActive, holding],
+	);
 	const scrollRequest = useLive((s) => s.sessions[sessionId]?.scrollRequest);
 
 	const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -2678,7 +2709,8 @@ export function MessageList({
 	const visible = useMemo(() => filterVisibleItems(withNotices, false), [withNotices]);
 
 	// Group visible items into TurnBlocks and ProtocolBlocks
-	const blocks = useMemo(() => groupTurnBlocks(visible), [visible]);
+	const steerDeliveryTimes = useLive((s) => s.sessions[sessionId]?.steerDeliveryTimes);
+	const blocks = useMemo(() => groupTurnBlocks(visible, steerDeliveryTimes), [visible, steerDeliveryTimes]);
 	// Virtualizer rows: long turns are split so no single row is huge.
 	const rows = useMemo(() => buildHistoryRows(blocks), [blocks]);
 	const showOlderHistory = Boolean(onLoadOlderHistory && hasOlderHistory && rows.length > 0);
@@ -3354,10 +3386,21 @@ export function MessageList({
 	const lastTurnId = lastTurnBlock?.id ?? null;
 	lastTurnIdRef.current = lastTurnId;
 
-	// The latest turn already shows a live "正在处理" disclosure (persisted
-	// steps, no answer yet); StreamingRow must not add a second timer under it.
 	const liveTurnOwnsTail = liveVisible && bottomEchoes.length === 0 && lastTurnBlock !== null && !lastTurnBlock.answerItem;
-	const latestDisclosureLive = liveTurnOwnsTail && lastTurnBlock.intermediateSteps.some(isExecutionStep);
+	const nextSteerAt = liveTurnOwnsTail ? steerTime(pendingSteers[0]) : undefined;
+	// Only persisted work after its latest steer can share the live row's first stretch.
+	const persistedStretch = useMemo(() => {
+		const steps = lastTurnBlock?.intermediateSteps ?? EMPTY_STEPS;
+		let hasExecution = false;
+		for (let i = steps.length - 1; i >= 0; i--) {
+			const step = steps[i];
+			if (step.kind === "steer") return { hasExecution, startedAt: steerTime(step.item, steerDeliveryTimes) };
+			if (isExecutionStep(step)) hasExecution = true;
+		}
+		return { hasExecution, startedAt: undefined };
+	}, [lastTurnBlock, steerDeliveryTimes]);
+	const latestDisclosureOwnsStretch = liveTurnOwnsTail && persistedStretch.hasExecution;
+	const latestDisclosureLive = latestDisclosureOwnsStretch && nextSteerAt === undefined;
 	// Keep one choice across the handoff from live steps to transcript rows.
 	const [collapsedSession, setCollapsedSession] = useState<string | null>(null);
 	if (collapsedSession !== null && (!liveVisible || collapsedSession !== sessionId)) {
@@ -4542,6 +4585,10 @@ export function MessageList({
 												sessionId={sessionId}
 												block={block}
 												isLatestTurn={block.turnId === lastTurnId}
+												streamingThisTurn={isStreamingActive && bottomEchoes.length === 0 && block.turnId === lastTurnId}
+												nextSteerAt={block.turnId === lastTurnId ? nextSteerAt : undefined}
+												steerDeliveryTimes={steerDeliveryTimes}
+												liveEndedAt={holding && liveTurnOwnsTail && block.turnId === lastTurnId ? hold?.endedAt : undefined}
 												toolResultsByCallId={toolResultsByCallId}
 												versions={block.answerItem ? versions.get(block.answerItem.id) : undefined}
 												sessionCwd={sessionCwd}
@@ -4605,7 +4652,10 @@ export function MessageList({
 							sessionCwd={sessionCwd}
 							toolResultsByCallId={toolResultsByCallId}
 							onScrollRequest={scrollToBottomThrottled}
-							showTimer={!latestDisclosureLive}
+							showTimer={!latestDisclosureOwnsStretch}
+							segmentStartedAt={liveTurnOwnsTail ? persistedStretch.startedAt : undefined}
+							pendingSteers={pendingSteers}
+							liveEndedAt={holding ? hold?.endedAt : undefined}
 							liveDisclosure={liveDisclosure}
 							holding={holding}
 							joinPreviousRow={joinedRowId !== null}

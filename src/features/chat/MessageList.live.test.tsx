@@ -256,6 +256,69 @@ describe("MessageList live turn", () => {
 		expect(thinkingRows()).toHaveLength(2);
 	});
 
+	it("starts a new clock only on steer delivery and preserves it as history catches up", () => {
+		vi.useFakeTimers();
+		try {
+			const sid = "steered-processing-clock";
+			const startedAt = Date.now();
+			const store = useLive.getState();
+			const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame });
+			const history = persisted();
+			store.setItems(sid, history, 10);
+			frame({ type: "agent_start", timestamp: startedAt });
+			mount(sid);
+			const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+			const clocks = () => screen.queryAllByRole("button", { name: /^正在处理|^已处理/ })
+				.map((button) => button.textContent);
+
+			tick(2_000);
+			const submittedAt = Date.now();
+			act(() => { store.addUserEcho(sid, "change direction", undefined, true); });
+			tick(3_000);
+			expect(clocks()).toEqual(["正在处理 5秒…"]);
+
+			// The next assistant frame can arrive in the same React batch as delivery.
+			const steer = item({
+				id: "clock-steer", kind: "user", text: "change direction",
+				ts: new Date().toISOString(), userSubmittedAt: submittedAt,
+			});
+			const call = { id: "after-steer", name: "bash", args: {}, intent: null };
+			act(() => {
+				frame({
+					type: "message_start", messageId: steer.id,
+					message: { role: "user", content: steer.text, timestamp: submittedAt },
+				});
+				frame({
+					type: "message_end",
+					message: {
+						id: "next-request", role: "assistant", stopReason: "toolUse", completedAt: Date.now(),
+						content: [{ type: "toolCall", id: call.id, name: call.name, arguments: {} }],
+					},
+				});
+			});
+			tick(2_000);
+			expect(clocks()).toEqual(["已处理 5秒", "正在处理 2秒…"]);
+
+			// The user row may be committed before any of the work after it.
+			act(() => store.appendItems(sid, [steer], 20));
+			tick(1_000);
+			expect(clocks()).toEqual(["已处理 5秒", "正在处理 3秒…"]);
+
+			act(() => store.appendItems(sid, [item({
+				id: "next-request", kind: "assistant", toolCalls: [call], stopReason: "toolUse",
+			})], 30));
+			tick(2_000);
+			expect(clocks()).toEqual(["已处理 5秒", "正在处理 5秒…"]);
+
+			act(() => frame({ type: "agent_end" }));
+			expect(clocks()).toEqual(["已处理 5秒", "已处理 5秒"]);
+			tick(1_000);
+			expect(clocks()).toEqual(["已处理 5秒", "已处理 5秒"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("keeps one confirmed input above the newer live answer during history handoff", () => {
 		const sid = "input-handoff";
 		const store = useLive.getState();
@@ -324,8 +387,8 @@ describe("MessageList live turn", () => {
 					},
 				} });
 			});
-			await waitFor(() => expect(container.querySelector(`#msg-${steer.id}`)).not.toBeNull());
-			expect(container.querySelector(`#msg-${echoId}`)).toBeNull();
+			await waitFor(() => expect(container.querySelector(`#msg-steer-${steer.id}`)).not.toBeNull());
+			expect(container.querySelector(`#msg-steer-${echoId}`)).toBeNull();
 			expect(screen.getAllByText("finish verification")).toHaveLength(1);
 			expect(screen.getByText("finish verification").compareDocumentPosition(screen.getByText("verification is in progress")) &
 				Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -714,10 +777,30 @@ describe("new side chat inherited history boundary", () => {
 });
 
 describe("agent_end answer handoff", () => {
-	it("folds real activity and lays out known file changes with the first answer frame, before agent_end", () => {
+	const editedSteps = () => {
 		const steps = persisted();
 		steps[1] = { ...steps[1], toolCalls: [{ id: "c1", name: "edit", args: { path: "src/app.ts" }, intent: null }] };
 		steps[2] = { ...steps[2], toolResult: { toolCallId: "c1", toolName: "edit", text: "edited", isError: false, details: null } };
+		return steps;
+	};
+
+	it.each(["aborted", "error"] as const)("keeps actual changes after %s, including during the next turn", (stopReason) => {
+		const store = useLive.getState();
+		store.setItems("s1", [
+			...editedSteps(),
+			item({ id: "ended", kind: "assistant", stopReason, errorMessage: stopReason === "error" ? "Connection lost" : null }),
+		], 4);
+		const { container } = mount("s1");
+		expect(container.querySelectorAll("[data-turn-diff-card]")).toHaveLength(1);
+		act(() => {
+			store.appendItems("s1", [item({ id: "u2", kind: "user", text: "Continue" })], 5);
+			store.reduceFrame({ sessionId: "s1", frame: { type: "agent_start" } });
+		});
+		expect(container.querySelectorAll("[data-turn-diff-card]")).toHaveLength(1);
+	});
+
+	it("folds activity on the first answer frame but waits for agent_end to show file changes", () => {
+		const steps = editedSteps();
 		const store = useLive.getState();
 		store.setItems("s1", steps, 3);
 		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: "s1", frame });
@@ -728,7 +811,7 @@ describe("agent_end answer handoff", () => {
 		const liveAnswer = container.querySelector("#msg-live-answer")!;
 		expect(within(liveAnswer as HTMLElement).getByText("Updated the app.")).toBeTruthy();
 		expect(screen.getByRole("button", { name: /正在处理/ }).getAttribute("aria-expanded")).toBe("false");
-		expect(liveAnswer.querySelector("[data-turn-diff-card]")).not.toBeNull();
+		expect(container.querySelector("[data-turn-diff-card]")).toBeNull();
 		act(() => frame({ type: "agent_end" }));
 		expect(container.querySelector("#msg-live-answer")).toBe(liveAnswer);
 		expect(screen.getByRole("button", { name: /已处理/ }).getAttribute("aria-expanded")).toBe("false");
