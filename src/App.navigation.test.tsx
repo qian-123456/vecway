@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta, Workspace } from "./lib/contracts";
 
@@ -13,6 +13,14 @@ const overlayMounts = vi.hoisted(() => ({
 	resumeModel: 0,
 }));
 const settingsThrow = vi.hoisted(() => ({ message: null as string | null }));
+const broken = vi.hoisted(() => ({
+	session: null as string | null,
+	doc: null as string | null,
+	draft: null as string | null,
+	fork: null as string | null,
+	aside: null as string | null,
+}));
+const moduleFailure = "Failed to fetch dynamically imported module: /src/features/chat/SessionView.tsx";
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
 		if (cmd === "list_sessions") return backend.sessions;
@@ -51,15 +59,37 @@ vi.mock("./features/omp-install/OmpInstallDialog", () => ({ OmpInstallDialog: ()
 vi.mock("./lib/nativeShortcuts", () => ({ installNativeShortcuts: () => () => {} }));
 vi.mock("./features/shortcuts/dispatcher", () => ({ installShortcutDispatcher: () => () => {} }));
 vi.mock("./features/sessions/SessionSidebar", () => ({ SessionSidebar: () => <div data-testid="sidebar" /> }));
-vi.mock("./features/chat/SessionView", () => ({ SessionView: ({ sessionId }: { sessionId: string }) => <div data-testid="session">{sessionId}</div> }));
-vi.mock("./features/chat/Composer", () => ({ Composer: ({ sessionId }: { sessionId: string }) => <div data-testid="composer">{sessionId}</div> }));
-vi.mock("./features/sessions/ForkDraftView", () => ({ ForkDraftView: () => <div data-testid="fork">fork</div> }));
+vi.mock("./features/chat/SessionView", () => ({
+	SessionView: ({ sessionId }: { sessionId: string }) => {
+		if (broken.session === sessionId) throw new TypeError(moduleFailure);
+		return <div data-testid="session">{sessionId}</div>;
+	},
+}));
+vi.mock("./features/chat/Composer", () => ({
+	Composer: ({ sessionId }: { sessionId: string }) => {
+		if (broken.draft === sessionId) throw new Error("Draft composer failed");
+		return <div data-testid="composer">{sessionId}</div>;
+	},
+}));
+vi.mock("./features/sessions/ForkDraftView", () => ({
+	ForkDraftView: () => {
+		const id = useForkDraft((s) => s.draft?.id);
+		if (broken.fork === id) throw new Error("Fork composer failed");
+		return <div data-testid="fork">{id}</div>;
+	},
+}));
+vi.mock("./features/editor/DocView", () => ({
+	DocView: ({ path }: { path: string }) => {
+		if (broken.doc === path) throw new Error("Editor failed");
+		return <div data-testid="doc">{path}</div>;
+	},
+}));
 vi.mock("./features/home/StartPage", () => ({ StartPage: () => <div data-testid="home">home</div> }));
 vi.mock("./features/inbox/InboxPage", () => ({ InboxPage: () => <div data-testid="inbox">inbox</div> }));
 vi.mock("./features/settings/SettingsOverlay", () => ({
 	SettingsOverlay: ({ open = true }: { open?: boolean }) => {
 		overlayMounts.settings += 1;
-		if (open && settingsThrow.message) {
+		if (settingsThrow.message) {
 			throw new DOMException(settingsThrow.message, "NotFoundError");
 		}
 		return <div data-testid="settings-overlay" data-open={String(open)} />;
@@ -67,7 +97,17 @@ vi.mock("./features/settings/SettingsOverlay", () => ({
 }));
 vi.mock("./components/CenterHeader", () => ({ CenterHeader: () => null, CENTER_WITHOUT_RIGHT_PANEL: { has: (view: string) => ["inbox", "schedules", "skills"].includes(view) } }));
 vi.mock("./components/BottomBar", () => ({ BottomBar: () => null }));
-vi.mock("./components/RightAside", () => ({ RightAside: () => null }));
+vi.mock("./components/RightPanelHeader", () => ({ RightPanelHeader: () => null }));
+vi.mock("./components/RightPanelEmptyState", () => ({ RightPanelEmptyState: () => null }));
+vi.mock("./features/sessions/useTabBadges", () => ({ useTabBadges: () => ({}) }));
+vi.mock("./features/explorer/FileExplorer", () => ({
+	FileExplorer: () => {
+		const id = useUi((s) => s.selectedSessionId);
+		if (broken.aside !== null && broken.aside === id) throw new Error("Explorer failed");
+		return <div data-testid="explorer">{id}</div>;
+	},
+}));
+vi.mock("./features/git/GitPanel", () => ({ GitPanel: () => <div data-testid="git" /> }));
 vi.mock("./features/backlog/QuickCapture", () => ({ QuickCapture: () => null }));
 vi.mock("./features/sidechat/HandbackDialog", () => ({ HandbackDialog: () => null }));
 vi.mock("./features/diagnose/DiagnoseDialog", () => ({
@@ -108,6 +148,7 @@ import { useSidebarStore } from "./features/sessions/sidebarStore";
 import { usePendingSession } from "./features/sessions/pendingSession";
 import { openForkDraft, useForkDraft } from "./features/sessions/forkDraft";
 import { startNewSession } from "./features/sessions/newSession";
+import { tNow } from "./stores/language";
 
 const session = (id: string, mode: SessionMeta["mode"]): SessionMeta => ({
 	id, mode, cwd: `/repo/${id}`, file: `/sessions/${id}.jsonl`, title: id, label: "",
@@ -129,9 +170,14 @@ beforeEach(() => {
 	useSidebarStore.setState({ activeMode: "code" });
 	usePendingSession.setState({ drafts: {}, selectedId: null });
 	useForkDraft.setState({ draft: null });
-	useUi.setState({ centerView: "home", previousCenterView: null, selectedSessionId: null, lastSessionId: null, sidebarOpen: false, rightOpen: false, modal: null });
+	useUi.setState({ centerView: "home", previousCenterView: null, selectedSessionId: null, lastSessionId: null, docPath: null, sidebarOpen: false, rightOpen: false, rightTab: null, rightMaximized: false, modal: null });
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	broken.session = broken.doc = broken.draft = broken.fork = broken.aside = null;
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
 
 describe("shell navigation ownership", () => {
 	it("72: follows a cross-space selection with the sidebar unmounted", async () => {
@@ -275,6 +321,142 @@ describe("shell navigation ownership", () => {
 		} finally {
 			settingsThrow.message = null;
 			errorSpy.mockRestore();
+		}
+	});
+});
+
+describe("shell render recovery", () => {
+	beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => {}); });
+
+	it.each(["home", "another session"] as const)("leaves a failed session for %s without reloading", async (target) => {
+		const probe = vi.fn();
+		vi.stubGlobal("fetch", probe);
+		broken.session = "a";
+		const view = render(<App />);
+		act(() => useUi.getState().selectSession("a"));
+		await view.findByRole("button", { name: tNow("shell.reloadApp") });
+		expect(view.queryByRole("button", { name: tNow("common.retry") })).toBeNull();
+		act(() => {
+			if (target === "home") useUi.getState().leaveSession();
+			else useUi.getState().selectSession("b");
+		});
+		const content = await view.findByTestId(target === "home" ? "home" : "session");
+		expect(content.textContent).toBe(target === "home" ? "home" : "b");
+		expect(view.queryByText(moduleFailure)).toBeNull();
+		expect(probe).not.toHaveBeenCalled();
+	});
+
+	it("clears an editor error on document navigation without remounting a healthy editor", async () => {
+		broken.doc = "/broken.md";
+		const view = render(<App />);
+		act(() => useUi.getState().openDoc("/broken.md"));
+		await view.findByText("Editor failed");
+		act(() => useUi.getState().openDoc("/first.md"));
+		const editor = await view.findByTestId("doc");
+		expect(editor.textContent).toBe("/first.md");
+		act(() => useUi.getState().openDoc("/second.md"));
+		expect(view.getByTestId("doc")).toBe(editor);
+		expect(editor.textContent).toBe("/second.md");
+	});
+
+	it("clears a local draft error when switching to another local draft", async () => {
+		const a = usePendingSession.getState().open({ cwd: "/repo/a" });
+		const b = usePendingSession.getState().open({ cwd: "/repo/b" });
+		broken.draft = a;
+		const view = render(<App />);
+		act(() => {
+			usePendingSession.getState().select(a);
+			useUi.getState().setCenter("session");
+		});
+		await view.findByText("Draft composer failed");
+		act(() => usePendingSession.getState().select(b));
+		expect((await view.findByTestId("composer")).textContent).toBe(b);
+	});
+
+	it("clears a fork draft error when switching to another fork draft", async () => {
+		broken.fork = openForkDraft("a");
+		const view = render(<App />);
+		await view.findByText("Fork composer failed");
+		act(() => openForkDraft("a", "another-answer"));
+		expect((await view.findByTestId("fork")).textContent).toBe(useForkDraft.getState().draft?.id);
+	});
+
+	it("retries a regular error in the current view rather than probing for reload", async () => {
+		const probe = vi.fn();
+		vi.stubGlobal("fetch", probe);
+		broken.doc = "/current.md";
+		const view = render(<App />);
+		act(() => useUi.getState().openDoc("/current.md"));
+		const retry = await view.findByRole("button", { name: tNow("common.retry") });
+		expect(view.queryByRole("button", { name: tNow("shell.reloadApp") })).toBeNull();
+		broken.doc = null;
+		fireEvent.click(retry);
+		expect((await view.findByTestId("doc")).textContent).toBe("/current.md");
+		expect(probe).not.toHaveBeenCalled();
+	});
+
+	it("recovers the right panel on session and tab changes while keeping a healthy panel mounted", async () => {
+		const view = render(<App />);
+		broken.aside = "a";
+		act(() => {
+			// Each session remembers its own panel. Keep the same tab visible across the switch.
+			useUi.getState().selectSession("b");
+			useUi.getState().setRightTab("explorer");
+			useUi.getState().selectSession("a");
+			useUi.getState().setRightTab("explorer");
+		});
+		await view.findByText("Explorer failed");
+		act(() => useUi.getState().selectSession("b"));
+		const explorer = await view.findByTestId("explorer");
+		expect(explorer.textContent).toBe("b");
+		broken.aside = null;
+		act(() => useUi.getState().selectSession("a"));
+		expect(view.getByTestId("explorer")).toBe(explorer);
+		expect(explorer.textContent).toBe("a");
+		broken.aside = "b";
+		act(() => useUi.getState().selectSession("b"));
+		await view.findByText("Explorer failed");
+		act(() => useUi.getState().setRightTab("git"));
+		expect(await view.findByTestId("git")).toBeTruthy();
+		expect(view.queryByText("Explorer failed")).toBeNull();
+	});
+
+	it.each(["disconnected", "HTML fallback"] as const)("preserves workbench when reload sees %s", async (failure) => {
+		const probe = vi.fn(async () => {
+			if (failure === "disconnected") throw new TypeError("Failed to fetch");
+			return new Response("<html></html>", { headers: { "Content-Type": "text/html" } });
+		});
+		vi.stubGlobal("fetch", probe);
+		broken.session = "a";
+		const view = render(<App />);
+		act(() => useUi.getState().selectSession("a"));
+		const reload = await view.findByRole("button", { name: tNow("shell.reloadApp") });
+		expect(probe).not.toHaveBeenCalled();
+		fireEvent.click(reload);
+		await view.findByText(tNow("shell.reloadDevUnavailable"));
+		expect(probe).toHaveBeenCalledWith("/@vite/client", expect.objectContaining({ cache: "no-store" }));
+		act(() => useUi.getState().leaveSession());
+		expect(view.getByTestId("home")).toBeTruthy();
+	});
+
+	it("closes failed settings without rerendering the hidden failure", async () => {
+		const view = render(<App />);
+		act(() => useUi.getState().openSettings());
+		await view.findByTestId("settings-overlay");
+		act(() => useUi.getState().closeSettings());
+
+		settingsThrow.message = "Importing a module script failed.";
+		try {
+			act(() => useUi.getState().openSettings());
+			const dialog = within(await view.findByRole("alertdialog"));
+			expect(dialog.getByRole("button", { name: tNow("shell.reloadApp") })).toBeTruthy();
+			const beforeClose = overlayMounts.settings;
+			fireEvent.click(dialog.getByRole("button", { name: tNow("common.close") }));
+			expect(view.queryByRole("alertdialog")).toBeNull();
+			expect(view.getByTestId("home")).toBeTruthy();
+			expect(overlayMounts.settings).toBe(beforeClose);
+		} finally {
+			settingsThrow.message = null;
 		}
 	});
 });

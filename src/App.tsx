@@ -21,7 +21,6 @@ import { startSettingsSync } from "./features/settings/store";
 
 import { notifySetViewedSession, terminalSetCurrentSession } from "./lib/ipc";
 import { RESUME_MISSING_CWD_MODAL, RESUME_MISSING_MODEL_MODAL } from "./lib/ensureLive";
-import { captureDiagnosticError } from "./lib/diagnostics";
 import { claimEscape } from "./lib/escapeClaim";
 import { installNativeShortcuts } from "./lib/nativeShortcuts";
 import { installShortcutDispatcher } from "./features/shortcuts/dispatcher";
@@ -48,6 +47,7 @@ import { Toaster } from "./components/Toaster";
 import { BottomBar } from "./components/BottomBar";
 import { CENTER_WITHOUT_RIGHT_PANEL, CenterHeader } from "./components/CenterHeader";
 import { RightAside } from "./components/RightAside";
+import { ShellErrorBoundary } from "./components/ShellErrorBoundary";
 
 const SessionView = lazy(() =>
 	import("./features/chat/SessionView").then((m) => ({ default: m.SessionView })),
@@ -95,56 +95,21 @@ const SettingsOverlay = lazy(() =>
 	import("./features/settings/SettingsOverlay").then((m) => ({ default: m.SettingsOverlay })),
 );
 
-/** Catches render errors so a broken view shows a readable message, not a black screen. */
-class ErrorBoundary extends React.Component<
-	{ children: ReactNode; label: string },
-	{ error: string | null; stack: string | null }
-> {
-	state = { error: null as string | null, stack: null as string | null };
-	static getDerivedStateFromError(e: unknown) {
-		return { error: e instanceof Error ? e.message : String(e) };
-	}
-	componentDidCatch(error: unknown, info: React.ErrorInfo) {
-		captureDiagnosticError("app_boundary", error);
-		this.setState({ stack: info.componentStack ?? null });
-	}
-	render() {
-		if (this.state.error) {
-			return (
-				<div className="flex h-full flex-col items-center justify-center p-6 text-center text-xs text-neutral-400">
-					<div className="font-medium text-red-400">
-						{tNow("shell.renderError", { label: this.props.label })}
-					</div>
-					<div className="mt-1 font-mono text-[11px] text-neutral-500">
-						{this.state.error}
-					</div>
-					<button
-						type="button"
-						onClick={() => this.setState({ error: null, stack: null })}
-						className="mt-3 rounded border border-neutral-700 bg-neutral-800 px-2.5 py-1 text-neutral-300 hover:bg-neutral-700"
-					>
-						{tNow("common.retry")}
-					</button>
-				</div>
-			);
-		}
-		return this.props.children;
-	}
-}
-
-function MainCenterView({ activeView }: { activeView: CenterView }) {
-	const selectedSessionId = useUi((s) => s.selectedSessionId);
-	const hasPending = usePendingSession((s) => s.selectedId !== null && s.drafts[s.selectedId] !== undefined);
-	const hasForkDraft = useForkDraft((s) => s.draft !== null);
-	const docPath = useUi((s) => s.docPath);
+function MainCenterView({ activeView, selectedSessionId, forkDraftId, pendingDraftId, docPath }: {
+	activeView: CenterView;
+	selectedSessionId: string | null;
+	forkDraftId: string | undefined;
+	pendingDraftId: string | null;
+	docPath: string | null;
+}) {
 	let view: ReactNode;
 	switch (activeView) {
 		case "session":
 			view = selectedSessionId ? (
 				<SessionView key={selectedSessionId} sessionId={selectedSessionId} />
-			) : hasForkDraft ? (
+			) : forkDraftId ? (
 				<ForkDraftView />
-			) : hasPending ? (
+			) : pendingDraftId ? (
 				<PendingSessionView />
 			) : (
 				<StartPage />
@@ -168,73 +133,9 @@ function MainCenterView({ activeView }: { activeView: CenterView }) {
 	return <Suspense fallback={null}>{view}</Suspense>;
 }
 
-/**
- * Isolates lazy overlay failures (including failed dynamic chunk imports when a dev
- * server disconnects or a stale chunk is requested) so an overlay error never crashes
- * the entire workbench to RootErrorBoundary.
- */
-class OverlayErrorBoundary extends React.Component<
-	{ children: ReactNode; label: string; resetKey: string | boolean; onClose: () => void },
-	{ error: string | null }
-> {
-	state = { error: null as string | null };
-	static getDerivedStateFromError(e: unknown) {
-		return { error: e instanceof Error ? e.message : String(e) };
-	}
-	componentDidCatch(error: unknown) {
-		captureDiagnosticError("app_boundary", error);
-	}
-	componentDidUpdate(prevProps: { resetKey: string | boolean }) {
-		if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
-			this.setState({ error: null });
-		}
-	}
-	render() {
-		if (this.state.error) {
-			return (
-				<div
-					role="alertdialog"
-					aria-modal="true"
-					className="fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-6"
-					onMouseDown={(e) => {
-						if (e.target === e.currentTarget) {
-							this.setState({ error: null });
-							this.props.onClose();
-						}
-					}}
-				>
-					<div className="max-w-md rounded-2xl hairline bg-[var(--bg-elevated)] p-6 text-left shadow-apple-modal">
-						<div className="text-sm font-semibold text-[var(--status-error)]">
-							{tNow("shell.renderError", { label: this.props.label })}
-						</div>
-						<p className="mt-2 whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-muted)]">
-							{this.state.error}
-						</p>
-						<div className="mt-4 flex items-center justify-end gap-2">
-							<button
-								type="button"
-								onClick={() => {
-									this.setState({ error: null });
-									this.props.onClose();
-								}}
-								className="whitespace-nowrap rounded-lg hairline bg-[var(--bg-active-fill)] px-3 py-1.5 text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)]"
-							>
-								{tNow("common.close")}
-							</button>
-							<button
-								type="button"
-								onClick={() => this.setState({ error: null })}
-								className="whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
-							>
-								{tNow("common.retry")}
-							</button>
-						</div>
-					</div>
-				</div>
-			);
-		}
-		return this.props.children;
-	}
+function SettingsOverlayContent({ open, onMount }: { open: boolean; onMount: (mounted: boolean) => void }) {
+	useEffect(() => { onMount(true); }, [onMount]);
+	return <SettingsOverlay open={open} />;
 }
 
 /** Gate each lazy overlay on its open condition so chunks are fetched only when opened. */
@@ -243,14 +144,11 @@ function LazyOverlays() {
 	const closeModal = useUi((s) => s.closeModal);
 	const settingsOpen = useUi((s) => s.centerView === "settings");
 	const closeSettings = useUi((s) => s.closeSettings);
-	const [settingsEverOpened, setSettingsEverOpened] = useState(settingsOpen);
-	useEffect(() => {
-		if (settingsOpen) setSettingsEverOpened(true);
-	}, [settingsOpen]);
+	const [settingsMounted, setSettingsMounted] = useState(false);
 	return (
 		<>
 			{modalName && (
-				<OverlayErrorBoundary label={modalName} resetKey={modalName} onClose={closeModal}>
+				<ShellErrorBoundary label={modalName} resetKey={modalName} onClose={closeModal}>
 					{modalName === "diagnose" && (
 						<Suspense fallback={null}>
 							<DiagnoseDialog />
@@ -276,18 +174,19 @@ function LazyOverlays() {
 							<ResumeMissingModelDialog />
 						</Suspense>
 					)}
-				</OverlayErrorBoundary>
+				</ShellErrorBoundary>
 			)}
-			{(settingsOpen || settingsEverOpened) && (
-				<OverlayErrorBoundary
+			{(settingsOpen || settingsMounted) && (
+				<ShellErrorBoundary
 					label={tNow("common.settings")}
-					resetKey={settingsOpen}
+					resetKey={settingsOpen ? "settings:open" : "settings:closed"}
+					active={settingsOpen}
 					onClose={closeSettings}
 				>
 					<Suspense fallback={null}>
-						<SettingsOverlay open={settingsOpen} />
+						<SettingsOverlayContent open={settingsOpen} onMount={setSettingsMounted} />
 					</Suspense>
-				</OverlayErrorBoundary>
+				</ShellErrorBoundary>
 			)}
 		</>
 	);
@@ -327,6 +226,20 @@ export default function App() {
 		previousCenterView,
 		lastNonSettingsCenterView.current,
 	);
+	const isDraftView = effectiveCenterView === "session" && !selectedSessionId;
+	const forkDraftId = useForkDraft((s) => isDraftView ? s.draft?.id : undefined);
+	const pendingDraftId = usePendingSession((s) =>
+		isDraftView && s.selectedId !== null && s.drafts[s.selectedId] !== undefined ? s.selectedId : null,
+	);
+	const docPath = useUi((s) => effectiveCenterView === "doc" ? s.docPath : null);
+	let centerResetKey: string = effectiveCenterView;
+	if (effectiveCenterView === "session") {
+		if (selectedSessionId) centerResetKey = `session:${selectedSessionId}`;
+		else if (forkDraftId) centerResetKey = `fork:${forkDraftId}`;
+		else if (pendingDraftId) centerResetKey = `pending:${pendingDraftId}`;
+	} else if (docPath) {
+		centerResetKey = `doc:${docPath}`;
+	}
 	// Full-width views and narrow ask docks hide the aside without changing panel
 	// memory, so returning to a normal/wide view restores the user's open tab.
 	const rightVisible = rightOpen && !CENTER_WITHOUT_RIGHT_PANEL.has(effectiveCenterView) &&
@@ -887,9 +800,15 @@ export default function App() {
 
 								{/* Center main view */}
 								<main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-									<ErrorBoundary label={t("shell.mainView")}>
-										<MainCenterView activeView={effectiveCenterView} />
-									</ErrorBoundary>
+									<ShellErrorBoundary label={t("shell.mainView")} resetKey={centerResetKey}>
+										<MainCenterView
+											activeView={effectiveCenterView}
+											selectedSessionId={selectedSessionId}
+											forkDraftId={forkDraftId}
+											pendingDraftId={pendingDraftId}
+											docPath={docPath}
+										/>
+									</ShellErrorBoundary>
 								</main>
 							</div>
 						)}
@@ -928,7 +847,7 @@ export default function App() {
 										/>
 									</div>
 								)}
-								<RightAside width={effectiveRightWidth} maximized={isRightMaximized} />
+								<RightAside width={effectiveRightWidth} maximized={isRightMaximized} centerResetKey={centerResetKey} />
 							</>
 						)}
 					</div>

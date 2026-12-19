@@ -178,10 +178,63 @@ function allocatePort(slug, recorded) {
 }
 
 function listenerPid(port) {
-	const out = sh("lsof", ["-a", "-ti", `-iTCP:${port}`, "-sTCP:LISTEN"]);
+	const out = sh("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]);
 	if (out.status !== 0) return null;
 	const pid = Number(out.stdout.trim().split("\n")[0]);
 	return Number.isFinite(pid) && pid > 0 ? pid : null;
+}
+
+async function viteReady(port) {
+	try {
+		const response = await fetch(`http://localhost:${port}/@vite/client`, {
+			redirect: "error", signal: AbortSignal.timeout(1500),
+		});
+		await response.body?.cancel();
+		return response.ok && /javascript/.test(response.headers.get("content-type") ?? "");
+	} catch {
+		return false;
+	}
+}
+
+async function ensureFrontend(wt, state, port, dataDir, log, pid) {
+	const holder = listenerPid(port);
+	if (holder) {
+		if (cwdOf(holder) !== wt.path || !await viteReady(port)) {
+			die(`port ${port} is not serving Vite for ${wt.path} (pid ${holder})`);
+		}
+		return "already running";
+	}
+
+	// A hand-started binary may be using a different dev URL. Only repair a
+	// window still attached to this launcher's recorded worktree log.
+	const stdout = sh("lsof", ["-a", "-p", String(pid), "-d", "1", "-Fn"]);
+	if (state?.path !== wt.path || state.dataDir !== dataDir || state.log !== log ||
+		!Number.isInteger(state.port) || port < 1 || port > 65535 ||
+		stdout.status !== 0 || !stdout.stdout.split("\n").includes(`n${log}`)) {
+		die(`no listener on port ${port}; cannot verify the development URL for pid ${pid}`);
+	}
+	if (dryRun) return `frontend offline — would restore Vite on port ${port}`;
+
+	const fd = fs.openSync(log, "a");
+	let child;
+	try {
+		child = spawn(process.execPath, [path.join(REPO, "scripts/restore-worktree-vite.mjs"), String(pid)], {
+			cwd: wt.path, detached: true, stdio: ["ignore", fd, fd],
+			env: { ...process.env, VITE_PORT: String(port), OMPWS_DATA_DIR: dataDir },
+		});
+		await once(child, "spawn");
+		child.unref();
+	} finally {
+		fs.closeSync(fd);
+	}
+	const deadline = Date.now() + timeoutSec * 1000;
+	while (Date.now() < deadline && child.exitCode === null && child.signalCode === null && pidAlive(pid)) {
+		if (await viteReady(port) && listenerPid(port) === child.pid) {
+			return `restored Vite (pid ${child.pid}) for the existing window`;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+	die(`could not restore Vite on port ${port} for pid ${pid} — see ${log}`);
 }
 
 function cwdOf(pid) {
@@ -340,38 +393,28 @@ async function prepareLaunch() {
 		}
 
 		const runningPid = devPidFor(wt.path, dataDir);
+		if (runningPid) {
+			if (owned) die(`a dev process is already using ${wt.path}`);
+			const note = await ensureFrontend(wt, state, port, dataDir, log, runningPid);
+			report({ wt, port, dataDir, pid: runningPid, log, title: windowTitle(runningPid), note });
+			return null;
+		}
 		if (dryRun) {
 			report({
 				wt,
 				port,
 				dataDir,
-				pid: runningPid ?? null,
+				pid: null,
 				log,
-				title: runningPid ? windowTitle(runningPid) : null,
-				note: runningPid
-					? "already running — a real call would report it and exit"
-					: portListening(port)
-						? `port ${port} held by pid ${listenerPid(port)} — a real call would refuse`
-						: "dry run: nothing started",
-			});
-			return null;
-		}
-		if (runningPid) {
-			if (owned) die(`a dev process is already using ${wt.path}`);
-			const recorded = state?.port ?? port;
-			report({
-				wt,
-				port: portListening(recorded) ? recorded : port,
-				dataDir: state?.dataDir ?? dataDir,
-				pid: runningPid,
-				log,
-				title: windowTitle(runningPid),
-				note: "already running",
+				title: null,
+				note: portListening(port)
+					? `port ${port} held by pid ${listenerPid(port)} — a real call would refuse`
+					: "dry run: nothing started",
 			});
 			return null;
 		}
 
-		const holder = portListening(port) ? listenerPid(port) : null;
+		const holder = listenerPid(port);
 		if (holder) {
 			die(`port ${port} is held by pid ${holder} (cwd ${cwdOf(holder) ?? "?"}), not a dev instance of ${wt.path}; pick another worktree or free the port`);
 		}
@@ -469,7 +512,7 @@ while (Date.now() < deadline) {
 		console.error(`build failed — see ${log}`);
 		process.exit(1);
 	}
-	const binPid = devPidFor(wt.path);
+	const binPid = devPidFor(wt.path, dataDir);
 	if (binPid && portListening(port)) {
 		// The webview window trails the process by a moment; wait for it so the
 		// report proves a window exists instead of "not detected".
@@ -477,6 +520,10 @@ while (Date.now() < deadline) {
 		for (let i = 0; i < 20 && !title; i++) {
 			await new Promise((r) => setTimeout(r, 500));
 			title = windowTitle(binPid);
+		}
+		if (!title || !pidAlive(binPid) || !await viteReady(port)) {
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			continue;
 		}
 		report({
 			wt,

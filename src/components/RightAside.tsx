@@ -1,10 +1,11 @@
-import React, { Suspense, lazy, type ReactNode } from "react";
+import React, { Suspense, lazy } from "react";
 import { type RightTab, useUi } from "../stores/ui";
 import { useTabBadges } from "../features/sessions/useTabBadges";
 import { RightPanelHeader } from "./RightPanelHeader";
 import { RightPanelEmptyState } from "./RightPanelEmptyState";
 import { tNow } from "../stores/language";
-import { captureDiagnosticError } from "../lib/diagnostics";
+import { useFilePreview } from "../stores/filePreview";
+import { ShellErrorBoundary } from "./ShellErrorBoundary";
 // Only the active tab is mounted, so each panel (xterm, git, …) loads on first open.
 const RightAskPanel = lazy(() =>
 	import("../features/chat/ask/AskPanel").then((m) => ({ default: m.RightAskPanel })),
@@ -44,35 +45,6 @@ const FilePreviewPanel = lazy(() =>
 	import("../features/files/FilePreviewPanel").then((m) => ({ default: m.FilePreviewPanel })),
 );
 
-class ErrorBoundary extends React.Component<
-	{ children: ReactNode; label: string },
-	{ error: string | null; stack: string | null }
-> {
-	state = { error: null as string | null, stack: null as string | null };
-	static getDerivedStateFromError(e: unknown) {
-		return { error: e instanceof Error ? e.message : String(e) };
-	}
-	componentDidCatch(error: unknown, info: React.ErrorInfo) {
-		captureDiagnosticError("aside_boundary", error);
-		this.setState({ stack: info.componentStack ?? null });
-	}
-	render() {
-		if (this.state.error) {
-			return (
-				<div className="flex h-full flex-col items-center justify-center p-6 text-center text-xs text-neutral-400">
-					<div className="font-medium text-red-400">
-						{tNow("shell.renderError", { label: this.props.label })}
-					</div>
-					<div className="mt-1 font-mono text-[11px] text-neutral-500">
-						{this.state.error}
-					</div>
-				</div>
-			);
-		}
-		return this.props.children;
-	}
-}
-
 function RightPanelBody({ tab }: { tab: RightTab }) {
 	switch (tab) {
 		case "explorer":
@@ -103,15 +75,18 @@ function RightPanelBody({ tab }: { tab: RightTab }) {
 export const RightAside = React.memo(function RightAside({
 	width,
 	maximized = false,
+	centerResetKey,
 }: {
 	width?: number;
 	maximized?: boolean;
+	centerResetKey: string;
 }) {
 	const rightTab = useUi((s) => s.rightTab);
 	const storedRightWidth = useUi((s) => s.rightWidth);
 	const rightWidth = width ?? storedRightWidth;
 	const selectedSessionId = useUi((s) => s.selectedSessionId);
 	const tabBadges = useTabBadges(selectedSessionId);
+	const filePath = useFilePreview((s) => rightTab === "files" ? s.activePath : null);
 
 	return (
 		<aside
@@ -126,11 +101,15 @@ export const RightAside = React.memo(function RightAside({
 				<>
 					<RightPanelHeader activeTab={rightTab} tabBadges={tabBadges} />
 					<div className={rightTab === "ask" ? "min-h-0 flex-1 overflow-hidden flex flex-col" : "min-h-0 flex-1 overflow-y-auto"}>
-						<ErrorBoundary label={tNow("rightPanel.panelTitle")}>
+						<ShellErrorBoundary
+							label={tNow("rightPanel.panelTitle")}
+							resetKey={JSON.stringify([rightTab, centerResetKey, selectedSessionId, filePath])}
+							source="aside_boundary"
+						>
 							<Suspense fallback={null}>
 								<RightPanelBody tab={rightTab} />
 							</Suspense>
-						</ErrorBoundary>
+						</ShellErrorBoundary>
 					</div>
 				</>
 			) : (

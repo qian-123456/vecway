@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 import { once } from "node:events";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -27,7 +28,7 @@ function fixture(t) {
 	const main = path.join(root, "main");
 	const linked = path.join(root, "unrelated");
 	fs.mkdirSync(path.join(main, "scripts"), { recursive: true });
-	for (const name of ["open-worktree.mjs", "worktree-roles.mjs", "acceptance-worktrees.mjs"]) {
+	for (const name of ["open-worktree.mjs", "restore-worktree-vite.mjs", "worktree-roles.mjs", "acceptance-worktrees.mjs"]) {
 		fs.copyFileSync(path.join(scripts, name), path.join(main, "scripts", name));
 	}
 	fs.writeFileSync(path.join(main, ".gitignore"), ".cache/\nnode_modules\nignored.txt\n");
@@ -123,6 +124,47 @@ test("default dry-run reuses the current main or linked checkout without alterin
 		assert.equal(git(cwd, "status", "--porcelain"), status);
 		assert.equal(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8"), `pending in ${path.basename(cwd)}\n`);
 	}
+});
+
+test("reopening an orphaned window restores only its Vite server until the window exits", async (t) => {
+	if (process.platform !== "darwin") return t.skip("macOS launcher process discovery");
+	const f = fixture(t);
+	const dir = path.join(f.main, ".cache/dev-worktree");
+	fs.mkdirSync(dir, { recursive: true });
+	const log = path.join(dir, "main.log");
+	const fd = fs.openSync(log, "w");
+	const app = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+		cwd: f.main, stdio: ["pipe", fd, fd],
+	});
+	fs.closeSync(fd);
+	t.after(() => app.stdin.end());
+	const bin = path.join(f.root, "bin");
+	fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\necho '${app.pid} target/debug/vecway'\n`, { mode: 0o700 });
+	fs.writeFileSync(path.join(bin, "swift"), "#!/bin/sh\necho Fixture\n", { mode: 0o700 });
+	fs.writeFileSync(path.join(f.main, "vite.config.mjs"), 'export default { cacheDir: ".cache/vite", optimizeDeps: { noDiscovery: true } };');
+	const other = createServer();
+	other.listen(0, "localhost");
+	await once(other, "listening");
+	const { port } = other.address();
+	fs.writeFileSync(path.join(dir, "main.json"), JSON.stringify({
+		path: f.main, port, dataDir: path.join(f.root, ".vecway-dev"), log,
+	}));
+	const conflict = f.launch(f.main);
+	other.close();
+	await once(other, "close");
+	assert.notEqual(conflict.status, 0);
+	assert.match(conflict.stderr, /not serving Vite/);
+	assert.match(f.launch(f.main, "--dry-run").stdout, /frontend offline/);
+	const restored = f.launch(f.main, "--timeout", "5");
+	assert.equal(restored.status, 0, restored.stderr + fs.readFileSync(log, "utf8"));
+	const url = `http://localhost:${port}/@vite/client`;
+	const response = await fetch(url);
+	assert.match(await response.text(), /createHotContext/);
+	assert.match(f.launch(f.main).stdout, /already running/);
+	assert.equal(fs.existsSync(f.marker), false);
+	app.stdin.end();
+	await once(app, "exit");
+	await until(() => spawnSync("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).status === 1, "Vite outlived the window");
 });
 
 test("temporary launcher disposes its checkout after the real child exits, preserving unrelated worktree and evidence", async (t) => {
