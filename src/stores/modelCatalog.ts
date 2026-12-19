@@ -10,6 +10,7 @@ import { tNow } from "./language";
 
 const CACHE_KEY = "ompws:cached-models";
 const UNAVAILABLE_KEY = "ompws:unavailable-models";
+const OPEN_CACHE_MS = 60_000;
 
 /**
  * Last catalog persisted in localStorage. Accepts both the current shape
@@ -66,18 +67,25 @@ interface ModelCatalogState {
 	unavailable: Model[];
 	warnings: ModelCatalogWarning[];
 	refreshOnline: () => Promise<void>;
-	/** Ordinary opens deduplicate. Confirmed mutations evict affected providers
-	 * from memory/cache and supersede every request started before the mutation. */
-	refresh: (invalidateProviders?: readonly string[]) => Promise<void>;
+	/** Passive opens may reuse a recent CLI result. Explicit refreshes always read;
+	 * confirmed mutations evict affected providers and supersede earlier reads. */
+	refresh: (request?: "if-stale" | readonly string[]) => Promise<void>;
 }
 
-let inflight: Promise<void> | null = null;
-let generation = 0;
 const cachedModels = readCachedModels();
 
 export const useModelCatalog = create<ModelCatalogState>((set, get) => {
-	const refresh = (invalidateProviders?: readonly string[], online = false) => {
-		if (invalidateProviders === undefined && inflight) return inflight;
+	let inflight: { online: boolean; promise: Promise<void> } | null = null;
+	let generation = 0;
+	let freshUntil = 0;
+	const refresh = (reason?: "if-stale" | readonly string[], online = false) => {
+		const invalidateProviders = reason === "if-stale" ? undefined : reason;
+		// An ordinary read cannot satisfy an explicit online discovery request.
+		if (!invalidateProviders && inflight && (!online || inflight.online)) return inflight.promise;
+		if (reason === "if-stale" && get().status === "unverified" && performance.now() < freshUntil) {
+			return Promise.resolve();
+		}
+		freshUntil = 0;
 		const current = ++generation;
 		if (invalidateProviders !== undefined) {
 			const affected = new Set(invalidateProviders);
@@ -150,8 +158,10 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 					} catch (error) {
 						if (current !== generation) return;
 						toast.error(tNow(writing ? "settingsSectionsContext.context.writeFailed" : "settingsSectionsContext.context.readOverridesFailed", { error: errMsg(error) }));
+						return;
 					}
 				}
+				freshUntil = performance.now() + OPEN_CACHE_MS;
 			} catch (error) {
 				if (current === generation) set({
 					status: get().models === null ? "failed" : "stale",
@@ -165,7 +175,7 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 				}
 			}
 		})();
-		inflight = request;
+		inflight = { online, promise: request };
 		return request;
 	};
 	return {
@@ -175,7 +185,7 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 		error: null,
 		unavailable: readCachedModels(UNAVAILABLE_KEY) ?? [],
 		warnings: [],
-		refresh: (invalidateProviders) => refresh(invalidateProviders),
+		refresh: (reason) => refresh(reason),
 		refreshOnline: () => refresh(undefined, true),
 	};
 });

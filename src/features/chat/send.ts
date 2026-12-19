@@ -13,7 +13,7 @@ import type { AttachedIdeaItem, ImageAttachment, PrivacyMarkScope, SecretEntry }
 import { resolveLinkScope } from "./privacy/composerPrivacy";
 import { isForkDraftId, sendFromForkDraft } from "../sessions/forkDraft";
 import { isLocalDraftId } from "../sessions/pendingSession";
-import { sendFromDraft } from "../sessions/draftSession";
+import { sendFromDraft, transferDraft } from "../sessions/draftSession";
 import { emitPromptSend } from "../../stores/promptSendEvents";
 import { toast } from "../../lib/toast";
 import { tNow } from "../../stores/language";
@@ -48,6 +48,19 @@ export const useAbortState = create<AbortState>((set) => ({
 		set((s) => ({ aborting: { ...s.aborting, [sessionId]: aborting } }));
 	},
 }));
+
+interface SendPromptOptions {
+	steer?: boolean;
+	images?: ImageAttachment[];
+	ideaIds?: readonly string[];
+	ideaRanges?: readonly DraftIdea[];
+	attachedIdeas?: readonly AttachedIdeaItem[];
+	userText?: string;
+	onEchoed?: (sessionId?: string) => void;
+	/** The draft moved; retarget recovery without consuming any more input. */
+	onHandoff?: (sessionId: string) => void;
+}
+
 /**
  * Send a user prompt. Ensures the session is live first; while a turn is
  * streaming, `steer` sends it immediately (interrupt path) and otherwise the
@@ -57,15 +70,7 @@ export const useAbortState = create<AbortState>((set) => ({
 export async function sendPrompt(
 	sessionId: string,
 	text: string,
-	opts?: {
-		steer?: boolean;
-		images?: ImageAttachment[];
-		ideaIds?: readonly string[];
-		ideaRanges?: readonly DraftIdea[];
-		attachedIdeas?: readonly AttachedIdeaItem[];
-		userText?: string;
-		onEchoed?: (sessionId?: string) => void;
-	},
+	opts?: SendPromptOptions,
 ): Promise<void> {
 	const trimmed = text.trim();
 	if (!hasPromptPayload(trimmed)) throw new Error(tNow("chatView.pendingUi.inputCannotBeEmpty"));
@@ -77,7 +82,6 @@ export async function sendPrompt(
 		...(ideaRanges?.map((idea) => idea.id) ?? []),
 	])];
 	const trimmedOpts = ideaRanges ? { ...opts, ideaRanges } : opts;
-	const stopToken = heldAutoSendStopToken(sessionId);
 	// Local draft: no process exists yet. Spawn/join the prewarm, apply the
 	// chosen model and thinking level, then send once on the real session
 	// (its own echo releases the composer, keyed by the real id).
@@ -90,10 +94,22 @@ export async function sendPrompt(
 		return sendFromForkDraft(
 			sessionId,
 			trimmed,
-			{ images: opts?.images, onEchoed },
+			{ images: opts?.images, onEchoed, onHandoff: opts?.onHandoff },
 			(newId) => sendPrompt(newId, trimmed, rest),
 		);
 	}
+	return sendToSession(sessionId, trimmed, trimmedOpts, ideaIds, false);
+}
+
+async function sendToSession(
+	sessionId: string,
+	trimmed: string,
+	opts: SendPromptOptions | undefined,
+	ideaIds: string[],
+	retrying: boolean,
+): Promise<void> {
+	const stopToken = heldAutoSendStopToken(sessionId);
+	const ideaRanges = opts?.ideaRanges;
 	// Session running in an external terminal: take it over (the backend stops
 	// the external PID and waits for it to flush its exit record) before
 	// resuming an app-owned RPC process. Cancel aborts the send.
@@ -139,7 +155,7 @@ export async function sendPrompt(
 	// The message is now visible in the thread: let the caller release its input
 	// instead of holding the text until slow resume/RPC calls below finish.
 	emitPromptSend("echoed", sessionId, trimmed);
-	opts?.onEchoed?.(sessionId);
+	if (!retrying) opts?.onEchoed?.(sessionId);
 	try {
 		if (external) {
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "waking");
@@ -184,10 +200,10 @@ export async function sendPrompt(
 		// Not sent: drop the bubble so a retry doesn't duplicate it.
 		emitPromptSend("failed", sessionId, trimmed);
 		if (echoId) useLive.getState().removeUserEcho(sessionId, echoId);
-		const replacement = await replaceStaleDraft(sessionId, err);
+		const replacement = retrying ? null : await replaceStaleDraft(sessionId, err);
 		if (replacement) {
-			const { onEchoed: _echoed, ...rest } = trimmedOpts ?? {};
-			return sendPrompt(replacement, trimmed, rest);
+			opts?.onHandoff?.(replacement);
+			return sendToSession(replacement, trimmed, opts, ideaIds, true);
 		}
 		throw err;
 	}
@@ -214,6 +230,9 @@ async function replaceStaleDraft(sessionId: string, err: unknown): Promise<strin
 	const ui = useUi.getState();
 	const wasSelected = ui.selectedSessionId === sessionId;
 	useSessions.getState().upsert([stub]);
+	// The first echo already released the input. Move whatever the user wrote
+	// during resume/start before retiring the old id or mounting the new view.
+	transferDraft(sessionId, newId);
 	useSessions.getState().remove([sessionId]);
 	if (wasSelected) ui.selectSession(newId);
 	return newId;

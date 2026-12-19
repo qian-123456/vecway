@@ -193,14 +193,14 @@ describe("SessionSidebar compact topbar", () => {
 		useSessions.setState({ workspaces: [code, research, global] });
 		const refresh = vi.mocked(useWorktrees.getState().refresh);
 		render(<SessionSidebar />);
-		expect(refresh.mock.calls).toEqual([[[research]]]);
+		expect(refresh.mock.calls.map(([projects]) => projects)).toEqual([[research]]);
 		act(() => useSidebarStore.setState({ activeMode: "code" }));
-		expect(refresh).toHaveBeenLastCalledWith([code]);
+		expect(refresh.mock.lastCall?.[0]).toEqual([code]);
 		const moved = { ...code, path: "/moved" };
 		vi.spyOn(ipc, "listWorkspaces").mockResolvedValue([moved, research, global]);
 		refresh.mockClear();
 		await act(async () => { window.dispatchEvent(new Event("focus")); });
-		expect(refresh.mock.calls).toEqual([[[moved]]]);
+		expect(refresh.mock.calls.map(([projects]) => projects)).toEqual([[moved]]);
 	});
 
 	it("keeps inbox and search in row 2 when wide with macOS traffic lights, and moves them into row 1 when narrow (<236px) without duplicating buttons", () => {

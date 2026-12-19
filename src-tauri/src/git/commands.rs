@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::Emitter;
 
@@ -311,27 +311,66 @@ pub async fn git_create_worktree(
     .await
 }
 
+async fn worktree_root(repo: String) -> Result<Option<PathBuf>, String> {
+    let queued = Instant::now();
+    blocking(move || {
+        worktree::record_list_phase("queue", queued);
+        let start = Instant::now();
+        let result = super::repo_info_cached_result(Path::new(&repo));
+        worktree::record_list_phase("cache", start);
+        result.map(|info| info.map(|i| i.main_root()))
+    })
+    .await
+}
+
 pub(crate) async fn list_worktrees_for_app(
     state: &AppState,
     repo: String,
 ) -> Result<Vec<WorktreeInfo>, String> {
-    let root = blocking(move || {
-        super::repo_info_cached_result(Path::new(&repo)).map(|info| info.map(|i| i.main_root()))
-    })
-    .await?;
-    let Some(root) = root else {
+    let Some(root) = worktree_root(repo).await? else {
         return Ok(Vec::new());
     };
+    let start = Instant::now();
     let sessions = session_cwds(state).await;
-    blocking(move || worktree::list(&root, &sessions)).await
+    worktree::record_list_phase("database", start);
+    let queued = Instant::now();
+    blocking(move || {
+        worktree::record_list_phase("queue", queued);
+        worktree::list(&root, &sessions)
+    })
+    .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum WorktreeListing {
+    Full(Vec<WorktreeInfo>),
+    Refs(Vec<worktree::WtEntry>),
 }
 
 #[tauri::command]
 pub async fn git_list_worktrees(
     state: tauri::State<'_, AppState>,
     repo: String,
-) -> Result<Vec<WorktreeInfo>, String> {
-    list_worktrees_for_app(&state, repo).await
+    refs_only: Option<bool>,
+) -> Result<WorktreeListing, String> {
+    if !refs_only.unwrap_or(false) {
+        return list_worktrees_for_app(&state, repo)
+            .await
+            .map(WorktreeListing::Full);
+    }
+    let Some(root) = worktree_root(repo).await? else {
+        return Ok(WorktreeListing::Refs(Vec::new()));
+    };
+    let queued = Instant::now();
+    blocking(move || {
+        worktree::record_list_phase("queue", queued);
+        let start = Instant::now();
+        let entries = worktree::list_refs(&root);
+        worktree::record_list_phase("scan", start);
+        entries.map(WorktreeListing::Refs)
+    })
+    .await
 }
 
 async fn remove_worktree_inner(
@@ -550,22 +589,11 @@ pub async fn git_list_branches(
 }
 
 pub fn list_branches_detailed(repo: &std::path::Path) -> Result<Vec<BranchInfo>, String> {
-    let mut worktree_branch_map: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    if let Ok(wt_out) = super::cmd::git_ok(repo, &["worktree", "list", "--porcelain"]) {
-        let mut cur_path: Option<String> = None;
-        for line in wt_out.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                cur_path = Some(p.trim().to_string());
-            } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
-                if let Some(p) = &cur_path {
-                    worktree_branch_map.insert(b.trim().to_string(), p.clone());
-                }
-            } else if line.trim().is_empty() {
-                cur_path = None;
-            }
-        }
-    }
+    let worktree_branch_map: std::collections::HashMap<_, _> = worktree::list_refs(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| entry.branch.map(|branch| (branch, entry.path)))
+        .collect();
 
     let merged_set: std::collections::HashSet<String> =
         super::cmd::git_ok(repo, &["branch", "--merged"])

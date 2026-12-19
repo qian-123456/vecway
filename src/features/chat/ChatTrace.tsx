@@ -19,13 +19,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { TranscriptItem } from "../../lib/contracts";
-import { useLive } from "../../stores/live";
-import { collectChatTraceEntries, type ChatTraceEntry } from "./messageTrace";
+import { isPartialHistoryWindow, useLive } from "../../stores/live";
+import { collectChatTraceEntries, mergeChatTraceEntries, type ChatTraceEntry } from "./messageTrace";
 import { tNow, useT } from "../../stores/language";
 
 const EMPTY_ITEMS: TranscriptItem[] = [];
-const EMPTY_ECHOES: TranscriptItem[] = [];
 const ROW_PITCH_PX = 10;
+const MIN_ENTRIES = 4;
 const BAR_MIN_PX = 6;
 const BAR_MAX_PX = 26;
 // ChatGPT-style dock falloff: hovered bar is full length, neighbours ease off.
@@ -38,6 +38,10 @@ const HOVER_OPEN_DELAY_MS = 220;
 export function traceIdOfRow(row: HTMLElement, dashIds: Set<string>): string | null {
 	const marked = row.dataset.turnId;
 	if (marked && dashIds.has(marked)) return marked;
+	if (marked?.startsWith("turn-")) {
+		const id = marked.slice(5);
+		if (dashIds.has(id)) return id;
+	}
 	const anchors = row.id.startsWith("msg-") ? [row] : [];
 	for (const node of [...anchors, ...row.querySelectorAll<HTMLElement>('[id^="msg-"]')]) {
 		const id = node.id.slice(4);
@@ -46,45 +50,49 @@ export function traceIdOfRow(row: HTMLElement, dashIds: Set<string>): string | n
 	return null;
 }
 
-export function ChatTrace({
-	sessionId,
-	scrollRef,
-}: {
+interface ChatTraceProps {
 	sessionId: string;
 	scrollRef: React.RefObject<HTMLDivElement | null>;
-}) {
+}
+
+export function ChatTrace(props: ChatTraceProps) {
+	return <ChatTraceRail key={props.sessionId} {...props} />;
+}
+
+function ChatTraceRail({ sessionId, scrollRef }: ChatTraceProps) {
 	const { t, locale } = useT();
 	const items = useLive((s) => s.sessions[sessionId]?.items ?? EMPTY_ITEMS);
-	const pendingEchoes = useLive(
-		(s) => s.sessions[sessionId]?.pendingUserEchoes ?? EMPTY_ECHOES,
-	);
-	const isStreaming = useLive(
-		(s) => Boolean(s.sessions[sessionId]?.streaming),
-	);
-
-	// `locale` re-derives the label (built via tNow) when the language changes;
-	// `t` is a fresh closure every render, so it can't be a memo dep.
-	const entries = useMemo(
-		() =>
-			collectChatTraceEntries(
-				items,
-				pendingEchoes,
-				isStreaming ? tNow("chat.trace.thinkingOrReplying") : null,
-			),
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[items, pendingEchoes, isStreaming, locale],
-	);
+	const history = useLive((s) => s.sessions[sessionId]?.historyWindow);
+	const echoes = useLive((s) => s.sessions[sessionId]?.pendingUserEchoes ?? EMPTY_ITEMS);
+	const streaming = useLive((s) => Boolean(s.sessions[sessionId]?.streaming));
+	const partial = isPartialHistoryWindow(history);
+	const stats = partial ? history?.statsItems : undefined;
+	const indexing = partial && history?.statsPending;
+	const entries = useMemo(() => {
+		// The fast tail does not yet know the question ordinals. Never
+		// number its own first question as the start of the conversation.
+		if (indexing) return [];
+		const current = collectChatTraceEntries(
+			items, echoes, streaming ? tNow("chat.trace.thinkingOrReplying") : null,
+		);
+		if (!stats?.length) return current;
+		let hiddenQuestions: Set<string> | undefined;
+		for (const item of items) {
+			if (item.kind === "user" && item.hidden) (hiddenQuestions ??= new Set()).add(item.id);
+		}
+		return mergeChatTraceEntries(current, stats, hiddenQuestions);
+	}, [items, echoes, streaming, stats, indexing, locale]);
 	const dashIds = useMemo(
 		() => new Set(entries.map((e) => e.id)),
 		[entries],
 	);
 
 	const [activeId, setActiveId] = useState<string | null>(null);
-	const [focusIndex, setFocusIndex] = useState<number | null>(null);
-	const [openIndex, setOpenIndex] = useState<number | null>(null);
+	const [focusId, setFocusId] = useState<string | null>(null);
+	const [openId, setOpenId] = useState<string | null>(null);
 	const [overflowing, setOverflowing] = useState(false);
 	const rafRef = useRef(0);
-	const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+	const btnRefs = useRef(new Map<string, HTMLButtonElement>());
 	const stripRef = useRef<HTMLDivElement>(null);
 	const railRef = useRef<HTMLDivElement>(null);
 	const closeTimer = useRef(0);
@@ -96,7 +104,7 @@ export function ChatTrace({
 	// skipped exactly like the original skips non-query rows.
 	const computeActive = useCallback(() => {
 		const el = scrollRef.current;
-		if (!el || entries.length === 0) return;
+		if (!el || dashIds.size === 0) return;
 		const rect = el.getBoundingClientRect();
 		const viewportH = rect.height;
 		let best: { id: string; dist: number } | null = null;
@@ -121,7 +129,7 @@ export function ChatTrace({
 		}
 		const active = best?.id ?? lastAbove ?? firstBelow;
 		if (active) setActiveId(active);
-	}, [entries, scrollRef]);
+	}, [dashIds, scrollRef]);
 
 	useEffect(() => {
 		const el = scrollRef.current;
@@ -145,13 +153,11 @@ export function ChatTrace({
 	}, [computeActive, scrollRef]);
 	const [scrollable, setScrollable] = useState(false);
 
-	// Codex's thread navigation rail (`r.length < 4`) only appears from the
-	// 4th user message; a one- or two-turn chat doesn't need a minimap.
-	const MIN_ENTRIES = 4;
+	// A short, complete chat only needs a rail when it overflows. A partial
+	// chat can still scroll by jumping across pages, even if this window fits.
+	const showRail = entries.length >= MIN_ENTRIES && (partial || scrollable);
 
-	// It also stays hidden while everything fits on one screen. Passive
-	// effect on purpose: this component renders before the scroll container,
-	// so a mount-time layout effect would still see a null ref.
+	// Passive on purpose: the scroll container follows this component.
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
@@ -169,27 +175,25 @@ export function ChatTrace({
 	useLayoutEffect(() => {
 		const el = scrollRef.current;
 		if (el) setScrollable(el.scrollHeight > el.clientHeight + 8);
-	}, [scrollRef, entries.length]);
-
+	}, [scrollRef, entries]);
 
 	// Keep the active dash visible when the strip itself overflows (the
 	// original scrolls its strip virtualizer with align:"auto").
+	const activeIndex = activeId === null ? -1 : entries.findIndex((entry) => entry.id === activeId);
 	useEffect(() => {
-		if (!activeId || entries.length < 2) return;
-		const idx = entries.findIndex((e) => e.id === activeId);
 		const strip = stripRef.current;
-		if (idx < 0 || !strip) return;
+		if (activeIndex < 0 || !strip) return;
 		strip.scrollTop = Math.max(
 			0,
-			idx * ROW_PITCH_PX + ROW_PITCH_PX / 2 - strip.clientHeight / 2,
+			activeIndex * ROW_PITCH_PX + ROW_PITCH_PX / 2 - strip.clientHeight / 2,
 		);
-	}, [activeId, entries.length]);
+	}, [activeIndex, showRail]);
 
 	useLayoutEffect(() => {
 		const strip = stripRef.current;
 		if (!strip) return;
 		setOverflowing(strip.scrollHeight > strip.clientHeight + 1);
-	}, [entries.length]);
+	}, [entries.length, showRail]);
 
 	useEffect(
 		() => () => {
@@ -205,13 +209,13 @@ export function ChatTrace({
 			const sel = window.getSelection();
 			if (sel && !sel.isCollapsed) {
 				window.clearTimeout(openTimer.current);
-				setOpenIndex(null);
+				setOpenId(null);
 			}
 		};
 		// A press (start of a drag-select or click) cancels a pending open and closes a visible card at once.
 		const onPointerDown = () => {
 			window.clearTimeout(openTimer.current);
-			setOpenIndex(null);
+			setOpenId(null);
 		};
 		document.addEventListener("selectionchange", onSelectionChange);
 		window.addEventListener("pointerdown", onPointerDown, true);
@@ -222,19 +226,19 @@ export function ChatTrace({
 	}, []);
 
 	const clearHover = useCallback(() => {
-		setFocusIndex(null);
+		setFocusId(null);
 		window.clearTimeout(openTimer.current);
 		window.clearTimeout(closeTimer.current);
 		closeTimer.current = window.setTimeout(
-			() => setOpenIndex(null),
+			() => setOpenId(null),
 			TOOLTIP_CLOSE_DELAY_MS,
 		);
 	}, []);
 
-	const hoverIndex = useCallback((index: number, pointer?: { buttons: number }) => {
+	const hoverEntry = useCallback((id: string, pointer?: { buttons: number }) => {
 		window.clearTimeout(closeTimer.current);
 		window.clearTimeout(openTimer.current);
-		setFocusIndex(index);
+		setFocusId(id);
 		if (pointer) {
 			// Dragging a selection or holding a button: brushing the rail opens nothing.
 			if (pointer.buttons !== 0) return;
@@ -243,14 +247,24 @@ export function ChatTrace({
 			openTimer.current = window.setTimeout(() => {
 				const cur = window.getSelection();
 				if (cur && !cur.isCollapsed) return;
-				setOpenIndex(index);
+				setOpenId(id);
 			}, HOVER_OPEN_DELAY_MS);
 			return;
 		}
-		setOpenIndex(index);
+		setOpenId(id);
 	}, []);
 
-	if (entries.length < MIN_ENTRIES || !scrollable) return null;
+	useLayoutEffect(() => {
+		if (focusId !== null && (!showRail || !dashIds.has(focusId))) {
+			window.clearTimeout(openTimer.current);
+			setFocusId(null);
+		}
+		if (openId !== null && (!showRail || !dashIds.has(openId))) setOpenId(null);
+	}, [dashIds, focusId, openId, showRail]);
+
+	if (!showRail) return null;
+
+	const focusIndex = focusId === null ? -1 : entries.findIndex((entry) => entry.id === focusId);
 
 	const jump = (entry: ChatTraceEntry) => {
 		useLive.getState().scrollToItem(sessionId, entry.id);
@@ -270,7 +284,7 @@ export function ChatTrace({
 					ref={stripRef}
 					onScroll={() => {
 						clearHover();
-						setOpenIndex(null);
+						setOpenId(null);
 					}}
 					className="no-scrollbar relative min-h-0 overflow-x-hidden overflow-y-auto py-1"
 					style={
@@ -288,9 +302,9 @@ export function ChatTrace({
 						{entries.map((entry, i) => {
 							const isActive = entry.id === activeId;
 							const focused = focusIndex === i;
-							const colored = focused || (focusIndex === null && isActive);
+							const colored = focused || (focusIndex < 0 && isActive);
 							const progress =
-								focusIndex === null ? 0 : (NEIGHBOR_PROGRESS[Math.abs(focusIndex - i)] ?? 0);
+								focusIndex < 0 ? 0 : (NEIGHBOR_PROGRESS[Math.abs(focusIndex - i)] ?? 0);
 							return (
 								<div
 									key={entry.id}
@@ -299,7 +313,8 @@ export function ChatTrace({
 								>
 									<button
 										ref={(el) => {
-											btnRefs.current[i] = el;
+											if (el) btnRefs.current.set(entry.id, el);
+											else btnRefs.current.delete(entry.id);
 										}}
 										type="button"
 										aria-current={isActive ? "location" : undefined}
@@ -307,8 +322,8 @@ export function ChatTrace({
 										aria-posinset={i + 1}
 										aria-setsize={entries.length}
 										onClick={() => jump(entry)}
-										onPointerEnter={(e) => hoverIndex(i, e)}
-										onFocus={() => hoverIndex(i)}
+										onPointerEnter={(e) => hoverEntry(entry.id, e)}
+										onFocus={() => hoverEntry(entry.id)}
 										onBlur={clearHover}
 										className="flex h-2.5 w-full items-center justify-start rounded-sm"
 									>
@@ -319,7 +334,7 @@ export function ChatTrace({
 											)}
 											style={{
 												width: BAR_MIN_PX + (BAR_MAX_PX - BAR_MIN_PX) * progress,
-												opacity: focusIndex === null && isActive ? 0.95 : 1,
+												opacity: focusIndex < 0 && isActive ? 0.95 : 1,
 											}}
 										/>
 									</button>
@@ -330,10 +345,10 @@ export function ChatTrace({
 				</div>
 			</div>
 
-			{openIndex !== null &&
+			{openId !== null &&
 				(() => {
-					const entry = entries[openIndex];
-					const btn = btnRefs.current[openIndex];
+					const entry = entries.find((entry) => entry.id === openId);
+					const btn = btnRefs.current.get(openId);
 					const rail = railRef.current;
 					if (!entry || !btn || !rail) return null;
 					const box = btn.getBoundingClientRect();
@@ -361,7 +376,11 @@ export function ChatTrace({
 											: "text-[var(--text-40)]",
 									)}
 								>
-									{entry.assistantPreview}
+									{entry.assistantPreviewKind === "empty"
+										? t("chat.trace.emptyAssistant")
+										: entry.assistantPreviewKind === "running"
+											? t("chat.trace.runningAssistant")
+											: entry.assistantPreview}
 								</p>
 							</div>
 						</div>,

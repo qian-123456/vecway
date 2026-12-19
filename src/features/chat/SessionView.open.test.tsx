@@ -9,12 +9,17 @@ import type * as IpcModule from "../../lib/ipc";
 import type * as SendModule from "./send";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
+import { trimTranscriptWindow } from "../../stores/transcript";
+import { useTree } from "../../stores/tree";
 
 const SID = "s1";
 
 const h = vi.hoisted(() => ({
 	getTranscript: vi.fn(),
+	getSessionMeta: vi.fn(),
+	gitSessionTurns: vi.fn(),
 	getTranscriptWindow: vi.fn(),
+	getEntryIds: vi.fn(),
 	rpcPendingUi: vi.fn(),
 	abortTurn: vi.fn(async () => {}),
 }));
@@ -25,9 +30,11 @@ vi.mock("../../lib/ipc", async (importOriginal) => {
 		...orig,
 		getTranscript: h.getTranscript,
 		getTranscriptWindow: h.getTranscriptWindow,
-		gitSessionTurns: vi.fn(async () => []),
+		getSessionMeta: h.getSessionMeta,
+		gitSessionTurns: h.gitSessionTurns,
 		rpcPendingUi: h.rpcPendingUi,
-		rpcSend: vi.fn(async () => ({})),
+		rpcSend: vi.fn(async (_sessionId: string, command: { type: string }) =>
+			command.type === "get_entry_ids" ? { data: await h.getEntryIds() } : ({})),
 	};
 });
 vi.mock("../../lib/events", () => ({
@@ -37,7 +44,10 @@ vi.mock("./ChatTrace", () => ({ ChatTrace: () => null }));
 vi.mock("./AnnotationMarkers", () => ({ AnnotationMarkers: () => null }));
 vi.mock("./Composer", () => ({ Composer: ({ sessionId }: { sessionId: string }) => <textarea data-testid={`composer-${sessionId}`} data-composer={sessionId} /> }));
 vi.mock("./HeldQueueBar", () => ({ HeldQueueBar: () => null }));
-vi.mock("./MessageList", () => ({ MessageList: () => null }));
+vi.mock("./MessageList", () => ({
+	MessageList: ({ transcriptError, onRetryTranscript }: { transcriptError?: string; onRetryTranscript: () => void }) =>
+		transcriptError ? <button type="button" onClick={onRetryTranscript}>{transcriptError}</button> : null,
+}));
 vi.mock("./PendingUiCard", () => ({ PendingUiCard: ({ req }: { req: { request?: { id?: string } } }) => <div>{req.request?.id}</div> }));
 vi.mock("./SelectionToolbar", () => ({ SelectionToolbar: () => null }));
 vi.mock("./share/ShareSelectionBar", () => ({ ShareSelectionBar: () => null }));
@@ -52,10 +62,10 @@ vi.mock("./ask/AskPanel", () => ({
 vi.mock("./send", async (importOriginal) => ({ ...(await importOriginal<typeof SendModule>()), abortTurn: h.abortTurn }));
 import { SessionView } from "./SessionView";
 
-const userItem = (id: string, text: string) =>
+const userItem = (id: string, text: string, parentId: string | null = null) =>
 	({
 		id,
-		parentId: null,
+		parentId,
 		timestamp: "2026-01-01T00:00:00Z",
 		kind: "user",
 		text,
@@ -64,15 +74,63 @@ const userItem = (id: string, text: string) =>
 beforeEach(() => {
 	h.getTranscript.mockReset();
 	h.getTranscriptWindow.mockReset();
+	h.getSessionMeta.mockReset();
+	h.gitSessionTurns.mockReset().mockResolvedValue([]);
+	h.getEntryIds.mockReset();
 	h.rpcPendingUi.mockReset().mockResolvedValue([]);
 	h.abortTurn.mockClear();
 	useLive.setState({ sessions: {} });
 	useSessions.setState({ sessions: {} });
+	useTree.setState({ leaf: {} });
 });
 
 afterEach(cleanup);
 
 describe("SessionView open", () => {
+	it.each(["catalog", "settlement"])("opens new history only after %s confirms the file", async (source) => {
+		const meta = { id: SID, file: "/tmp/new-conversation.jsonl", status: "working", live: true } as const;
+		useSessions.setState({ sessions: { [SID]: { ...meta, historyPending: true } as never } });
+		const first = userItem("first", "the first prompt");
+		h.getTranscriptWindow.mockResolvedValue({ items: [first], nextOffset: 40, tailId: "first" });
+		h.getSessionMeta.mockResolvedValue(meta);
+
+		render(<SessionView sessionId={SID} />);
+		expect(h.getTranscriptWindow).not.toHaveBeenCalled();
+		expect(h.getTranscript).not.toHaveBeenCalled();
+		expect(h.gitSessionTurns).not.toHaveBeenCalled();
+
+		act(() => {
+			if (source === "catalog") {
+				useSessions.getState().upsert([meta as never]);
+			} else {
+				// The complete first turn crosses the store in a single React batch.
+				useLive.getState().reduceFrame({ sessionId: SID, frame: { type: "agent_start" } });
+				useLive.getState().reduceFrame({ sessionId: SID, frame: { type: "agent_end" } });
+			}
+		});
+
+		await waitFor(() => expect(useLive.getState().sessions[SID]?.items).toEqual([first]));
+		expect(h.getTranscriptWindow).toHaveBeenCalledTimes(1);
+		expect(h.gitSessionTurns).toHaveBeenCalledExactlyOnceWith(meta.file);
+	});
+
+	it("shows a history read error without dropping cached rows and retries the window", async () => {
+		const old = userItem("cached", "already readable");
+		const fresh = userItem("fresh", "after retry");
+		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/existing.jsonl", status: "idle" } as never } });
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), items: [old], nextOffset: 10 } } });
+		h.getTranscriptWindow.mockRejectedValueOnce("session not found: s1")
+			.mockResolvedValueOnce({ items: [old, fresh], nextOffset: 20, tailId: "fresh" });
+
+		render(<SessionView sessionId={SID} />);
+		const retry = await screen.findByRole("button", { name: "session not found: s1" });
+		expect(useLive.getState().sessions[SID].items).toEqual([old]);
+		expect(useSessions.getState().sessions[SID]).toBeDefined();
+		fireEvent.click(retry);
+		await waitFor(() => expect(useLive.getState().sessions[SID].items).toEqual([old, fresh]));
+		expect(screen.queryByRole("button", { name: "session not found: s1" })).toBeNull();
+	});
+
 	it("uses the latest history window for a persisted regular desktop conversation", async () => {
 		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/conversation.jsonl", status: "idle" } as never } });
 		const recent = userItem("recent", "latest visible message");
@@ -86,6 +144,42 @@ describe("SessionView open", () => {
 		expect(h.getTranscriptWindow).toHaveBeenCalledWith(SID, null, null, null, { fastTail: true });
 		expect(h.getTranscript).not.toHaveBeenCalled();
 		expect(useLive.getState().sessions[SID]?.historyWindow?.olderCursor).toEqual(olderCursor);
+	});
+
+	it.each(["latest", "oldest"])("handles live leaf %s after trimming the journal tail", async (leafId) => {
+		const oldest = userItem("oldest", "older than the resident window");
+		const recent = userItem("recent", "still in the resident window", "oldest");
+		const latest = userItem("latest", "trimmed from the bottom", "recent");
+		const entries = [oldest, recent, latest];
+		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/conversation.jsonl", status: "idle" } as never } });
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		h.getTranscriptWindow.mockResolvedValue({
+			items: [recent, latest], nextOffset: 40, tailId: "latest",
+			olderCursor: { beforeOffset: 20, snapshotOffset: 40, stamp: "hash" },
+			snapshot: { offset: 40, stamp: "hash" }, reset: false, requiresFull: false,
+			statsItems: [{ id: "oldest", kind: "user", ts: "2026-01-01T00:00:00Z" }],
+		});
+		h.getTranscript.mockResolvedValue({ items: entries, nextOffset: 40, tailId: "latest", reset: false });
+		let resolveLeaf!: (data: { entries: typeof entries; leafId: string }) => void;
+		h.getEntryIds.mockReturnValue(new Promise((resolve) => { resolveLeaf = resolve; }));
+
+		render(<SessionView sessionId={SID} />);
+		await waitFor(() => expect(useLive.getState().sessions[SID]?.items).toEqual([recent, latest]));
+		act(() => {
+			expect(trimTranscriptWindow(SID, { side: "bottom", keepItemEnd: 1, lastKeptItemId: "recent", trimmedPx: 0 })).toBe(true);
+		});
+		await act(async () => { resolveLeaf({ entries, leafId }); });
+
+		expect(useTree.getState().leaf[SID]).toBe(leafId);
+		const live = useLive.getState().sessions[SID];
+		if (leafId === "latest") {
+			expect(h.getTranscript).not.toHaveBeenCalled();
+			expect(live.items).toEqual([recent]);
+			expect(live.historyWindow?.newerCursor?.afterId).toBe("recent");
+		} else {
+			expect(h.getTranscript).toHaveBeenCalledTimes(1);
+			expect(live.items).toEqual(entries);
+		}
 	});
 
 	it("keeps existing items and a pending echo when stale history arrives", async () => {

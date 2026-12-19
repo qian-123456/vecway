@@ -243,7 +243,6 @@ export default defineMessages({
 			resendCancel: "取消",
 		},
 		sessionView: {
-			draftExpired: "这个草稿的后台会话已失效，已从列表移除",
 			refreshHistoryFailed: "刷新会话记录失败: {error}",
 			loadOlderHistory: "加载更早的消息",
 			loadingOlderHistory: "正在加载更早的消息",
@@ -537,7 +536,6 @@ export default defineMessages({
 			resendCancel: "Cancel",
 		},
 		sessionView: {
-			draftExpired: "The background session for this draft has expired and was removed from the list",
 			refreshHistoryFailed: "Failed to refresh session history: {error}",
 			loadOlderHistory: "Load older messages",
 			loadingOlderHistory: "Loading older messages",

@@ -197,6 +197,9 @@ pub struct SessionMeta {
     pub tool: String,
     /// Absolute jsonl path.
     pub file: String,
+    /// A live session whose destination file has not been written yet.
+    #[serde(default)]
+    pub history_pending: bool,
     pub cwd: String,
     /// custom_name ?? title slot ?? first user message (truncated) ?? "未命名".
     pub title: String,
@@ -590,14 +593,21 @@ pub struct TranscriptWindowDelta {
     pub tail_id: Option<String>,
 }
 
-/// Only the fields consumed by whole-session statistics; no message bodies,
-/// reasoning, attachments, tool arguments, or tool result bodies.
+/// Whole-session statistics and bounded navigation snippets. No reasoning,
+/// attachments, tool arguments, or tool result bodies.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptStatsItem {
     pub id: String,
     pub kind: TranscriptKind,
     pub ts: String,
+    /// Original input time, not the later journal append time of a queued message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_submitted_at: Option<i64>,
+    /// Present for visible questions (empty for image-only) and the first
+    /// displayable assistant text of a turn. Hidden users remain stats-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2453,6 +2463,8 @@ pub enum FrontendDiagnosticEvent {
     IpcFinished,
     #[serde(rename = "frontend.error")]
     Error,
+    #[serde(rename = "frontend.reading_changed")]
+    ReadingChanged,
     #[serde(rename = "frontend.state_reconciled")]
     StateReconciled,
     #[serde(rename = "frontend.process_observed")]
@@ -2477,6 +2489,13 @@ pub enum FrontendDiagnosticSource {
     StateReconcile,
     ProcessObserved,
     Reconnect,
+    Restore,
+    Layout,
+    History,
+    Follow,
+    Jump,
+    Stream,
+    Compaction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2586,6 +2605,14 @@ pub struct FrontendDiagnosticInput {
     /// At most eight LF-separated relative file:line:column locations, <=2 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alive: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

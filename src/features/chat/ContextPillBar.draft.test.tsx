@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as IpcModule from "../../lib/ipc";
 import { usePendingSession } from "../sessions/pendingSession";
+import type * as NewSessionModule from "../sessions/newSession";
 import { ContextPillBar } from "./ContextPillBar";
 
 const DRAFT = "local-draft:pill-1";
@@ -12,6 +13,7 @@ const DRAFT = "local-draft:pill-1";
 const h = vi.hoisted(() => ({
 	prewarm: vi.fn(async (_id: string) => "real-9"),
 	bash: vi.fn(async (_id: string, _cmd: string) => ""),
+	openWorktree: vi.fn(async (_path: string) => {}),
 }));
 
 vi.mock("../../lib/ipc", async (importOriginal) => {
@@ -20,10 +22,16 @@ vi.mock("../../lib/ipc", async (importOriginal) => {
 		...orig,
 		gitBadge: vi.fn(async () => ({ branch: "omp/bug-fix" })),
 		gitRepoRoot: vi.fn(async () => "/tmp/proj"),
-		gitListBranchesDetailed: vi.fn(async () => [{ name: "main", displayName: "main", isRemote: false }]),
-		gitListWorktrees: vi.fn(async () => []),
+		gitListBranchesDetailed: vi.fn(async () => [
+			{ name: "main", displayName: "main", isRemote: false },
+			{ name: "busy", displayName: "busy", isRemote: false, worktreePath: "/tmp/proj/.worktrees/busy" },
+		]),
 	};
 });
+vi.mock("../sessions/newSession", async (importOriginal) => ({
+	...(await importOriginal<typeof NewSessionModule>()),
+	startSessionInWorktree: h.openWorktree,
+}));
 vi.mock("../sessions/draftSession", () => ({ prewarmDraft: h.prewarm }));
 vi.mock("./sessionShell", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./sessionShell")>()),
@@ -43,6 +51,7 @@ beforeEach(() => {
 	localStorage.clear();
 	h.prewarm.mockClear();
 	h.bash.mockClear();
+	h.openWorktree.mockClear();
 	usePendingSession.setState({
 		drafts: {
 			[DRAFT]: {
@@ -64,6 +73,15 @@ describe("ContextPillBar on a local draft", () => {
 		mount();
 		expect(await screen.findByText("omp/bug-fix")).toBeTruthy();
 		expect(h.prewarm).not.toHaveBeenCalled();
+	});
+
+	it("opens the checkout holding the selected branch instead of changing this draft", async () => {
+		mount();
+		fireEvent.click(await screen.findByText("omp/bug-fix"));
+		fireEvent.click(await screen.findByText("busy"));
+		expect(h.openWorktree).toHaveBeenCalledWith("/tmp/proj/.worktrees/busy");
+		expect(h.prewarm).not.toHaveBeenCalled();
+		expect(h.bash).not.toHaveBeenCalled();
 	});
 
 	it("checkout resolves the draft's retained session before running git", async () => {

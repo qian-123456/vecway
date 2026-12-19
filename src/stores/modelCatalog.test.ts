@@ -152,6 +152,46 @@ describe("useModelCatalog", () => {
 		expect(store.getState().models).toEqual([OPUS, HAIKU]);
 	});
 
+	it("reuses only a recent in-memory success on passive opens, never the persisted snapshot", async () => {
+		storage[KEY] = JSON.stringify([OPUS]);
+		const store = await loadStore();
+		listModels.mockResolvedValueOnce([HAIKU]).mockResolvedValueOnce([OPUS]);
+		const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+		try {
+			await store.getState().refresh("if-stale");
+			clock.mockReturnValue(30_100);
+			await store.getState().refresh("if-stale");
+			expect(listModels).toHaveBeenCalledOnce();
+			expect(store.getState().models).toEqual([HAIKU]);
+			clock.mockReturnValue(60_100);
+			await store.getState().refresh("if-stale");
+			expect(store.getState().models).toEqual([OPUS]);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("bypasses a fresh result for provider changes and retries a failed read on the next open", async () => {
+		const store = await loadStore();
+		listModels.mockResolvedValueOnce([OPUS]).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([HAIKU]);
+		await store.getState().refresh("if-stale");
+		await store.getState().refresh(["anthropic"]);
+		expect(store.getState()).toMatchObject({ models: [], status: "stale" });
+		await store.getState().refresh("if-stale");
+		expect(store.getState()).toMatchObject({ models: [HAIKU], status: "unverified" });
+	});
+
+	it("starts one online discovery even when an ordinary read is already pending", async () => {
+		const store = await loadStore();
+		listModels.mockResolvedValueOnce([OPUS]).mockResolvedValueOnce([HAIKU]);
+		const ordinary = store.getState().refresh("if-stale");
+		const online = store.getState().refreshOnline();
+		const joined = store.getState().refreshOnline();
+		expect(listModels.mock.calls).toEqual([[false], [true]]);
+		await Promise.all([ordinary, online, joined]);
+		expect(store.getState()).toMatchObject({ models: [HAIKU], unavailable: [], loading: false });
+	});
+
 	it("retains last-known rows for reference on failure, but honors a successful empty result", async () => {
 		storage[KEY] = JSON.stringify([OPUS]);
 		const store = await loadStore();

@@ -13,22 +13,27 @@ const READ_LIMIT = 4 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const COMMAND = /^[a-z][a-z0-9_]{0,63}$/;
-const EVENTS = new Set(`app.started app.exit app.startup_failed app.panic diagnostics.health rpc.lifecycle rpc.command_started rpc.command_finished rpc.invoke_started rpc.invoke_finished rpc.spawn_started rpc.spawn_ready rpc.spawn_failed rpc.io_failed rpc.protocol_invalid rpc.stdout_closed rpc.resume_started rpc.resume_finished frontend.ipc_started frontend.ipc_finished frontend.error frontend.state_reconciled frontend.process_observed frontend.reconnect_started frontend.reconnect_finished`.split(' '));
+const EVENTS = new Set(`app.started app.exit app.startup_failed app.panic diagnostics.health backend.slow_phase rpc.lifecycle rpc.command_started rpc.command_finished rpc.invoke_started rpc.invoke_finished rpc.spawn_started rpc.spawn_ready rpc.spawn_failed rpc.io_failed rpc.protocol_invalid rpc.stdout_closed rpc.resume_started rpc.resume_finished frontend.ipc_started frontend.ipc_finished frontend.error frontend.reading_changed frontend.state_reconciled frontend.process_observed frontend.reconnect_started frontend.reconnect_finished`.split(' '));
 const CODES = new Set(`invalid_command not_live process_not_running stdin_closed command_timeout response_channel_closed upstream_rejected spawn_failed startup_timeout protocol_invalid io_permission_denied io_not_found io_other cwd_missing session_held unexpected_error js_error promise_rejection resource_load_error`.split(' '));
-const SOURCES = new Set(`bootstrap root_boundary app_boundary aside_boundary window_error unhandled_rejection resource_error ipc state_reconcile process_observed reconnect startup rpc stdin stdout explicit_stop app_shutdown startup_missing_session_id registration_replacement external_writer_conflict explicit_restart privacy_refresh idle_suspension unused_draft_release spawn_aborted process_exit`.split(' '));
-const RPC_COMMANDS = new Set(`prompt steer follow_up abort abort_and_prompt abort_and_restore_queue compact handoff get_state get_subagents negotiate new_session other`.split(' '));
+const SOURCES = new Set(`bootstrap root_boundary app_boundary aside_boundary window_error unhandled_rejection resource_error ipc state_reconcile process_observed reconnect startup rpc stdin stdout other explicit_stop app_shutdown startup_missing_session_id registration_replacement external_writer_conflict explicit_restart privacy_refresh idle_suspension unused_draft_release spawn_aborted process_exit`.split(' '));
+const READING_SOURCES = new Set('restore layout history follow jump stream compaction'.split(' '));
+const ERROR_KINDS = new Set('TypeError ReferenceError RangeError SyntaxError URIError EvalError AggregateError DOMException AbortError ResizeObserverLoop ScriptError Error other'.split(' '));
+const RPC_COMMANDS = new Set(`prompt steer follow_up abort abort_and_prompt abort_and_restore_queue compact handoff get_state get_subagents get_entries get_tree get_available_commands get_messages set_session_name negotiate new_session other`.split(' '));
+const SLOW_COMMANDS = new Set('git_list_worktrees list_models omp_usage_report activity_usage'.split(' '));
+const SLOW_PHASES = new Set('queue cache scan git status cli parse database aggregate network read wait refresh'.split(' '));
+const PROTOCOL_PHASES = new Set(['oversized', 'parse', 'reassembly']);
+const PHASES = new Set('validate dispatch response spawn ready negotiate get_state subscription new_session ensure_dirs database global_workspace tauri_setup tauri_build read write eof'.split(' '));
 const ENUMS = {
-  phase: new Set('validate dispatch response spawn ready negotiate get_state subscription new_session ensure_dirs database global_workspace tauri_setup tauri_build read write eof'.split(' ')),
+  errorKind: ERROR_KINDS,
   outcome: new Set('ok error reused resumed observed'.split(' ')),
   code: CODES,
   upstreamCode: new Set(['session_busy', 'other']),
-  source: SOURCES,
   exitIntent: new Set(['stop', 'restart', 'other']),
 };
 const BOOLEANS = ['alive', 'streaming', 'settled', 'asyncWork', 'shutdownRequested', 'debugBuild'];
 const NUMBERS = ['durationMs', 'subagents', 'pendingUi', 'pendingCommands', 'removedRows', 'droppedEvents', 'writeFailures', 'rejectedEvents'];
 const UINTS = ['childPid', 'sourceLine', 'sourceColumn'];
-const CONTEXT = new Set(['rpc.lifecycle', 'rpc.stdout_closed', 'frontend.state_reconciled', 'frontend.process_observed', 'frontend.reconnect_started', 'frontend.reconnect_finished']);
+const CONTEXT = new Set(['rpc.lifecycle', 'rpc.stdout_closed', 'frontend.reading_changed', 'frontend.state_reconciled', 'frontend.process_observed', 'frontend.reconnect_started', 'frontend.reconnect_finished']);
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const uint = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 0xffffffff;
 const iso = (s) => {
@@ -37,15 +42,15 @@ const iso = (s) => {
   return Number.isFinite(n) && new Date(n).toISOString().slice(0, 19) === s.slice(0, 19);
 };
 function sourcePath(s) {
-  return typeof s === 'string' && Buffer.byteLength(s) <= 512 && /^(?:src\/|src-tauri\/|assets\/)[A-Za-z0-9_./@-]+$/.test(s)
+  return s === 'index.html' || typeof s === 'string' && Buffer.byteLength(s) <= 512 && /^(?:(?:src\/|src-tauri\/)[A-Za-z0-9_./@+-]+|assets\/[\w.-]+\.m?js)$/.test(s)
     && !s.split('/').some((p) => p === '..' || p === '.' || p === '');
 }
 function frames(s) {
   if (typeof s !== 'string' || Buffer.byteLength(s) > 2048) return false;
   const rows = s.split('\n');
   return rows.length <= 8 && rows.every((row) => {
-    const m = /^(.*):([1-9]\d{0,8}):([1-9]\d{0,8})$/.exec(row);
-    return m && sourcePath(m[1]);
+    const m = /^(.*):([1-9]\d{0,9}):([1-9]\d{0,9})$/.exec(row);
+    return m && uint(Number(m[2])) && uint(Number(m[3])) && sourcePath(m[1]);
   });
 }
 
@@ -69,6 +74,25 @@ function project(raw) {
     || !set('requestId', (v) => typeof v === 'string' && /^req_\d{1,20}$/.test(v))
     || !set('sourceFile', sourcePath) || !set('frames', frames)
     || !set('command', (v) => typeof v === 'string' && (f.event === 'rpc.command_started' || f.event === 'rpc.command_finished' ? RPC_COMMANDS.has(v) : COMMAND.test(v)))) return { error: 'invalidRecords' };
+  if (f.event === 'backend.slow_phase') {
+    if (f.source !== 'performance' || !SLOW_COMMANDS.has(f.command) || !SLOW_PHASES.has(f.phase)
+      || !(f.durationMs >= 500)) return { error: 'invalidRecords' };
+    e.source = f.source;
+    e.phase = f.phase;
+  } else {
+    const sources = f.event === 'frontend.reading_changed' ? READING_SOURCES : SOURCES;
+    const phases = f.event === 'rpc.protocol_invalid' ? PROTOCOL_PHASES : PHASES;
+    if (!set('source', (v) => sources.has(v))
+      || !set('phase', (v) => phases.has(v) || (f.event === 'rpc.command_finished' && v === 'cancelled'))) return { error: 'invalidRecords' };
+  }
+  if (f.event === 'frontend.reading_changed') {
+    if (!e.source || !e.sessionId || typeof f.following !== 'boolean'
+      || ![f.before, f.after].every((v) => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647)) return { error: 'invalidRecords' };
+    e.before = f.before;
+    e.after = f.after;
+    e.following = f.following;
+  }
+  if (f.event === 'diagnostics.health' && !set('heartbeatSeconds', (v) => v === 300)) return { error: 'invalidRecords' };
   for (const [key, values] of Object.entries(ENUMS)) if (!set(key, (v) => values.has(v))) return { error: 'invalidRecords' };
   for (const key of BOOLEANS) if (!set(key, (v) => typeof v === 'boolean')) return { error: 'invalidRecords' };
   for (const key of NUMBERS) if (!set(key, (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER && (key === 'durationMs' || Number.isInteger(v)))) return { error: 'invalidRecords' };
@@ -79,10 +103,10 @@ function project(raw) {
     if (raw.span.operationId !== undefined) e.operationId = raw.span.operationId.toLowerCase();
   }
   if (e.sessionId) e.sessionId = e.sessionId.toLowerCase();
-  if (f.event === 'app.started') {
-    if (!set('appVersion', (v) => typeof v === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[A-Za-z0-9.-]{1,40})?$/.test(v))
-      || !set('executableModifiedAt', (v) => iso(v) || (Number.isSafeInteger(v) && v >= 0))) return { error: 'invalidRecords' };
+  if (f.event === 'app.started' || f.event === 'frontend.error') {
+    if (!set('appVersion', (v) => typeof v === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[A-Za-z0-9.-]{1,40})?$/.test(v))) return { error: 'invalidRecords' };
   }
+  if (f.event === 'app.started' && !set('executableModifiedAt', (v) => iso(v) || (Number.isSafeInteger(v) && v >= 0))) return { error: 'invalidRecords' };
   return { event: e };
 }
 
@@ -274,7 +298,7 @@ function summarize(events) {
   const issues = new Map();
   for (const group of operations.values()) {
     const evidence = [...group].sort(primary)[0];
-    const key = JSON.stringify([evidence.event, evidence.code, evidence.command, evidence.sourceFile, evidence.sourceLine, evidence.sourceColumn]);
+    const key = JSON.stringify([evidence.event, evidence.code, evidence.command, evidence.phase, evidence.errorKind, evidence.appVersion, evidence.sourceFile, evidence.sourceLine, evidence.sourceColumn]);
     let issue = issues.get(key);
     const times = group.map((e) => e.timestamp).sort((a, b) => Date.parse(a) - Date.parse(b));
     if (!issue) {
@@ -387,16 +411,28 @@ export async function queryDiagnostics(options = {}) {
   // record describes another run or an app that has already exited.
   const recent = all.filter((e) => !opts.run || e.appRunId === opts.run).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   const latest = recent.at(-1);
-  const health = [...recent].reverse().find((e) => e.event === 'diagnostics.health' && e.appRunId === latest?.appRunId && opts.now - Date.parse(e.timestamp) <= 60000 && opts.now >= Date.parse(e.timestamp));
+  const health = recent.findLast((e) => e.event === 'diagnostics.health' && e.appRunId === latest?.appRunId
+    && opts.now >= Date.parse(e.timestamp));
   const exited = latest && recent.some((e) => e.event === 'app.exit' && e.appRunId === latest.appRunId);
-  if (health && !exited && ['droppedEvents', 'writeFailures', 'rejectedEvents'].every((key) => health[key] !== undefined)) result.health = { status: 'observed', observedAt: health.timestamp, appRunId: health.appRunId, droppedEvents: health.droppedEvents, writeFailures: health.writeFailures, rejectedEvents: health.rejectedEvents };
+  if (health) {
+    // A historical loss is still evidence after exit, not proof that the run
+    // is live. These cumulative counters must not be summed across heartbeats.
+    if (health.droppedEvents) warn(result, 'run_dropped_events');
+    if (health.writeFailures) warn(result, 'run_write_failures');
+    if (health.rejectedEvents) warn(result, 'run_rejected_events');
+    const fresh = opts.now - Date.parse(health.timestamp) <= ((health.heartbeatSeconds ?? 30) + 30) * 1000;
+    if (fresh && !exited && ['droppedEvents', 'writeFailures', 'rejectedEvents'].every((key) => health[key] !== undefined)) {
+      result.health = { status: 'observed', observedAt: health.timestamp, appRunId: health.appRunId,
+        droppedEvents: health.droppedEvents, writeFailures: health.writeFailures, rejectedEvents: health.rejectedEvents };
+    }
+  }
   if (opts.command === 'trace') {
     const evidence = trace(scoped, opts, result);
     if (all.length && !evidence.length) result.coverage.status = 'no_matches';
     applyLimit(result, 'events', evidence, opts.limit);
   } else {
     applyLimit(result, 'issues', summarize(scoped), opts.limit);
-    const slow = scoped.filter((e) => !failure(e) && e.durationMs >= 2000).sort((a, b) => b.durationMs - a.durationMs || compare(b, a));
+    const slow = scoped.filter((e) => !failure(e) && (e.event === 'backend.slow_phase' || e.durationMs >= 2000)).sort((a, b) => b.durationMs - a.durationMs || compare(b, a));
     const context = scoped.filter((e) => !failure(e) && CONTEXT.has(e.event) && !(e.durationMs >= 2000)).sort((a, b) => compare(b, a));
     result.omitted.events += Math.max(0, context.length - 10);
     applyLimit(result, 'events', [...slow, ...context.slice(0, 10)], Math.max(0, opts.limit - result.issues.length));

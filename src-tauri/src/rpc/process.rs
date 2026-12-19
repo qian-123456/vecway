@@ -53,16 +53,89 @@ static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 #[derive(Default)]
 pub struct PendingMap {
     map: parking_lot::Mutex<HashMap<String, PendingReply>>,
+    compaction_tail: parking_lot::Mutex<Option<CompactionBarrier>>,
 }
 
 struct PendingReply {
-    sender: oneshot::Sender<Value>,
+    sender: Option<oneshot::Sender<Value>>,
     mode: ReplyMode,
+    compaction: Option<oneshot::Sender<tokio::time::Instant>>,
+}
+
+impl PendingReply {
+    fn complete_compaction(&mut self) {
+        if let Some(completion) = self.compaction.take() {
+            let _ = completion.send(tokio::time::Instant::now());
+        }
+    }
+}
+
+type CompactionBarrier = watch::Receiver<Option<tokio::time::Instant>>;
+
+#[derive(Clone)]
+struct ResponseDeadline {
+    dispatched_at: tokio::time::Instant,
+    predecessor: Option<CompactionBarrier>,
+    budget: Duration,
+}
+
+impl ResponseDeadline {
+    async fn starts_at(&mut self) -> tokio::time::Instant {
+        // The barrier publishes the actual response time, not when this waiter
+        // happened to wake up. A later compact never extends this deadline.
+        let mut start = self.dispatched_at;
+        if let Some(previous) = &mut self.predecessor {
+            if let Ok(completed) = previous.wait_for(Option::is_some).await {
+                start = start.max(completed.unwrap());
+            }
+        }
+        start
+    }
+
+    async fn elapsed(&mut self) -> tokio::time::Instant {
+        let deadline = self.starts_at().await + self.budget;
+        tokio::time::sleep_until(deadline).await;
+        deadline
+    }
+
+    async fn response(mut self, mut reply: oneshot::Receiver<Value>) -> Result<Value, String> {
+        tokio::select! {
+            biased;
+            response = &mut reply => response.map_err(|_| "response channel dropped".into()),
+            _ = self.elapsed() => Err("command timed out".into()),
+        }
+    }
+}
+
+fn command_response_budget(command: &Value) -> Duration {
+    match command["type"].as_str() {
+        Some("compact" | "handoff") => LONG_CMD_TIMEOUT,
+        _ => CMD_TIMEOUT,
+    }
+}
+
+fn uses_upstream_serial_tail(command: &Value) -> bool {
+    // Match OMP RpcInputDispatcher's BACKGROUND_COMMANDS. E.g. prompt and
+    // handoff also run in the background, but *start* through the serial tail.
+    !matches!(
+        command["type"].as_str(),
+        Some(
+            "bash"
+                | "predict_word"
+                | "live_start"
+                | "live_connect"
+                | "btw_cancel"
+                | "abort_branch_summary"
+        )
+    )
 }
 
 enum ReplyMode {
     Full,
     EntryIds,
+    Tree,
+    /// Desktop polls consume the state via the event, not the invoke result.
+    StateAck,
     IdeaPrompt,
     /// An acknowledged withdrawal invalidates the removed prompt's completion ticket.
     Withdrawal(String),
@@ -70,14 +143,24 @@ enum ReplyMode {
 
 impl PendingMap {
     pub fn insert(&self, id: String) -> oneshot::Receiver<Value> {
-        self.insert_with_mode(id, ReplyMode::Full)
+        self.insert_with_mode(id, ReplyMode::Full, None)
     }
 
-    fn insert_with_mode(&self, id: String, mode: ReplyMode) -> oneshot::Receiver<Value> {
+    fn insert_with_mode(
+        &self,
+        id: String,
+        mode: ReplyMode,
+        compaction: Option<oneshot::Sender<tokio::time::Instant>>,
+    ) -> oneshot::Receiver<Value> {
         let (tx, rx) = oneshot::channel();
-        self.map
-            .lock()
-            .insert(id, PendingReply { sender: tx, mode });
+        self.map.lock().insert(
+            id,
+            PendingReply {
+                sender: Some(tx),
+                mode,
+                compaction,
+            },
+        );
         rx
     }
 
@@ -91,9 +174,12 @@ impl PendingMap {
     /// actually awaiting a response (and outside the map lock).
     fn resolve_with(&self, id: &str, make_value: impl FnOnce(ReplyMode) -> Value) -> bool {
         let reply = self.map.lock().remove(id);
-        if let Some(reply) = reply {
-            let _ = reply.sender.send(make_value(reply.mode));
-            return true;
+        if let Some(mut reply) = reply {
+            reply.complete_compaction();
+            if let Some(sender) = reply.sender {
+                let _ = sender.send(make_value(reply.mode));
+                return true;
+            }
         }
         false
     }
@@ -102,16 +188,40 @@ impl PendingMap {
         self.map.lock().remove(id);
     }
 
+    fn cancel_command(&self, id: &str) {
+        let mut map = self.map.lock();
+        if let Some(reply) = map.get_mut(id).filter(|reply| reply.compaction.is_some()) {
+            // If the writer has taken this compact, OMP may still be running it.
+            // Preserve its transport correlation, not the cancelled caller.
+            reply.sender = None;
+        } else {
+            map.remove(id);
+        }
+    }
+
+    fn finish_compaction(&self, id: &str) {
+        let mut map = self.map.lock();
+        if let Some(reply) = map.get_mut(id) {
+            reply.complete_compaction();
+            if reply.sender.is_none() {
+                map.remove(id);
+            }
+        }
+    }
+
     /// Fail every outstanding request (process exit / stdin closed).
     pub fn fail_all(&self, msg: &str) {
         let pending = std::mem::take(&mut *self.map.lock());
-        for (id, reply) in pending {
-            let _ = reply.sender.send(json!({
-                "id": id,
-                "type": "response",
-                "success": false,
-                "error": msg,
-            }));
+        for (id, mut reply) in pending {
+            reply.complete_compaction();
+            if let Some(sender) = reply.sender {
+                let _ = sender.send(json!({
+                    "id": id,
+                    "type": "response",
+                    "success": false,
+                    "error": msg,
+                }));
+            }
         }
     }
 
@@ -140,48 +250,22 @@ pub(crate) struct StdinMessage {
     /// future) so the stdin writer skips timed-out commands instead of sending
     /// them late.
     pub(crate) cancelled: Option<Arc<AtomicBool>>,
+    compaction_id: Option<String>,
 }
 
 impl StdinMessage {
     pub(crate) fn new(line: String, cancelled: Option<Arc<AtomicBool>>) -> Self {
-        Self { line, cancelled }
+        Self {
+            line,
+            cancelled,
+            compaction_id: None,
+        }
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
-    }
-}
-
-struct CancelOnDrop {
-    cancelled: Arc<AtomicBool>,
-    armed: bool,
-}
-
-impl CancelOnDrop {
-    fn new(cancelled: Arc<AtomicBool>) -> Self {
-        Self {
-            cancelled,
-            armed: true,
-        }
-    }
-
-    fn cancel_now(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.armed = false;
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancelled.store(true, Ordering::Release);
-        }
     }
 }
 
@@ -606,20 +690,31 @@ pub(crate) fn automation_status_from_frame(frame: &Value) -> Option<Value> {
     }
 }
 
-/// Project from the borrowed OMP frame before the pending reply takes ownership.
-fn entry_ids_response(frame: &Value) -> Value {
+/// Keep the complete branch topology without copying messages or building a
+/// recursive `children` graph that exceeds JSON's depth limit on long sessions.
+fn entry_index_response(frame: &Value, tree: bool) -> Value {
     let Some(entries) = frame["data"]["entries"].as_array() else {
-        return frame.clone();
+        return json!({
+            "type":"response", "id":frame["id"], "success":false,
+            "error":"invalid get_entries response"
+        });
     };
     let ids = entries
         .iter()
-        .map(|entry| json!({"id": entry["id"]}))
+        .map(|entry| {
+            if tree {
+                json!({"id": entry["id"], "parentId": entry["parentId"]})
+            } else {
+                json!({"id": entry["id"]})
+            }
+        })
         .collect();
     let mut response = json!({
-        "type": "response", "id": frame["id"], "command": frame["command"], "success": true,
+        "type": "response", "id": frame["id"], "success": true,
+        "command": if tree { "get_tree" } else { "get_entries" },
         "data": {"leafId": frame["data"]["leafId"]}
     });
-    response["data"]["entries"] = Value::Array(ids);
+    response["data"][if tree { "tree" } else { "entries" }] = Value::Array(ids);
     response
 }
 
@@ -647,8 +742,13 @@ pub(crate) fn apply_frame(handle: &SessionHandle, frame: &Value) {
             if let Some(id) = frame.get("id").and_then(Value::as_str) {
                 handle.pending.resolve_with(id, |mode| {
                     match mode {
-                        ReplyMode::EntryIds if frame["success"] == true => {
-                            return entry_ids_response(frame);
+                        ReplyMode::EntryIds | ReplyMode::Tree if frame["success"] == true => {
+                            return entry_index_response(frame, matches!(mode, ReplyMode::Tree));
+                        }
+                        ReplyMode::StateAck if frame["success"] == true => {
+                            return json!({
+                                "type":"response", "command":"get_state", "id":id, "success":true
+                            });
                         }
                         ReplyMode::Withdrawal(request)
                             if frame["success"] == true && frame["data"]["removed"] == true =>
@@ -1154,8 +1254,12 @@ fn io_code(error: &std::io::Error) -> &'static str {
     }
 }
 
-/// Only request boundaries inherit their caller's operation; background IO never does.
-struct CommandObservation {
+/// Owns both correlations until the command completes. A caller can disappear
+/// at any await (e.g. HTTP disconnect), without ever running `finished`.
+struct CommandObservation<'a> {
+    handle: &'a Arc<SessionHandle>,
+    cancelled: Option<Arc<AtomicBool>>,
+    prompt_result: Option<oneshot::Receiver<Value>>,
     started: Instant,
     command: &'static str,
     polling: bool,
@@ -1165,10 +1269,13 @@ struct CommandObservation {
     upstream_code: Option<&'static str>,
 }
 
-impl CommandObservation {
-    fn new(command: &Value) -> Self {
+impl<'a> CommandObservation<'a> {
+    fn new(handle: &'a Arc<SessionHandle>, command: &Value) -> Self {
         let name = command.get("type").and_then(Value::as_str).unwrap_or("");
         Self {
+            handle,
+            cancelled: None,
+            prompt_result: None,
             started: Instant::now(),
             command: diagnostics::command_name(name),
             polling: matches!(name, "get_state" | "get_subagents"),
@@ -1179,23 +1286,101 @@ impl CommandObservation {
         }
     }
 
-    fn event(&self, handle: &SessionHandle, name: &'static str) -> DiagnosticEvent {
-        let mut event = process_event(handle, name, "rpc");
+    fn event(&self, name: &'static str) -> DiagnosticEvent {
+        let mut event = process_event(self.handle, name, "rpc");
         event.command = Some(self.command.into());
         event.request_id = self.request_id.clone();
         event.phase = Some(self.phase.into());
         event
     }
 
-    fn dispatched(&mut self, handle: &SessionHandle, id: &str) {
-        self.phase = "dispatch";
-        self.request_id = Some(id.into());
-        if !self.polling {
-            diagnostics::emit(self.event(handle, "rpc.command_started"));
+    fn dispatch(
+        &mut self,
+        command: &mut Value,
+        mode: ReplyMode,
+        timeout_override: Option<Duration>,
+    ) -> Result<(oneshot::Receiver<Value>, ResponseDeadline), String> {
+        let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
+        command["id"] = json!(id);
+        if matches!(mode, ReplyMode::IdeaPrompt) {
+            self.prompt_result = Some(self.handle.prompt_results.insert(id.clone()));
         }
+        let (completion, compact_reply) = (command["type"] == "compact")
+            .then(oneshot::channel)
+            .unzip();
+        let predecessor = if timeout_override.is_none() && uses_upstream_serial_tail(command) {
+            self.handle
+                .pending
+                .compaction_tail
+                .lock()
+                .as_ref()
+                .filter(|barrier| barrier.borrow().is_none())
+                .cloned()
+        } else {
+            None
+        };
+        let rx = self
+            .handle
+            .pending
+            .insert_with_mode(id.clone(), mode, completion);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.cancelled = Some(cancelled.clone());
+        self.phase = "dispatch";
+        self.request_id = Some(id);
+        if !self.polling {
+            diagnostics::emit(self.event("rpc.command_started"));
+        }
+        // Exit and stdout drain do not wait for dispatch_lock. If they won
+        // before registration, there is no reader left to answer this id.
+        let dispatch = if self.handle.is_usable() {
+            let mut message = StdinMessage::new(command.to_string(), Some(cancelled));
+            if compact_reply.is_some() {
+                message.compaction_id = self.request_id.clone();
+            }
+            self.handle.enqueue_stdin(message)
+        } else {
+            Err("session process is not running".into())
+        };
+        if let Err(error) = dispatch {
+            if compact_reply.is_some() {
+                self.handle
+                    .pending
+                    .finish_compaction(self.request_id.as_deref().unwrap());
+            }
+            return Err(error);
+        }
+        let deadline = ResponseDeadline {
+            dispatched_at: tokio::time::Instant::now(),
+            predecessor,
+            budget: timeout_override.unwrap_or_else(|| command_response_budget(command)),
+        };
+        if let Some(reply) = compact_reply {
+            let (release, barrier) = watch::channel(None);
+            *self.handle.pending.compaction_tail.lock() = Some(barrier);
+            let mut deadline = deadline.clone();
+            let handle = Arc::downgrade(self.handle);
+            let id = self.request_id.clone().unwrap();
+            // Track the wire command even if the original requester disconnects.
+            // The same bounded response budget also caps this grace period.
+            tokio::spawn(async move {
+                let completed = tokio::select! {
+                    biased;
+                    response = reply => response.unwrap_or_else(|_| tokio::time::Instant::now()),
+                    deadline = deadline.elapsed() => deadline,
+                };
+                if let Some(handle) = handle.upgrade() {
+                    handle.pending.finish_compaction(&id);
+                }
+                // A compact skipped by the writer can complete before an
+                // earlier compact. Its followers still wait for that predecessor.
+                release.send_replace(Some(completed.max(deadline.starts_at().await)));
+            });
+        }
+        self.phase = "response";
+        Ok((rx, deadline))
     }
 
-    fn rejected(&mut self, handle: &SessionHandle, response: &Value) {
+    fn rejected(&mut self, response: &Value) {
         self.code = Some("upstream_rejected");
         self.upstream_code = response.get("code").and_then(Value::as_str).map(|code| {
             if code == "session_busy" {
@@ -1204,24 +1389,50 @@ impl CommandObservation {
                 "other"
             }
         });
-        // These are host-generated cancellation responses, not upstream failures.
-        if *handle.shutdown.borrow()
-            && matches!(
-                response.get("error").and_then(Value::as_str),
-                Some("session is stopping" | "spawn aborted")
-            )
-        {
-            self.code = None;
+        // Closing the transport generates host replies, not upstream refusals.
+        if *self.handle.shutdown.borrow() {
+            self.code = match response.get("error").and_then(Value::as_str) {
+                Some("session is stopping" | "spawn aborted") => None,
+                Some("session stdout closed" | "omp process exited") => Some("process_not_running"),
+                Some("session stdin closed") => Some("stdin_closed"),
+                _ => return,
+            };
             self.upstream_code = None;
         }
     }
 
-    fn finished(&self, handle: &SessionHandle, result: &Result<Value, String>) {
-        if self.polling && result.is_ok() && self.started.elapsed() < Duration::from_secs(2) {
-            return;
+    fn cancel(&mut self) {
+        if let Some(cancelled) = self.cancelled.take() {
+            cancelled.store(true, Ordering::Release);
+            let id = self.request_id.as_deref().unwrap();
+            self.handle.pending.cancel_command(id);
+            if self.prompt_result.take().is_some() {
+                self.handle.prompt_results.remove(id);
+            }
         }
-        let mut event = self.event(handle, "rpc.command_finished");
-        let cancelled = *handle.shutdown.borrow()
+    }
+
+    fn finished(mut self, result: &Result<Value, String>) -> Option<oneshot::Receiver<Value>> {
+        if result.is_err() {
+            self.cancel();
+        } else {
+            self.cancelled = None;
+            if self.prompt_result.is_some()
+                && result
+                    .as_ref()
+                    .is_ok_and(|response| response["data"]["agentInvoked"] == false)
+            {
+                self.handle
+                    .prompt_results
+                    .remove(self.request_id.as_deref().unwrap());
+                self.prompt_result = None;
+            }
+        }
+        if self.polling && result.is_ok() && self.started.elapsed() < Duration::from_secs(2) {
+            return None;
+        }
+        let mut event = self.event("rpc.command_finished");
+        let cancelled = *self.handle.shutdown.borrow()
             && result.as_ref().err().is_some_and(|error| {
                 matches!(error.as_str(), "session is stopping" | "spawn aborted")
             });
@@ -1248,6 +1459,21 @@ impl CommandObservation {
         event.upstream_code = self.upstream_code.map(str::to_owned);
         event.duration_ms = Some(self.started.elapsed().as_secs_f64() * 1000.0);
         diagnostics::emit(event);
+        self.prompt_result.take()
+    }
+}
+
+impl Drop for CommandObservation<'_> {
+    fn drop(&mut self) {
+        if self.cancelled.is_none() {
+            return;
+        }
+        self.cancel();
+        let mut event = self.event("rpc.command_finished");
+        event.phase = Some("cancelled".into());
+        event.outcome = Some("observed".into());
+        event.duration_ms = Some(self.started.elapsed().as_secs_f64() * 1000.0);
+        diagnostics::emit(event);
     }
 }
 
@@ -1258,6 +1484,8 @@ impl CommandObservation {
 /// pending correlation id, and enqueuing onto stdin. Releasing the lock before
 /// awaiting the response allows concurrent host commands (such as an abort or
 /// model switch) to be dispatched while a long command (e.g. `compact`) runs.
+/// Deadline grace does not hold this lock or delay writes, so OMP still
+/// accepts later input (including abort) in order during manual compaction.
 pub async fn send_command(handle: &Arc<SessionHandle>, command: Value) -> Result<Value, String> {
     send_command_inner(handle, command, None, None, ReplyMode::Full)
         .await
@@ -1269,11 +1497,18 @@ pub(super) async fn send_desktop_command(
     handle: &Arc<SessionHandle>,
     mut command: Value,
 ) -> Result<Value, String> {
-    if command["type"] != "get_entry_ids" {
-        return send_command(handle, command).await;
-    }
-    command["type"] = json!("get_entries");
-    send_command_inner(handle, command, None, None, ReplyMode::EntryIds)
+    let mode = match command["type"].as_str() {
+        Some("get_entry_ids") => {
+            command["type"] = json!("get_entries");
+            ReplyMode::EntryIds
+        }
+        Some("get_state") if command["eventOnly"] == true => {
+            command.as_object_mut().unwrap().remove("eventOnly");
+            ReplyMode::StateAck
+        }
+        _ => return send_command(handle, command).await,
+    };
+    send_command_inner(handle, command, None, None, mode)
         .await
         .map(|(response, _)| response)
 }
@@ -1315,13 +1550,16 @@ async fn send_command_inner(
     timeout_override: Option<Duration>,
     mut mode: ReplyMode,
 ) -> Result<(Value, Option<oneshot::Receiver<Value>>), String> {
-    let mut observation = CommandObservation::new(&command);
-    let mut prompt_result = None;
+    if command["type"] == "get_tree" {
+        command["type"] = json!("get_entries");
+        mode = ReplyMode::Tree;
+    }
+    let mut observation = CommandObservation::new(handle, &command);
     let result = async {
         if !command.is_object() {
             return Err("command must be a JSON object".into());
         }
-        let (id, rx, timeout, mut cancel_guard) = {
+        let (rx, deadline) = {
             let _dispatch = handle.dispatch_lock.lock().await;
             if !handle.is_usable() {
                 return Err("session process is not running".into());
@@ -1341,8 +1579,6 @@ async fn send_command_inner(
             {
                 return Err("自动化恢复运行中，暂不能执行此操作".into());
             }
-            let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
-            command["id"] = json!(id);
             if command["type"] == "remove_queued_message" {
                 if let Some(request) = command
                     .as_object_mut()
@@ -1352,21 +1588,7 @@ async fn send_command_inner(
                     mode = ReplyMode::Withdrawal(request);
                 }
             }
-            let track_prompt_result = matches!(mode, ReplyMode::IdeaPrompt);
-            let rx = handle.pending.insert_with_mode(id.clone(), mode);
-            if track_prompt_result {
-                prompt_result = Some((id.clone(), handle.prompt_results.insert(id.clone())));
-            }
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let cancel_guard = CancelOnDrop::new(cancelled.clone());
-            observation.dispatched(handle, &id);
-            if let Err(err) =
-                handle.enqueue_stdin(StdinMessage::new(command.to_string(), Some(cancelled)))
-            {
-                handle.pending.remove(&id);
-                return Err(err);
-            }
-            observation.phase = "response";
+            let (rx, deadline) = observation.dispatch(&mut command, mode, timeout_override)?;
             if matches!(
                 command.get("type").and_then(Value::as_str),
                 Some("abort" | "abort_and_prompt" | "abort_and_restore_queue")
@@ -1380,20 +1602,13 @@ async fn send_command_inner(
             ) {
                 handle.touch();
             }
-            let timeout = timeout_override.unwrap_or_else(|| {
-                match command.get("type").and_then(Value::as_str) {
-                    Some("compact" | "handoff") => LONG_CMD_TIMEOUT,
-                    _ => CMD_TIMEOUT,
-                }
-            });
-            (id, rx, timeout, cancel_guard)
+            (rx, deadline)
         };
 
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(resp)) => {
-                cancel_guard.disarm();
+        match deadline.response(rx).await {
+            Ok(resp) => {
                 if resp.get("success").and_then(Value::as_bool) == Some(false) {
-                    observation.rejected(handle, &resp);
+                    observation.rejected(&resp);
                     let msg = resp
                         .get("error")
                         .and_then(Value::as_str)
@@ -1409,32 +1624,11 @@ async fn send_command_inner(
                 }
                 Ok(resp)
             }
-            Ok(Err(_)) => {
-                cancel_guard.disarm();
-                Err("response channel dropped".into())
-            }
-            Err(_) => {
-                cancel_guard.cancel_now();
-                handle.pending.remove(&id);
-                Err("command timed out".into())
-            }
+            Err(error) => Err(error),
         }
     }
     .await;
-    observation.finished(handle, &result);
-    let receipt = prompt_result.and_then(|(id, rx)| {
-        if result.as_ref().is_ok_and(|response| {
-            response
-                .pointer("/data/agentInvoked")
-                .and_then(Value::as_bool)
-                != Some(false)
-        }) {
-            Some(rx)
-        } else {
-            handle.prompt_results.remove(&id);
-            None
-        }
-    });
+    let receipt = observation.finished(&result);
     result.map(|response| (response, receipt))
 }
 
@@ -1443,7 +1637,7 @@ pub(crate) async fn send_command_locked(
     handle: &Arc<SessionHandle>,
     mut command: Value,
 ) -> Result<Value, String> {
-    let mut observation = CommandObservation::new(&command);
+    let mut observation = CommandObservation::new(handle, &command);
     let result = async {
         if !command.is_object() {
             return Err("command must be a JSON object".into());
@@ -1451,19 +1645,7 @@ pub(crate) async fn send_command_locked(
         if !handle.is_usable() {
             return Err("session process is not running".into());
         }
-        let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
-        command["id"] = json!(id);
-        let rx = handle.pending.insert(id.clone());
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let mut cancel_guard = CancelOnDrop::new(cancelled.clone());
-        observation.dispatched(handle, &id);
-        if let Err(err) =
-            handle.enqueue_stdin(StdinMessage::new(command.to_string(), Some(cancelled)))
-        {
-            handle.pending.remove(&id);
-            return Err(err);
-        }
-        observation.phase = "response";
+        let (rx, deadline) = observation.dispatch(&mut command, ReplyMode::Full, None)?;
         // A long command may produce no inbound frames for minutes (`compact`),
         // so the send itself counts as activity for the idle reaper.
         // The suspender's internal probes are deliberately not user activity.
@@ -1473,15 +1655,10 @@ pub(crate) async fn send_command_locked(
         ) {
             handle.touch();
         }
-        let timeout = match command.get("type").and_then(Value::as_str) {
-            Some("compact" | "handoff") => LONG_CMD_TIMEOUT,
-            _ => CMD_TIMEOUT,
-        };
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(resp)) => {
-                cancel_guard.disarm();
+        match deadline.response(rx).await {
+            Ok(resp) => {
                 if resp.get("success").and_then(Value::as_bool) == Some(false) {
-                    observation.rejected(handle, &resp);
+                    observation.rejected(&resp);
                     let err = resp
                         .get("error")
                         .and_then(Value::as_str)
@@ -1490,19 +1667,11 @@ pub(crate) async fn send_command_locked(
                 }
                 Ok(resp)
             }
-            Ok(Err(_)) => {
-                cancel_guard.disarm();
-                Err("response channel dropped".into())
-            }
-            Err(_) => {
-                cancel_guard.cancel_now();
-                handle.pending.remove(&id);
-                Err("command timed out".into())
-            }
+            Err(error) => Err(error),
         }
     }
     .await;
-    observation.finished(handle, &result);
+    let _ = observation.finished(&result);
     result
 }
 
@@ -1951,6 +2120,9 @@ async fn write_stdin_loop<W: AsyncWrite + Unpin>(
                 item = stdin_rx.recv() => match item {
                     Some(msg) => {
                         if msg.is_cancelled() {
+                            if let Some(id) = &msg.compaction_id {
+                                writer_handle.pending.finish_compaction(id);
+                            }
                             continue;
                         }
                         let result = async {
@@ -2097,6 +2269,13 @@ async fn read_bounded_stdout_line<R: AsyncBufRead + Unpin>(
     Ok(BoundedLine::Line)
 }
 
+fn protocol_invalid(handle: &SessionHandle, phase: &'static str) {
+    let mut event = process_event(handle, "rpc.protocol_invalid", "stdout");
+    event.phase = Some(phase.into());
+    event.code = Some("protocol_invalid".into());
+    diagnostics::emit(event);
+}
+
 fn emit_stdout_closed(handle: &SessionHandle, error: Option<&std::io::Error>) {
     let mut event = process_event(handle, "rpc.stdout_closed", "stdout");
     event.phase = Some(if error.is_some() { "read" } else { "eof" }.into());
@@ -2145,9 +2324,7 @@ async fn read_loop_with_limit<R: AsyncRead + Unpin>(
                     "rpc: oversized stdout line ({len} bytes > {max_line_bytes}), discarding"
                 );
                 reasm.reset();
-                let mut event = process_event(&handle, "rpc.protocol_invalid", "stdout");
-                event.code = Some("protocol_invalid".into());
-                diagnostics::emit(event);
+                protocol_invalid(&handle, "oversized");
                 continue;
             }
             Ok(BoundedLine::Eof) => {
@@ -2159,30 +2336,27 @@ async fn read_loop_with_limit<R: AsyncRead + Unpin>(
                 break;
             }
         }
-        let text = match std::str::from_utf8(&line_buf) {
-            Ok(text) => text,
-            Err(err) => {
-                let io_err = std::io::Error::new(std::io::ErrorKind::InvalidData, err);
-                emit_stdout_closed(&handle, Some(&io_err));
-                break;
-            }
-        };
-        if text.trim().is_empty() {
+        if line_buf.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         let raw_len = line_buf.len();
-        let parsed = serde_json::from_str::<Value>(text);
+        // Framing is byte-oriented: malformed UTF-8 corrupts one line, not the pipe.
+        let parsed = serde_json::from_slice::<Value>(&line_buf)
+            .ok()
+            .filter(Value::is_object);
         if line_buf.capacity() > 64 * 1024 {
             line_buf.clear();
             line_buf.shrink_to(0);
         }
-        let Ok(value) = parsed else {
+        let Some(value) = parsed else {
             tracing::warn!("rpc: unparseable stdout line ({raw_len} bytes)");
-            let mut event = process_event(&handle, "rpc.protocol_invalid", "stdout");
-            event.code = Some("protocol_invalid".into());
-            diagnostics::emit(event);
+            reasm.reset();
+            protocol_invalid(&handle, "parse");
             continue;
         };
+        if reasm.discard_interrupted_by(&value) {
+            protocol_invalid(&handle, "reassembly");
+        }
         match reasm.feed(value) {
             Ok(Some(frame)) => {
                 if frame.get("type").and_then(Value::as_str) == Some("ready") {
@@ -2203,15 +2377,16 @@ async fn read_loop_with_limit<R: AsyncRead + Unpin>(
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("rpc_chunk: {e}");
-                let mut event = process_event(&handle, "rpc.protocol_invalid", "stdout");
-                event.code = Some("protocol_invalid".into());
-                diagnostics::emit(event);
+                protocol_invalid(&handle, "reassembly");
             }
         }
     }
-    // EOF: every response the child wrote has been applied. Wake the writer and
-    // the monitor so they can settle pending requests in the right order.
+    // No later response can arrive. Stop dispatch before draining the maps,
+    // even if the child is still alive and waiting for stdin to close.
     handle.stdout_closed.send_replace(true);
+    handle.shutdown.send_replace(true);
+    handle.pending.fail_all("session stdout closed");
+    handle.prompt_results.map.lock().clear();
 }
 
 type ExitObservation = Arc<parking_lot::Mutex<(Option<i32>, Option<i32>)>>;
@@ -2367,6 +2542,8 @@ mod diagnostic_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -2553,6 +2730,276 @@ mod tests {
         Arc::new(SessionHandle::for_test())
     }
 
+    async fn read_sent(
+        stdin: &mut mpsc::Receiver<StdinMessage>,
+        command: Pin<&mut impl Future<Output = Result<Value, String>>>,
+    ) -> Value {
+        let message = tokio::select! {
+            result = command => panic!("command ended before sending: {result:?}"),
+            message = stdin.recv() => message.unwrap(),
+        };
+        serde_json::from_str(&message.line).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_compaction_preserves_serial_writes_and_starts_each_response_budget_on_completion(
+    ) {
+        let (handle, mut stdin, _) = SessionHandle::for_test_bounded(4);
+        let handle = Arc::new(handle);
+        let prior = send_command(&handle, json!({"type":"get_state"}));
+        let compact = send_command(&handle, json!({"type":"compact"}));
+        let prompt = send_command(&handle, json!({"type":"prompt","message":"after compact"}));
+        let poll = send_command(&handle, json!({"type":"get_state"}));
+        let stalled = send_command(&handle, json!({"type":"get_entries"}));
+        let side = send_command(&handle, json!({"type":"bash","command":"pwd"}));
+        tokio::pin!(prior, compact, prompt, poll, stalled, side);
+
+        assert_eq!(
+            read_sent(&mut stdin, prior.as_mut()).await["type"],
+            "get_state"
+        );
+        let compact_wire = read_sent(&mut stdin, compact.as_mut()).await;
+        let prompt_wire = read_sent(&mut stdin, prompt.as_mut()).await;
+        let poll_wire = read_sent(&mut stdin, poll.as_mut()).await;
+        assert_eq!(
+            read_sent(&mut stdin, stalled.as_mut()).await["type"],
+            "get_entries"
+        );
+        let side_wire = read_sent(&mut stdin, side.as_mut()).await;
+        assert_eq!(compact_wire["type"], "compact");
+        assert_eq!(prompt_wire["type"], "prompt");
+        assert_eq!(poll_wire["type"], "get_state");
+        assert_eq!(side_wire["type"], "bash");
+
+        tokio::time::advance(CMD_TIMEOUT + Duration::from_secs(1)).await;
+        assert_eq!(prior.await.unwrap_err(), "command timed out");
+        assert_eq!(side.await.unwrap_err(), "command timed out");
+        assert!(futures_util::poll!(prompt.as_mut()).is_pending());
+        assert!(futures_util::poll!(poll.as_mut()).is_pending());
+
+        apply_frame(
+            &handle,
+            &json!({
+                "type":"response", "command":"compact", "id":compact_wire["id"],
+                "success":false, "error":"summary failed"
+            }),
+        );
+        assert_eq!(compact.await.unwrap_err(), "summary failed");
+        tokio::time::advance(CMD_TIMEOUT - Duration::from_secs(1)).await;
+        assert!(futures_util::poll!(stalled.as_mut()).is_pending());
+        apply_frame(
+            &handle,
+            &json!({
+                "type":"response", "command":"prompt", "id":prompt_wire["id"], "success":true
+            }),
+        );
+        assert_eq!(prompt.await.unwrap()["id"], prompt_wire["id"]);
+        apply_frame(
+            &handle,
+            &json!({
+                "type":"response", "command":"get_state", "id":poll_wire["id"], "success":true
+            }),
+        );
+        assert_eq!(poll.await.unwrap()["id"], poll_wire["id"]);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::ZERO, stalled)
+                .await
+                .expect("the response budget already elapsed")
+                .unwrap_err(),
+            "command timed out"
+        );
+        assert!(handle.pending.is_empty());
+        assert!(stdin.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_compaction_cancelled_caller_still_bounds_wire_wait_and_accepts_early_replies() {
+        let (handle, mut stdin, _) = SessionHandle::for_test_bounded(3);
+        let handle = Arc::new(handle);
+        {
+            let compact = send_command(&handle, json!({"type":"compact"}));
+            tokio::pin!(compact);
+            let wire = read_sent(&mut stdin, compact.as_mut()).await;
+            assert_eq!(wire["type"], "compact");
+            // Simulate an already-written compact whose requesting client left.
+        }
+
+        let start = tokio::time::Instant::now();
+        let prompt = send_command(&handle, json!({"type":"prompt","message":"after compact"}));
+        let poll = send_command(&handle, json!({"type":"get_state"}));
+        tokio::pin!(prompt, poll);
+        assert_eq!(
+            read_sent(&mut stdin, prompt.as_mut()).await["type"],
+            "prompt"
+        );
+        let poll_wire = read_sent(&mut stdin, poll.as_mut()).await;
+
+        // Responses already on the wire win over the compaction wait.
+        apply_frame(
+            &handle,
+            &json!({
+                "type":"response", "command":"get_state", "id":poll_wire["id"], "success":true
+            }),
+        );
+        assert_eq!(poll.await.unwrap()["id"], poll_wire["id"]);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        tokio::time::advance(LONG_CMD_TIMEOUT + CMD_TIMEOUT - Duration::from_secs(1)).await;
+        assert!(futures_util::poll!(prompt.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::ZERO, prompt)
+                .await
+                .expect("the compact and response budgets already elapsed")
+                .unwrap_err(),
+            "command timed out"
+        );
+        assert!(handle.pending.is_empty());
+        assert!(stdin.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_compaction_cancelled_before_stdin_write_releases_followers() {
+        let (handle, stdin, shutdown) = SessionHandle::for_test_bounded(2);
+        let handle = Arc::new(handle);
+        {
+            let compact = send_command(&handle, json!({"type":"compact"}));
+            tokio::pin!(compact);
+            assert!(futures_util::poll!(compact.as_mut()).is_pending());
+        }
+        let (pipe, child_stdin) = tokio::io::duplex(1024);
+        let writer = tokio::spawn(write_stdin_loop(pipe, stdin, shutdown, handle.clone()));
+        let mut child_stdin = BufReader::new(child_stdin).lines();
+        let poll = send_command(&handle, json!({"type":"get_state"}));
+        tokio::pin!(poll);
+        let line = tokio::select! {
+            result = &mut poll => panic!("get_state completed before writing: {result:?}"),
+            line = child_stdin.next_line() => line.unwrap().unwrap(),
+        };
+        let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire["type"], "get_state");
+        tokio::time::advance(CMD_TIMEOUT + Duration::from_secs(1)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::ZERO, poll)
+                .await
+                .expect("a skipped compact must not consume its response budget")
+                .unwrap_err(),
+            "command timed out"
+        );
+        assert!(handle.pending.is_empty());
+        handle.shutdown.send(true).unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_commands_release_only_their_own_idle_blocker_and_receipt() {
+        let (handle, mut stdin, _shutdown) = SessionHandle::for_test_bounded(2);
+        let handle = Arc::new(handle);
+        *handle.session_id.write() = format!("cancel-{}", uuid::Uuid::new_v4());
+        let unrelated = handle.pending.insert("other".into());
+        for _ in 0..40 {
+            let message = {
+                let send = send_command(&handle, json!({"type":"get_tree"}));
+                tokio::pin!(send);
+                tokio::select! {
+                    line = stdin.recv() => line.unwrap(),
+                    result = &mut send => panic!("command ended early: {result:?}"),
+                }
+            };
+            assert!(message.is_cancelled());
+            let sent: Value = serde_json::from_str(&message.line).unwrap();
+            assert!(!handle
+                .pending
+                .resolve(sent["id"].as_str().unwrap(), json!({})));
+        }
+        assert!(!rpc::idle_suspendable(&handle, Duration::ZERO));
+        apply_frame(
+            &handle,
+            &json!({"type":"response","id":"other","success":true}),
+        );
+        assert_eq!(unrelated.await.unwrap()["success"], true);
+        assert!(rpc::idle_suspendable(&handle, Duration::ZERO));
+
+        let message = {
+            let _lock = handle.dispatch_lock.lock().await;
+            let send = send_command_locked(&handle, json!({"type":"get_state"}));
+            tokio::pin!(send);
+            tokio::select! {
+                line = stdin.recv() => line.unwrap(),
+                result = &mut send => panic!("locked send ended early: {result:?}"),
+            }
+        };
+        assert!(message.is_cancelled());
+        assert!(rpc::idle_suspendable(&handle, Duration::ZERO));
+        for acked in [false, true] {
+            let send = send_idea_prompt(&handle, json!({"type":"prompt"}));
+            {
+                tokio::pin!(send);
+                let message = tokio::select! {
+                    line = stdin.recv() => line.unwrap(),
+                    _ = &mut send => panic!("idea ended early"),
+                };
+                if acked {
+                    let sent: Value = serde_json::from_str(&message.line).unwrap();
+                    apply_frame(
+                        &handle,
+                        &json!({"type":"response","id":sent["id"],"success":true}),
+                    );
+                }
+            }
+            assert!(handle.prompt_results.is_empty());
+            assert!(rpc::idle_suspendable(&handle, Duration::ZERO));
+        }
+        crate::mobile::work::process_exited(&handle);
+    }
+
+    #[tokio::test]
+    async fn deep_tree_reads_all_branches_without_recursive_json_or_tool_content() {
+        let (handle, mut stdin, _shutdown) = SessionHandle::for_test_bounded(1);
+        let handle = Arc::new(handle);
+        let send = send_command(&handle, json!({"type":"get_tree"}));
+        tokio::pin!(send);
+        let message = tokio::select! {
+            line = stdin.recv() => line.unwrap(),
+            result = &mut send => panic!("tree read ended early: {result:?}"),
+        };
+        let sent: Value = serde_json::from_str(&message.line).unwrap();
+        assert_eq!(sent, json!({"type":"get_entries","id":sent["id"]}));
+        let mut entries = vec![json!({"id":"0","parentId":null})];
+        for n in 1..200 {
+            entries.push(json!({
+                "id":n.to_string(), "parentId":(n - 1).to_string(),
+                "message":{"role":"toolResult","content":"private"}
+            }));
+        }
+        entries.push(json!({"id":"fork","parentId":"12","type":"label"}));
+        let frame = json!({
+            "type":"response","id":sent["id"],"command":"get_entries","success":true,
+            "data":{"entries":entries,"leafId":"199"}
+        });
+        let (ready, _) = oneshot::channel();
+        read_loop_with_limit(
+            Arc::new(|_| {}),
+            handle.clone(),
+            std::io::Cursor::new(frame.to_string()),
+            ready,
+            None,
+        )
+        .await;
+        let response = send.await.unwrap();
+        assert_eq!(response["command"], "get_tree");
+        let data = &response["data"];
+        assert_eq!(data["leafId"], "199");
+        let tree = data["tree"].as_array().unwrap();
+        assert_eq!(tree.len(), entries.len());
+        for (node, entry) in tree.iter().zip(entries) {
+            assert_eq!(
+                *node,
+                json!({"id":entry["id"],"parentId":entry["parentId"]})
+            );
+        }
+    }
+
     #[tokio::test]
     async fn idea_prompt_receipt_is_registered_before_write_and_matches_only_its_request() {
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel();
@@ -2583,9 +3030,11 @@ mod tests {
     fn only_acknowledged_queue_withdrawal_invalidates_its_receipt() {
         let handle = test_handle();
         let mut receipt = handle.prompt_results.insert("original".into());
-        let _withdrawal = handle
-            .pending
-            .insert_with_mode("remove".into(), ReplyMode::Withdrawal("original".into()));
+        let _withdrawal = handle.pending.insert_with_mode(
+            "remove".into(),
+            ReplyMode::Withdrawal("original".into()),
+            None,
+        );
         apply_frame(
             &handle,
             &json!({"type":"response","id":"other","success":true,"data":{"removed":true}}),
@@ -2648,7 +3097,7 @@ mod tests {
         let h = test_handle();
         let rx = h
             .pending
-            .insert_with_mode("req_1".into(), ReplyMode::EntryIds);
+            .insert_with_mode("req_1".into(), ReplyMode::EntryIds, None);
         let text = "file.ts:44: example entry\n".repeat(160);
         let entries: Vec<_> = (0..600)
             .map(|i| {
@@ -2678,6 +3127,49 @@ mod tests {
                 "data": {"entries": ids, "leafId": "h0599"}
             })
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_state_poll_acks_without_copying_data_and_keeps_raw_reads_and_errors() {
+        let (stdin_tx, mut stdin) = mpsc::unbounded_channel();
+        let h = Arc::new(SessionHandle {
+            stdin_tx,
+            ..SessionHandle::for_test()
+        });
+        for (poll, success) in [(true, true), (false, true), (true, false)] {
+            let mut cmd = json!({"type":"get_state"});
+            if poll {
+                cmd["eventOnly"] = json!(true);
+            }
+            let send = send_desktop_command(&h, cmd);
+            tokio::pin!(send);
+            let line = tokio::select! {
+                line = stdin.recv() => line.unwrap(),
+                result = &mut send => panic!("poll refused before dispatch: {result:?}"),
+            };
+            let sent: Value = serde_json::from_str(&line).unwrap();
+            let id = &sent["id"];
+            assert_eq!(sent, json!({"type":"get_state", "id":id}));
+            let mut frame = json!({
+                "type":"response","id":id,"command":"get_state","success":success
+            });
+            if success {
+                frame["data"] = json!({"systemPrompt":["full"],"isStreaming":false});
+            } else {
+                frame["error"] = json!("offline");
+            }
+            apply_frame(&h, &frame);
+            let result = send.await;
+            if !success {
+                assert_eq!(result.unwrap_err(), "offline");
+            } else if poll {
+                assert_eq!(frame["data"]["systemPrompt"][0], "full");
+                frame.as_object_mut().unwrap().remove("data");
+                assert_eq!(result.unwrap(), frame);
+            } else {
+                assert_eq!(result.unwrap(), frame);
+            }
+        }
     }
 
     #[tokio::test]

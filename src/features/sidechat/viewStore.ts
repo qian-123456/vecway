@@ -9,12 +9,13 @@
 
 import { create } from "zustand";
 import type { ImageAttachment } from "../../lib/contracts";
+import { type ComposerFile, type ComposerImage, sideChatAnnKey, useComposer } from "../../stores/composer";
 import { useUi } from "../../stores/ui";
 
 const STORAGE_KEY = "omp_sidechat_open_child";
 const TABS_STORAGE_KEY = "omp_sidechat_open_tabs";
 
-/** Load a parentId -> childId map; empty and blank (never created) ids are dropped. */
+/** Load active ids before reconciling them with the restored composers. */
 function loadMap(key: string): Record<string, string> {
 	try {
 		if (typeof localStorage === "undefined") return {};
@@ -25,7 +26,7 @@ function loadMap(key: string): Record<string, string> {
 			return {};
 		const out: Record<string, string> = {};
 		for (const [k, v] of Object.entries(parsed)) {
-			if (typeof v === "string" && v && !isBlankTab(v)) out[k] = v;
+			if (typeof v === "string" && v) out[k] = v;
 		}
 		return out;
 	} catch {
@@ -33,7 +34,7 @@ function loadMap(key: string): Record<string, string> {
 	}
 }
 
-/** Load a parentId -> childId[] map; non-string / empty / duplicate / blank ids are dropped (blank tabs hold no session and must not survive a reload). */
+/** Blank ids are the only link from unsent drafts to their parent. */
 function loadTabs(key: string): Record<string, string[]> {
 	try {
 		if (typeof localStorage === "undefined") return {};
@@ -45,7 +46,7 @@ function loadTabs(key: string): Record<string, string[]> {
 		const out: Record<string, string[]> = {};
 		for (const [k, v] of Object.entries(parsed)) {
 			if (!Array.isArray(v)) continue;
-			const ids = [...new Set(v.filter((x): x is string => typeof x === "string" && !!x && !isBlankTab(x)))];
+			const ids = [...new Set(v.filter((x): x is string => typeof x === "string" && !!x))];
 			if (ids.length > 0) out[k] = ids;
 		}
 		return out;
@@ -68,10 +69,8 @@ export const NEW_TAB_PREFIX = "new:";
 
 export const isBlankTab = (id: string): boolean => id.startsWith(NEW_TAB_PREFIX);
 
-let blankSeq = 0;
 /** A fresh blank tab id, unique across reloads. */
-export const newBlankTabId = (): string =>
-	`${NEW_TAB_PREFIX}${Date.now().toString(36)}${(blankSeq++).toString(36)}`;
+export const newBlankTabId = (): string => `${NEW_TAB_PREFIX}${crypto.randomUUID()}`;
 
 /** Append `id` to `tabs` unless already present (new tabs go last). */
 export function withTab(tabs: readonly string[], id: string): string[] {
@@ -111,6 +110,74 @@ export function resolveActiveTab(
 	return stored && tabs?.includes(stored) ? stored : (tabs?.[0] ?? null);
 }
 
+export interface ClosedBlankSideChatDraft {
+	tabId: string;
+	parentId: string;
+	closedAt: number;
+	text: string;
+	images: ComposerImage[];
+	files: ComposerFile[];
+}
+
+const CLOSED_DRAFTS_STORAGE_KEY = "omp_closed_blank_sidechat_drafts";
+
+function sanitizeDraftEntry(raw: unknown): ClosedBlankSideChatDraft | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Record<string, unknown>;
+	if (typeof r.tabId !== "string" || !r.tabId || typeof r.parentId !== "string" || !r.parentId) return null;
+	const text = typeof r.text === "string" ? r.text : "";
+	const closedAt = typeof r.closedAt === "number" && Number.isFinite(r.closedAt) ? r.closedAt : Date.now();
+	const images: ComposerImage[] = Array.isArray(r.images)
+		? r.images
+				.filter((img): img is ComposerImage => Boolean(img && typeof img === "object" && typeof (img as ComposerImage).id === "string" && typeof (img as ComposerImage).path === "string"))
+				// A cold start resets the composer's attachment counter; an
+				// undone image must not share its id with the next added image.
+				.map(({ path, name, width, height }, i) => ({
+					id: `${r.tabId}:image:${i}`,
+					path,
+					...(typeof name === "string" ? { name } : {}),
+					...(typeof width === "number" ? { width } : {}),
+					...(typeof height === "number" ? { height } : {}),
+				}))
+		: [];
+	const files: ComposerFile[] = Array.isArray(r.files)
+		? r.files
+				.filter((f): f is ComposerFile => Boolean(f && typeof f === "object" && typeof (f as ComposerFile).id === "string" && typeof (f as ComposerFile).path === "string"))
+				.map(({ path, name }, i) => ({
+					id: `${r.tabId}:file:${i}`,
+					path,
+					...(typeof name === "string" ? { name } : {}),
+				}))
+		: [];
+	if (text.trim().length === 0 && images.length === 0 && files.length === 0) return null;
+	return { tabId: r.tabId, parentId: r.parentId, closedAt, text, images, files };
+}
+
+function loadClosedDrafts(): Record<string, ClosedBlankSideChatDraft[]> {
+	const closed: Record<string, ClosedBlankSideChatDraft[]> = {};
+	try {
+		const stored = globalThis.localStorage?.getItem(CLOSED_DRAFTS_STORAGE_KEY);
+		const raw = stored ?? globalThis.sessionStorage?.getItem(CLOSED_DRAFTS_STORAGE_KEY);
+		if (!raw) return closed;
+		const parsed: unknown = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return closed;
+		for (const [parentId, list] of Object.entries(parsed)) {
+			if (!Array.isArray(list)) continue;
+			const valid = list
+				.map(sanitizeDraftEntry)
+				.filter((d): d is ClosedBlankSideChatDraft => d !== null && d.parentId === parentId);
+			if (valid.length > 0) closed[parentId] = valid;
+		}
+		if (!stored) {
+			localStorage.setItem(CLOSED_DRAFTS_STORAGE_KEY, JSON.stringify(closed));
+			sessionStorage.removeItem(CLOSED_DRAFTS_STORAGE_KEY);
+		}
+	} catch {
+		/* storage unavailable */
+	}
+	return closed;
+}
+
 export interface SideChatViewState {
 	/** Active tab keyed by parent sessionId (persisted). */
 	openChild: Record<string, string>;
@@ -118,6 +185,9 @@ export interface SideChatViewState {
 	openTabs: Record<string, string[]>;
 	/** Last-used time per parent sessionId, ms (persisted). */
 	usedAt: Record<string, number>;
+	/** Explicitly closed drafts are recoverable, but never reopen automatically. */
+	closedDrafts: Record<string, ClosedBlankSideChatDraft[]>;
+	discardClosedDraft(parentId: string, tabId: string): void;
 	/** First message of a blank tab, shown as a pending bubble until it is bound (not persisted). */
 	pending: Record<string, string>;
 	/** Current stage of the first-message creation/ask pipeline (not persisted). */
@@ -159,15 +229,32 @@ function loadUsed(): Record<string, number> {
 	}
 }
 
-/**
- * Drop parents unused for 30 days; parents without a timestamp (data saved before
- * timestamps existed) are stamped `now`. Returns fresh maps, input is untouched.
- */
+function retainedTabs(parent: string, tabs: string[], active: string | undefined, expired: boolean): string[] {
+	const { sideChatDrafts, images, files, annotations } = useComposer.getState();
+	// Quotes are staged per parent, not per blank. Keep one destination for
+	// them, preferring the visible blank, without reviving every empty tab.
+	const quotes = annotations[sideChatAnnKey(parent)]?.length;
+	const quotedTab = quotes && active && isBlankTab(active) ? active : undefined;
+	const kept = tabs.filter((id) =>
+		isBlankTab(id)
+			? id === quotedTab || sideChatDrafts[id]?.trim() || images[id]?.length || files[id]?.length
+			: !expired,
+	);
+	if (quotes && !kept.some(isBlankTab)) {
+		const blank = tabs.find(isBlankTab);
+		if (blank) return tabs.filter((id) => id === blank || (!expired && !isBlankTab(id)));
+	}
+	return kept;
+}
+
+/** Expire view preferences, never the only route back to an unsent draft.
+ * Empty blanks are transient; preserve them during normal in-process navigation. */
 export function expireSideChatMemory(
 	openChild: Record<string, string>,
 	openTabs: Record<string, string[]>,
 	usedAt: Record<string, number>,
 	now: number,
+	restoring = false,
 ): {
 	openChild: Record<string, string>;
 	openTabs: Record<string, string[]>;
@@ -176,10 +263,19 @@ export function expireSideChatMemory(
 	const out = { openChild: { ...openChild }, openTabs: { ...openTabs }, usedAt: {} as Record<string, number> };
 	for (const parent of new Set([...Object.keys(openChild), ...Object.keys(openTabs)])) {
 		const t = usedAt[parent] ?? now;
-		if (now - t > SIDECHAT_MEMORY_TTL_MS) {
-			delete out.openChild[parent];
-			delete out.openTabs[parent];
-		} else out.usedAt[parent] = t;
+		const expired = now - t > SIDECHAT_MEMORY_TTL_MS;
+		if (restoring || expired) {
+			const tabs = retainedTabs(parent, openTabs[parent] ?? [], openChild[parent], expired);
+			const active = resolveActiveTab(tabs, openChild[parent]);
+			if (!active) {
+				delete out.openChild[parent];
+				delete out.openTabs[parent];
+				continue;
+			}
+			out.openTabs[parent] = tabs;
+			out.openChild[parent] = active;
+		}
+		out.usedAt[parent] = expired ? now : t;
 	}
 	return out;
 }
@@ -187,11 +283,12 @@ export function expireSideChatMemory(
 function initialState(): Pick<SideChatViewState, "openChild" | "openTabs" | "usedAt"> {
 	const openChild = loadMap(STORAGE_KEY);
 	const openTabs = loadTabs(TABS_STORAGE_KEY);
-	// Migration: a stored active child always has a tab.
+	// Old real sessions predate tab lists. A blank, however, must actually
+	// belong to this parent's list; a stale active pointer can't move a draft.
 	for (const [parent, child] of Object.entries(openChild)) {
-		openTabs[parent] = withTab(openTabs[parent] ?? [], child);
+		if (!isBlankTab(child) && !openTabs[parent]?.includes(child)) (openTabs[parent] ??= []).push(child);
 	}
-	const kept = expireSideChatMemory(openChild, openTabs, loadUsed(), Date.now());
+	const kept = expireSideChatMemory(openChild, openTabs, loadUsed(), Date.now(), true);
 	save(STORAGE_KEY, kept.openChild);
 	save(TABS_STORAGE_KEY, kept.openTabs);
 	save(USED_STORAGE_KEY, kept.usedAt);
@@ -213,6 +310,17 @@ function persist(
 
 export const useSideChatView = create<SideChatViewState>((set) => ({
 	...initialState(),
+	closedDrafts: loadClosedDrafts(),
+	discardClosedDraft: (parentId, tabId) =>
+		set((s) => {
+			const list = s.closedDrafts[parentId];
+			if (!list?.some((d) => d.tabId === tabId)) return s;
+			const closedDrafts = { ...s.closedDrafts };
+			if (list.length === 1) delete closedDrafts[parentId];
+			else closedDrafts[parentId] = list.filter((d) => d.tabId !== tabId);
+			save(CLOSED_DRAFTS_STORAGE_KEY, closedDrafts);
+			return { closedDrafts };
+		}),
 	pending: {},
 	pendingStage: {},
 	pendingAttachments: {},
@@ -223,12 +331,21 @@ export const useSideChatView = create<SideChatViewState>((set) => ({
 			const openChild: Record<string, string> = {};
 			const openTabs: Record<string, string[]> = {};
 			const usedAt: Record<string, number> = {};
+			let closedDrafts = s.closedDrafts;
+			for (const id of gone) {
+				if (!closedDrafts[id]) continue;
+				if (closedDrafts === s.closedDrafts) closedDrafts = { ...s.closedDrafts };
+				delete closedDrafts[id];
+			}
+			if (closedDrafts !== s.closedDrafts) save(CLOSED_DRAFTS_STORAGE_KEY, closedDrafts);
+			const blanks: string[] = [];
 			let changed = false;
 			for (const [p, c] of Object.entries(s.openChild)) {
 				if (dead(p) || gone.has(c)) changed = true;
 				else openChild[p] = c;
 			}
 			for (const [p, tabs] of Object.entries(s.openTabs)) {
+				if (dead(p)) for (const tab of tabs) if (isBlankTab(tab)) blanks.push(tab);
 				const kept = dead(p) ? [] : tabs.filter((t) => !gone.has(t));
 				if (kept.length !== tabs.length) changed = true;
 				if (kept.length > 0) openTabs[p] = kept;
@@ -236,11 +353,12 @@ export const useSideChatView = create<SideChatViewState>((set) => ({
 			for (const [p, t] of Object.entries(s.usedAt)) {
 				if (!dead(p)) usedAt[p] = t;
 			}
-			if (!changed) return s;
+			if (!changed) return closedDrafts === s.closedDrafts ? s : { closedDrafts };
+			if (blanks.length) useComposer.getState().pruneSessions(blanks);
 			save(STORAGE_KEY, openChild);
 			save(TABS_STORAGE_KEY, openTabs);
 			save(USED_STORAGE_KEY, usedAt);
-			return { openChild, openTabs, usedAt };
+			return { openChild, openTabs, usedAt, closedDrafts };
 		}),
 	setOpenChild: (parentId, id) =>
 		set((s) => {
@@ -295,6 +413,20 @@ export const useSideChatView = create<SideChatViewState>((set) => ({
 	closeTab: (parentId, id) => {
 		let emptied = false;
 		set((s) => {
+			if (!s.openTabs[parentId]?.includes(id)) return s;
+			let closedDrafts = s.closedDrafts;
+			if (isBlankTab(id)) {
+				const c = useComposer.getState();
+				const text = c.sideChatDrafts[id] ?? "";
+				const images = c.images[id] ?? [];
+				const files = c.files[id] ?? [];
+				if (text.trim() || images.length || files.length) {
+					const draft = { parentId, tabId: id, closedAt: Date.now(), text, images, files };
+					closedDrafts = { ...closedDrafts, [parentId]: [draft, ...(closedDrafts[parentId] ?? [])] };
+					save(CLOSED_DRAFTS_STORAGE_KEY, closedDrafts);
+				}
+				c.pruneSessions([id]);
+			}
 			const r = closeTabResult(
 				s.openTabs[parentId] ?? [],
 				s.openChild[parentId] ?? null,
@@ -307,7 +439,7 @@ export const useSideChatView = create<SideChatViewState>((set) => ({
 			if (r.tabs.length > 0) openTabs[parentId] = r.tabs;
 			else delete openTabs[parentId];
 			emptied = r.tabs.length === 0;
-			return persist({ openChild, openTabs, usedAt: s.usedAt }, parentId);
+			return { ...persist({ openChild, openTabs, usedAt: s.usedAt }, parentId), closedDrafts };
 		});
 		// Last side-chat tab closed: leave the right panel normal.
 		if (emptied) useUi.getState().closeRightTab("sidechat");

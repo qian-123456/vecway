@@ -89,6 +89,8 @@ export interface SessionMeta {
 	tool: string;
 	/** Absolute jsonl path. */
 	file: string;
+	/** A newly started session has a destination path but has not written it yet. */
+	historyPending?: boolean;
 	cwd: string;
 	title: string;
 	/** "#115" or fork label "#115.2.1". */
@@ -433,6 +435,10 @@ export interface TranscriptStatItem {
 	id: string;
 	kind: TranscriptKind;
 	ts: string;
+	/** Original OMP input time, including hidden inputs when checking for collisions. */
+	userSubmittedAt?: number;
+	/** Bounded display text for a visible question (empty for image-only) or its first assistant reply. */
+	tracePreview?: string;
 	stopReason?: string | null;
 	usage?: Usage | null;
 	duration?: number | null;
@@ -1554,6 +1560,7 @@ export interface OmpUsageLimit {
 		projectId?: string;
 		accountId?: string;
 		orgId?: string;
+		modelId?: string;
 		tier?: string;
 		windowId?: string;
 		shared?: boolean;
@@ -1562,8 +1569,10 @@ export interface OmpUsageLimit {
 	window?: {
 		id: string;
 		label: string;
-		durationMs: number;
-		resetsAt: number;
+		durationMs?: number;
+		resetsAt?: number;
+		/** Upstream verb: e.g. `regen` is an incremental refill, not a reset. */
+		resetLabel?: string;
 	};
 	amount: {
 		unit: string;
@@ -1574,14 +1583,21 @@ export interface OmpUsageLimit {
 		remainingFraction?: number;
 	};
 	status?: string;
+	modelUsages?: { modelId: string; usedPercentage: number }[];
+	notes?: string[];
 }
 
 export interface OmpUsageResetCredit {
-	id: string;
-	title: string;
+	id?: string;
+	title?: string;
 	program?: string;
-	remainingCount: number;
-	usable: boolean;
+	remainingCount?: number;
+	usable?: boolean;
+	requiresLimit?: boolean;
+	clears?: string[];
+	blocking?: string[];
+	usedFractions?: Record<string, number>;
+	grantedAt?: string;
 	expiresAt?: string;
 	status?: string;
 }
@@ -1594,9 +1610,14 @@ export interface OmpUsageProviderReport {
 	metadata?: {
 		email?: string;
 		accountId?: string;
+		credentialId?: number;
+		credentialIds?: number[];
 		orgId?: string;
 		orgName?: string;
 		planType?: string;
+		subscriptionPlan?: string;
+		plan?: string;
+		tier?: string;
 		planEnd?: number;
 		overageBalanceUsd?: number;
 		projectId?: string;
@@ -1608,19 +1629,35 @@ export interface OmpUsageProviderReport {
 		redeemableCount?: number;
 		nextCreditId?: string;
 		eligible?: boolean;
+		reason?: string;
+		cooldownUntil?: string;
 		credits?: OmpUsageResetCredit[];
 	};
+	/** Vecway's local unresolved-operation warning, not part of the OMP stock. */
+	resetOutcomeUnknown?: boolean;
 }
 
 export interface OmpUsageAccountWithoutUsage {
 	provider: string;
 	type?: string;
+	credentialId?: number;
+	credentialIds?: number[];
+	email?: string;
+	accountId?: string;
+	projectId?: string;
+	orgId?: string;
+	orgName?: string;
 	enterpriseUrl?: string;
 	authorizedAt?: number;
+	refreshExpires?: number;
+	expires?: number;
+	usageAuthRejected?: number;
+	resetOutcomeUnknown?: boolean;
 }
 
 export interface OmpUsageCapacityWindow {
 	window: string;
+	meter?: string;
 	durationMs: number;
 	accounts: number;
 	usedAccounts: number;
@@ -2382,12 +2419,20 @@ export type FrontendDiagnosticEvent =
 	| "frontend.ipc_started"
 	| "frontend.ipc_finished"
 	| "frontend.error"
+	| "frontend.reading_changed"
 	| "frontend.state_reconciled"
 	| "frontend.process_observed"
 	| "frontend.reconnect_started"
 	| "frontend.reconnect_finished";
 
+export type ReadingChangeSource = "restore" | "layout" | "history" | "follow" | "jump" | "stream" | "compaction";
+
+export type DiagnosticErrorKind =
+	| "TypeError" | "ReferenceError" | "RangeError" | "SyntaxError" | "URIError" | "EvalError"
+	| "AggregateError" | "DOMException" | "AbortError" | "ResizeObserverLoop" | "ScriptError" | "Error" | "other";
+
 export type FrontendDiagnosticSource =
+	| ReadingChangeSource
 	| "bootstrap"
 	| "root_boundary"
 	| "app_boundary"
@@ -2455,6 +2500,10 @@ export interface FrontendDiagnosticInput extends DiagnosticContext {
 	source: FrontendDiagnosticSource;
 	/** At most eight LF-separated relative file:line:column locations, <=2 KiB. */
 	frames?: string;
+	errorKind?: DiagnosticErrorKind;
+	before?: number;
+	after?: number;
+	following?: boolean;
 }
 
 export type DiagnosticAckStatus = "accepted" | "disabled";

@@ -12,6 +12,7 @@ vi.mock("../lib/ipc", async (importOriginal) => ({
 
 import {
 	emptySessionLive,
+	evictLeftTranscripts,
 	extractTailPreviewItems,
 	holdTranscript,
 	markTreeNavigated,
@@ -83,6 +84,103 @@ describe("desktop history window", () => {
 		h.getTranscriptWindow.mockResolvedValueOnce(latest);
 		expect(await openTranscriptWindow(sid)).toBe(true);
 	};
+
+	const imagePrompt = "[Image #1, 120x80: /tmp/source.png] inspect the first page";
+	const quoteItem = item("recent", "[1]\n> inspect the first page\n\nWas the image visible?");
+	const addImageSteer = () => {
+		const store = useLive.getState();
+		store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+		const id = store.addUserEcho(sid, imagePrompt, undefined, true);
+		const echoes = current().pendingUserEchoes;
+		const timestamp = Date.parse(echoes[echoes.length - 1].ts) + 1_000;
+		const deliver = () => store.reduceFrame({
+			sessionId: sid,
+			frame: { type: "message_end", messageId: "wire-image", message: { role: "user", content: imagePrompt, timestamp } },
+		});
+		return { id, timestamp, deliver };
+	};
+
+	it.each(["before", "after"])("retires an off-window delivered image when the index arrives %s delivery", async (order) => {
+		const image = addImageSteer();
+		if (order === "after") image.deliver();
+		const repeat = useLive.getState().addUserEcho(sid, imagePrompt);
+		const provisional = {
+			...latest, items: [quoteItem], olderCursor: { ...cursor, stamp: "" }, snapshot: null,
+			statsItems: undefined, statsPending: true,
+		};
+		const hydrated = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockResolvedValueOnce(provisional).mockReturnValueOnce(hydrated.promise);
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(current().pendingUserEchoes.map((echo) => echo.id)).toEqual([image.id, repeat]);
+
+		const persisted = { ...item("image", imagePrompt), userSubmittedAt: image.timestamp };
+		hydrated.resolve({
+			...latest, items: [quoteItem],
+			statsItems: [{ ...persisted, tracePreview: "inspect the first page" }, ...stats.slice(-1)],
+		});
+		await vi.waitFor(() => expect(current().historyWindow?.statsPending).toBe(false));
+		if (order === "before") {
+			expect(current().pendingUserEchoes.map((echo) => echo.id)).toEqual([image.id, repeat]);
+			image.deliver();
+		}
+		expect(current().pendingUserEchoes.map((echo) => echo.id)).toEqual([repeat]);
+		expect(ids()).toEqual(["recent"]);
+		expect(h.getTranscript).not.toHaveBeenCalled();
+
+		// Loading the same journal row later cannot consume the next identical send.
+		h.getTranscriptWindow.mockResolvedValueOnce({ ...older, items: [persisted] });
+		expect(await loadOlderTranscript(sid, vi.fn())).toBe(true);
+		expect(ids()).toEqual(["image", "recent"]);
+		expect(current().pendingUserEchoes.map((echo) => echo.id)).toEqual([repeat]);
+	});
+
+	it.each(["duplicate journal time", "duplicate delivery time", "no visible indexed prompt"])(
+		"does not use a sparse index as proof with %s",
+		async (conflict) => {
+			const image = addImageSteer();
+			image.deliver();
+			const store = useLive.getState();
+			if (conflict === "duplicate delivery time") {
+				store.addUserEcho(sid, imagePrompt, undefined, true);
+				store.reduceFrame({ sessionId: sid, frame: {
+					type: "message_end", messageId: "second-wire-image",
+					message: { role: "user", content: imagePrompt, timestamp: image.timestamp },
+				} });
+			}
+			const stat = { id: "image", kind: "user" as const, ts: item("image").ts, userSubmittedAt: image.timestamp,
+				tracePreview: conflict === "no visible indexed prompt" ? undefined : "inspect the first page" };
+			const before = current().pendingUserEchoes.map((echo) => echo.id);
+			h.getTranscriptWindow.mockResolvedValueOnce({ ...latest, items: [quoteItem],
+				statsItems: conflict === "duplicate journal time" ? [stat, { ...stat, id: "other-image" }] : [stat] });
+			expect(await openTranscriptWindow(sid)).toBe(true);
+			expect(current().pendingUserEchoes.map((echo) => echo.id)).toEqual(before);
+		},
+	);
+
+	it.each(["older", "newer", "delta"])("uses complete input evidence from a %s page", async (direction) => {
+		await open();
+		const image = addImageSteer();
+		image.deliver();
+		const persisted = { ...item("image", imagePrompt), userSubmittedAt: image.timestamp };
+		if (direction === "older") {
+			h.getTranscriptWindow.mockResolvedValueOnce({ ...older, items: [persisted] });
+			expect(await loadOlderTranscript(sid, vi.fn())).toBe(true);
+			expect(ids()).toEqual(["image", "recent"]);
+		} else {
+			const live = current();
+			const newerCursor = { afterId: "recent", afterOffset: 0, snapshotOffset: snapshot.offset, stamp: snapshot.stamp };
+			useLive.setState({ sessions: { [sid]: { ...live, historyWindow: { ...live.historyWindow!, newerCursor } } } });
+			h.getTranscriptWindow.mockResolvedValueOnce({ ...delta("image"), items: [persisted] });
+			if (direction === "delta") {
+				expect(await refreshTranscriptCache(sid, true)).toBe(true);
+				expect(ids()).toEqual(["recent"]);
+			} else {
+				expect(await loadNewerTranscript(sid)).toBe(true);
+				expect(ids()).toEqual(["recent", "image"]);
+			}
+		}
+		expect(current().pendingUserEchoes).toEqual([]);
+	});
 
 	it("opens on the latest page and keeps complete sparse statistics until the oldest page is loaded", async () => {
 		await open();
@@ -242,6 +340,32 @@ describe("desktop history window", () => {
 		expect(ids()).toEqual(["replacement"]);
 	});
 
+	it("opens only the latest window when an off-window reading position has expired", async () => {
+		useLive.setState({ sessions: { [sid]: {
+			...emptySessionLive(),
+			tailScrollAnchor: { atBottom: false, distanceFromBottom: 500, anchorItemId: "earlier", savedAt: Date.now() - 48 * 60 * 60_000 },
+		} } });
+		h.getTranscriptWindow.mockResolvedValueOnce(latest);
+		expect(await openTranscriptWindow(sid)).toBe(true);
+		expect(ids()).toEqual(latest.items.map(item => item.id));
+		expect(h.getTranscript).not.toHaveBeenCalled();
+	});
+
+	it.each([false, true])("does not replace the reader's page for an interrupted jump (shared refresh: %s)", async (shared) => {
+		await open();
+		const pending = deferred<TranscriptPage>();
+		h.getTranscript.mockReturnValueOnce(pending.promise);
+		useLive.getState().scrollToItem(sid, "earlier");
+		const jump = loadCompleteTranscript(sid, "message");
+		const refresh = shared ? refreshTranscriptCache(sid) : undefined;
+		useLive.getState().clearScrollRequest(sid);
+		pending.resolve(page(sid, [item("earlier"), item("recent")], 100));
+		expect(await jump).toBe(shared);
+		if (refresh) expect(await refresh).toBe(true);
+		expect(ids()).toEqual(shared ? ["earlier", "recent"] : latest.items.map(item => item.id));
+		expect(h.getTranscript).toHaveBeenCalledTimes(1);
+	});
+
 	it.each(["branched", "off-window restore", "explicit jump"])("uses the full reader for %s", async (mode) => {
 		h.getTranscript.mockResolvedValueOnce(page(sid, [item("earlier"), item("recent")], 100));
 		if (mode === "explicit jump") {
@@ -358,7 +482,18 @@ describe("desktop history window", () => {
 
 	it("trims top/bottom while preserving whole-session stats and reloads forward to tail", async () => {
 		// Start with a complete session (no olderCursor) that grows past the window budget.
-		const fullItems = [item("u0"), item("a0"), item("u1"), item("a1"), item("u2"), item("a2")];
+		const fullItems: TranscriptItem[] = [
+			item("u0", "[Image #1: /tmp/private.png]"),
+			{ ...item("hidden-question", "private system instruction"), hidden: true },
+			{ ...item("hidden-answer", "private reply"), kind: "assistant", hidden: true },
+			{ ...item("thinking", " "), kind: "assistant", thinking: "private reasoning" },
+			{ ...item("a0", "😀".repeat(300)), kind: "assistant", thinking: "private reasoning" },
+			{ ...item("later-a0"), kind: "assistant" },
+			item("u1"),
+			{ ...item("a1"), kind: "assistant" },
+			item("u2"),
+			{ ...item("a2"), kind: "assistant" },
+		];
 		h.getTranscriptWindow.mockResolvedValueOnce({
 			...page(sid, fullItems, 300),
 			olderCursor: null,
@@ -374,7 +509,7 @@ describe("desktop history window", () => {
 		expect(
 			trimTranscriptWindow(
 				sid,
-				{ side: "top", keepItemStart: 2, firstKeptItemId: "u1", trimmedPx: 2000 },
+				{ side: "top", keepItemStart: 6, firstKeptItemId: "u1", trimmedPx: 2000 },
 				beforeApply,
 			),
 		).toBe(true);
@@ -389,6 +524,17 @@ describe("desktop history window", () => {
 		expect(current().historyWindow?.statsItems.map((s) => s.id)).toEqual(
 			fullItems.map((i) => i.id),
 		);
+		const previews = current().historyWindow?.statsItems
+			.filter((stat) => stat.tracePreview !== undefined)
+			.map(({ id, tracePreview }) => [id, tracePreview]);
+		expect(previews).toEqual([
+			["u0", ""],
+			["a0", `${"😀".repeat(217)}...`],
+			["u1", "u1"],
+			["a1", "a1"],
+			["u2", "u2"],
+			["a2", "a2"],
+		]);
 
 		// Bottom-trim slices back items and constructs afterId cursor.
 		expect(
@@ -448,6 +594,30 @@ describe("idle history budget", () => {
 		expect(answer.assistantParts?.[0]).toEqual({ kind: "text", text });
 	});
 
+	it("keeps a complete Unicode prefix for long answer and thinking previews", () => {
+		const text = "a".repeat(11_999);
+		const thinking = "b".repeat(3_999);
+		const row = { ...item("answer", `${text}𠀀end`), kind: "assistant" as const, thinking: `${thinking}𠀀end` };
+		const [preview] = extractTailPreviewItems([row]);
+		expect(preview.text).toBe(`${text}…`);
+		expect(preview.thinking).toBe(`${thinking}…`);
+	});
+
+	it("includes whole-journal statistics in the warm budget even with a tiny resident window", () => {
+		const leave = holdTranscript("large-index");
+		const statsItems = Array.from({ length: 30_000 }, (_, i) => ({
+			id: `user-${i}`, kind: "user" as const, ts: "2026-01-01T00:00:00Z",
+		}));
+		useLive.getState().setItems("large-index", [item("last")], 100, "last", {
+			olderCursor: { beforeOffset: 90, snapshotOffset: 100, stamp: "s" },
+			snapshot: { offset: 100, stamp: "s" }, prependVersion: 0, statsItems,
+		});
+		leave();
+		const hidden = useLive.getState().sessions["large-index"];
+		expect(hidden.historyWindow).toBeUndefined();
+		expect(hidden.tailPreviewItems?.map((row) => row.id)).toEqual(["last"]);
+	});
+
 	it("releases a large history only after its last reader leaves and reloads it from the beginning", async () => {
 		const sid = "large-history";
 		useSessions.setState({ sessions: { [sid]: { id: sid, file: "/history.jsonl" } as never } });
@@ -471,6 +641,120 @@ describe("idle history budget", () => {
 		expect(h.getTranscript).toHaveBeenLastCalledWith(sid, 0, null);
 		expect(useLive.getState().sessions[sid].items).toEqual(history.items);
 		leave();
+	});
+
+	it("evicts hidden history after delivery while retaining the optimistic echo until transcript confirmation", () => {
+		const sid = "delivered-echo";
+		// No catalog metadata: the loaded transcript cursor proves it is persisted.
+		const release = holdTranscript(sid);
+		const history = page(sid, [item("old")], 100);
+		useLive.getState().setItems(sid, history.items, history.nextOffset, history.tailId);
+		useLive.getState().addUserEcho(sid, "sent");
+		const submittedAt = Date.now();
+		useLive.getState().reduceFrame({
+			sessionId: sid,
+			frame: {
+				type: "message_start",
+				messageId: "wire-sent",
+				message: { role: "user", content: "sent", timestamp: submittedAt },
+			},
+		});
+		release();
+
+		evictLeftTranscripts(Date.now() + WARM_IDLE_TRANSCRIPT_MS + 1);
+
+		const compacted = useLive.getState().sessions[sid];
+		expect(compacted.items).toEqual([]);
+		expect(compacted.pendingUserEchoes).toHaveLength(1);
+		expect(compacted.pendingUserEchoes[0]).toMatchObject({ text: "sent", delivered: true });
+
+		useLive.getState().appendItems(
+			sid,
+			[{ ...item("sent-row", "sent"), userSubmittedAt: submittedAt }],
+			120,
+			"sent-row",
+		);
+		expect(useLive.getState().sessions[sid].pendingUserEchoes).toEqual([]);
+	});
+
+	it("keeps hidden history while an optimistic input is still undelivered", () => {
+		const sid = "undelivered-echo";
+		const release = holdTranscript(sid);
+		const history = page(sid, [item("old")], 100);
+		useLive.getState().setItems(sid, history.items, history.nextOffset, history.tailId);
+		useLive.getState().addUserEcho(sid, "not yet delivered");
+		release();
+
+		evictLeftTranscripts(Date.now() + WARM_IDLE_TRANSCRIPT_MS + 1);
+
+		const retained = useLive.getState().sessions[sid];
+		expect(retained.items).toHaveLength(1);
+		expect(retained.pendingUserEchoes).toHaveLength(1);
+	});
+
+	it("releases expired histories when the last delivery or compaction guard clears without another navigation", () => {
+		vi.useFakeTimers();
+		try {
+			const live = useLive.getState();
+			const leave = holdTranscript("pending");
+			live.setItems("pending", [item("old")], 50, "old");
+			const echo = live.addUserEcho("pending", "cancel me")!;
+			leave();
+			const idle = holdTranscript("compacting");
+			live.setItems("compacting", [item("prior")], 70, "prior");
+			const compact = (isCompacting: boolean) => live.reduceFrame({
+				sessionId: "compacting",
+				frame: { type: "response", command: "get_state", success: true, data: { isCompacting } },
+			});
+			live.reduceProcess({ sessionId: "compacting", running: true, exitCode: null });
+			compact(true);
+			idle();
+			vi.advanceTimersByTime(WARM_IDLE_TRANSCRIPT_MS + 1);
+			expect(useLive.getState().sessions.pending.items[0].id).toBe("old");
+			expect(useLive.getState().sessions.compacting.items[0].id).toBe("prior");
+			live.removeUserEcho("pending", echo);
+			expect(useLive.getState().sessions.pending.items).toEqual([]);
+			compact(false);
+			expect(useLive.getState().sessions.compacting.items).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("background appends do not extend the reader's warm window indefinitely", () => {
+		vi.useFakeTimers();
+		try {
+			const leave = holdTranscript("inactive");
+			useLive.getState().setItems("inactive", [item("first")], 10, "first");
+			leave();
+			vi.advanceTimersByTime(WARM_IDLE_TRANSCRIPT_MS - 10);
+			useLive.getState().appendItems("inactive", [item("next")], 20, "next");
+			vi.advanceTimersByTime(10);
+			const hidden = useLive.getState().sessions.inactive;
+			expect(hidden.items).toEqual([]);
+			expect(hidden.tailPreviewItems?.map((row) => row.id)).toEqual(["first", "next"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps inherited side-chat history out of previews without catalog metadata", () => {
+		const sid = "missing-side-meta";
+		const release = holdTranscript(sid);
+		const items = [
+			item("inherited", "parent secret"),
+			item("prompt", "Side chat forked from main session\n## User question\nquestion"),
+			{ ...item("answer", "answer"), kind: "assistant" as const },
+		];
+		useLive.getState().setItems(sid, items, 100, "answer");
+		release();
+
+		evictLeftTranscripts(Date.now() + WARM_IDLE_TRANSCRIPT_MS + 1);
+
+		expect(useLive.getState().sessions[sid].tailPreviewItems?.map(({ id, text }) => [id, text])).toEqual([
+			["prompt", "question"],
+			["answer", "answer"],
+		]);
 	});
 
 	it("keeps 1 warm session within 4 MB for 30s, then demotes to Tier 2 tailPreviewItems and caps Tier 2 at 8 sessions", () => {
@@ -672,6 +956,8 @@ describe("transcript cache read ordering", () => {
 		const a = deferred<TranscriptPage>();
 		const b = deferred<TranscriptPage>();
 		h.getTranscript.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+		const releaseA = holdTranscript("session-a");
+		const releaseB = holdTranscript("session-b");
 		const first = refreshTranscriptCache("session-a");
 		const second = refreshTranscriptCache("session-b");
 		b.resolve(page("session-b", [item("b")]));
@@ -680,6 +966,8 @@ describe("transcript cache read ordering", () => {
 		expect(await second).toBe(true);
 		expect(useLive.getState().sessions["session-a"].items.map((entry) => entry.id)).toEqual(["a"]);
 		expect(useLive.getState().sessions["session-b"].items.map((entry) => entry.id)).toEqual(["b"]);
+		releaseA();
+		releaseB();
 	});
 
 	it("honors a rewritten incremental page as replacement rather than resurrecting the old branch", async () => {

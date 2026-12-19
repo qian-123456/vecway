@@ -11,7 +11,7 @@ import { base64ToBytes, blobToBase64, bytesToBase64, getNativeBridge, type Nativ
 export class ApiError extends Error {
 	readonly status: number;
 	readonly data?: Record<string, unknown>;
-	constructor(status: number, message: string, data?: Record<string, unknown>) {
+	constructor(status: number, message: string, data?: Record<string, unknown>, readonly requestNotSent = false) {
 		super(message);
 		this.name = "ApiError";
 		this.status = status;
@@ -122,8 +122,10 @@ async function send(url: string, init: RequestInit, opts: ApiOptions | undefined
 		if (outer.aborted) ctl.abort();
 		else outer.addEventListener("abort", onAbort, { once: true });
 	}
+	let dispatched = false;
 	try {
 		if (!bridge) {
+			dispatched = !ctl.signal.aborted;
 			return await fetch(url, { ...init, credentials: "same-origin", cache: "no-store", signal: ctl.signal });
 		}
 		if (ctl.signal.aborted) {
@@ -133,6 +135,7 @@ async function send(url: string, init: RequestInit, opts: ApiOptions | undefined
 		if (ctl.signal.aborted) {
 			throw outer?.aborted ? (outer.reason ?? createAbortError()) : createAbortError();
 		}
+		dispatched = true;
 		const reqPromise = bridge.httpRequest(
 			{
 				id: createRequestId(),
@@ -167,7 +170,8 @@ async function send(url: string, init: RequestInit, opts: ApiOptions | undefined
 	} catch (e) {
 		if (outer?.aborted) throw e; // caller cancelled: let the AbortError through untouched
 		const bridgeMsg = bridge && e instanceof Error && e.message ? e.message : NETWORK_ERROR;
-		const err = new ApiError(timedOut ? 408 : 0, timedOut ? "请求超时" : bridgeMsg);
+		const requestNotSent = !dispatched || (bridge != null && e instanceof Error && e.name === "RequestNotSentError");
+		const err = new ApiError(timedOut ? 408 : 0, timedOut ? "请求超时" : bridgeMsg, undefined, requestNotSent);
 		useConnection.getState().setError(err.message);
 		throw err;
 	} finally {

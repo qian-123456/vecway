@@ -444,7 +444,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 
 
 	useEffect(() => {
-		void useModelCatalog.getState().refresh();
+		void useModelCatalog.getState().refresh("if-stale");
 		ensureSettings();
 	}, []);
 

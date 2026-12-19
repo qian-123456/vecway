@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect } from "react";
 import { create } from "zustand";
 import type { Workspace } from "../../lib/contracts";
 import { resolveActiveSessionTarget } from "../../lib/activeSessionTarget";
-import { gitListWorktrees, gitRepoRoot } from "../../lib/ipc";
+import { gitListWorktreeRefs, gitRepoRoot } from "../../lib/ipc";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { useDrawerStore } from "./drawerStore";
@@ -28,7 +28,7 @@ const useScopeCache = create<ScopeCache>((set, get) => ({
 		const promise = (async () => {
 			try {
 				const root = await gitRepoRoot(cwd);
-				const roots = root === null ? null : (await gitListWorktrees(root)).map((item) => item.path);
+				const roots = root === null ? null : (await gitListWorktreeRefs(root)).map((item) => item.path);
 				set((s) => ({ entries: { ...s.entries, [cwd]: { status: "ready", roots } } }));
 			} catch (error) {
 				set((s) => ({ entries: { ...s.entries, [cwd]: { status: "error", error: error instanceof Error ? error.message : String(error) } } }));

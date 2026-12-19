@@ -29,10 +29,12 @@ import { docToStored, reconcileDoc, storedToDoc } from "../backlog/ideaTokens";
 import { useSettings } from "../settings/store";
 import { usePendingSession } from "../sessions/pendingSession";
 import { transferDraft } from "../sessions/draftSession";
+import { openForkDraft } from "../sessions/forkDraft";
 
 const SESSION = "s1";
 
 const h = vi.hoisted(() => ({
+	forkSession: vi.fn(),
 	rpcSend: vi.fn(async (_sessionId: string, _command: unknown, _ideaIds?: readonly string[]) => ({}) as Record<string, unknown>),
 	imageContentsFromPaths: vi.fn(async (paths: string[]) =>
 		paths.map(() => ({ type: "image" as const, data: "AAAA", mimeType: "image/png" })),
@@ -46,6 +48,10 @@ vi.mock("../../lib/ipc", async (importOriginal) => {
 	return {
 		...orig,
 		rpcSend: h.rpcSend,
+		forkSession: h.forkSession,
+		rpcStart: vi.fn(async () => ({ sessionId: "replacement", cwd: "/work" })),
+		gitBadge: async () => null,
+		gitRepoRoot: async () => null,
 		imageContentsFromPaths: h.imageContentsFromPaths,
 		rpcEnsureLive: vi.fn(async () => ({ sessionId: SESSION })),
 		sessionUsage: vi.fn(async () => ({ available: false, tokens: 0 })),
@@ -182,8 +188,8 @@ describe("phone camera attachments", () => {
 	});
 });
 
-const ta = (): HTMLTextAreaElement => {
-	const el = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${SESSION}"]`);
+const ta = (sessionId = SESSION): HTMLTextAreaElement => {
+	const el = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${sessionId}"]`);
 	if (!el) throw new Error("composer textarea not rendered");
 	return el;
 };
@@ -908,6 +914,62 @@ describe("held queue included in the next Composer send", () => {
 });
 
 describe("failed send", () => {
+	it.each(["stale session", "fork draft"])("restores a failed %s send beside newer edits under the live session id", async (origin) => {
+		const first = deferred<Record<string, unknown>>();
+		let source = SESSION;
+		if (origin === "fork draft") {
+			cleanup();
+			source = openForkDraft(SESSION);
+			h.forkSession.mockReturnValueOnce(first.promise);
+			render(<Composer sessionId={source} />);
+		}
+		const retry = deferred<Record<string, unknown>>();
+		h.rpcSend.mockImplementation((sid, command) =>
+			command !== null && typeof command === "object" && "type" in command && command.type === "prompt"
+				? (sid === source ? first : retry).promise : Promise.resolve({}),
+		);
+		act(() => {
+			const store = useComposer.getState();
+			store.setImages(source, [img("a", "/a.png")]);
+			store.setDraft(source, "first 🖼️#1");
+		});
+		fireEvent.keyDown(ta(source), { key: "Enter" });
+		await waitFor(() => expect(useComposer.getState().drafts[source]).toBe(""));
+		act(() => {
+			const store = useComposer.getState();
+			store.setImages(source, [img("b", "/b.png")]);
+			store.setDraft(source, "next 🖼️#1");
+		});
+		await act(async () => {
+			if (origin === "fork draft") first.resolve({ sessionId: "replacement" });
+			else first.reject(new Error("cannot locate session file for s1"));
+		});
+		await waitFor(() => expect(h.rpcSend).toHaveBeenCalledWith("replacement", expect.objectContaining({ type: "prompt" })));
+		expect(useComposer.getState().drafts.replacement).toBe("next 🖼️#1");
+		await act(async () => retry.reject(new Error("offline")));
+		const store = useComposer.getState();
+		expect(store.drafts.replacement).toBe("first 🖼️#1\nnext 🖼️#2");
+		expect(store.images.replacement.map((image) => image.path)).toEqual(["/a.png", "/b.png"]);
+		expect(store.drafts[source]).toBeUndefined();
+		expect(useLive.getState().sessions.replacement.pendingUserEchoes).toEqual([]);
+	});
+
+	it.each(["/zzunknown", "/plan"])("consumes only the submitted %s after a stale session swap", async (name) => {
+		const first = deferred<Record<string, unknown>>();
+		h.rpcSend.mockImplementation((sid, command) =>
+			sid === SESSION && command !== null && typeof command === "object" && "type" in command && command.type === "prompt"
+				? first.promise : Promise.resolve({}),
+		);
+		fireEvent.change(ta(), { target: { value: `${name} old` } });
+		fireEvent.keyDown(ta(), { key: "Enter" });
+		await waitFor(() => expect(prompts()).toHaveLength(1));
+		fireEvent.change(ta(), { target: { value: `${name} old\nnext` } });
+		await act(async () => first.reject(new Error("cannot locate session file for s1")));
+		await waitFor(() => expect(prompts()).toHaveLength(2));
+		expect(useComposer.getState().drafts.replacement).toBe("next");
+		expect(useComposer.getState().drafts[SESSION]).toBeUndefined();
+	});
+
 	it("passes an explicit Composer model choice into dead-session startup", async () => {
 		vi.mocked(rpcEnsureLive).mockClear();
 		act(() => {

@@ -6,6 +6,7 @@ import type { TranscriptItem } from "../../lib/contracts";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { notifyPaneResize } from "../../stores/paneResize";
+import { useUi } from "../../stores/ui";
 import type { Virtualizer } from "@tanstack/react-virtual";
 
 const virtualizerCapture = vi.hoisted(() => ({ current: null as Virtualizer<HTMLDivElement, Element> | null }));
@@ -69,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	localStorage.removeItem("vecway.readingPositions.v1");
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
@@ -109,6 +111,33 @@ function attachScrollMetrics(
 		getScrollTop: () => scrollTop,
 	};
 }
+
+it("shows a collapsed compaction failure in place and removes it on dismissal", () => {
+	const sid = "compaction-error";
+	const startedAt = Date.parse("2026-12-19T10:15:00Z");
+	useLive.setState({ sessions: { [sid]: {
+		...emptySessionLive(),
+		localRowsLoaded: true,
+		items: [
+			makeItem({ id: "before", kind: "user", text: "question", ts: "2026-12-19T10:14:00Z" }),
+			makeItem({ id: "after", kind: "assistant", text: "answer", ts: "2026-12-19T10:23:00Z" }),
+		],
+		flowNotices: [{
+			id: 1, kind: "compaction", status: "error", anchorId: "gone", startedAt,
+			endedAt: startedAt + 5000, detail: "provider unavailable",
+		}],
+	} } });
+	const scrollRef = createRef<HTMLDivElement>();
+	const view = render(<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} /></div>);
+	const toggle = view.getByRole("button", { name: /压缩失败/ });
+	expect(view.queryByText("provider unavailable")).toBeNull();
+	expect(view.getByRole("button", { name: "重试压缩" })).toBeTruthy();
+	fireEvent.click(toggle);
+	expect(view.getByText("provider unavailable")).toBeTruthy();
+	fireEvent.click(view.getByRole("button", { name: "关闭" }));
+	expect(view.queryByText(/压缩失败/)).toBeNull();
+	expect(useLive.getState().sessions[sid].flowNotices).toEqual([]);
+});
 
 describe("MessageList streaming scroll stability", () => {
 	it.each([false, true])("keeps the same reply pixels when the committed footer changes height (detached=%s)", (detached) => {
@@ -251,6 +280,7 @@ describe("MessageList streaming scroll stability", () => {
 			fireEvent.scroll(scroller);
 		});
 		expect(ctl.getScrollTop()).toBe(950);
+		const onWrite = vi.spyOn(scroller, "scrollTop", "set");
 
 		// Reply finishes streaming and commits to the virtualized transcript
 		act(() => {
@@ -277,6 +307,7 @@ describe("MessageList streaming scroll stability", () => {
 
 		// Must remain right at the user's reading position (950), neither jumping to 0 nor yanking to 2400
 		expect(ctl.getScrollTop()).toBe(950);
+		expect(onWrite).not.toHaveBeenCalled();
 	});
 
 	it("does not detach follow-bottom when clicking outside the message scroller (e.g. composer)", () => {
@@ -564,6 +595,101 @@ describe("MessageList streaming scroll stability", () => {
 		expect(ctl.getScrollTop()).toBe(2000);
 	});
 
+	it("keeps the center text through automatic sidebar reflow, reopening, and expiry", () => {
+		vi.useFakeTimers();
+		const callbacks = new Set<ResizeObserverCallback>();
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(readonly cb: ResizeObserverCallback) {}
+			observe() { callbacks.add(this.cb); }
+			unobserve() {}
+			disconnect() { callbacks.delete(this.cb); }
+		});
+		let width = 900;
+		let y = 1500;
+		const rightOpen = useUi.getState().rightOpen;
+		const items = [
+			makeItem({ id: "u", kind: "user", text: "Long question" }),
+			makeItem({ id: "a", kind: "assistant", text: "Center paragraph of a long answer", stopReason: "stop" }),
+		];
+		const open = () => {
+			useLive.setState({ sessions: { center: { ...emptySessionLive(), items } } });
+			const el = document.createElement("div");
+			el.dataset.testScroll = "";
+			document.body.append(el);
+			attachScrollMetrics(el, { scrollHeight: 4000, clientHeight: 600 });
+			Object.defineProperty(el, "clientWidth", { get: () => width });
+			el.getBoundingClientRect = () => new DOMRect(0, 0, width, 600);
+			const view = render(<MessageList sessionId="center" scrollRef={{ current: el }} />, { container: el });
+			return { el, view };
+		};
+		const original = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+			return this.id === "msg-a" ? new DOMRect(0, 0, width, 3000) : original.call(this);
+		});
+		let current = open();
+		Object.defineProperty(document, "caretPositionFromPoint", {
+			configurable: true, value: () => ({
+				offsetNode: document.createTreeWalker(current.el.querySelector("#msg-a")!, NodeFilter.SHOW_TEXT).nextNode(), offset: 4,
+			}),
+		});
+		Object.defineProperty(Range.prototype, "getClientRects", {
+			configurable: true, value: function(this: Range) {
+				return [new DOMRect(40, y - this.startContainer.parentElement!.closest("[data-test-scroll]")!.scrollTop, 8, 18)];
+			},
+		});
+		try {
+			fireEvent.wheel(current.el, { deltaY: -300 });
+			current.el.scrollTop = 1200;
+			fireEvent.scroll(current.el);
+			act(() => { vi.advanceTimersByTime(250); });
+			act(() => {
+				width = 620;
+				y += 170;
+				useUi.setState({ rightOpen: !rightOpen });
+			});
+			expect(current.el.scrollTop).toBe(1370);
+			act(() => {
+				for (const cb of [...callbacks]) cb([], {} as ResizeObserver);
+				vi.advanceTimersByTime(32);
+			});
+			expect(current.el.scrollTop).toBe(1370);
+			current.view.unmount();
+			vi.advanceTimersByTime(47 * 60 * 60_000);
+			y += 230;
+			current = open();
+			expect(current.el.scrollTop).toBe(1600);
+			current.view.unmount();
+			vi.advanceTimersByTime(48 * 60 * 60_000);
+			current = open();
+			expect(current.el.scrollTop).toBe(3400);
+		} finally {
+			useUi.setState({ rightOpen });
+			Reflect.deleteProperty(document, "caretPositionFromPoint");
+			Reflect.deleteProperty(Range.prototype, "getClientRects");
+		}
+	});
+
+	it("clears the previous bookmark at the actual bottom even before follow mode resumes", () => {
+		vi.useFakeTimers();
+		const sid = "back-at-bottom";
+		useLive.setState({ sessions: { [sid]: {
+			...emptySessionLive(), items: [makeItem({ id: "q", kind: "user", text: "Question" })],
+		} } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const view = render(<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} /></div>);
+		const el = scrollRef.current!;
+		attachScrollMetrics(el, { scrollHeight: 3000, clientHeight: 600, initialScrollTop: 2400 });
+		fireEvent.wheel(el, { deltaY: -300 });
+		el.scrollTop = 1650;
+		fireEvent.scroll(el);
+		act(() => { vi.advanceTimersByTime(200); });
+		expect(useLive.getState().sessions[sid].tailScrollAnchor?.distanceFromBottom).toBe(750);
+		el.scrollTop = 2400;
+		view.unmount();
+		expect(useLive.getState().sessions[sid].tailScrollAnchor).toBeNull();
+		expect(localStorage.getItem("vecway.readingPositions.v1")).toBeNull();
+	});
+
 	it("holds the same centered character through divider release and yields to actual scroll input", () => {
 		vi.useFakeTimers();
 		let width = 900;
@@ -719,14 +845,14 @@ describe("MessageList streaming scroll stability", () => {
 			return { top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON() {} };
 		});
 		const v = virtualizerCapture.current!;
-		const originalMeasure = v.measure;
-		const measure = vi.spyOn(v, "measure").mockImplementation(() => {
-			offscreen = false;
-			originalMeasure();
+		const originalMeasure = v.measureElement;
+		vi.spyOn(v, "measureElement").mockImplementation((node) => {
+			if (node) offscreen = false;
+			originalMeasure(node);
 		});
 		// Shift the rendered padding without changing transcript rows or tail state.
 		act(() => { v.resizeItem(0, 750); });
-		expect(measure).toHaveBeenCalled();
+		expect(el.querySelector("[data-index]")!.getBoundingClientRect().top).toBe(100);
 		expect(ctl.getScrollTop()).toBe(detached ? 950 : 2400);
 		if (detached) expect(onScrollState).toHaveBeenLastCalledWith(expect.objectContaining({ nearBottom: false }));
 	});
@@ -1046,5 +1172,109 @@ describe("MessageList streaming scroll stability", () => {
 		expect(tailItems[tailItems.length - 1]?.index).toBe(29);
 		expect(listBox.style.paddingBottom).toBe("0px");
 		expect(ctl.getScrollTop()).toBe(bottomTop);
+	});
+
+	it("keeps a table's reading position through consecutive scrolls and its first height measurement", () => {
+		const table = ["| Item | Result |", "| --- | --- |",
+			...Array.from({ length: 30 }, (_, index) => `| Row ${index} | Stable result |`)].join("\n");
+		const items = [
+			makeItem({ id: "earlier", kind: "user", text: "Earlier turn" }),
+			makeItem({ id: "request", kind: "user", text: "Show the results" }),
+			makeItem({ id: "table", kind: "assistant", text: table, stopReason: "stop" }),
+		];
+		useLive.getState().setItems("table", items, 1);
+		const el = document.createElement("div");
+		const scrollRef = { current: el };
+		const ctl = attachScrollMetrics(el, { scrollHeight: 3600, clientHeight: 600 });
+		const writes: number[] = [];
+		Object.defineProperty(el, "scrollTo", {
+			value: ({ top }: { top: number }) => {
+				writes.push(top);
+				el.scrollTop = top;
+			},
+		});
+		const view = render(<MessageList sessionId="table" scrollRef={scrollRef} />);
+		const v = virtualizerCapture.current!;
+		const tableIndex = Number(view.getByRole("table").closest<HTMLElement>("[data-index]")!.dataset.index);
+		// Rebuild the range from estimates, as after a virtualizer layout invalidation.
+		act(() => {
+			fireEvent.wheel(el, { deltaY: -100 });
+			v.measure();
+		});
+		const estimated = v.measurementsCache[tableIndex];
+		const measuredHeight = estimated.size - 380;
+		const positions: number[] = [];
+		writes.length = 0;
+		for (let i = 0; i < 5; i++) {
+			act(() => {
+				fireEvent.wheel(el, { deltaY: 35 });
+				el.scrollTop = estimated.start + 120 + i * 35;
+				fireEvent.scroll(el);
+			});
+			if (i === 1) {
+				// Layout resolves the actual row height below the reading position;
+				// the table content and its origin haven't moved.
+				act(() => v.resizeItem(tableIndex, measuredHeight));
+				fireEvent.scroll(el);
+			}
+			positions.push(ctl.getScrollTop() - estimated.start);
+		}
+		expect({ positions, writes }).toEqual({ positions: [120, 155, 190, 225, 260], writes: [] });
+	});
+
+	it("does not replay the saved anchor while the user scrolls a still-loading preview", () => {
+		const items = [
+			makeItem({ id: "preview-u", kind: "user", text: "Question" }),
+			makeItem({ id: "preview-a", kind: "assistant", text: "Previous result", stopReason: "stop" }),
+		];
+		useLive.setState({ sessions: { preview: {
+			...emptySessionLive(),
+			tailPreviewItems: items,
+			tailScrollAnchor: { atBottom: false, distanceFromBottom: 700 },
+		} } });
+		const el = document.createElement("div");
+		const scrollRef = { current: el };
+		const ctl = attachScrollMetrics(el, { scrollHeight: 1600, clientHeight: 600 });
+		render(<MessageList sessionId="preview" scrollRef={scrollRef} isLoadingTranscript />);
+		const v = virtualizerCapture.current!;
+		expect(el.scrollTop).toBe(300);
+		const positions: number[] = [];
+		for (let i = 1; i <= 5; i++) {
+			act(() => {
+				fireEvent.wheel(el, { deltaY: 35 });
+				el.scrollTop = 300 + 35 * i;
+				fireEvent.scroll(el);
+			});
+			// Measurement updates the virtual layout while the real transcript is still loading.
+			act(() => v.resizeItem(0, 600 + 20 * i));
+			positions.push(el.scrollTop);
+		}
+		ctl.setScrollHeight(2600);
+		act(() => useLive.getState().setItems("preview", items, 1));
+		expect({ positions, hydrated: el.scrollTop }).toEqual({
+			positions: [335, 370, 405, 440, 475],
+			hydrated: 1475,
+		});
+	});
+
+	it("retains measured heights only for rows still in the transcript window", () => {
+		const common = makeItem({ id: "common", kind: "user", text: "Still in the window" });
+		const setWindow = (index: number) => useLive.getState().setItems("window", [
+			makeItem({ id: `window-${index}`, kind: "user", text: `Window ${index}` }),
+			common,
+		], index + 1);
+		setWindow(0);
+		const scrollRef = createRef<HTMLDivElement>();
+		render(<div ref={scrollRef}><MessageList sessionId="window" scrollRef={scrollRef} /></div>);
+		const v = virtualizerCapture.current!;
+		const commonKey = v.measurementsCache[1].key;
+		act(() => v.resizeItem(1, 660));
+		for (let i = 1; i <= 5; i++) {
+			act(() => v.resizeItem(0, 610 + i));
+			act(() => setWindow(i));
+		}
+		const currentKeys = new Set(v.measurementsCache.map((row) => row.key));
+		expect([...v.itemSizeCache.keys()].filter((key) => !currentKeys.has(key))).toEqual([]);
+		expect(v.itemSizeCache.get(commonKey)).toBe(660);
 	});
 });

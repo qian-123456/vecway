@@ -112,11 +112,12 @@ describe("user scroll up stops following", () => {
 		expect(shouldFollow(st)).toBe(true);
 	});
 
-	it("a growth-driven dist increase (scrollTop not lowered) still re-arms near bottom", () => {
-		let st = detach(onWroteBottom(initialFollowScroll(T0), T0));
-		const t = T0 + FOLLOW_SETTLE_MS + 10;
-		st = onScrollPosition(st, 100, t, false).state;
-		expect(shouldFollow(st)).toBe(true);
+	it("does not follow a temporary bottom while the history window is replaced", () => {
+		const free = detach(initialFollowScroll(T0));
+		const clamped = onScrollPosition(free, 0, T0 + 500, false, false);
+		expect(clamped.state.phase).toBe("free");
+		expect(clamped.trusted).toBe(false);
+		expect(onScrollPosition(clamped.state, 0, T0 + 550, false, true).state.phase).toBe("following");
 	});
 
 	it("a far-from-bottom reading with no user input behind it never detaches a pinned stream", () => {
@@ -151,31 +152,24 @@ describe("resize scroll compensation", () => {
 		// remount. The library default returned false here during backward
 		// scroll, so visible content shifted.
 		const above = { start: 100, end: 300 };
-		expect(shouldCompensateResize(above, VIEWPORT_TOP, false)).toBe(true);
+		expect(shouldCompensateResize(above, VIEWPORT_TOP)).toBe(true);
 	});
 
-	it("re-measure spanning the fold does not compensate (streaming turn growing)", () => {
+	it("does not shift the viewport while reading inside the measured row", () => {
 		const spanning = { start: 300, end: 700 };
-		expect(shouldCompensateResize(spanning, VIEWPORT_TOP, false)).toBe(false);
-	});
-
-	it("first measure with the block top above the fold compensates", () => {
-		const estimated = { start: 300, end: 540 };
-		expect(shouldCompensateResize(estimated, VIEWPORT_TOP, true)).toBe(true);
+		expect(shouldCompensateResize(spanning, VIEWPORT_TOP)).toBe(false);
 	});
 
 	it("never compensates while following: the bottom pin owns the position", () => {
 		const above = { start: 100, end: 300 };
-		expect(shouldCompensateResize(above, VIEWPORT_TOP, false, true)).toBe(false);
-		expect(shouldCompensateResize({ start: 300, end: 540 }, VIEWPORT_TOP, true, true)).toBe(false);
+		expect(shouldCompensateResize(above, VIEWPORT_TOP, true)).toBe(false);
 	});
 
 	it("item at or below the viewport top never compensates", () => {
 		const atTop = { start: 400, end: 600 };
 		const below = { start: 800, end: 900 };
 		for (const item of [atTop, below]) {
-			expect(shouldCompensateResize(item, VIEWPORT_TOP, true)).toBe(false);
-			expect(shouldCompensateResize(item, VIEWPORT_TOP, false)).toBe(false);
+			expect(shouldCompensateResize(item, VIEWPORT_TOP)).toBe(false);
 		}
 	});
 });

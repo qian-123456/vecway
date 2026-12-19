@@ -55,36 +55,46 @@ pub fn log(dir: &Path, limit: u32) -> Vec<GitCommit> {
     .unwrap_or_default()
 }
 
-/// The raw base ref: `origin/HEAD`'s target, else local `main`/`master`.
-fn base_ref(dir: &Path) -> Option<String> {
+fn origin_head(dir: &Path) -> Option<String> {
     let short = |full: &str| full.trim_start_matches("refs/remotes/").to_string();
     git_ok(dir, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
         .ok()
         .map(|t| short(t.trim()))
-        .or_else(|| local_main(dir))
 }
 
-fn local_branch_exists(dir: &Path, name: &str) -> bool {
+fn local_branch_oid(dir: &Path, name: &str) -> Option<String> {
     let full = format!("refs/heads/{name}");
     git_ok(dir, &["rev-parse", "--verify", "-q", &full])
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
-fn local_main(dir: &Path) -> Option<String> {
+fn local_main(dir: &Path) -> Option<(String, String)> {
     ["main", "master"]
         .into_iter()
-        .find(|b| local_branch_exists(dir, b))
-        .map(str::to_string)
+        .find_map(|b| local_branch_oid(dir, b).map(|oid| (b.to_string(), oid)))
+}
+
+/// The raw base ref: `origin/HEAD`'s target, else local `main`/`master`.
+fn base_ref(dir: &Path) -> Option<String> {
+    origin_head(dir).or_else(|| local_main(dir).map(|(name, _)| name))
+}
+
+/// Keep the object ID returned by the existence check for worktree comparisons.
+pub(super) fn local_base_commit(dir: &Path) -> Option<(String, String)> {
+    origin_head(dir)
+        .and_then(|remote| {
+            let branch = remote.trim_start_matches("origin/");
+            local_branch_oid(dir, branch).map(|oid| (branch.to_owned(), oid))
+        })
+        .or_else(|| local_main(dir))
 }
 
 /// Local base branch name (the local counterpart of the history base, else
 /// local `main`/`master`). Unlike `fork_base`, returned even when HEAD is it.
 pub fn local_base(dir: &Path) -> Option<String> {
-    base_ref(dir)
-        .map(|b| b.trim_start_matches("origin/").to_string())
-        .filter(|b| local_branch_exists(dir, b))
-        .or_else(|| local_main(dir))
+    local_base_commit(dir).map(|(name, _)| name)
 }
 
 /// The branch a worktree's history forks from: `origin/HEAD`'s target, else

@@ -13,7 +13,6 @@ globalThis.localStorage = {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type Annotation,
-	flushPendingDraftPersistence,
 	formatWithAnnotations,
 	sideChatAnnKey,
 	useComposer,
@@ -271,25 +270,6 @@ describe("side-chat annotations", () => {
 		expect(listener).toHaveBeenCalledTimes(1);
 		expect(useComposer.getState().annotations["p1"]).toEqual([img]);
 		unsub();
-	});
-
-	it("debounces setDraft localStorage persistence and flushes on demand", () => {
-		vi.useFakeTimers();
-		try {
-			const setItemSpy = vi.spyOn(localStorage, "setItem");
-			const c = useComposer.getState();
-			c.setDraft("s-deb", "a");
-			c.setDraft("s-deb", "ab");
-			c.setDraft("s-deb", "abc");
-			expect(useComposer.getState().drafts["s-deb"]).toBe("abc");
-			expect(setItemSpy).not.toHaveBeenCalled();
-			flushPendingDraftPersistence();
-			expect(setItemSpy).toHaveBeenCalledTimes(1);
-			expect(JSON.parse(localStorage.getItem("omp_composer_drafts") ?? "{}")["s-deb"]).toBe("abc");
-			setItemSpy.mockRestore();
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 });
 

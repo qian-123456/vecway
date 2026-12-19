@@ -348,7 +348,65 @@ describe("diagnostic preference transitions", () => {
 	});
 });
 
+describe("reading changes", () => {
+	it("keeps each direction of a jump without logging each frame, sub-line drift or invalid IDs", async () => {
+		diagnostics.recordReadingChange("SECRET", "jump", 0, 500, false);
+		diagnostics.recordReadingChange(SESSION, "stream", 2, 3, false);
+		diagnostics.recordReadingChange(SESSION, "restore", 10, Infinity, false);
+		for (let frame = 0; frame < 60; frame++) {
+			diagnostics.recordReadingChange(SESSION, "layout", 20.2, 400.6, false);
+			diagnostics.recordReadingChange(SESSION, "layout", 400.6, 20.2, false);
+		}
+		diagnostics.recordReadingChange(SESSION, "follow", 20, 20, true);
+		diagnostics.recordReadingChange(SESSION, "follow", 20, 20, false);
+		await vi.advanceTimersByTimeAsync(1000);
+		diagnostics.recordReadingChange(SESSION, "layout", 30, 200, false);
+		await vi.runAllTimersAsync();
+		const events = batches().flatMap((batch) => batch.events);
+		expect(events.map(({ source, before, after, following }) => [source, before, after, following])).toEqual([
+			["layout", 20, 401, false], ["layout", 401, 20, false],
+			["follow", 20, 20, true], ["follow", 20, 20, false], ["layout", 30, 200, false],
+		]);
+		expect(events.every((event) => event.event === "frontend.reading_changed" && event.sessionId === SESSION)).toBe(true);
+	});
+
+	it("forgets the sampling window and any buffered changes when disabled", async () => {
+		diagnostics.recordReadingChange(SESSION, "history", 10, 100, false);
+		diagnostics.setDiagnosticsEnabled(false);
+		diagnostics.recordReadingChange(SESSION, "compaction", 100, 200, false);
+		diagnostics.setDiagnosticsEnabled(true);
+		diagnostics.recordReadingChange(SESSION, "history", 100, 300, false);
+		await vi.runAllTimersAsync();
+		expect(batches()[0].events).toEqual([expect.objectContaining({ source: "history", before: 100, after: 300 })]);
+	});
+});
+
 describe("safe capture and singleton listeners", () => {
+	it("extracts installed WebKit locations and closed error kinds without URL, message or function text", async () => {
+		diagnostics.installGlobalDiagnostics();
+		const dispatch = (fields: object) => browser.dispatchEvent(Object.assign(new Event("error"), fields));
+		dispatch({ error: { name: "TypeError", message: "MESSAGE_SECRET", stack: [
+			"unsafe@https://remote.example/assets/SECRET.js:3:4",
+			"async FUNCTION_SECRET@tauri://localhost/assets/MessageList-Zs9E_aB-.js?token=SECRET:5:173",
+			"tauri://localhost/assets/index-Qw9h.js:8:145",
+		].join("\n") } });
+		dispatch({ error: { name: "CUSTOM_SECRET", sourceURL: "tauri://localhost/assets/index-Qw9h.js#SECRET", line: 6, column: 91 } });
+		dispatch({ filename: "/assets/index-Qw9h.js?token=SECRET", lineno: 9, colno: 0, message: "ReferenceError: MESSAGE_SECRET" });
+		dispatch({ message: "ResizeObserver loop completed with undelivered notifications." });
+		dispatch({ message: "Script error.", filename: "https://remote.example/src/SECRET.ts", lineno: 2, colno: 4 });
+		await vi.runAllTimersAsync();
+		const events = batches()[0].events;
+		expect(events[0]).toMatchObject({ source: "window_error", errorKind: "TypeError",
+			sourceFile: "assets/MessageList-Zs9E_aB-.js", sourceLine: 5, sourceColumn: 173,
+			frames: "assets/MessageList-Zs9E_aB-.js:5:173\nassets/index-Qw9h.js:8:145" });
+		expect(events[1]).toMatchObject({ errorKind: "other", sourceFile: "assets/index-Qw9h.js", sourceLine: 6, sourceColumn: 91 });
+		expect(events[2]).toMatchObject({ errorKind: "ReferenceError", sourceFile: "assets/index-Qw9h.js", sourceLine: 9 });
+		expect(events[2].sourceColumn).toBeUndefined();
+		expect(events[3].errorKind).toBe("ResizeObserverLoop");
+		expect(events[4].errorKind).toBe("ScriptError");
+		expect(JSON.stringify(events)).not.toMatch(/SECRET|:\/\/|remote\.example|ResizeObserver loop|Script error\./);
+	});
+
 	it("stores only bounded application locations, never messages, arguments, absolute paths or URL secrets", async () => {
 		const error = new Error("MESSAGE_SECRET TOKEN_SECRET");
 		error.stack = [
@@ -395,7 +453,7 @@ describe("safe capture and singleton listeners", () => {
 		await vi.runAllTimersAsync();
 		expect(batches()[0].events).toEqual([{
 			event: "frontend.error", source: "root_boundary", occurredAt: "2026-11-09T10:00:00.000Z",
-			code: "js_error", outcome: "error", sourceFile: "src/Legitimate.tsx", sourceLine: 12, sourceColumn: 34,
+			code: "js_error", errorKind: "Error", outcome: "error", sourceFile: "src/Legitimate.tsx", sourceLine: 12, sourceColumn: 34,
 			frames: "src/Legitimate.tsx:12:34",
 		}]);
 		const transport = JSON.stringify(rawInvoke.mock.calls);

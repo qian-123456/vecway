@@ -6,6 +6,7 @@
  */
 import type { TranscriptItem } from "../../lib/contracts";
 import { type RetryEpisode, retrySummary } from "../../stores/retryNotice";
+import { rowSlots, type RowWindow } from "./localRows";
 
 export type RetryItem = TranscriptItem & { retry?: RetryEpisode };
 
@@ -34,21 +35,13 @@ function episodeItem(ep: RetryEpisode): RetryItem {
 export function withRetryEpisodes(
 	items: TranscriptItem[],
 	episodes: readonly RetryEpisode[],
+	window?: RowWindow,
 ): TranscriptItem[] {
 	if (episodes.length === 0) return items;
-	const times = items.map((it) => Date.parse(it.ts));
-	const after: Map<number, RetryEpisode[]> = new Map(); // item index (-1 = head) → episodes
+	const slots = rowSlots(items, window);
 	for (const ep of episodes) {
-		let idx = -1;
-		times.forEach((t, i) => {
-			if (!Number.isNaN(t) && t <= ep.endedAt) idx = i;
-		});
-		after.set(idx, [...(after.get(idx) ?? []), ep]);
+		const idx = slots.slot(ep.endedAt);
+		if (idx !== undefined) slots.add(idx, ep.endedAt, episodeItem(ep));
 	}
-	const out: TranscriptItem[] = (after.get(-1) ?? []).map(episodeItem);
-	items.forEach((it, i) => {
-		out.push(it);
-		for (const ep of after.get(i) ?? []) out.push(episodeItem(ep));
-	});
-	return out;
+	return slots.merge();
 }

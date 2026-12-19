@@ -1,6 +1,22 @@
-import { expect, it } from "vitest";
-import { planContextWindows } from "./contextWindowOnSave";
+import { expect, it, vi } from "vitest";
+import { listModels } from "../../lib/ipc";
+import { applyContextWindowsOnSave, planContextWindows } from "./contextWindowOnSave";
 import { isExplicitServiceModel, SERVICE_PURPOSES, serviceApiSupportsKind } from "./presets";
+
+vi.mock("../../lib/ipc", () => ({ listModels: vi.fn() }));
+
+it("only reads the catalog when a chat model still needs a context window", async () => {
+ const image = { id: "img", kind: "image", api: "openai-images" };
+ const chat = { id: "chat", contextWindow: 128000 };
+ const fixed = { models: [image, chat] };
+ expect(await applyContextWindowsOnSave(null, fixed)).toEqual({ config: fixed, count: 0 });
+ expect(listModels).not.toHaveBeenCalled();
+ vi.mocked(listModels).mockResolvedValueOnce({
+  models: [{ provider: "other", id: "chat", name: "Chat", contextWindow: 128000 }],
+  source: "cli", completeness: "unverified",
+ });
+ expect(await applyContextWindowsOnSave(null, { models: [image, "chat"] })).toEqual({ config: fixed, count: 1 });
+});
 it("never auto-fills non-chat rows in a mixed provider", () => {
  const result = planContextWindows(null, { models: [
   { id: "image-model", kind: "image", api: "openai-images" },

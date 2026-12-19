@@ -26,6 +26,7 @@ const ipcMocks = vi.hoisted(() => ({
 	gitMergeBranch: vi.fn().mockResolvedValue(""),
 	gitRemoveWorktree: vi.fn().mockResolvedValue(undefined),
 	listTodos: vi.fn().mockResolvedValue([]),
+	rpcRelease: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -131,7 +132,10 @@ import { useLive } from "../../stores/live";
 import { useUi } from "../../stores/ui";
 import { IdeasCapsule } from "../backlog/IdeasCapsule";
 import { useBacklog } from "../backlog/backlogStore";
+import { discardDraft, materializeDraft } from "../sessions/draftSession";
+import { installDraftAutoCleanup } from "../sessions/newSession";
 import { usePendingSession } from "../sessions/pendingSession";
+import { useSidebarStore } from "../sessions/sidebarStore";
 import { AUTOMATION_COMPOSER_SYSTEM_PROMPT } from "./automationAttention";
 import { SchedulesPage } from "./SchedulesPage";
 import { AutomationOverviewTab } from "./AutomationOverviewTab";
@@ -193,6 +197,7 @@ beforeEach(() => {
 		selectedScheduleId: null,
 		workspaceTab: "overview",
 		isCreating: false,
+		creatingViaChat: false,
 		isEditorOpen: false,
 		editingSchedule: null,
 		draftTemplate: null,
@@ -517,6 +522,173 @@ describe("desktop ideas collector in the manual automation editor", () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+});
+
+describe("automation studio draft recovery", () => {
+	const project = { id: "ws-a", name: "A", path: "/tmp/repo", kind: "project", sort: 0, mode: "code" } as const;
+	const scope = {
+		cwd: project.path,
+		mode: project.mode,
+		workspaceId: project.id,
+		automationMode: true,
+		appendSystemPrompt: AUTOMATION_COMPOSER_SYSTEM_PROMPT,
+	};
+	const text = "每周五检查发布记录\n保留失败的任务";
+
+	beforeEach(() => {
+		ipcMocks.listSchedules.mockResolvedValue([]);
+		useSessions.setState({ workspaces: [project] });
+		useSidebarStore.setState({ activeMode: project.mode });
+		useComposer.setState({ drafts: {} });
+	});
+
+	async function openStudio() {
+		fireEvent.click(await screen.findByRole("button", { name: /在对话中让 AI 生成|Create with AI in chat/ }));
+		return screen.getByTestId("real-composer").dataset.sessionId!;
+	}
+
+	function visibleDraft(composer = useComposer) {
+		const id = screen.getByTestId("real-composer").dataset.sessionId!;
+		return { id, text: composer.getState().drafts[id] ?? "" };
+	}
+
+	it("resumes after leaving the Board and selecting a real session clears the pending selection", async () => {
+		const stop = installDraftAutoCleanup();
+		try {
+			const page = render(<SchedulesPage />);
+			const id = await openStudio();
+			useComposer.getState().setDraft(id, text);
+			act(() => useSchedulesStore.getState().leaveSubpage());
+			page.unmount();
+			useUi.getState().selectSession("background-chat");
+			expect(usePendingSession.getState().selectedId).toBeNull();
+			useUi.getState().setCenter("schedules");
+			render(<SchedulesPage />);
+			await openStudio();
+			expect(visibleDraft()).toEqual({ id, text });
+			act(() => useUi.getState().toggleRight());
+			expect(visibleDraft()).toEqual({ id, text });
+		} finally {
+			stop();
+		}
+	});
+
+	it("recovers the same editor after a cold module reload without a selected draft", async () => {
+		const page = render(<SchedulesPage />);
+		const id = await openStudio();
+		useComposer.getState().setDraft(id, text);
+		window.dispatchEvent(new Event("pagehide"));
+		page.unmount();
+		// Static imports retain the live stores; reload the page and its stores from persisted state.
+		vi.resetModules();
+		const { SchedulesPage: ReloadedPage } = await import("./SchedulesPage");
+		const { usePendingSession: pending } = await import("../sessions/pendingSession");
+		const { useComposer: composer } = await import("../../stores/composer");
+		const { useSessions: sessions } = await import("../../stores/sessions");
+		const { useUi: ui } = await import("../../stores/ui");
+		sessions.setState({ hasLoaded: true, workspaces: [project] });
+		ui.setState({ centerView: "schedules" });
+		expect(pending.getState().selectedId).toBeNull();
+		expect(composer.getState().drafts[id]).toBe(text);
+		render(<ReloadedPage />);
+		await openStudio();
+		expect(visibleDraft(composer)).toEqual({ id, text });
+	});
+
+	it("isolates projects and modes even when the path is shared and returns to each unsent prompt", async () => {
+		render(<SchedulesPage />);
+		const id = await openStudio();
+		useComposer.getState().setDraft(id, text);
+		const other = { ...project, id: "ws-b", name: "B" };
+		act(() => useSessions.setState({ workspaces: [other] }));
+		const second = visibleDraft();
+		expect(second.id).not.toBe(id);
+		expect(second.text).toBe("");
+		expect(usePendingSession.getState().drafts[second.id].opts.workspaceId).toBe(other.id);
+		useComposer.getState().setDraft(second.id, "检查项目 B");
+		const research = { ...project, mode: "research" };
+		act(() => {
+			useSessions.setState({ workspaces: [research, project] });
+			useSidebarStore.setState({ activeMode: research.mode });
+		});
+		expect(visibleDraft().text).toBe("");
+		act(() => useSidebarStore.setState({ activeMode: project.mode }));
+		expect(visibleDraft()).toEqual({ id, text });
+		act(() => useSessions.setState({ workspaces: [other] }));
+		expect(visibleDraft()).toEqual({ id: second.id, text: "检查项目 B" });
+	});
+
+	it("keeps duplicates intact, preferring the selected studio draft then the newest nonblank in scope", async () => {
+		const { open, select } = usePendingSession.getState();
+		const first = open(scope);
+		useComposer.getState().setDraft(first, text);
+		const second = open(scope);
+		useComposer.getState().setDraft(second, "第二个任务");
+		open(scope); // A later, empty visit must not hide either draft.
+		for (const options of [
+			{ cwd: project.path, workspaceId: project.id },
+			{ ...scope, groupId: "other" },
+			{ ...scope, cwd: "/tmp/elsewhere" },
+			{ ...scope, workspaceId: "other" },
+			{ ...scope, workspaceId: undefined, appendSystemPrompt: `${scope.appendSystemPrompt}\n\nModify task A` },
+		]) {
+			useComposer.getState().setDraft(open(options), "不属于新建自动化");
+		}
+		const drafts = useComposer.getState().drafts;
+		const pending = usePendingSession.getState().drafts;
+		select(first);
+		render(<SchedulesPage />);
+		await openStudio();
+		expect(visibleDraft()).toEqual({ id: first, text });
+		act(() => useSchedulesStore.getState().leaveSubpage());
+		select(null);
+		await openStudio();
+		expect(visibleDraft()).toEqual({ id: second, text: "第二个任务" });
+		expect(useComposer.getState().drafts).toEqual(drafts);
+		expect(usePendingSession.getState().drafts).toEqual(pending);
+	});
+
+	it("does not reuse another workspace's blank automation draft", async () => {
+		const wrong = usePendingSession.getState().open({ ...scope, workspaceId: "other" });
+		usePendingSession.getState().select(null);
+		render(<SchedulesPage />);
+		const id = await openStudio();
+		expect(id).not.toBe(wrong);
+		expect(usePendingSession.getState().drafts[id].opts.workspaceId).toBe(project.id);
+	});
+
+	it("recovers a legacy unscoped studio prompt only for an unambiguous project", async () => {
+		const id = usePendingSession.getState().open({
+			cwd: project.path,
+			appendSystemPrompt: AUTOMATION_COMPOSER_SYSTEM_PROMPT,
+		});
+		useComposer.getState().setDraft(id, text);
+		usePendingSession.getState().select(null);
+		render(<SchedulesPage />);
+		await openStudio();
+		expect(visibleDraft()).toEqual({ id, text });
+		act(() => useSessions.setState({ workspaces: [project, { ...project, id: "ws-b" }] }));
+		expect(visibleDraft().text).toBe("");
+	});
+
+	it.each(["discard", "materialize"])("starts fresh after %s instead of reviving the consumed draft", async (action) => {
+		const page = render(<SchedulesPage />);
+		const id = await openStudio();
+		useComposer.getState().setDraft(id, text);
+		page.unmount();
+		if (action === "discard") {
+			await discardDraft(id);
+		} else {
+			usePendingSession.getState().attach(id, "created-session");
+			await materializeDraft(id);
+			expect(useComposer.getState().drafts["created-session"]).toBe(text);
+		}
+		useSchedulesStore.getState().openHome();
+		useUi.getState().setCenter("schedules");
+		render(<SchedulesPage />);
+		expect(await openStudio()).not.toBe(id);
+		expect(visibleDraft().text).toBe("");
 	});
 });
 

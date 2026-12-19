@@ -30,7 +30,7 @@ import {
 	X,
 } from "lucide-react";
 import type React from "react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../stores/language";
 import { useDrawerStore } from "../features/terminal/drawerStore";
 import { useTerminalScope } from "../features/terminal/terminalTarget";
@@ -47,13 +47,13 @@ import { sessionDisplayName } from "../lib/sessionName";
 import { basename } from "../lib/paths";
 import { useTrafficLightsVisible } from "../lib/trafficLights";
 import { toast } from "../lib/toast";
-import { openNewSideChat, isBlankTab, resolveActiveTab, useSideChatView } from "../features/sidechat/viewStore";
+import { type ClosedBlankSideChatDraft, openNewSideChat, isBlankTab, resolveActiveTab, useSideChatView } from "../features/sidechat/viewStore";
 import { sideChatTitle } from "../features/sidechat/sideChatTitle";
 import { SIDE_CHAT_TAB_ACTIONS } from "../features/sidechat/sideChatActions";
 import { visibleSideChatActions } from "../features/sidechat/handbackLogic";
 import { useDisplayPrefs } from "../stores/displayPrefs";
 import { useFilePreview } from "../stores/filePreview";
-import { type ComposerFile, type ComposerImage, useComposer } from "../stores/composer";
+import { useComposer } from "../stores/composer";
 import { useSessions } from "../stores/sessions";
 import { useLive } from "../stores/live";
 import { hasMeaningfulPlan } from "../features/chat/plan/usePlanPanelLifecycle";
@@ -105,114 +105,8 @@ interface HeaderTab {
 	menu?: { key: string; label: string; run: () => void | Promise<void>; dividerBefore?: boolean }[];
 }
 
-export interface ClosedBlankSideChatDraft {
-	tabId: string;
-	parentId: string;
-	closedAt: number;
-	text: string;
-	images: ComposerImage[];
-	files: ComposerFile[];
-}
-
-const CLOSED_DRAFTS_STORAGE_KEY = "omp_closed_blank_sidechat_drafts";
-
-const closedBlankDrafts = new Map<string, ClosedBlankSideChatDraft[]>();
-const closedDraftListeners = new Set<() => void>();
-let closedDraftsVersion = 0;
-let closedDraftsHydrated = false;
-
-function notifyClosedDrafts(): void {
-	closedDraftsVersion += 1;
-	for (const fn of closedDraftListeners) fn();
-}
-
-function subscribeClosedDrafts(listener: () => void): () => void {
-	closedDraftListeners.add(listener);
-	return () => {
-		closedDraftListeners.delete(listener);
-	};
-}
-
-function sanitizeDraftEntry(raw: unknown): ClosedBlankSideChatDraft | null {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-	const r = raw as Record<string, unknown>;
-	if (typeof r.tabId !== "string" || !r.tabId || typeof r.parentId !== "string" || !r.parentId) return null;
-	const text = typeof r.text === "string" ? r.text : "";
-	const closedAt = typeof r.closedAt === "number" && Number.isFinite(r.closedAt) ? r.closedAt : Date.now();
-	const images: ComposerImage[] = Array.isArray(r.images)
-		? r.images
-				.filter((img): img is ComposerImage => Boolean(img && typeof img === "object" && typeof (img as ComposerImage).id === "string" && typeof (img as ComposerImage).path === "string"))
-				.map(({ id, path, name, width, height }) => ({
-					id,
-					path,
-					...(typeof name === "string" ? { name } : {}),
-					...(typeof width === "number" ? { width } : {}),
-					...(typeof height === "number" ? { height } : {}),
-				}))
-		: [];
-	const files: ComposerFile[] = Array.isArray(r.files)
-		? r.files
-				.filter((f): f is ComposerFile => Boolean(f && typeof f === "object" && typeof (f as ComposerFile).id === "string" && typeof (f as ComposerFile).path === "string"))
-				.map(({ id, path, name }) => ({
-					id,
-					path,
-					...(typeof name === "string" ? { name } : {}),
-				}))
-		: [];
-	if (text.trim().length === 0 && images.length === 0 && files.length === 0) return null;
-	return { tabId: r.tabId, parentId: r.parentId, closedAt, text, images, files };
-}
-
-function ensureClosedDraftsHydrated(): void {
-	if (closedDraftsHydrated) return;
-	closedDraftsHydrated = true;
-	try {
-		if (typeof sessionStorage === "undefined") return;
-		const raw = sessionStorage.getItem(CLOSED_DRAFTS_STORAGE_KEY);
-		if (!raw) return;
-		const parsed: unknown = JSON.parse(raw);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-		for (const [parentId, list] of Object.entries(parsed)) {
-			if (!Array.isArray(list)) continue;
-			const valid = list
-				.map(sanitizeDraftEntry)
-				.filter((d): d is ClosedBlankSideChatDraft => d !== null && d.parentId === parentId);
-			if (valid.length > 0) closedBlankDrafts.set(parentId, valid);
-		}
-	} catch {
-		/* sessionStorage unavailable */
-	}
-}
-
-function persistClosedDrafts(): void {
-	try {
-		if (typeof sessionStorage === "undefined") return;
-		if (closedBlankDrafts.size === 0) {
-			sessionStorage.removeItem(CLOSED_DRAFTS_STORAGE_KEY);
-			return;
-		}
-		const obj: Record<string, ClosedBlankSideChatDraft[]> = {};
-		for (const [parentId, list] of closedBlankDrafts.entries()) {
-			if (list.length > 0) obj[parentId] = list;
-		}
-		sessionStorage.setItem(CLOSED_DRAFTS_STORAGE_KEY, JSON.stringify(obj));
-	} catch {
-		/* sessionStorage unavailable */
-	}
-}
-
-function saveClosedBlankDraft(draft: ClosedBlankSideChatDraft): void {
-	ensureClosedDraftsHydrated();
-	const existing = closedBlankDrafts.get(draft.parentId) ?? [];
-	const next = [draft, ...existing.filter((d) => d.tabId !== draft.tabId)];
-	closedBlankDrafts.set(draft.parentId, next);
-	persistClosedDrafts();
-	notifyClosedDrafts();
-}
-
 export function getClosedBlankSideChatDrafts(parentId: string): readonly ClosedBlankSideChatDraft[] {
-	ensureClosedDraftsHydrated();
-	return closedBlankDrafts.get(parentId) ?? [];
+	return useSideChatView.getState().closedDrafts[parentId] ?? [];
 }
 
 export function getClosedBlankSideChatDraft(
@@ -224,17 +118,8 @@ export function getClosedBlankSideChatDraft(
 }
 
 export function restoreClosedBlankSideChatDraft(parentId: string, tabId?: string): string | null {
-	ensureClosedDraftsHydrated();
-	const list = closedBlankDrafts.get(parentId);
-	if (!list || list.length === 0) return null;
-	const idx = tabId ? list.findIndex((d) => d.tabId === tabId) : 0;
-	if (idx < 0) return null;
-	const snap = list[idx];
-	const remaining = list.filter((_, i) => i !== idx);
-	if (remaining.length > 0) closedBlankDrafts.set(parentId, remaining);
-	else closedBlankDrafts.delete(parentId);
-	persistClosedDrafts();
-	notifyClosedDrafts();
+	const snap = getClosedBlankSideChatDraft(parentId, tabId);
+	if (!snap) return null;
 
 	const restoredId = useSideChatView.getState().openBlankTab(parentId);
 	if (useUi.getState().selectedSessionId === parentId) {
@@ -244,32 +129,12 @@ export function restoreClosedBlankSideChatDraft(parentId: string, tabId?: string
 	if (snap.text) c.setSideChatDraft(restoredId, snap.text);
 	if (snap.images.length > 0) c.setImages(restoredId, snap.images);
 	if (snap.files.length > 0) c.setFiles(restoredId, snap.files);
+	discardClosedBlankSideChatDraft(parentId, snap.tabId);
 	return restoredId;
 }
 
 export function discardClosedBlankSideChatDraft(parentId: string, tabId: string): void {
-	ensureClosedDraftsHydrated();
-	const list = closedBlankDrafts.get(parentId);
-	if (!list || list.length === 0) return;
-	const remaining = list.filter((d) => d.tabId !== tabId);
-	if (remaining.length === list.length) return;
-	if (remaining.length > 0) closedBlankDrafts.set(parentId, remaining);
-	else closedBlankDrafts.delete(parentId);
-	persistClosedDrafts();
-	notifyClosedDrafts();
-}
-
-export function _clearClosedBlankSideChatDrafts(): void {
-	closedBlankDrafts.clear();
-	closedDraftsHydrated = false;
-	try {
-		if (typeof sessionStorage !== "undefined") {
-			sessionStorage.removeItem(CLOSED_DRAFTS_STORAGE_KEY);
-		}
-	} catch {
-		/* sessionStorage unavailable */
-	}
-	notifyClosedDrafts();
+	useSideChatView.getState().discardClosedDraft(parentId, tabId);
 }
 
 export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps) {
@@ -293,7 +158,6 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 	const plusBtnRef = useRef<HTMLButtonElement>(null);
 	const restoreDraftBtnRef = useRef<HTMLButtonElement>(null);
 	const moreBtnRef = useRef<HTMLButtonElement>(null);
-	useSyncExternalStore(subscribeClosedDrafts, () => closedDraftsVersion, () => closedDraftsVersion);
 	const stripRef = useRef<HTMLDivElement>(null);
 	const [stripWidth, setStripWidth] = useState(0);
 	const [moreWidth, setMoreWidth] = useState(MORE_BTN_FALLBACK_WIDTH);
@@ -365,7 +229,7 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 	const parentTabs = useSideChatView((s) => (selectedId ? s.openTabs[selectedId] : undefined));
 	const storedSideTab = useSideChatView((s) => (selectedId ? s.openChild[selectedId] : undefined));
 	const activeSideTab = resolveActiveTab(parentTabs, storedSideTab);
-	const closedDrafts = selectedId ? getClosedBlankSideChatDrafts(selectedId) : [];
+	const closedDrafts = useSideChatView((s) => selectedId ? s.closedDrafts[selectedId] : undefined) ?? [];
 	const handbackMode = useDisplayPrefs((s) => s.sideChatHandback);
 	const visibleTerminals = drawerTabs.filter((t) => !t.detached && t.scope === terminalScope);
 	const resolvedActiveTerminalId = visibleTerminals.some((t) => t.id === activeTerminalId)
@@ -444,38 +308,13 @@ export function RightPanelHeader({ activeTab, tabBadges }: RightPanelHeaderProps
 							setRightTab("sidechat");
 						},
 						close: () => {
-							if (blank) {
-								const composer = useComposer.getState();
-								const draftText = composer.sideChatDrafts[tid] ?? "";
-								const draftImages = composer.images[tid] ?? [];
-								const draftFiles = composer.files[tid] ?? [];
-								const hasDraft =
-									draftText.trim().length > 0 ||
-									draftImages.length > 0 ||
-									draftFiles.length > 0;
-								composer.clearSideChatDraft(tid);
-								if (draftImages.length > 0) composer.clearImages(tid);
-								if (draftFiles.length > 0) composer.clearFiles(tid);
-								if (hasDraft) {
-									const parentForRestore = selectedId;
-									const closedTabId = tid;
-									saveClosedBlankDraft({
-										tabId: closedTabId,
-										parentId: parentForRestore,
-										closedAt: Date.now(),
-										text: draftText,
-										images: [...draftImages],
-										files: [...draftFiles],
-									});
-									toast.info(t("rightPanel.sideChatDraftClosed"), 6000, {
-										label: t("common.undo"),
-										onClick: () => {
-											restoreClosedBlankSideChatDraft(parentForRestore, closedTabId);
-										},
-									});
-								}
-							}
 							useSideChatView.getState().closeTab(selectedId, tid);
+							if (blank && getClosedBlankSideChatDraft(selectedId, tid)) {
+								toast.info(t("rightPanel.sideChatDraftClosed"), 6000, {
+									label: t("common.undo"),
+									onClick: () => restoreClosedBlankSideChatDraft(selectedId, tid),
+								});
+							}
 						},
 						menu: blank
 							? undefined

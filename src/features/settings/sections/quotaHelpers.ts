@@ -1,8 +1,8 @@
 /**
  * Helpers for Quota & Subscription dashboard (formatting, deduplication, metadata).
  */
-import type { OmpUsageLimit } from "../../../lib/contracts";
-import { tNow } from "../../../stores/language";
+import type { OmpUsageAccountWithoutUsage, OmpUsageLimit, OmpUsageProviderReport } from "../../../lib/contracts";
+import { tNow, useLanguageStore } from "../../../stores/language";
 
 export interface ProviderBrandConfig {
 	name: string;
@@ -29,7 +29,7 @@ const ANTIGRAVITY_BRAND: ProviderBrandConfig = {
 export const KNOWN_BRAND_CONFIGS: Record<string, ProviderBrandConfig> = {
 	anthropic: {
 		name: "Anthropic Claude",
-		badge: "Claude Pro/Max",
+		badge: "Claude",
 		color: "#D97757",
 		borderLClass: "border-l-[#D97757]",
 		badgeClass: "bg-[#D97757]/10 text-[#D97757] border border-[#D97757]/30",
@@ -38,8 +38,8 @@ export const KNOWN_BRAND_CONFIGS: Record<string, ProviderBrandConfig> = {
 		iconType: "anthropic",
 	},
 	"openai-codex": {
-		name: "ChatGPT Plus/Pro",
-		badge: "Codex Subscription",
+		name: "OpenAI Codex",
+		badge: "ChatGPT",
 		color: "#10A37F",
 		borderLClass: "border-l-[#10A37F]",
 		badgeClass: "bg-[#10A37F]/10 text-[#10A37F] border border-[#10A37F]/30",
@@ -49,7 +49,7 @@ export const KNOWN_BRAND_CONFIGS: Record<string, ProviderBrandConfig> = {
 	},
 	openai: {
 		name: "OpenAI",
-		badge: "ChatGPT Plus/Pro",
+		badge: "OpenAI API",
 		color: "#10A37F",
 		borderLClass: "border-l-[#10A37F]",
 		badgeClass: "bg-[#10A37F]/10 text-[#10A37F] border border-[#10A37F]/30",
@@ -266,10 +266,6 @@ export function formatHumanWindowName(id: string): string {
 	}
 }
 
-export function formatCountdown(ms: number): string {
-	return ms <= 0 ? tNow("quota.helpers.resetsSoon") : tNow("quota.helpers.resetsAfter", { time: formatCountdownCompact(ms) });
-}
-
 export function formatRelativeTime(timestamp: number, now: number): string {
 	const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
 	if (diffSec < 60) return tNow("quota.helpers.syncedJustNow");
@@ -281,12 +277,16 @@ export function formatRelativeTime(timestamp: number, now: number): string {
 }
 
 /** "2 天 8 小时" / "4 小时 49 分" / "45 分钟" / "12 秒"; a zero trailing unit is dropped ("1 小时"). */
-export function formatCountdownCompact(ms: number): string {
-	if (ms <= 0) return tNow("quota.helpers.expired");
-	const totalSec = Math.floor(ms / 1000);
+function formatCountdownCompact(ms: number, short: boolean): string {
+	const totalSec = Math.max(1, Math.floor(ms / 1000));
 	const days = Math.floor(totalSec / 86400);
 	const hours = Math.floor((totalSec % 86400) / 3600);
 	const minutes = Math.floor((totalSec % 3600) / 60);
+	if (short) {
+		if (days > 0) return `${days}d${hours ? ` ${hours}h` : ""}`;
+		if (hours > 0) return `${hours}h${minutes ? ` ${minutes}m` : ""}`;
+		return minutes > 0 ? `${minutes}m` : `${totalSec}s`;
+	}
 	if (days >= 1) return hours > 0 ? tNow("quota.helpers.timeDaysHours", { days, hours }) : tNow("quota.helpers.timeDays", { days });
 	if (hours >= 1) return minutes > 0 ? tNow("quota.helpers.timeHoursMinutes", { hours, minutes }) : tNow("quota.helpers.timeHours", { hours });
 	if (minutes >= 1) return tNow("quota.helpers.timeMinutes", { minutes });
@@ -294,6 +294,7 @@ export function formatCountdownCompact(ms: number): string {
 }
 
 const QUOTA_LABEL_KEYS: Record<string, string> = {
+	"credit balance": "creditBalance",
 	"prompt credits": "promptCredits",
 	"flow credits": "flowCredits",
 	"daily quota": "dailyQuota",
@@ -314,7 +315,6 @@ export function localizeQuotaLabel(label: string): string {
 		.replace(/\b(\d+)[\s-]*hours?\b/gi, (_, h) => tNow("quota.helpers.hoursPattern", { hours: h }))
 		.replace(/\b(\d+)[\s-]*days?\b/gi, (_, d) => tNow("quota.helpers.daysPattern", { days: d }))
 		.replace(/\bcredits?\b/gi, tNow("quota.helpers.credits"))
-		.replace(/\bquota\b/gi, tNow("quota.helpers.credits"))
 		.replace(/\bdaily\b/gi, tNow("quota.helpers.daily"))
 		.replace(/\bweekly\b/gi, tNow("quota.helpers.weekly"))
 		.replace(/\bmonthly\b/gi, tNow("quota.helpers.monthly"));
@@ -347,108 +347,219 @@ export function quotaWindowDuration(limit: OmpUsageLimit): number | undefined {
 		?? windowDurationFromName(limit.window?.label) ?? windowDurationFromName(limit.id.slice(limit.id.lastIndexOf(":") + 1));
 }
 
-export function findWindowResetsAt(limits: OmpUsageLimit[], windowKey: string, now = 0): number | null {
-	const key = windowKey.trim().toLowerCase();
-	if (!key) return null;
-	const duration = windowDurationFromName(key);
-	let earliest: number | null = null;
-	for (const limit of limits) {
-		const at = limit.window?.resetsAt;
-		if (at == null || at <= now || (earliest !== null && at >= earliest)) continue;
-		const matches = duration === undefined
-			? [limit.window?.id, limit.scope?.windowId, limit.window?.label, limit.id].some(
-				(candidate) => candidate?.trim().toLowerCase() === key,
-			)
-			: quotaWindowDuration(limit) === duration;
-		if (matches) earliest = at;
+function nonnegative(value: number | undefined): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** Raw percentage, including overage. Clamp the track, not the provider's number. */
+export function limitUsedPct({ amount, window }: OmpUsageLimit): number | null {
+	if (window?.id === "retry-after") return null;
+	const { unit, usedFraction, remainingFraction, used, limit, remaining } = amount;
+	if (nonnegative(usedFraction)) return usedFraction * 100;
+	if (nonnegative(used) && nonnegative(limit) && limit > 0) return (used / limit) * 100;
+	if (unit === "percent" && nonnegative(used)) return used;
+	if (nonnegative(remainingFraction) && remainingFraction <= 1) return (1 - remainingFraction) * 100;
+	if (nonnegative(remaining)) {
+		if (nonnegative(limit) && limit > 0 && remaining <= limit) return (1 - remaining / limit) * 100;
+		if (unit === "percent" && remaining <= 100) return 100 - remaining;
 	}
-	return earliest;
+	return null;
 }
 
-export interface LimitStatus {
-	text: string;
-	/** Short used-share label ("已用 49.0%" / "100% 耗尽"), no countdown. */
-	usedText: string;
-	/** Countdown caption ("2 小时 58 分后重置"), null when no future reset is known. */
-	resetText: string | null;
-	badge: string;
-	isExhausted: boolean;
-	isWarning: boolean;
-	color: "rose" | "amber" | "neutral";
-}
-
-export function limitIsExhausted(limit: OmpUsageLimit, usedPct: number): boolean {
+export function limitIsExhausted(limit: OmpUsageLimit, usedPct: number | null): boolean {
 	if (limit.status === "exhausted") return true;
 	if (limit.status === "ok" || limit.status === "warning") return false;
-	return usedPct >= 100;
+	return usedPct !== null && usedPct >= 100;
 }
 
-export function formatLimitStatus(usedPct: number, resetsAt: number | null, now: number, exhausted = usedPct >= 100): LimitStatus {
-	const remainingMs = resetsAt ? resetsAt - now : null;
-	const hasCountdown = remainingMs !== null && remainingMs > 0;
-	if (exhausted) {
-		const resetText = hasCountdown
-			? tNow("quota.helpers.exhaustedResetCountdown", { time: formatCountdownCompact(remainingMs) })
-			: tNow("quota.helpers.recovering");
-		const badge = tNow("quota.helpers.exhaustedBadge");
-		const usedText = usedPct >= 100 ? tNow("quota.helpers.exhaustedUsedText") : badge;
+function quotaNumber(value: number, minimumFractionDigits = 0): string {
+	const digits = value !== 0 && Math.abs(value) < 0.1 ? 6 : Math.max(2, minimumFractionDigits);
+	const locale = useLanguageStore.getState().locale;
+	if (value !== 0 && Math.abs(value) < 0.000001) {
+		return value.toLocaleString(locale, { maximumSignificantDigits: 3, notation: "scientific" });
+	}
+	return value.toLocaleString(locale, { minimumFractionDigits, maximumFractionDigits: digits });
+}
+
+const UNIT_KEYS: Record<string, string> = {
+	tokens: "tokens", requests: "requests", credits: "amountCredits", minutes: "minutes", bytes: "bytes",
+};
+
+function formatAmount(value: number, unit: string): string {
+	if (unit === "usd") {
+		return value.toLocaleString(useLanguageStore.getState().locale, { style: "currency", currency: "USD", currencyDisplay: "narrowSymbol" });
+	}
+	const count = quotaNumber(value);
+	const key = UNIT_KEYS[unit];
+	if (key) return tNow(`quota.helpers.${key}`, { count });
+	return unit && unit !== "unknown" ? `${count} ${unit}` : count;
+}
+
+export function quotaBalance(value: number | undefined): string | null {
+	return typeof value === "number" && Number.isFinite(value)
+		? tNow("quota.helpers.overageBalance", { amount: formatAmount(value, "usd") })
+		: null;
+}
+
+export function quotaAmounts(limit: OmpUsageLimit) {
+	const { amount, scope } = limit;
+	// OMP uses 0/1 for the absence/presence of a throttle, not consumption.
+	if (limit.window?.id === "retry-after") {
 		return {
-			text: `${usedText} · ${resetText}`,
-			usedText,
-			resetText,
-			badge,
-			isExhausted: true,
-			isWarning: false,
-			color: "rose",
+			usedPct: null,
+			statusText: tNow(limit.status === "exhausted" ? "quota.helpers.rateLimited" : "quota.helpers.noActiveThrottle"),
+			remainingText: null,
 		};
 	}
-	const usedText = tNow("quota.helpers.usedPct", { percent: usedPct.toFixed(1) });
-	const resetText = hasCountdown
-		? tNow("quota.helpers.resetsAfter", { time: formatCountdownCompact(remainingMs) })
+	const { unit } = amount;
+	// A prepaid balance is not remaining headroom under a quota. Even a real zero
+	// balance must not imply a used percentage, reset, or authorization failure.
+	const isBalance = scope?.windowId === "balance" || limit.window?.id === "balance";
+	if (isBalance) {
+		return {
+			usedPct: null,
+			statusText: typeof amount.remaining === "number" && Number.isFinite(amount.remaining)
+				? formatAmount(amount.remaining, unit)
+				: null,
+			remainingText: null,
+		};
+	}
+	const usedPct = limitUsedPct(limit);
+	if (unit === "percent") {
+		const remaining = usedPct !== null ? null : nonnegative(amount.remaining) ? amount.remaining
+			: nonnegative(amount.remainingFraction) ? amount.remainingFraction * 100
+			: null;
+		return {
+			usedPct,
+			statusText: usedPct === null ? null : tNow("quota.helpers.usedPct", { percent: quotaNumber(usedPct, 1) }),
+			remainingText: remaining === null ? null : tNow("quota.helpers.remainingPct", { percent: quotaNumber(remaining, 1) }),
+		};
+	}
+	const total = nonnegative(amount.limit) ? amount.limit : null;
+	const used = nonnegative(amount.used) ? amount.used
+		: total !== null && nonnegative(amount.remaining) && amount.remaining <= total ? total - amount.remaining
 		: null;
-	const text = resetText ? `${usedText} · ${resetText}` : usedText;
-	if (usedPct >= 80) {
-		return { text, usedText, resetText, badge: tNow("quota.helpers.highUsageBadge"), isExhausted: false, isWarning: true, color: "amber" };
-	}
-	return { text, usedText, resetText, badge: tNow("quota.helpers.normalBadge"), isExhausted: false, isWarning: false, color: "neutral" };
+	const remaining = nonnegative(amount.remaining) ? amount.remaining
+		: used !== null && total !== null ? Math.max(0, total - used) : null;
+	const statusText = used !== null && total !== null
+		? tNow("quota.helpers.usedRatio", { used: formatAmount(used, unit), limit: formatAmount(total, unit) })
+		: used !== null ? tNow("quota.helpers.usedAmount", { amount: formatAmount(used, unit) })
+		: total !== null ? tNow("quota.helpers.totalAmount", { amount: formatAmount(total, unit) })
+		: usedPct === null ? null : tNow("quota.helpers.usedPct", { percent: quotaNumber(usedPct, 1) });
+	return {
+		usedPct,
+		statusText,
+		remainingText: remaining === null ? null : tNow("quota.helpers.remainingAmount", { amount: formatAmount(remaining, unit) }),
+	};
 }
 
-/**
- * Format account subtitle combining email/accountId and orgName.
- * Deduplicates if orgName is derived from email/accountId (e.g. "email's Organization" or equals email).
- */
-export function formatAccountSubtitle(
-	account: string | undefined | null,
-	orgName: string | undefined | null,
-): string {
-	const acc = account?.trim() || "";
-	const org = orgName?.trim() || "";
-
-	if (!acc && !org) return "";
-	if (!acc) return org;
-	if (!org) return acc;
-
-	// If orgName is identical to account/email, don't repeat
-	if (acc.toLowerCase() === org.toLowerCase()) return acc;
-
-	// If orgName is derived from account/email (e.g. "foo@bar.com's Organization" or "foo's Organization")
-	const accPrefix = acc.includes("@") ? acc.split("@")[0] : acc;
-	const pattern = new RegExp(`^(${escapeRegExp(acc)}|${escapeRegExp(accPrefix)})('s|’s)?\\s*organization$`, "i");
-	if (pattern.test(org)) {
-		return acc;
+export function quotaResetText(window: OmpUsageLimit["window"], now: number, exhausted: boolean, short = false): string | null {
+	const at = window?.resetsAt;
+	if (!at || at <= now) return null;
+	const time = formatCountdownCompact(at - now, short);
+	// Chinese suffixes normally join the duration directly; separate compact Latin units.
+	const countdown = { time: short && useLanguageStore.getState().locale === "zh-CN" ? `${time} ` : time };
+	const verb = window?.resetLabel?.trim();
+	if (window?.id === "retry-after") return tNow("quota.helpers.retryAfter", countdown);
+	if (!verb) return tNow(exhausted ? "quota.helpers.exhaustedResetCountdown" : "quota.helpers.resetsAfter", countdown);
+	switch (verb.toLowerCase()) {
+		case "reset": case "resets":
+			return tNow(exhausted ? "quota.helpers.exhaustedResetCountdown" : "quota.helpers.resetsAfter", countdown);
+		case "regen": case "regens": case "regenerate": case "regenerates":
+			return tNow("quota.helpers.regeneratesAfter", countdown);
+		case "tick": case "ticks":
+			return tNow("quota.helpers.ticksAfter", countdown);
+		default:
+			return tNow("quota.helpers.providerEventAfter", { ...countdown, event: verb });
 	}
+}
 
-	// If orgName contains the full email/account name surrounded by noise or already starts with it
-	if (org.toLowerCase().startsWith(acc.toLowerCase())) {
-		const suffix = org.slice(acc.length).replace(/^['’]s?\s*/i, "").trim();
-		if (!suffix || /^organization$/i.test(suffix)) {
-			return acc;
+type AccountMetadata = OmpUsageProviderReport["metadata"];
+export type QuotaAccountIdentity = Pick<OmpUsageAccountWithoutUsage, "email" | "accountId" | "projectId" | "enterpriseUrl" | "orgId" | "orgName" | "type">;
+
+export function quotaAccountIdentity(report: OmpUsageProviderReport): QuotaAccountIdentity {
+	const meta = report.metadata;
+	// Scope ids can describe a model/organization or another account; use a
+	// scope fallback only if every supplied value agrees.
+	const scopeIdentity = (key: "accountId" | "projectId" | "orgId") => {
+		let value: string | undefined;
+		for (const limit of report.limits ?? []) {
+			const scoped = limit.scope?.[key];
+			if (scoped && value && scoped !== value) return undefined;
+			if (scoped) value = scoped;
 		}
-	}
-
-	return `${acc} · ${org}`;
+		return value;
+	};
+	return {
+		email: meta?.email,
+		accountId: meta?.accountId ?? scopeIdentity("accountId"),
+		projectId: meta?.projectId ?? scopeIdentity("projectId"),
+		orgId: meta?.orgId ?? scopeIdentity("orgId"),
+		orgName: meta?.orgName,
+	};
 }
 
-function escapeRegExp(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function accountQualifier(
+	codex: boolean,
+	identity: QuotaAccountIdentity,
+	organization: string | undefined,
+	group?: { identities: readonly QuotaAccountIdentity[]; index: number },
+): string | undefined {
+	const namedOrg = organization && tNow("quota.sheet.organizationName", { name: organization });
+	const email = identity.email?.trim().toLowerCase();
+	if (!email || !group || group.identities.length < 2) return namedOrg;
+
+	const accountScope = (codex ? undefined : identity.orgName?.trim()) || identity.orgId?.trim() || undefined;
+	const accountDetail = identity.accountId?.trim() || identity.projectId?.trim();
+	let emailMatches = 0;
+	let scopeMatches = 0;
+	let detailMatches = 0;
+	for (const peer of group.identities) {
+		if (peer.email?.trim().toLowerCase() !== email) continue;
+		emailMatches++;
+		const peerScope = (codex ? undefined : peer.orgName?.trim()) || peer.orgId?.trim() || undefined;
+		if (peerScope === accountScope) scopeMatches++;
+		if ((peer.accountId?.trim() || peer.projectId?.trim()) === accountDetail) detailMatches++;
+	}
+	if (emailMatches < 2) return namedOrg;
+
+	const id = identity.orgId?.trim();
+	const scopeLabel = namedOrg || (id && tNow(codex ? "quota.sheet.workspaceId" : "quota.sheet.organizationId", { id }));
+	if (scopeLabel && scopeMatches === 1) return scopeLabel;
+	const fallback = accountDetail && detailMatches === 1 && accountDetail !== id
+		? accountDetail
+		: tNow("quota.sheet.numberedAccount", { number: group.index + 1 });
+	return scopeLabel ? `${scopeLabel} · ${fallback}` : fallback;
+}
+
+/** Codex `orgName` is its login-time plan; only `orgId` identifies a workspace. */
+export function quotaAccountDetails(
+	provider: string,
+	identity: QuotaAccountIdentity,
+	meta?: AccountMetadata,
+	group?: { identities: readonly QuotaAccountIdentity[]; index: number },
+) {
+	const { email, accountId, projectId, enterpriseUrl, orgId, orgName, type } = identity;
+	const codex = provider === "openai-codex";
+	const reportedOrgName = orgName?.trim();
+	const workspace = codex ? orgId?.trim() : undefined;
+	const account = accountId?.trim();
+	const project = projectId?.trim();
+	const label = type === "api_key" ? tNow("quota.sheet.apiKey")
+		: email?.trim() || (account !== workspace && account) || (project !== workspace && project) || enterpriseUrl?.trim();
+	const observedPlan = meta?.planType?.trim();
+	const planType = provider === "opencode-go" && observedPlan === "OpenCode Go" ? undefined : observedPlan;
+	const namedPlan = meta?.plan?.trim();
+	const plan = meta?.subscriptionPlan?.trim() || (
+		provider === "github-copilot" || provider === "umans" ? namedPlan || planType
+			: provider === "muse-code" ? meta?.tier?.trim() || planType : planType
+	) || namedPlan;
+	const organization = !codex && reportedOrgName && reportedOrgName.toLowerCase() !== label?.toLowerCase()
+		? reportedOrgName : undefined;
+	return {
+		label,
+		plan: plan || (codex ? reportedOrgName : undefined),
+		planAtLogin: !plan && codex && Boolean(reportedOrgName),
+		qualifier: accountQualifier(codex, identity, organization, group),
+	};
 }

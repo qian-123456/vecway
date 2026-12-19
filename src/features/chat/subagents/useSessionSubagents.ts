@@ -209,7 +209,7 @@ export function useSessionSubagents(sessionId: string | null): {
 	const liveSubagents = useLive((s) => sessionId ? s.sessions[sessionId]?.subagents : undefined);
 	const liveTools = useLive((s) => sessionId ? s.sessions[sessionId]?.tools : undefined);
 	const streamingMessage = useLive((s) => pendingDispatch(sessionId ? s.sessions[sessionId]?.streamingMessage : null));
-	const parentFile = meta?.file;
+	const parentFile = meta?.historyPending ? undefined : meta?.file;
 	const [disk, setDisk] = useState<SubagentSummary[]>([]);
 	const sub = useRef<DiskSubscription | null>(null);
 	const merged = useMemo(

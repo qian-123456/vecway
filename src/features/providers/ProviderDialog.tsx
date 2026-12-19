@@ -783,7 +783,7 @@ export function ProviderDialog({ target, onClose, pickerCategory = "chat" }: Pro
 			}
 			if (!serviceMode && providerWindowChanged) {
 				saveProviderWindow(newId, providerWindow ? Number(providerWindow) : null);
-				void useModelCatalog.getState().refresh();
+				if (!nextDiscoveryType) void useModelCatalog.getState().refresh();
 			}
 			if (nextDiscoveryType) {
 				void useModelCatalog.getState().refreshOnline?.()?.then(() => useProviders.getState().load?.()).catch(() => {});

@@ -48,6 +48,21 @@ impl ChunkReassembler {
         self.active = None;
     }
 
+    /// The interrupted sequence is invalid, but the next independent frame
+    /// may be another command's only response. Do not consume it as a chunk.
+    pub(super) fn discard_interrupted_by(&mut self, frame: &Value) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
+        if frame["type"] == "rpc_chunk"
+            && (frame["index"] != 0 || frame["chunkId"] == active.chunk_id)
+        {
+            return false;
+        }
+        self.reset();
+        true
+    }
+
     /// Adopt the limit advertised by the `ready` frame, capped to `MAX_REASSEMBLED_CEILING`.
     pub fn set_max_reassembled(&mut self, max: usize) {
         if max > 0 {
@@ -161,8 +176,11 @@ impl ChunkReassembler {
             }
             let text = std::str::from_utf8(&active.payload)
                 .map_err(|_| "rpc_chunk payload is not valid UTF-8".to_string())?;
-            let value = serde_json::from_str(text)
+            let value = serde_json::from_str::<Value>(text)
                 .map_err(|e| format!("rpc_chunk payload is not valid JSON: {e}"))?;
+            if !value.is_object() {
+                return Err("rpc_chunk payload is not a JSON object".into());
+            }
             return Ok(Some(value));
         }
         self.active = Some(active);

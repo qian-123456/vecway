@@ -1,6 +1,7 @@
 import { isAnnotating, useValueFrozenWhileAnnotating } from "./annotationActive";
 import { openImageOrExplain } from "./imageAvailability";
-import { renderUserTextWithChips, stripImageMarkers } from "./userTextChips";
+import { renderUserTextWithChips } from "./userTextChips";
+import { stripImageMarkers } from "../../lib/transcriptPreview";
 import { isHandbackPrompt, trimSideChatItems } from "./sideChatView";
 /** [B] Virtualized message stream: turns + in-flight assistant
  * message + live tool cards. Every turn and step carries `id="msg-<itemId>"` so the
@@ -164,6 +165,9 @@ import {
 	turnSubagentSpan,
 } from "./turnSubagents";
 import { captureReadingAnchor, restoreReadingAnchor, useScrollRetention, type ReadingAnchor } from "./useScrollRetention";
+import { bookmarkTop, captureBookmark, resolveBookmark, type Bookmark } from "./readingBookmark";
+import { readingPosition } from "../../stores/readingPosition";
+import { recordReadingChange } from "../../lib/diagnostics";
 import { subscribePaneResize } from "../../stores/paneResize";
 import { snapshotInItems } from "./streamSnapshot";
 
@@ -699,6 +703,7 @@ function CompactionProtocolRow({
 	const now = useVisibleSecond(status === "running");
 	const [cancelling, setCancelling] = useState(false);
 	const [showDoneInstructions, setShowDoneInstructions] = useState(false);
+	const [showError, setShowError] = useState(false);
 
 	const streaming = useLive((s) => s.sessions[sessionId]?.streaming === true);
 	const manualCompacting = useCompaction((s) => s.active[sessionId] === true);
@@ -777,12 +782,55 @@ function CompactionProtocolRow({
 			<div id={`msg-${item.id}`} className="my-1.5 py-0.5">
 				<div className="flex items-center gap-2">
 					<div className="h-px flex-1 bg-[var(--line)]" />
-					<span className="whitespace-nowrap px-1 text-center text-[11px] text-[var(--status-error,var(--danger,#dc2626))]">
-						{headerText}
-					</span>
+					<button
+						type="button"
+						aria-expanded={showError}
+						onClick={() => setShowError((open) => !open)}
+						className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-1 text-[11px] text-[var(--status-error,var(--danger,#dc2626))] hover:bg-[var(--ghost-hover)]"
+					>
+						<span className="truncate">{headerText}</span>
+						<ChevronDown size={12} className={showError ? "shrink-0 rotate-180" : "shrink-0"} />
+					</button>
+						<button
+							type="button"
+							disabled={retryDisabled}
+							onClick={() => {
+								void runCompaction({
+									sessionId,
+									retryOf: meta.id,
+									instructions: meta.instructions,
+									modelLabel: meta.modelLabel ?? liveModelLabel(sessionId),
+									rpcSend: (command) => rpcSend(sessionId, command),
+									ensureAlive: async () => {
+										if (!useLive.getState().sessions[sessionId]?.alive) {
+											await ensureLive(sessionId);
+										}
+									},
+									errorText: (err) => (isResumeCancelled(err) ? null : errMsg(err)),
+								});
+							}}
+							className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-1 text-[11px] text-[var(--text-60)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
+						>
+							<RotateCcw size={11} />
+							<span>
+								{meta.instructions
+									? t("chat.flow.retryWithInstructions")
+									: t("chat.flow.retryCompaction")}
+							</span>
+						</button>
+					<button
+						type="button"
+						aria-label={t("common.close")}
+						title={t("common.close")}
+						onClick={() => useLive.getState().dismissFlowNotice(sessionId, meta.id)}
+						className="shrink-0 rounded p-1 text-[var(--text-60)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"
+					>
+						<X size={13} />
+					</button>
 					<div className="h-px flex-1 bg-[var(--line)]" />
 				</div>
-				<div className="mx-auto mt-1.5 w-full max-w-[640px] rounded-xl border border-[var(--status-error,#dc2626)]/25 bg-[var(--well-bg)] px-3 py-2 text-[12px]">
+				{showError && (
+				<div className="mx-auto mt-1 max-w-[640px] px-3 py-1 text-[12px] [overflow-wrap:anywhere]">
 					{meta.detail && (
 						<div className="select-text whitespace-pre-wrap break-words leading-[1.5] text-[var(--text)]">
 							{meta.detail}
@@ -816,35 +864,8 @@ function CompactionProtocolRow({
 							<CompactionInstructionsPreview instructions={meta.instructions} />
 						</div>
 					)}
-					<div className="mt-2 flex items-center justify-end">
-						<button
-							type="button"
-							disabled={retryDisabled}
-							onClick={() => {
-								void runCompaction({
-									sessionId,
-									instructions: meta.instructions,
-									modelLabel: meta.modelLabel ?? liveModelLabel(sessionId),
-									rpcSend: (command) => rpcSend(sessionId, command),
-									ensureAlive: async () => {
-										if (!useLive.getState().sessions[sessionId]?.alive) {
-											await ensureLive(sessionId);
-										}
-									},
-									errorText: (err) => (isResumeCancelled(err) ? null : errMsg(err)),
-								});
-							}}
-							className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] bg-[var(--bg-panel)] px-2.5 py-0.5 text-[11px] leading-[16px] text-[var(--text-60)] transition-colors hover:border-[var(--text-30)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
-						>
-							<RotateCcw size={11} />
-							<span>
-								{meta.instructions
-									? t("chat.flow.retryWithInstructions")
-									: t("chat.flow.retryCompaction")}
-							</span>
-						</button>
-					</div>
 				</div>
+				)}
 			</div>
 		);
 	}
@@ -2247,10 +2268,18 @@ const StreamingRow = React.memo(function StreamingRow({
 	);
 });
 
-type ResizeWindow = { first: string; last: string };
+type MountedWindow = { first: string; last: string };
+
+function mountedWindow(box: HTMLDivElement | null): MountedWindow | null {
+	const rows = box?.querySelectorAll<HTMLElement>(":scope > [data-row-key]");
+	const first = rows?.[0]?.dataset.rowKey;
+	const last = rows?.[rows.length - 1]?.dataset.rowKey;
+	return first && last ? { first, last } : null;
+}
+
 type PaneReadingPosition = {
 	anchor: ReadingAnchor | null;
-	window: ResizeWindow | null;
+	window: MountedWindow | null;
 	followBottom: boolean;
 	released: boolean;
 	interrupted: boolean;
@@ -2301,7 +2330,7 @@ export function MessageList({
 	onLoadNewerHistory?: (maxRows?: number) => Promise<boolean>;
 	onTrimHistoryWindow?: (plan: TrimPlan, beforeApply?: () => void) => boolean;
 	onJumpToLatestHistory?: () => Promise<boolean>;
-	onLoadAllHistory?: () => Promise<boolean>;
+	onLoadAllHistory?: (reason?: "message") => Promise<boolean>;
 	scrollToBottomRef?: React.MutableRefObject<(() => void) | null>;
 	turns?: TurnCheckpoint[];
 	sessionCwd?: string;
@@ -2334,6 +2363,9 @@ export function MessageList({
 		sessionId: string;
 		version: number;
 		firstItemId: string;
+		window: MountedWindow | null;
+		scrollTop: number;
+		textAnchor: ReadingAnchor | null;
 		rowKey: string | number | bigint;
 		anchorItemId: string | null;
 		answerItemId: string | null;
@@ -2345,6 +2377,7 @@ export function MessageList({
 	} | null>(null);
 	const pendingDomSnapRef = useRef<{
 		sessionId: string;
+		textAnchor: ReadingAnchor | null;
 		rowKey: string | number | bigint;
 		innerAnchorId: string | null;
 		visualTop: number;
@@ -2536,43 +2569,62 @@ export function MessageList({
 		sessionId,
 		active: false,
 	});
-	const previewViewportRef = useRef<{
-		sessionId: string;
-		distFromBottom: number;
-		anchorTurnId: string | null;
-		anchorTopOffset: number | null;
-	} | null>(null);
-	/** Detached scroll anchor saved when leaving a session, applied on revisit and preview -> full swap. */
-	const pendingRestoreAnchorRef = useRef<{
-		sessionId: string;
-		distFromBottom: number;
-		anchorTurnId: string | null;
-		anchorTopOffset: number | null;
-	} | null>(null);
+	const previewViewportRef = useRef<Bookmark | null>(null);
+	const pendingRestoreAnchorRef = useRef<Bookmark | null>(null);
+	const readingRef = useRef<Bookmark | null>(null);
+	// React can clear the parent ref before the child's layout cleanup.
+	const boundScrollerRef = useRef<HTMLDivElement | null>(null);
+	const readingTimer = useRef(0);
 	const capturePreviewViewport = useCallback(() => {
 		const el = scrollRef.current;
-		if (!el || !usingTailPreviewRef.current) return;
-		const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-		let anchorTurnId: string | null = null;
-		let anchorTopOffset: number | null = null;
-		if (containerRef.current) {
-			const vpTop = el.getBoundingClientRect().top;
-			for (const node of containerRef.current.querySelectorAll<HTMLElement>("[data-turn-id]")) {
-				const rect = node.getBoundingClientRect();
-				if (rect.bottom > vpTop + 4) {
-					anchorTurnId = node.dataset.turnId ?? null;
-					anchorTopOffset = rect.top - vpTop;
-					break;
-				}
-			}
+		if (el && usingTailPreviewRef.current && !pendingRestoreAnchorRef.current && !shouldFollow(followRef.current)) {
+			previewViewportRef.current = captureBookmark(el);
 		}
-		previewViewportRef.current = {
-			sessionId,
-			distFromBottom,
-			anchorTurnId,
-			anchorTopOffset,
-		};
-	}, [scrollRef, sessionId]);
+	}, [scrollRef]);
+	// Capture once when scrolling settles, not on every streamed token. The
+	// in-memory context disambiguates the handoff; only offsets survive closing.
+	const currentBookmark = (el: HTMLDivElement) => {
+		// The end of an older history page is not the end of the conversation.
+		if (shouldFollow(followRef.current) ||
+			(!hasNewerRef.current && el.scrollHeight - el.clientHeight - el.scrollTop <= 1)) return null;
+		return captureBookmark(el);
+	};
+	const scheduleReadingCapture = useCallback(() => {
+		window.clearTimeout(readingTimer.current);
+		readingTimer.current = window.setTimeout(() => {
+			readingTimer.current = 0;
+			const el = scrollRef.current;
+			if (!el || !el.clientHeight || pendingRestoreAnchorRef.current || usingTailPreviewRef.current) return;
+			const bookmark = currentBookmark(el);
+			readingRef.current = bookmark;
+			setTailScrollAnchor(sessionId, bookmark ? { ...bookmark.position, savedAt: Date.now() } : null);
+		}, 160);
+	}, [sessionId, scrollRef]);
+	const retainReading = useCallback((el: HTMLDivElement) => {
+		const bookmark = readingRef.current;
+		const point = bookmark?.position.point;
+		const snap = pendingDomSnapRef.current;
+		if (snap && Date.now() > snap.expiresAt) pendingDomSnapRef.current = null;
+		if (!point || shouldFollow(followRef.current) || paneReadingRef.current || pendingRestoreAnchorRef.current ||
+			pendingDomSnapRef.current || pointerDownRef.current || isAnnotating(el)) return;
+		if (bookmark.anchor && el.contains(bookmark.anchor.node)) {
+			const before = el.scrollTop;
+			restoreReadingAnchor(el, bookmark.anchor);
+			if (before !== el.scrollTop) {
+				markProgrammaticScroll(Date.now());
+				if (virtualizerRef.current) virtualizerRef.current.scrollOffset = el.scrollTop;
+				recordReadingChange(sessionId, "layout", before, el.scrollTop, false);
+			}
+			return;
+		}
+		const before = el.scrollTop;
+		const top = bookmarkTop(el, point);
+		if (top === undefined || Math.abs(top - before) < 1) return;
+		markProgrammaticScroll(Date.now());
+		el.scrollTop = top;
+		if (virtualizerRef.current) virtualizerRef.current.scrollOffset = el.scrollTop;
+		recordReadingChange(sessionId, "layout", before, el.scrollTop, false);
+	}, [markProgrammaticScroll, sessionId]);
 	const prevTailRef = useRef<{
 		sessionId: string;
 		rowsLen: number;
@@ -2615,6 +2667,13 @@ export function MessageList({
 	const paneReadingRef = useRef<PaneReadingPosition | null>(null);
 	const [, updatePaneWindow] = useState(0);
 	const interruptPaneReading = useCallback(() => {
+		// A new navigation or gesture supersedes every pending automatic correction.
+		readingRef.current = null;
+		pendingRestoreAnchorRef.current = null;
+		previewViewportRef.current = null;
+		pendingDomSnapRef.current = null;
+		window.clearTimeout(jumpTimerRef.current);
+		inputSeqRef.current += 1;
 		const resize = paneReadingRef.current;
 		if (!resize || resize.interrupted) return;
 		resize.interrupted = true;
@@ -2625,7 +2684,8 @@ export function MessageList({
 		if (el && v) syncVirtualizerRect(v, el);
 		updatePaneWindow((version) => version + 1);
 	}, [scrollRef]);
-	useScrollRetention(scrollRef, sessionId, () => !paneReadingRef.current && !shouldFollow(followRef.current));
+	useScrollRetention(scrollRef, sessionId, () => !paneReadingRef.current && !pendingRestoreAnchorRef.current &&
+		!readingRef.current?.position.point && !shouldFollow(followRef.current));
 
 	// Throttled scroll to bottom. Deliberately NOT requestAnimationFrame: an
 	// off-screen/occluded WKWebView suspends rAF indefinitely, and a single
@@ -2695,16 +2755,14 @@ export function MessageList({
 	useEffect(() => hydrateStreamSnapshot(sessionId), [hydrateStreamSnapshot, sessionId]);
 	const hasUnfinished = useLive((s) => s.sessions[sessionId]?.restoredUnfinished != null);
 	const withNotices = useMemo(
-		() =>
-			withLocalRows(
-				withRetryEpisodes(
-					withFlowNotices(withModelNotices(items, modelNotices), flowNotices ?? []),
-					retryHistory ?? [],
-				),
-				localEchoes ?? EMPTY_ECHOES,
-				commandOutputs ?? EMPTY_OUTPUTS,
-			),
-		[items, modelNotices, flowNotices, retryHistory, localEchoes, commandOutputs],
+		() => {
+			const window = { hasOlderHistory, hasNewerHistory };
+			const models = withModelNotices(items, modelNotices, window);
+			const flows = withFlowNotices(models, flowNotices ?? [], window);
+			const retries = withRetryEpisodes(flows, retryHistory ?? [], window);
+			return withLocalRows(retries, localEchoes ?? EMPTY_ECHOES, commandOutputs ?? EMPTY_OUTPUTS, window);
+		},
+		[items, modelNotices, flowNotices, retryHistory, localEchoes, commandOutputs, hasOlderHistory, hasNewerHistory],
 	);
 	const visible = useMemo(() => filterVisibleItems(withNotices, false), [withNotices]);
 
@@ -2852,6 +2910,15 @@ export function MessageList({
 		},
 		getItemKey: getRowKey,
 	});
+	useLayoutEffect(() => {
+		// The virtualizer keeps measured sizes by key even after a window
+		// drops those rows. Preserve overlap without retaining visited history.
+		for (const key of virtualizer.itemSizeCache.keys()) {
+			if (typeof key !== "string" || !rowIndexByKey.has(key)) {
+				virtualizer.itemSizeCache.delete(key);
+			}
+		}
+	}, [rowIndexByKey, virtualizer]);
 	virtualizerRef.current = virtualizer;
 
 	const captureWindowShiftAnchor = useCallback(
@@ -3039,6 +3106,9 @@ export function MessageList({
 				sessionId,
 				version: history.prependVersion + 1,
 				firstItemId,
+				window: shouldFollow(followRef.current) ? null : mountedWindow(box),
+				scrollTop: el.scrollTop,
+				textAnchor: shouldFollow(followRef.current) ? null : captureReadingAnchor(el),
 				rowKey,
 				anchorItemId,
 				answerItemId,
@@ -3066,6 +3136,16 @@ export function MessageList({
 			if (snap.settled && Math.abs(el.scrollTop - snap.expectedScrollTop) > 2) {
 				pendingDomSnapRef.current = null;
 				return false;
+			}
+			// An earlier row can change height inside the same turn. Keep the
+			// character, not just the turn's outer edge, fixed through measurement.
+			if (snap.textAnchor && el.contains(snap.textAnchor.node)) {
+				if (restoreReadingAnchor(el, snap.textAnchor)) {
+					v.scrollOffset = el.scrollTop;
+					snap.settled = true;
+					snap.expectedScrollTop = el.scrollTop;
+					return true;
+				}
 			}
 			const anchorEl = snap.innerAnchorId
 				? listBoxRef.current?.querySelector<HTMLElement>(
@@ -3322,7 +3402,8 @@ export function MessageList({
 		syncVirtualizerRect(v, el);
 		if (reason === "empty_range") {
 			if (!shouldFollow(followRef.current)) v.scrollOffset = el.scrollTop;
-			v.measure();
+			if (shouldFollow(followRef.current)) v.measure();
+			else rerenderAfterPrepend((value) => value + 1);
 			return;
 		}
 		if (shouldFollow(followRef.current)) {
@@ -3340,7 +3421,9 @@ export function MessageList({
 			remeasureMountedRows(v);
 			el.scrollTop = Math.max(0, Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)));
 			v.scrollOffset = el.scrollTop;
-			v.measure();
+			// Keep the known heights above the reader. Clearing them here
+			// substitutes estimates for the entire prefix on the next render.
+			rerenderAfterPrepend((value) => value + 1);
 			emitScrollState({
 				nearBottom: !hasNewerRef.current && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX,
 			});
@@ -3356,6 +3439,14 @@ export function MessageList({
 		instance,
 	) => {
 		if (paneReadingRef.current && !paneReadingRef.current.interrupted) return false;
+		// A history shift is settled once against the still-mounted DOM below.
+		// The pre-shift scroll offset is not a valid origin for size corrections.
+		const shift = prependAnchorRef.current;
+		if (shift?.sessionId === sessionId && shift.version === prependVersion && !holding) return false;
+		const snap = pendingDomSnapRef.current;
+		if (snap?.sessionId === sessionId && snap.textAnchor?.node.isConnected && Date.now() <= snap.expiresAt) {
+			return false;
+		}
 		const viewportTop = (instance.scrollOffset ?? 0) + instance.scrollAdjustments;
 		const firstMeasure = !instance.itemSizeCache.has(item.key);
 		const row = rows[item.index];
@@ -3372,7 +3463,7 @@ export function MessageList({
 		) {
 			return false;
 		}
-		return shouldCompensateResize(item, viewportTop, firstMeasure, shouldFollow(followRef.current));
+		return shouldCompensateResize(item, viewportTop, shouldFollow(followRef.current));
 	};
 
 	// Last turn block — its footer stays visible even without hover.
@@ -3450,6 +3541,15 @@ export function MessageList({
 		return Boolean(resize.anchor && restoreReadingAnchor(el, resize.anchor));
 	}, [scrollRef]);
 
+	// Opening a tab is a shell commit, not a splitter drag. Correct its reflow
+	// in that commit rather than waiting for the next ResizeObserver delivery.
+	const rightOpen = useUi((s) => s.rightOpen);
+	const sidebarOpen = useUi((s) => s.sidebarOpen);
+	useLayoutEffect(() => {
+		const el = scrollRef.current;
+		if (el && !settlePaneReading()) retainReading(el);
+	}, [rightOpen, sidebarOpen, scrollRef, retainReading, settlePaneReading]);
+
 	// Listen to scroll/gesture activity to maintain the follow-bottom state
 	// machine. `scroll` events are only trusted outside the opening/settle
 	// windows — clamp events from collapsing content and the virtualizer's
@@ -3459,6 +3559,7 @@ export function MessageList({
 	useEffect(() => {
 		const el = scrollRef.current;
 		if (!el) return;
+		boundScrollerRef.current = el;
 		let prevTop = el.scrollTop;
 		// A scroll event with no user input behind it (virtualizer measurement
 		// adjustments, clamps, late content growth) must never detach following:
@@ -3467,10 +3568,11 @@ export function MessageList({
 		let pointerDown = false;
 		const markInput = () => {
 			interruptPaneReading();
-			inputSeqRef.current += 1;
+			if (useLive.getState().sessions[sessionId]?.scrollRequest) {
+				useLive.getState().clearScrollRequest(sessionId);
+			}
 			lastInputAt = Date.now();
 			lastUserScrollAtRef.current = lastInputAt;
-			pendingDomSnapRef.current = null;
 			preloadChainCountRef.current = 0;
 			blankHealCountRef.current = 0;
 		};
@@ -3478,6 +3580,11 @@ export function MessageList({
 			const now = Date.now();
 			const hasFreshInput = inputSeqRef.current > suppressedInputSeqRef.current;
 			const userActive = pointerDown || (hasFreshInput && now - lastInputAt < USER_INPUT_WINDOW_MS);
+			if (userActive) readingRef.current = null;
+			if (!userActive && Math.abs(el.scrollTop - prevTop) >= el.clientHeight && el.clientHeight > 0) {
+				recordReadingChange(sessionId, shouldFollow(followRef.current) ? "follow" : "jump",
+					prevTop, el.scrollTop, shouldFollow(followRef.current));
+			}
 			if (userActive) {
 				lastUserScrollAtRef.current = now;
 				pendingDomSnapRef.current = null;
@@ -3518,6 +3625,13 @@ export function MessageList({
 				maybePreloadAroundViewport();
 			}
 			scheduleIdleTrim();
+			if (userActive || (!shouldFollow(followRef.current) && !readingRef.current)) {
+				if (userActive && !shouldFollow(followRef.current)) {
+					// A session can switch before the idle capture runs.
+					readingRef.current = { position: { atBottom: false, distanceFromBottom: Math.max(0, dist) } };
+				}
+				scheduleReadingCapture();
+			}
 			captureLiveViewport();
 			capturePreviewViewport();
 		};
@@ -3529,10 +3643,11 @@ export function MessageList({
 			if (e.deltaY < 0 && canDetachByGesture(el, e.deltaX, e.deltaY)) gestureDetach();
 		};
 		const onKeyDown = (e: KeyboardEvent) => {
-			markInput();
 			// Keys typed into an inline editor move its caret, not the scroller.
 			const t = e.target as HTMLElement | null;
 			if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+			if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
+			markInput();
 			if (
 				(e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") &&
 				canDetachByGesture(el)
@@ -3577,6 +3692,7 @@ export function MessageList({
 			pointerDown = false;
 			pointerDownRef.current = false;
 			markInput();
+			scheduleReadingCapture();
 			scheduleIdleTrim();
 		};
 		el.addEventListener("scroll", handleScroll, { passive: true });
@@ -3597,7 +3713,7 @@ export function MessageList({
 			window.removeEventListener("pointerup", onPointerUp, true);
 			window.removeEventListener("pointercancel", onPointerUp, true);
 		};
-	}, [scrollRef, captureLiveViewport, capturePreviewViewport, interruptPaneReading, maybePreloadAroundViewport, scheduleIdleTrim, settlePaneReading]);
+	}, [scrollRef, captureLiveViewport, capturePreviewViewport, interruptPaneReading, maybePreloadAroundViewport, scheduleIdleTrim, settlePaneReading, scheduleReadingCapture, sessionId]);
 
 	useLayoutEffect(() => {
 		let releaseFrame = 0;
@@ -3611,16 +3727,13 @@ export function MessageList({
 				cancelAnimationFrame(releaseFrame);
 				releaseFrame = 0;
 				previousRelease = paneReadingRef.current?.released ? paneReadingRef.current : null;
-				const mounted = listBoxRef.current?.querySelectorAll<HTMLElement>(":scope > [data-row-key]");
-				const first = mounted?.[0]?.dataset.rowKey;
-				const last = mounted?.[mounted.length - 1]?.dataset.rowKey;
 				const followBottom =
 					!hasNewerRef.current &&
 					shouldFollow(followRef.current) &&
 					el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
 				paneReadingRef.current = {
 					anchor: followBottom ? null : captureReadingAnchor(el, true) ?? previousRelease?.anchor ?? null,
-					window: first && last ? { first, last } : null,
+					window: mountedWindow(listBoxRef.current),
 					followBottom,
 					released: false,
 					interrupted: false,
@@ -3767,11 +3880,11 @@ export function MessageList({
 					viewportResized ||
 					followRef.current.phase === "opening" ||
 					now < recentTailFollowUntilRef.current);
-			if (el2 && v && pendingDomSnapRef.current?.sessionId === sessionId) {
-				snapToPendingDomAnchor(el2, v);
+			if (el2 && v && pendingDomSnapRef.current?.sessionId === sessionId && snapToPendingDomAnchor(el2, v)) {
 				captureLiveViewport();
 				return;
 			}
+			if (el2) retainReading(el2);
 			// Pin in the same frame the content grew (before paint). A deferred
 			// write lets one frame paint at the old offset, which reads as the
 			// output block jittering on every streamed line.
@@ -3802,7 +3915,7 @@ export function MessageList({
 				scrollTimerRef.current = 0;
 			}
 		};
-	}, [scrollRef, scrollToBottomThrottled, captureLiveViewport, sessionId, snapToPendingDomAnchor, settlePaneReading]);
+	}, [scrollRef, scrollToBottomThrottled, captureLiveViewport, sessionId, snapToPendingDomAnchor, settlePaneReading, retainReading]);
 
 	// Schedule quiet idle trimming after turns settle or new content lands
 	// (same unified sliding-window policy when chatting at the bottom or browsing history).
@@ -3818,6 +3931,7 @@ export function MessageList({
 		if (!scrollToBottomRef) return;
 		scrollToBottomRef.current = () => {
 			interruptPaneReading();
+			setTailScrollAnchor(sessionId, null);
 			const el = scrollRef.current;
 			const now = Date.now();
 			clearHandoffMinHeight();
@@ -3858,32 +3972,24 @@ export function MessageList({
 		return () => {
 			scrollToBottomRef.current = null;
 		};
-	}, [scrollToBottomRef, scrollRef, clearHandoffMinHeight, interruptPaneReading]);
+	}, [scrollToBottomRef, scrollRef, clearHandoffMinHeight, interruptPaneReading, sessionId]);
 
-	// Reopen = follow-bottom, no matter how the previous session was left:
-	// switching sessions reuses this component (and the scroll element), so
-	// the machine must be re-armed before the stale clamp `scroll` event —
-	// queued when the previous transcript collapses — can be processed.
-	// This is a LAYOUT effect: it pins pre-paint (no flash of the top) and
-	// cannot be wedged the way a requestAnimationFrame or timer callback can.
-	// Declared after useVirtualizer so it runs after its layout effects.
+	// A session switch can reuse both the component and the scroller. Do not
+	// sample the incoming session's DOM in the outgoing session's cleanup.
 	useLayoutEffect(() => {
 		const now = Date.now();
-		const savedAnchor = useLive.getState().sessions[sessionId]?.tailScrollAnchor ?? null;
+		const savedAnchor = readingPosition(sessionId, useLive.getState().sessions[sessionId]?.tailScrollAnchor);
+		readingRef.current = null;
+		previewViewportRef.current = null;
+		paneReadingRef.current = null;
+		const container = containerRef.current;
 		clearHandoffMinHeight();
 		liveViewportRef.current = null;
-		if (savedAnchor && !savedAnchor.atBottom) {
-			const seeded = {
-				sessionId,
-				distFromBottom: savedAnchor.distanceFromBottom,
-				anchorTurnId: savedAnchor.anchorItemId ?? null,
-				anchorTopOffset: 0,
-			};
+		if (savedAnchor) {
 			followRef.current = detach(initialFollowScroll(now));
 			recentTailFollowUntilRef.current = 0;
 			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
-			previewViewportRef.current = seeded;
-			pendingRestoreAnchorRef.current = seeded;
+			pendingRestoreAnchorRef.current = { position: savedAnchor };
 			emitScrollState({
 				nearBottom: savedAnchor.distanceFromBottom < NEAR_BOTTOM_PX,
 				hasNewMessages: false,
@@ -3896,38 +4002,66 @@ export function MessageList({
 			pendingRestoreAnchorRef.current = null;
 			emitScrollState({ nearBottom: true, hasNewMessages: false });
 		}
-		return () => {
-			const el = scrollRef.current;
-			if (!el || rowsLenRef.current === 0) return;
-			const dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
-			const atBottom = shouldFollow(followRef.current) || dist < NEAR_BOTTOM_PX;
-			let anchorItemId: string | null = null;
-			if (!atBottom && containerRef.current) {
-				const vpTop = el.getBoundingClientRect().top;
-				for (const node of containerRef.current.querySelectorAll<HTMLElement>("[data-turn-id]")) {
-					const rect = node.getBoundingClientRect();
-					if (rect.bottom > vpTop + 4) {
-						anchorItemId = node.dataset.turnId ?? null;
-						break;
-					}
-				}
+		const save = () => {
+			if (pendingRestoreAnchorRef.current || !useLive.getState().sessions[sessionId]) return;
+			const el = scrollRef.current ?? boundScrollerRef.current;
+			const sameView = el && el.clientHeight && container?.dataset.readingSession === sessionId;
+			const bookmark = sameView ? currentBookmark(el) : shouldFollow(followRef.current)
+				? null : readingRef.current ?? previewViewportRef.current;
+			if (sameView || bookmark || shouldFollow(followRef.current)) {
+				setTailScrollAnchor(sessionId, bookmark ? { ...bookmark.position, savedAt: Date.now() } : null);
 			}
-			setTailScrollAnchor(sessionId, { atBottom, distanceFromBottom: dist, anchorItemId });
+		};
+		window.addEventListener("pagehide", save);
+		return () => {
+			window.removeEventListener("pagehide", save);
+			window.clearTimeout(readingTimer.current);
+			inputSeqRef.current += 1;
+			save();
 		};
 	}, [sessionId, scrollRef]);
 
 	const totalSize = virtualizer.getTotalSize();
+	// A live reply becoming history is not navigation. Keep the regular
+	// rendered range unless the live text itself is being split into rows.
+	const handoffReading = prevLiveStateRef.current.sessionId === sessionId &&
+		prevLiveStateRef.current.liveVisible && !liveVisible && !shouldFollow(followRef.current) &&
+		readingRef.current?.position.point?.messageId === "msg-live-answer" ? readingRef.current : null;
+	const restoring = pendingRestoreAnchorRef.current;
+	const restoreTarget = restoring ? resolveBookmark(restoring, rows, rowIndexByKey) : undefined;
+	const handoffTarget = handoffReading ? resolveBookmark(handoffReading, rows, rowIndexByKey) : undefined;
+	// An offscreen question can be thousands of estimated row heights away.
+	// Mount it directly; animating across those estimates can strand WebKit
+	// between the old tail and a newly loaded, unmeasured prefix.
+	const questionIndex = scrollRequest && !scrollRequest.quote && !usingTailPreview &&
+		scrollRequest.timestamp !== lastHandledScrollReq.current
+		? rows.findIndex((row) => row.type === "turn" && row.isFirstTurnPart &&
+			row.turn.userItem?.id === scrollRequest.itemId)
+		: -1;
+	const mountQuestion = questionIndex >= 0 && !virtualizer.getVirtualItems().some((row) => row.index === questionIndex);
+	const restoreIndex = restoreTarget?.index ?? handoffTarget?.index;
 	const resize = paneReadingRef.current;
-	const retainedFirst = resize?.window ? rowIndexByKey.get(resize.window.first) : undefined;
-	const retainedLast = resize?.window
-		? (resize.followBottom ? rows.length - 1 : rowIndexByKey.get(resize.window.last))
+	// A prefix change invalidates the old pixel offset, not the mounted rows.
+	// Keep them in the same commit so the old offset cannot first select a
+	// different part of a long reply and tear down the reader's paragraph.
+	const shift = prependAnchorRef.current;
+	const shiftWindow = shift?.sessionId === sessionId && shift.version === prependVersion && !holding
+		? shift.window : null;
+	const retained = resize?.window ?? shiftWindow;
+	const retainedFirst = retained ? rowIndexByKey.get(retained.first) : undefined;
+	const retainedLast = retained
+		? (resize?.followBottom ? rows.length - 1 : rowIndexByKey.get(retained.last))
 		: undefined;
 	// A transient zero-size viewport can make getVirtualItems() return an empty
 	// range. The retained rows stay mounted from measurements.
 	const virtualRows =
-		retainedFirst !== undefined && retainedLast !== undefined && retainedFirst <= retainedLast
-			? virtualizer.measurementsCache.slice(retainedFirst, retainedLast + 1)
-			: virtualizer.getVirtualItems();
+		mountQuestion
+			? virtualizer.measurementsCache.slice(Math.max(0, questionIndex - 3), questionIndex + 4)
+			: retainedFirst !== undefined && retainedLast !== undefined && retainedFirst <= retainedLast
+				? virtualizer.measurementsCache.slice(retainedFirst, retainedLast + 1)
+				: restoreIndex !== undefined && !usingTailPreview
+					? virtualizer.measurementsCache.slice(Math.max(0, restoreIndex - 3), restoreIndex + 4)
+					: virtualizer.getVirtualItems();
 	const firstVirtualRow = virtualRows[0];
 	const lastVirtualRow = virtualRows[virtualRows.length - 1];
 	const firstVirtualStart = firstVirtualRow?.start ?? -1;
@@ -3975,12 +4109,35 @@ export function MessageList({
 		prevPreviewStateRef.current = { sessionId, active: usingTailPreview };
 
 		const el = scrollRef.current;
+		const before = el?.scrollTop ?? 0;
+		if (el && mountQuestion && scrollRequest && lastHandledScrollReq.current !== scrollRequest.timestamp) {
+			const target = listBoxRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`msg-${scrollRequest.itemId}`)}`);
+			if (target) {
+				interruptPaneReading();
+				followRef.current = detach(followRef.current);
+				recentTailFollowUntilRef.current = 0;
+				markProgrammaticScroll(now);
+				el.scrollTop = Math.max(0, before + target.getBoundingClientRect().top - el.getBoundingClientRect().top);
+				virtualizer.scrollOffset = el.scrollTop;
+				lastHandledScrollReq.current = scrollRequest.timestamp;
+				flashHighlight(scrollRequest.itemId, 3000);
+				useLive.getState().clearScrollRequest(sessionId);
+				emitScrollState({ nearBottom: !hasNewerHistory && el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX });
+				recordReadingChange(sessionId, "jump", before, el.scrollTop, false);
+				scheduleReadingCapture();
+				return;
+			}
+		}
 		const measuredTotal = virtualizer.getTotalSize();
 		const handoffSnap = isHandoffCommit && liveViewportRef.current?.sessionId === sessionId
 			? liveViewportRef.current
 			: null;
 		let handoffAnswerTop: number | null = null;
-		if (el && handoffSnap?.answerOffsetPx != null && lastAnswerId) {
+		if (el && handoffReading && handoffTarget) {
+			handoffAnswerTop = bookmarkTop(el, handoffTarget.point, handoffReading.context, handoffReading.inset) ?? null;
+			readingRef.current = null;
+			scheduleReadingCapture();
+		} else if (el && handoffSnap?.answerOffsetPx != null && lastAnswerId) {
 			const anchorId = answerPartAnchorId(lastAnswerId);
 			const answer = containerRef.current?.querySelector<HTMLElement>(`#${CSS.escape(anchorId)}`);
 			if (answer && (!handoffSnap.answerTurnId || answer.dataset.annotationTurnId === handoffSnap.answerTurnId)) {
@@ -4060,13 +4217,16 @@ export function MessageList({
 							const rect = targetEl.getBoundingClientRect();
 							const vpRect = el.getBoundingClientRect();
 							if (rect.height > 0) {
+								const anchored = prepend.textAnchor && el.contains(prepend.textAnchor.node) &&
+									restoreReadingAnchor(el, prepend.textAnchor);
 								const drift = rect.top - vpRect.top - prepend.visualTop;
-								if (Math.abs(drift) >= 0.5) {
+								if (!anchored && Math.abs(drift) >= 0.5) {
 									el.scrollTop = Math.max(0, el.scrollTop + drift);
 								}
 								virtualizer.scrollOffset = el.scrollTop;
 								pendingDomSnapRef.current = {
 									sessionId,
+									textAnchor: prepend.textAnchor,
 									rowKey: resolvedKey,
 									innerAnchorId: prepend.innerAnchorId,
 									visualTop: prepend.visualTop,
@@ -4084,6 +4244,7 @@ export function MessageList({
 						if (prepend.visualTop !== null) {
 							pendingDomSnapRef.current = {
 								sessionId,
+								textAnchor: prepend.textAnchor,
 								rowKey: resolvedKey,
 								innerAnchorId: prepend.innerAnchorId,
 								visualTop: prepend.visualTop,
@@ -4132,18 +4293,9 @@ export function MessageList({
 			tailChanged ||
 			now < recentTailFollowUntilRef.current;
 
-		const restoreSnap =
-			!shouldFollow(followRef.current) && rows.length > 0
-				? isPreviewSwap
-					? (previewViewportRef.current?.sessionId === sessionId
-							? previewViewportRef.current
-							: pendingRestoreAnchorRef.current?.sessionId === sessionId
-								? pendingRestoreAnchorRef.current
-								: null)
-					: pendingRestoreAnchorRef.current?.sessionId === sessionId
-						? pendingRestoreAnchorRef.current
-						: null
-				: null;
+		const restoreSnap = !shouldFollow(followRef.current) && rows.length > 0
+			? pendingRestoreAnchorRef.current ?? (isPreviewSwap ? previewViewportRef.current : null)
+			: null;
 
 		if (el && restoredPrepend) {
 			settlePaneReading();
@@ -4166,24 +4318,32 @@ export function MessageList({
 			const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX;
 			emitScrollState({ nearBottom, hasNewMessages: nearBottom ? false : undefined });
 		} else if (el && restoreSnap) {
-			let targetTop = Math.max(0, el.scrollHeight - el.clientHeight - restoreSnap.distFromBottom);
-			if (restoreSnap.anchorTurnId && restoreSnap.anchorTopOffset !== null) {
-				const matched = containerRef.current?.querySelector<HTMLElement>(
-					`[data-turn-id="${CSS.escape(restoreSnap.anchorTurnId)}"]`,
-				);
-				const rect = matched?.getBoundingClientRect();
-				if (matched && rect && rect.height > 0) {
-					const contentTop = el.getBoundingClientRect().top - el.scrollTop;
-					targetTop = Math.max(0, rect.top - contentTop - restoreSnap.anchorTopOffset);
-				}
+			const { position } = restoreSnap;
+			const target = restoreSnap === restoring ? restoreTarget : resolveBookmark(restoreSnap, rows, rowIndexByKey);
+			const exactTop = target && bookmarkTop(el, target.point, restoreSnap.context, restoreSnap.inset);
+			const row = target?.index !== undefined ? virtualizer.measurementsCache[target.index] : undefined;
+			if (row && !usingTailPreview && exactTop === undefined && restoreIndex !== target?.index) {
+				// The returning session was selected after this render chose its
+				// virtual range. Mount the target before applying its text offset.
+				pendingRestoreAnchorRef.current = restoreSnap;
+				rerenderAfterPrepend((value) => value + 1);
+				return;
 			}
-			suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
-			el.scrollTop = targetTop;
-			virtualizer.scrollOffset = targetTop;
+			const top = exactTop ?? (row && target ? row.start - target.point.top :
+				handoffSnap?.scrollTop ?? el.scrollHeight - el.clientHeight - position.distanceFromBottom);
+			if (Math.abs(el.scrollTop - top) > 0.5) {
+				markProgrammaticScroll(now);
+				el.scrollTop = Math.max(0, top);
+			}
+			virtualizer.scrollOffset = el.scrollTop;
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 			emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
-			if (!usingTailPreview) {
+			if (!usingTailPreview && !(isLoadingTranscript && position.anchorItemId && !row && exactTop === undefined)) {
 				pendingRestoreAnchorRef.current = null;
+				readingRef.current = target && exactTop !== undefined
+					? { position: { ...position, point: target.point }, context: restoreSnap.context, inset: restoreSnap.inset } : null;
+				if (target?.index !== undefined) rerenderAfterPrepend((value) => value + 1);
+				scheduleReadingCapture();
 			}
 		} else if (el && isHandoffCommit && !isAnnotating(el)) {
 			if (handoffSnap) {
@@ -4203,8 +4363,10 @@ export function MessageList({
 						handoffMinHeightRef.current = null;
 					}
 				}
-				suppressInvoluntaryScrollUntilRef.current = now + HANDOFF_SCROLL_SUPPRESS_MS;
-				el.scrollTop = targetTop;
+				if (Math.abs(el.scrollTop - targetTop) > 0.5) {
+					markProgrammaticScroll(now);
+					el.scrollTop = targetTop;
+				}
 				virtualizer.scrollOffset = el.scrollTop;
 				const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
 				emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
@@ -4219,6 +4381,14 @@ export function MessageList({
 			emitScrollState({ nearBottom: !hasNewerHistory && dist < NEAR_BOTTOM_PX });
 		}
 
+		if (el && !restoreSnap && !restoredPrepend && !isHandoffCommit && before === el.scrollTop) retainReading(el);
+		// WebKit may have clamped scrollTop before this effect ran.
+		const previousTop = restoredPrepend && prepend?.sessionId === sessionId ? prepend.scrollTop : before;
+		if (el && Math.abs(el.scrollTop - previousTop) >= 1) {
+			recordReadingChange(sessionId, restoredPrepend ? "history" : isHandoffCommit ? "stream" :
+				restoreSnap ? "restore" : shouldFollow(followRef.current) ? "follow" : "layout",
+				previousTop, el.scrollTop, shouldFollow(followRef.current));
+		}
 		if (liveVisible) {
 			captureLiveViewport();
 		} else if (isHandoffCommit) {
@@ -4232,7 +4402,14 @@ export function MessageList({
 		if (!isHandoffCommit && !awaitingPrependMount) healBlankViewport();
 	}, [
 		sessionId,
-		rows.length,
+		isLoadingTranscript,
+		rows,
+		mountQuestion,
+		scrollRequest,
+		interruptPaneReading,
+		flashHighlight,
+		retainReading,
+		scheduleReadingCapture,
 		pendingEchoes.length,
 		liveVisible,
 		usingTailPreview,
@@ -4259,11 +4436,12 @@ export function MessageList({
 	// Sending a message re-arms follow-bottom even after the viewport was left
 	// above the stream (the user scrolling away). If the bottom was trimmed,
 	// jump straight back to the latest window so the new prompt sits at the tail.
-	const echoCountRef = useRef(0);
+	const echoCountRef = useRef({ sessionId, count: pendingEchoes.length });
 	useLayoutEffect(() => {
 		const n = pendingEchoes.length;
-		if (n > echoCountRef.current) {
+		if (echoCountRef.current.sessionId === sessionId && n > echoCountRef.current.count) {
 			interruptPaneReading();
+			setTailScrollAnchor(sessionId, null);
 			clearHandoffMinHeight();
 			if (hasNewerRef.current) {
 				void onJumpToLatestRef.current?.();
@@ -4275,8 +4453,8 @@ export function MessageList({
 				emitScrollState({ nearBottom: true, hasNewMessages: false });
 			}
 		}
-		echoCountRef.current = n;
-	}, [pendingEchoes.length, clearHandoffMinHeight, interruptPaneReading]);
+		echoCountRef.current = { sessionId, count: n };
+	}, [sessionId, pendingEchoes.length, clearHandoffMinHeight, interruptPaneReading]);
 
 	// Auto-scroll when new blocks arrive: the pin already ran pre-paint; this
 	// passive pass coalesces the trailing write (handles heights that settle
@@ -4312,9 +4490,16 @@ export function MessageList({
 		if ((!hasOlderHistory && !hasNewerHistory) || !onLoadAllHistory) return attempted && holding;
 		if (!attempted) {
 			historyJumpAttempts.current[kind] = { sessionId, nonce };
-			// The reader updates the store. A render with the new rows, not this
-			// callback, will consume the jump. A later click can retry a failed read.
-			void onLoadAllHistory().catch(() => {});
+			// A failed read cannot satisfy this jump. Never replay it on an
+			// unrelated future refresh, or clear a newer click in the meantime.
+			const clearFailedJump = () => {
+				if (kind === "message" && useLive.getState().sessions[sessionId]?.scrollRequest?.timestamp === nonce) {
+					useLive.getState().clearScrollRequest(sessionId);
+				}
+			};
+			void onLoadAllHistory(kind === "message" ? kind : undefined).then((applied) => {
+				if (!applied) clearFailedJump();
+			}, clearFailedJump);
 		}
 		return true;
 	}, [hasOlderHistory, hasNewerHistory, holding, onLoadAllHistory, sessionId]);
@@ -4358,10 +4543,10 @@ export function MessageList({
 				behavior: scrollBehavior(),
 			});
 			const quote = scrollRequest.quote;
+			const generation = inputSeqRef.current;
 			const scrollToMessage = () => {
-				const el =
-					document.getElementById(`msg-${targetId}`) ||
-					document.querySelector(`[data-tool-id="${targetId}"]`);
+				if (generation !== inputSeqRef.current) return;
+				const el = containerRef.current?.querySelector(`#${CSS.escape(`msg-${targetId}`)}, [data-tool-id="${CSS.escape(targetId)}"]`);
 				if (el) {
 					el.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 				}
@@ -4384,9 +4569,7 @@ export function MessageList({
 		} else {
 			// Trace entries can point at an optimistic user echo, which is rendered
 			// below the virtualized rows and therefore has no row index.
-			const el =
-				document.getElementById(`msg-${targetId}`) ||
-				document.querySelector(`[data-tool-id="${targetId}"]`);
+			const el = containerRef.current?.querySelector(`#${CSS.escape(`msg-${targetId}`)}, [data-tool-id="${CSS.escape(targetId)}"]`);
 			if (!el) {
 				deferHistoryJump("message", scrollRequest.timestamp);
 				return;
@@ -4427,10 +4610,11 @@ export function MessageList({
 		const blk = rows[idx];
 		if (blk.type === "turn" && blk.turn.userItem?.id !== revealTurn.userItemId) {
 			const targetId = revealTurn.userItemId;
+			const generation = inputSeqRef.current;
 			for (const delay of [150, 450, 900]) {
 				window.setTimeout(() => {
-					document
-						.getElementById(`msg-${targetId}`)
+					if (generation !== inputSeqRef.current) return;
+					containerRef.current?.querySelector(`#${CSS.escape(`msg-${targetId}`)}`)
 						?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 				}, delay);
 			}
@@ -4466,10 +4650,11 @@ export function MessageList({
 		followRef.current = detach(followRef.current);
 		virtualizer.scrollToIndex(idx, { align: "start", behavior: "smooth" });
 		flashHighlight(callId, 2000);
+		const generation = inputSeqRef.current;
 		for (const delay of [150, 450, 900]) {
 			window.setTimeout(() => {
-				document
-					.querySelector(`[data-tool-id="${CSS.escape(callId)}"]`)
+				if (generation !== inputSeqRef.current) return;
+				containerRef.current?.querySelector(`[data-tool-id="${CSS.escape(callId)}"]`)
 					?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 			}, delay);
 		}
@@ -4520,6 +4705,7 @@ export function MessageList({
 			<div className="relative min-h-0 flex-1">
 				<div
 					ref={containerRef}
+					data-reading-session={sessionId}
 					className="relative mx-auto w-full pb-8 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
 				>
 					{/* The selected range is contiguous. Position mounted rows with

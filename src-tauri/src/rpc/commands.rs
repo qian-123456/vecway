@@ -342,8 +342,7 @@ pub async fn tree_navigate(
     crate::rpc::tree::navigate(&state, &session_id, &entry_id).await
 }
 
-/// Current conversation tree + leaf id of a live session (upstream `get_tree`,
-/// verbatim `{ tree, leafId }`).
+/// Current flat conversation tree and leaf: `{ tree: [{id, parentId}], leafId }`.
 #[tauri::command]
 pub async fn tree_get(
     _state: tauri::State<'_, AppState>,

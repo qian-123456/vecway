@@ -146,6 +146,26 @@ it("ignores prose churn but immediately shows and retires a streamed dispatch", 
 	}
 });
 
+it("does not read a draft's destination until the catalog publishes its transcript", async () => {
+	const sessionId = "new-parent";
+	const meta = { id: sessionId, file: "/s/new.jsonl", status: "idle", live: true } as SessionMeta;
+	const previous = useSessions.getState().sessions;
+	const list = vi.spyOn(ipc, "subagentList").mockResolvedValue([disk({ status: "completed" })]);
+	useSessions.setState({ sessions: { [sessionId]: { ...meta, historyPending: true } } });
+	const { result, unmount } = renderHook(() => useSessionSubagents(sessionId));
+	try {
+		expect(list).not.toHaveBeenCalled();
+		expect(result.current.rows["0-Explore"]).toBeUndefined();
+		await act(async () => { useSessions.getState().upsert([meta]); });
+		expect(list).toHaveBeenCalledExactlyOnceWith(meta.file);
+		expect(result.current.rows["0-Explore"].status).toBe("completed");
+	} finally {
+		unmount();
+		useSessions.setState({ sessions: previous });
+		list.mockRestore();
+	}
+});
+
 it("shows the same subagent running after it wakes under an idle parent, until it finishes", async () => {
 	const id = "0-Explore";
 	const sessionId = "parent";

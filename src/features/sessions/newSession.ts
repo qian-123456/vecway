@@ -16,7 +16,7 @@ import { useSettings } from "../settings/store";
 import { resolveNewSessionTargetWorkspace } from "./modes";
 import { findBlankDraft, usePendingSession } from "./pendingSession";
 import { releaseBlankDraft } from "./draftSession";
-import { closeForkDraft } from "./forkDraft";
+import { hideForkDraft } from "./forkDraft";
 import { tNow } from "../../stores/language";
 
 let creationInFlight = false;
@@ -37,9 +37,12 @@ function adoptStub(stub: SessionMeta, regroup: string | null | undefined): void 
 	usePendingSession.getState().select(null);
 	if (regroup !== undefined && stub.groupId !== regroup) {
 		const sessions = useSessions.getState();
-		sessions.upsert([{ ...stub, groupId: regroup ?? null }]);
-		setSessionGroup(stub.id, regroup ?? null).catch((err) => {
-			useSessions.getState().upsert([stub]);
+		sessions.upsert([{ ...stub, groupId: regroup }]);
+		setSessionGroup(stub.id, regroup).catch((err) => {
+			const current = useSessions.getState().sessions[stub.id];
+			if (current?.groupId === regroup) {
+				sessions.upsert([{ ...current, groupId: stub.groupId }]);
+			}
 			toast.error(tNow("sessions.createSessionFailed", { error: errMsg(err) }));
 		});
 	}
@@ -53,7 +56,7 @@ function adoptStub(stub: SessionMeta, regroup: string | null | undefined): void 
  * else create a new local draft. `regroup` re-files an adopted empty session.
  */
 function openDraft(opts: CreateSessionOpts, regroup?: string | null): void {
-	closeForkDraft();
+	hideForkDraft();
 	if (!findBlankDraft(opts)) {
 		const stub = findReusableStub(opts.cwd, opts.mode ?? "code");
 		if (stub) {
@@ -138,7 +141,7 @@ export async function startNewSession(): Promise<void> {
 		useSettings.getState().settings?.spaces,
 	);
 	if (!ws) {
-		closeForkDraft();
+		hideForkDraft();
 		usePendingSession.getState().select(null);
 		useUi.getState().leaveSession();
 		return;

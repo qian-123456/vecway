@@ -129,20 +129,124 @@ describe("useSideChatView", () => {
 	});
 });
 
+// Re-import both stores after resetting the module cache to model a new webview.
 describe("side-chat tab restore", () => {
-	it("a reload restores real side chats but not blank (never created) tabs", async () => {
+	beforeEach(() => {
+		localStorage.clear();
+		vi.resetModules();
+	});
+
+	it("keeps each unsent blank with its parent and restores the active draft, not pending messages", async () => {
+		const view = (await import("./viewStore")).useSideChatView.getState();
+		const composer = (await import("../../stores/composer")).useComposer.getState();
+		const text = view.openBlankTab("p1");
+		composer.setSideChatDraft(text, "Review this method\n  carefully");
+		view.setOpenChild("p1", "child");
+		const image = view.openBlankTab("p1");
+		composer.addImage(image, "/tmp/diagram.png");
+		view.openBlankTab("p1");
+		const file = view.openBlankTab("p2");
+		composer.addFile(file, "/tmp/notes.txt");
+		const pending = view.openBlankTab("p2");
+		view.setPending(pending, "already submitted");
+		const next = view.openBlankTab("p2");
+		view.setPending(next, "first message");
+		composer.setSideChatDraft(next, "second, still editing");
+		view.setOpenChild("p1", image);
+
+		vi.resetModules();
+		const restored = (await import("./viewStore")).useSideChatView.getState();
+		const drafts = (await import("../../stores/composer")).useComposer.getState();
+		expect(drafts.sideChatDrafts[text]).toBe("Review this method\n  carefully");
+		expect(drafts.sideChatDrafts[next]).toBe("second, still editing");
+		expect(drafts.images[image][0].path).toBe("/tmp/diagram.png");
+		expect(drafts.files[file][0].path).toBe("/tmp/notes.txt");
+		expect(restored.openTabs).toEqual({ p1: [text, "child", image], p2: [file, next] });
+		expect(restored.openChild).toEqual({ p1: image, p2: next });
+		expect(restored.pending).toEqual({});
+	});
+
+	it("keeps only one blank destination per parent's staged quotes", async () => {
+		const view = (await import("./viewStore")).useSideChatView.getState();
+		const { sideChatAnnKey, useComposer } = await import("../../stores/composer");
+		view.openBlankTab("p1");
+		const active = view.openBlankTab("p1");
+		const inactive = view.openBlankTab("p2");
+		view.setOpenChild("p2", "child");
+		for (const id of ["p1", "p2"]) {
+			useComposer.getState().addAnnotation(sideChatAnnKey(id), { source: "message", text: id });
+		}
+		view.openBlankTab("unrelated");
+		vi.resetModules();
+		const restored = (await import("./viewStore")).useSideChatView.getState();
+		expect(restored.openTabs).toEqual({ p1: [active], p2: [inactive, "child"] });
+		expect(restored.openChild).toEqual({ p1: active, p2: "child" });
+	});
+
+	it("migrates older tab-close backups once, and doesn't bring back a discarded one", async () => {
+		const draft = { tabId: "new:old", parentId: "p", text: "before upgrade" };
+		sessionStorage.setItem("omp_closed_blank_sidechat_drafts", JSON.stringify({ p: [draft], wrong: [draft] }));
+		const { useSideChatView } = await import("./viewStore");
+		expect(useSideChatView.getState().closedDrafts.p[0]).toMatchObject(draft);
+		expect(useSideChatView.getState().closedDrafts.wrong).toBeUndefined();
+		sessionStorage.clear();
+		vi.resetModules();
+		const restored = (await import("./viewStore")).useSideChatView.getState();
+		expect(restored.closedDrafts.p[0]).toMatchObject(draft);
+		restored.discardClosedDraft("p", "new:old");
+		vi.resetModules();
+		expect((await import("./viewStore")).useSideChatView.getState().closedDrafts).toEqual({});
+	});
+
+	it("doesn't attach a different parent's draft through a stale active pointer", async () => {
+		const view = (await import("./viewStore")).useSideChatView.getState();
+		const blank = view.openBlankTab("source");
+		(await import("../../stores/composer")).useComposer.getState().setSideChatDraft(blank, "source only");
+		view.setOpenChild("other", "real");
+		localStorage.setItem("omp_sidechat_open_child", JSON.stringify({ source: blank, other: blank }));
+		vi.resetModules();
+		const restored = (await import("./viewStore")).useSideChatView.getState();
+		expect(restored.openChild).toEqual({ source: blank, other: "real" });
+		expect(restored.openTabs.other).toEqual(["real"]);
+	});
+
+	it("a reload restores real side chats but not empty blank tabs", async () => {
 		localStorage.setItem("omp_sidechat_open_tabs", JSON.stringify({ p1: ["c1", "new:a0", "new:b1"], p2: ["new:c2"] }));
 		localStorage.setItem("omp_sidechat_open_child", JSON.stringify({ p1: "new:b1", p2: "new:c2" }));
 		vi.resetModules();
 		const fresh = await import("./viewStore");
 		const s = fresh.useSideChatView.getState();
 		expect(s.openTabs).toEqual({ p1: ["c1"] });
-		expect(s.openChild).toEqual({});
+		expect(s.openChild).toEqual({ p1: "c1" });
 	});
 });
 
 describe("side-chat memory expiry", () => {
 	const DAY = 24 * 60 * 60 * 1000;
+
+	it.each(["reload", "another parent"] as const)("keeps unsent blanks when old view memory expires on %s", async (trigger) => {
+		localStorage.clear();
+		vi.resetModules();
+		const { useSideChatView: view } = await import("./viewStore");
+		const { useComposer } = await import("../../stores/composer");
+		const blank = view.getState().openBlankTab("old");
+		useComposer.getState().setSideChatDraft(blank, "still needed");
+		view.getState().openBlankTab("old");
+		view.getState().setOpenChild("old", "child");
+		const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * DAY);
+		try {
+			if (trigger === "another parent") {
+				view.getState().setOpenChild("fresh", "other");
+				expect(view.getState().openTabs.old).toEqual([blank]);
+			}
+			vi.resetModules();
+			const restored = (await import("./viewStore")).useSideChatView.getState();
+			expect(restored.openTabs.old).toEqual([blank]);
+			expect(restored.openChild.old).toBe(blank);
+		} finally {
+			clock.mockRestore();
+		}
+	});
 
 	it("drops parents unused for over 30 days and stamps legacy entries as now", () => {
 		const now = 1_000_000_000_000;

@@ -262,7 +262,7 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
         guard let reqId = reqDict["id"] as? String,
               let method = reqDict["method"] as? String,
               let path = reqDict["path"] as? String else {
-            replyError(callId: callId, message: "无效的原生 HTTP 请求参数")
+            replyError(callId: callId, message: "无效的原生 HTTP 请求参数", name: "RequestNotSentError")
             return
         }
 
@@ -272,11 +272,11 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
         let bodyData: Data?
         if let bodyBase64 = reqDict["bodyBase64"] as? String, !bodyBase64.isEmpty {
             guard let decoded = Data(base64Encoded: bodyBase64) else {
-                replyError(callId: callId, message: "请求体 Base64 编码无效")
+                replyError(callId: callId, message: "请求体 Base64 编码无效", name: "RequestNotSentError")
                 return
             }
             guard decoded.count <= Self.maxHttpBodyBytes else {
-                replyError(callId: callId, message: "请求体超过大小限制")
+                replyError(callId: callId, message: "请求体超过大小限制", name: "RequestNotSentError")
                 return
             }
             bodyData = decoded
@@ -312,6 +312,8 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
                     replyPayload["bodyBase64"] = response.body.base64EncodedString()
                 }
                 self.replyOK(callId: callId, value: replyPayload)
+            } catch let error as EndpointManager.RequestNotSent {
+                self.replyError(callId: callId, message: error.localizedDescription, name: "RequestNotSentError")
             } catch is CancellationError {
                 self.replyError(callId: callId, message: "Aborted", name: "AbortError")
             } catch let error as TransportError {
@@ -677,7 +679,9 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
           function post(msg) {
             var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[handlerName];
             if (!handler) {
-              throw new Error("Vecway native bridge unavailable");
+              var err = new Error("Vecway native bridge unavailable");
+              err.name = "RequestNotSentError";
+              throw err;
             }
             handler.postMessage(msg);
           }

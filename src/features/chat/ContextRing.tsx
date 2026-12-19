@@ -21,9 +21,9 @@ import {
 } from "./contextBreakdown";
 import { useT } from "../../stores/language";
 
-/** Last good composition per session, shown at once while a refetch runs. */
-const lastBySession: Record<string, PromptComposition> = {};
-const inflight: Record<string, Promise<PromptComposition>> = {};
+/** Keep only recent category totals while the popover refreshes. */
+const lastBySession = new Map<string, PromptComposition>();
+const inflight = new Map<string, Promise<PromptComposition>>();
 
 /**
  * Every call refetches: a live session answers from its own process in milliseconds, and the
@@ -31,15 +31,20 @@ const inflight: Record<string, Promise<PromptComposition>> = {};
  * Concurrent calls for one session share the in-flight request.
  */
 function loadComposition(sessionId: string, cwd: string): Promise<PromptComposition> {
-	let p = inflight[sessionId];
+	let p = inflight.get(sessionId);
 	if (!p) {
 		p = sessionPromptComposition(sessionId, cwd).then((c) => {
-			lastBySession[sessionId] = c;
+			lastBySession.delete(sessionId);
+			if (lastBySession.size >= 8) {
+				const oldest = lastBySession.keys().next().value;
+				if (oldest !== undefined) lastBySession.delete(oldest);
+			}
+			lastBySession.set(sessionId, c);
 			return c;
 		});
-		inflight[sessionId] = p;
+		inflight.set(sessionId, p);
 		const clear = () => {
-			delete inflight[sessionId];
+			inflight.delete(sessionId);
 		};
 		p.then(clear, clear);
 	}
@@ -290,12 +295,12 @@ export function ContextRing({
 	// Last good composition per session (kept visible while a refetch runs) + load state.
 	const [probe, setProbe] = useState<PromptComposition | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
-	const [prefetchTick, setPrefetchTick] = useState(0);
-	const wantComposition = open || prefetchTick > 0;
+	const [prefetch, setPrefetch] = useState<{ sessionId: string } | null>(null);
+	const wantComposition = open || prefetch?.sessionId === selectedSessionId;
 	useEffect(() => {
 		if (!wantComposition || !sessionCwd || !selectedSessionId) return;
 		let alive = true;
-		setProbe(lastBySession[selectedSessionId] ?? null);
+		setProbe(lastBySession.get(selectedSessionId) ?? null);
 		setLoadError(null);
 		loadComposition(selectedSessionId, sessionCwd)
 			.then((c) => {
@@ -309,7 +314,7 @@ export function ContextRing({
 		return () => {
 			alive = false;
 		};
-	}, [wantComposition, prefetchTick, sessionCwd, selectedSessionId]);
+	}, [wantComposition, prefetch, sessionCwd, selectedSessionId]);
 
 	// Only the details popover needs the complete conversation. Keep the result
 	// as a breakdown, not a second copy of the transcript.
@@ -344,8 +349,8 @@ export function ContextRing({
 	const chatEstimate = partialHistory ? historyEstimate : cachedEstimate;
 	// A session without any user activity has no conversation: the gap between the
 	// prompt estimate and the reported usage must not show up as a 对话消息 row.
-	const sessionBlank = useLive((s) => !hasLiveUserActivity(selectedSessionId ? s.sessions[selectedSessionId] : undefined));
-	const segments = buildContextSegments(rawTokens ?? 0, rawWindow ?? 0, probe, chatEstimate, sessionBlank && !partialHistory);
+	const sessionBlank = useLive((s) => open && !hasLiveUserActivity(selectedSessionId ? s.sessions[selectedSessionId] : undefined));
+	const segments = open ? buildContextSegments(rawTokens ?? 0, rawWindow ?? 0, probe, chatEstimate, sessionBlank && !partialHistory) : [];
 	const strokeDashoffset = circumference * (1 - Math.min(1, fraction));
 
 	return (
@@ -355,7 +360,7 @@ export function ContextRing({
 				type="button"
 				onClick={() => setOpen((v) => !v)}
 				onPointerEnter={() => {
-					if (!open) setPrefetchTick((n) => n + 1);
+					if (!open && selectedSessionId) setPrefetch({ sessionId: selectedSessionId });
 				}}
 				title={knownUsage ? t("chat.context.usageTooltip", { pct: pctInt, total: totalTokensStr ? ` (${totalTokensStr})` : "" }) : t("chat.context.window")}
 				className="press-scale group flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] text-[var(--text-40)] transition-colors hover:bg-[var(--ghost-hover)] hover:text-[var(--text)]"

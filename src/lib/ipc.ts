@@ -5,6 +5,7 @@
 
 import { invokeWithDiagnostics as invoke } from "./diagnostics";
 import type { CameraLink, CameraSnapshot } from "./mobileCameraTypes";
+import type { ResetList, ResetOutcome } from "./quotaResets";
 
 /** Transcribe recorded audio using the configured speech model. */
 export const voiceTranscribe = (audio: ArrayBuffer) => invoke<string>("voice_transcribe", audio);
@@ -417,7 +418,7 @@ export const treeNavigate = (sessionId: string, entryId: string) =>
 		entryId,
 	});
 
-/** Conversation tree + current leaf id of a live session (upstream `get_tree`). */
+/** Flat parent links and current leaf of a live session. */
 export const treeGet = (sessionId: string) =>
 	invoke<{ tree: unknown[]; leafId: string | null }>("tree_get", { sessionId });
 
@@ -509,6 +510,9 @@ export const gitCloneRepo = (url: string, parentDir: string, folderName?: string
 
 export const gitListWorktrees = (repo: string) =>
 	invoke<WorktreeInfo[]>("git_list_worktrees", { repo });
+
+export const gitListWorktreeRefs = (repo: string) =>
+	invoke<Pick<WorktreeInfo, "path" | "branch" | "head">[]>("git_list_worktrees", { repo, refsOnly: true });
 
 export const gitRemoveWorktree = (
 	repo: string,
@@ -900,9 +904,9 @@ export const modelKindCatalog = () => invoke<ModelKindEntry[]>("model_kind_catal
 export const promptCompositionProbe = (cwd: string) =>
 	invoke<PromptComposition>("prompt_composition_probe", { cwd });
 
-/** A session's own prompt composition: instant for a live session, else the throwaway probe in `cwd`. */
+/** Category counts for the chat meter and draft estimate. Settings requests the full probe separately. */
 export const sessionPromptComposition = (sessionId: string, cwd: string) =>
-	invoke<PromptComposition>("session_prompt_composition", { sessionId, cwd });
+	invoke<PromptComposition>("session_prompt_composition", { sessionId, cwd, summaryOnly: true });
 
 // ---- providers ----
 
@@ -1026,6 +1030,23 @@ export const oauthLogout = (
 
 export const ompUsageReport = (refresh?: boolean) =>
 	invoke<OmpUsageReportData>("omp_usage_report", { refresh: refresh ?? false });
+
+export const ompResetList = (provider: string) =>
+	invoke<ResetList>("omp_reset_list", { provider });
+
+export const ompResetRedeem = async (confirmation: { token: string; confirmed: true }): Promise<ResetOutcome> => {
+	const command = "omp_reset_redeem";
+	if (!("__TAURI_INTERNALS__" in window)) return { status: "notSubmitted" };
+	try {
+		return await invoke<ResetOutcome>(command, { confirmation });
+	} catch (error) {
+		// Tauri rejects these before dispatch; failures after dispatch are ambiguous.
+		if (error === `Command ${command} not found` || error === `Command ${command} not allowed by ACL`) {
+			return { status: "notSubmitted" };
+		}
+		throw error;
+	}
+};
 
 // ---- D — model templates + quota switching (角色模板与额度自动切换) ----
 

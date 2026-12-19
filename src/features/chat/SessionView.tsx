@@ -54,24 +54,8 @@ import { useSpaceBuilder } from "./spaceBuilder/spaceBuilderStore";
 import { useSpacePanelLifecycle } from "./spaceBuilder/useSpacePanelLifecycle";
 
 const EMPTY_PENDING_UI: PendingUiRequest[] = [];
+const EMPTY_TURNS: TurnCheckpoint[] = [];
 const NO_REF = { current: null };
-
-/**
- * A fresh draft is only a client-side stub until omp writes its transcript. If its
- * RPC process is gone (app restart/crash) the backend has no meta, file or handle,
- * so "session not found" can never succeed on retry: drop the stub instead.
- */
-function dropStaleDraft(sessionId: string, err: unknown): boolean {
-	if (!errMsg(err).startsWith("session not found")) return false;
-	const s = useSessions.getState().sessions[sessionId];
-	if (!s || s.title?.trim() || s.label?.trim() || s.lastAssistant) return false;
-	useSessions.getState().remove([sessionId]);
-	if (useUi.getState().selectedSessionId === sessionId) {
-		useUi.getState().selectSession(null);
-	}
-	toast.info(tNow("chatView.sessionView.draftExpired"));
-	return true;
-}
 
 export function SessionView({
 	sessionId,
@@ -121,27 +105,24 @@ export function SessionView({
 			: (meta?.status ?? (alive ? "working" : "idle"));
 	const external = status === "external";
 	const usePagedHistory = Boolean(!compact && meta?.file && !meta.forkDepth && meta.kind !== "side" && !external);
-	// Per-turn checkpoint chips (empty outside git worktrees / when the
-	// checkpoints extension is disabled; fetch failures are silent).
-	const [turns, setTurns] = useState<TurnCheckpoint[]>([]);
+	const historyPending = meta?.historyPending === true;
+	const [turnsResult, setTurnsResult] = useState<{ file: string; list: TurnCheckpoint[] }>();
 	const sessionFile = meta?.file ?? "";
+	const turns = turnsResult?.file === sessionFile ? turnsResult.list : EMPTY_TURNS;
 	// Latest request wins: a slow fetch from a previous session file (or an
 	// older call for the same file) must not overwrite newer chips.
 	const turnsReq = useRef(0);
 	const loadTurns = useCallback(() => {
 		const req = ++turnsReq.current;
-		if (!sessionFile) {
-			setTurns([]);
-			return;
-		}
+		if (!sessionFile || historyPending) return;
 		gitSessionTurns(sessionFile)
 			.then((list) => {
-				if (req === turnsReq.current) setTurns(list);
+				if (req === turnsReq.current) setTurnsResult({ file: sessionFile, list });
 			})
-			.catch(() => {
-				if (req === turnsReq.current) setTurns([]);
+			.catch((error) => {
+				if (req === turnsReq.current) toast.error(tNow("chatView.sessionView.refreshHistoryFailed", { error: errMsg(error) }));
 			});
-	}, [sessionFile]);
+	}, [sessionFile, historyPending]);
 	useEffect(() => {
 		loadTurns();
 		return () => {
@@ -149,7 +130,7 @@ export function SessionView({
 		};
 	}, [loadTurns]);
 
-	const [isLoadingTranscript, setIsLoadingTranscript] = useState(true);
+	const [isLoadingTranscript, setIsLoadingTranscript] = useState(!historyPending);
 	const [emptyState, setEmptyState] = useState(false);
 	// Empty sessions get a centered composer + quick prompts (like the start page).
 	const centered = emptyState && !compact;
@@ -157,6 +138,8 @@ export function SessionView({
 
 	const transcriptReq = useRef(0);
 	const refreshTranscript = useCallback(async (incremental = false, openWindow = false) => {
+		// Settlement frames can arrive before React observes file readiness.
+		if (useSessions.getState().sessions[sessionId]?.historyPending) return;
 		const req = ++transcriptReq.current;
 		try {
 			const applied = openWindow ? await openTranscriptWindow(sessionId) : await refreshTranscriptCache(sessionId, incremental);
@@ -164,7 +147,7 @@ export function SessionView({
 			setTranscriptError(null);
 			void useTree.getState().refreshLeaf(sessionId);
 		} catch (err) {
-			if (req !== transcriptReq.current || dropStaleDraft(sessionId, err)) return;
+			if (req !== transcriptReq.current) return;
 			if (incremental) toast.error(tNow("chatView.sessionView.refreshHistoryFailed", { error: errMsg(err) }));
 			else setTranscriptError(errMsg(err));
 		} finally {
@@ -183,16 +166,21 @@ export function SessionView({
 		trimTranscriptWindow(sessionId, plan, beforeApply), [sessionId]);
 	const jumpToLatestHistory = useCallback(() =>
 		openTranscriptWindow(sessionId, { fastTail: false }).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
-	const loadAllHistory = useCallback(() =>
-		loadCompleteTranscript(sessionId).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
+	const loadAllHistory = useCallback((reason?: "message") =>
+		loadCompleteTranscript(sessionId, reason).catch(handleHistoryLoadError), [sessionId, handleHistoryLoadError]);
 	const pagedAtOpen = useRef(usePagedHistory);
 	pagedAtOpen.current = usePagedHistory;
 
 	const loadTranscript = useCallback(() => {
+		if (historyPending) {
+			setIsLoadingTranscript(false);
+			setTranscriptError(null);
+			return;
+		}
 		setIsLoadingTranscript(true);
 		setTranscriptError(null);
 		return refreshTranscript(false, pagedAtOpen.current);
-	}, [refreshTranscript]);
+	}, [refreshTranscript, historyPending]);
 
 	const handleHoldTimeout = useCallback(() => {
 		void refreshTranscript(useLive.getState().sessions[sessionId]?.historyWindow != null);
@@ -203,16 +191,23 @@ export function SessionView({
 	const leafOutsideWindow = useTree((s) => {
 		const leaf = s.leaf[sessionId];
 		const live = useLive.getState().sessions[sessionId];
-		return Boolean(leaf && isPartialHistoryWindow(live?.historyWindow) && !live?.items.some((item) => item.id === leaf));
+		if (!leaf || !live || !isPartialHistoryWindow(live.historyWindow)) return false;
+		// A bottom-trimmed window already has a cursor for the journal tail.
+		if (live.historyWindow?.newerCursor && leaf === live.tailId) return false;
+		return !live.items.some((item) => item.id === leaf);
 	});
 	useEffect(() => {
 		if (leafOutsideWindow) void loadAllHistory();
 	}, [leafOutsideWindow, loadAllHistory]);
 
-	// Initial transcript + pending UI load.
+	useEffect(() => {
+		void loadTranscript();
+		return () => { transcriptReq.current++; };
+	}, [sessionFile, loadTranscript]);
+
+	// Pending prompts belong to the process, not the transcript file.
 	useEffect(() => {
 		let cancelled = false;
-		void loadTranscript();
 		let pendingUiChanged = false;
 		const stopPendingWatch = useLive.subscribe((state, previous) => {
 			const current = state.sessions[sessionId];
@@ -227,14 +222,13 @@ export function SessionView({
 			.catch(() => {})
 			.finally(stopPendingWatch);
 		if (useLive.getState().sessions[sessionId]?.alive) {
-			rpcSend(sessionId, { type: "get_state" }).catch(() => {});
+			rpcSend(sessionId, { type: "get_state", eventOnly: true }).catch(() => {});
 		}
 		return () => {
 			cancelled = true;
 			stopPendingWatch();
-			transcriptReq.current++;
 		};
-	}, [sessionId, loadTranscript, setPendingUi]);
+	}, [sessionId, setPendingUi]);
 
 	// Observe every store transition, including start/end frames delivered in
 	// one React batch while the window is hidden. Rendered flags can miss a turn.
@@ -248,7 +242,7 @@ export function SessionView({
 			// Settlement reads the leaf after the transcript, not twice in parallel.
 			if (prev?.streaming && !live.streaming) {
 				if (!live.alive) void useTree.getState().refreshLeaf(sessionId);
-				void refreshTranscript(true).then(() => {
+				void refreshTranscript(true, !live.historyWindow && pagedAtOpen.current).then(() => {
 					if (!cancelled) loadTurns();
 				});
 			} else if (live.alive !== prev?.alive || live.streaming !== prev?.streaming) {

@@ -91,13 +91,14 @@ export async function applyContextWindowsOnSave<T extends ProviderModels>(
 	before: ProviderModels | null,
 	after: T,
 ): Promise<{ config: T; count: number }> {
-	let catalog: Model[] = [];
-	try {
-		catalog = (await listModels()).models;
-	} catch {
-		// Catalog is optional for D15; rules and provider default still apply.
-	}
-	const plan = planContextWindows(before, after, loadRules(), catalog);
+	const rules = loadRules();
+	const needsCatalog = after.models.some((entry) => {
+		const spec = modelEntrySpec(entry);
+		return spec.contextWindow == null && !isExplicitServiceModel(spec) && !pickRule(rules, spec.id);
+	});
+	// Catalog lookup is optional and only fills gaps left by explicit windows and rules.
+	const catalog = needsCatalog ? (await listModels().catch(() => null))?.models ?? [] : [];
+	const plan = planContextWindows(before, after, rules, catalog);
 	const windows = new Map(plan.fills);
 	if (plan.conflicts.length > 0) {
 		const overwrite = await confirmDialog(conflictMessage(plan.conflicts), {

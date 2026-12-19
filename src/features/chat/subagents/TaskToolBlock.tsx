@@ -249,12 +249,10 @@ export function TaskToolBlock({
 	}, [sheetId, argsOmitted, sessionId, toolCallId]);
 
 	const liveSubagents = useLive((s) => s.sessions[sessionId]?.subagents);
-	const liveSessionFile = useLive((s) => {
-		const f = s.sessions[sessionId]?.state?.sessionFile;
-		return typeof f === "string" ? f : undefined;
+	const parentFile = useSessions((s) => {
+		const meta = s.sessions[sessionId];
+		return meta?.historyPending ? undefined : meta?.file;
 	});
-	const parentFile =
-		useSessions((s) => s.sessions[sessionId]?.file) ?? liveSessionFile;
 
 	const taskDetails = asTaskDetails(details);
 	const finished = status === "done" || status === "error";
@@ -270,6 +268,7 @@ export function TaskToolBlock({
 	const parentActive = watching && !finished;
 	const subRef = useRef<DiskSubscription | null>(null);
 	useEffect(() => {
+		setFileList(null);
 		if (!parentFile) return;
 		const sub = subscribeDiskSubagents(parentFile, setFileList, parentActive);
 		subRef.current = sub;

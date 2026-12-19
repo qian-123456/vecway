@@ -854,6 +854,8 @@ pub fn run() {
             providers::commands::oauth_login_status,
             providers::commands::oauth_logout,
             providers::commands::omp_usage_report,
+            providers::resets::omp_reset_list,
+            providers::resets::omp_reset_redeem,
             // E — mobile + tunnel
             mobile::commands::mobile_camera_start,
             mobile::commands::mobile_camera_poll,

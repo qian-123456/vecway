@@ -408,6 +408,16 @@ describe("native HTTP transport (api / upload / postRaw)", () => {
 		expect(useConnection.getState().error).toBe("请求超时");
 	});
 
+	it("distinguishes native rejection before sending from losing the response", async () => {
+		const { bridge, spies } = createMockBridge();
+		const preflight = new Error("尚未配对电脑");
+		preflight.name = "RequestNotSentError";
+		spies.httpRequest.mockRejectedValueOnce(preflight).mockRejectedValueOnce(new Error("连接丢失"));
+		window.__VECWAY_NATIVE__ = bridge;
+		await expect(api("POST", "/quota/resets/redeem", {})).rejects.toMatchObject({ requestNotSent: true });
+		await expect(api("POST", "/quota/resets/redeem", {})).rejects.toMatchObject({ requestNotSent: false });
+	});
+
 	it("wraps bridge transport errors as ApiError(0) and marks 401 unauthorized", async () => {
 		const { bridge, spies } = createMockBridge();
 		spies.httpRequest

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectUserImages, isFlowBusy, makeUserEcho, normalizedStreamingContent, pruneRemovedSessions, queuedEchoIds, useLive } from "./live";
 import { useComposer } from "./composer";
 import { useHeldQueue } from "../features/chat/heldQueue";
+import { useSideChatView } from "../features/sidechat/viewStore";
+import { useSessions } from "./sessions";
 
 const SID = "s1";
 
@@ -154,6 +156,13 @@ describe("live reducer — streaming lifecycle", () => {
 			frame({ type: "turn_start" });
 			frame({ type: "tool_execution_start", toolCallId: "c1", toolName: "read", args: {} });
 			frame({ type: "turn_end", isTerminal: false });
+			const steer = { role: "user", timestamp: 6_000, content: [{ type: "text", text: "also check logs" }] };
+			frame({ type: "message_start", message: steer });
+			frame({ type: "message_end", message: steer });
+			frame({ type: "agent_end", isTerminal: false, yielded: false });
+			vi.setSystemTime(7_000);
+			frame({ type: "agent_start", resumedToolCallIds: ["c1"] });
+			frame({ type: "turn_start" });
 			expect(live().turnStartedAt).toBe(1_000);
 			// Kept after the end: subagents the turn dispatched still tick on it.
 			frame({ type: "agent_end", isTerminal: true });
@@ -167,14 +176,14 @@ describe("live reducer — streaming lifecycle", () => {
 		}
 	});
 
-	it("get_state on attach approximates turnStartedAt when the start was missed", () => {
-		frame({ type: "agent_start" });
-		frame({ type: "agent_end", isTerminal: true });
-		frame({ type: "response", command: "get_state", success: true, data: { isStreaming: true } });
-		expect(live().streaming).toBe(true);
-		// The exact start is unknown, but a stamp is required so the settled-turn
-		// guard refuses late replays of this turn once it ends.
-		expect(live().turnStartedAt).not.toBeNull();
+	it("get_state on attach approximates a missed start instead of using a settled run's clock", () => {
+		frame({ type: "agent_start", timestamp: 1_000 });
+		frame({ type: "agent_end", isTerminal: true, timestamp: 2_000 });
+		frame({
+			type: "response", command: "get_state", success: true, timestamp: 8_000,
+			data: { isStreaming: true },
+		});
+		expect(live()).toMatchObject({ streaming: true, turnStartedAt: 8_000 });
 	});
 
 	it("a running get_state keeps an existing turnStartedAt instead of restamping", () => {
@@ -189,6 +198,35 @@ describe("live reducer — streaming lifecycle", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it.each([
+		["late get_state", { type: "response", command: "get_state", success: true, data: { isStreaming: true } }],
+		["already-processing reply", { type: "response", command: "prompt", success: false, error: "Agent is already processing" }],
+		["already-processing result", { type: "prompt_result", status: "error", error: "Agent is already processing" }],
+	] as const)("starts the delivered run at agent_start after compaction and a %s", (_name, early) => {
+		const store = useLive.getState();
+		frame({ type: "agent_start", timestamp: 1_000 });
+		frame({ type: "agent_end", isTerminal: true, timestamp: 61_000 });
+		const compact = store.beginFlowNotice(SID, "compaction", { manual: true });
+		// The prompt and get_state invokes timed out. Their later RPC frames
+		// can still reach the reducer independently of the invoke result.
+		store.finishFlowNotice(SID, compact, { status: "done" });
+		frame({ ...early, timestamp: 649_000 });
+		expect(live()).toMatchObject({ streaming: true, turnStartedAt: 649_000 });
+		frame({ type: "agent_start", timestamp: 651_000 });
+		frame({ type: "turn_start", timestamp: 651_001 });
+		const user = { role: "user", timestamp: 650_950, content: [{ type: "text", text: "new input" }] };
+		frame({ type: "message_start", message: user });
+		frame({ type: "message_end", message: user });
+		frame({ type: "tool_execution_start", toolCallId: "fresh", toolName: "read", timestamp: 662_000 });
+		expect(live()).toMatchObject({ streaming: true, turnStartedAt: 651_000 });
+	});
+
+	it("starts a new run when the previous agent_end was missed", () => {
+		frame({ type: "agent_start", timestamp: 1_000 });
+		frame({ type: "agent_start", timestamp: 650_000 });
+		expect(live()).toMatchObject({ streaming: true, turnStartedAt: 650_000 });
 	});
 
 	it("message_update stores the in-flight snapshot; message_end clears it", () => {
@@ -744,6 +782,22 @@ describe("live reducer — pending user echoes", () => {
 		expect(live().items.map((e) => e.id)).toEqual(["earlier-user", "new-user"]);
 	});
 
+	it("does not consume a pending image steer just because a later input quotes its caption", () => {
+		frame({ type: "agent_start" });
+		const prompt = "[Image #1, 120x80: /tmp/input.png] inspect the first page";
+		const sent = useLive.getState().addUserEcho(SID, prompt, undefined, true);
+		const submittedAt = Date.parse(live().pendingUserEchoes[0].ts);
+		const annotation = "[1]\n> inspect the first page\n\nWas the image visible?";
+		frame({ type: "message_start", messageId: "quote", message: { role: "user", content: annotation, timestamp: submittedAt + 1 } });
+		frame({ type: "message_end", messageId: "quote", message: { role: "user", content: annotation, timestamp: submittedAt + 1 } });
+		useLive.getState().appendItems(SID, [{ ...userItem("quote", annotation), userSubmittedAt: submittedAt + 1 }], 10);
+		expect(live().pendingUserEchoes).toMatchObject([{ id: sent, held: true }]);
+		expect(live().pendingUserEchoes[0].delivered).toBeUndefined();
+
+		useLive.getState().appendItems(SID, [{ ...userItem("image", prompt), userSubmittedAt: submittedAt }], 20);
+		expect(live().pendingUserEchoes).toEqual([]);
+	});
+
 	it.each(["history first", "live first", "history between live boundaries"])(
 		"confirms two identical sends exactly once when %s",
 		(order) => {
@@ -1097,6 +1151,15 @@ describe("live reducer — compaction / handoff dividers", () => {
 		expect(live().state?.contextUsage).toMatchObject({ tokens: 35_000, contextWindow: 4_000_000 });
 	});
 
+	it("drops aborted auto-compactions but keeps actual failures", () => {
+		frame({ type: "auto_compaction_start" });
+		frame({ type: "auto_compaction_end", aborted: true });
+		expect(live().flowNotices).toEqual([]);
+		frame({ type: "auto_compaction_start" });
+		frame({ type: "auto_compaction_end", errorMessage: "provider unavailable" });
+		expect(live().flowNotices).toMatchObject([{ status: "error", detail: "provider unavailable" }]);
+	});
+
 	it("handoff action, abort, error and skipped end", () => {
 		frame({ type: "auto_compaction_start", reason: "x", action: "handoff" });
 		frame({ type: "auto_compaction_end", action: "handoff", aborted: true });
@@ -1204,21 +1267,54 @@ describe("live retention", () => {
 		expect(Object.keys(useLive.getState().sessions)).toEqual(["b"]);
 	});
 
-	it("pruneRemovedSessions clears the held queue (memory and localStorage)", () => {
+	it("prunes queued and side-chat drafts only for sessions still missing after the catalog grace period", () => {
+		vi.useFakeTimers();
+		const before = useSessions.getState().sessions;
 		const store = new Map<string, string>();
 		vi.stubGlobal("localStorage", {
 			getItem: (k: string) => store.get(k) ?? null,
 			setItem: (k: string, v: string) => void store.set(k, v),
 			removeItem: (k: string) => void store.delete(k),
 		});
-		useHeldQueue.getState().push("gone", "queued text");
-		useHeldQueue.getState().push("kept", "other");
-		expect(store.has("ompws-held:gone")).toBe(true);
-		pruneRemovedSessions(["gone"]);
-		expect(useHeldQueue.getState().queues["gone"]).toBeUndefined();
-		expect(store.has("ompws-held:gone")).toBe(false);
-		expect(useHeldQueue.getState().queues["kept"]).toHaveLength(1);
-		vi.unstubAllGlobals();
+		try {
+			const view = useSideChatView.getState();
+			const composer = useComposer.getState();
+			const gone = view.openBlankTab("gone");
+			const kept = view.openBlankTab("kept");
+			composer.setSideChatDraft(gone, "discard with parent");
+			composer.addImage(gone, "/tmp/test.png");
+			composer.setSideChatDraft(kept, "survive catalog rebuild");
+			for (const id of ["gone", "kept"]) {
+				const closed = view.openBlankTab(id);
+				composer.addFile(closed, `/tmp/${id}.txt`);
+				view.closeTab(id, closed);
+				useHeldQueue.getState().push(id, `queued ${id}`);
+			}
+			useSessions.setState({ sessions: {} });
+			pruneRemovedSessions(["gone", "kept"]);
+			vi.advanceTimersByTime(29_999);
+			expect(useSideChatView.getState().openTabs.gone).toEqual([gone]);
+			expect(store.has("ompws-held:gone")).toBe(true);
+			useSessions.setState({ sessions: { kept: { sessionId: "kept" } as never } });
+			vi.advanceTimersByTime(1);
+			expect(useHeldQueue.getState().queues.gone).toBeUndefined();
+			expect(store.has("ompws-held:gone")).toBe(false);
+			expect(useHeldQueue.getState().queues.kept[0].text).toBe("queued kept");
+			expect(store.has("ompws-held:kept")).toBe(true);
+			expect(useSideChatView.getState().openTabs.gone).toBeUndefined();
+			expect(useSideChatView.getState().openTabs.kept).toEqual([kept]);
+			expect(useSideChatView.getState().closedDrafts.gone).toBeUndefined();
+			expect(useSideChatView.getState().closedDrafts.kept[0].files[0].path).toBe("/tmp/kept.txt");
+			expect(useComposer.getState().sideChatDrafts[gone]).toBeUndefined();
+			expect(useComposer.getState().images[gone]).toBeUndefined();
+			expect(useComposer.getState().sideChatDrafts[kept]).toBe("survive catalog rebuild");
+		} finally {
+			useSessions.setState({ sessions: before });
+			useHeldQueue.getState().pruneSessions(["gone", "kept"]);
+			useSideChatView.getState().pruneSessions(["gone", "kept"]);
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
 	});
 });
 

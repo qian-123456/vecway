@@ -3,7 +3,7 @@ import type { TranscriptItem } from "../../../lib/contracts";
 import { filterVisibleItems } from "../messageTrace";
 import { trimSideChatItems } from "../sideChatView";
 import type { AgentMessage } from "../../../stores/live";
-import { stripImageMarkers } from "../userTextChips";
+import { stripImageMarkers } from "../../../lib/transcriptPreview";
 
 export function inFlightMatches(message: AgentMessage | null | undefined, query: string): FindMatch[] {
 	if (!message || message.role !== "assistant") return [];

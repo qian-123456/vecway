@@ -110,6 +110,7 @@ impl CachedMeta {
             id: self.scanned.head.id.clone(),
             tool: "omp".to_string(),
             file: self.scanned.path.to_string_lossy().into_owned(),
+            history_pending: false,
             cwd: self.cwd().to_string(),
             title: self.title().to_string(),
             label: self.label.to_string(),

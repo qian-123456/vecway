@@ -215,7 +215,7 @@ export function AgentModelAssignmentsPanel({
 	const [tableHeight, setTableHeight] = useState<number | undefined>(undefined);
 
 	useEffect(() => {
-		void useModelCatalog.getState().refresh();
+		void useModelCatalog.getState().refresh("if-stale");
 		void useModelKindCatalog.getState().load();
 		// `cycleOrder` (who the model switcher cycles through) counts as a caller of a role.
 		void useOmpConfigStore.getState().load();

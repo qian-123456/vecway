@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { CalendarHeatmap } from "./CalendarHeatmap";
@@ -12,6 +13,16 @@ vi.mock("../../lib/ipc", () => ({ activityUsage: vi.fn() }));
 const fetchUsage = vi.mocked(activityUsage);
 const day = (date: string, tokens: number | null, sessions = 1, turns = 2, topModel: string | null = "model-with-a-long-name", missingRequests = tokens === null ? 1 : 0) =>
 	({ date, tokens, missingRequests, sessions, turns, topModel });
+
+function catalogUpdate(updatedAt: string) {
+	act(() => useSessions.setState({
+		sessions: { s1: { id: "s1", status: "idle", updatedAt } as never },
+	}));
+}
+
+async function settleCatalog() {
+	await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+}
 
 async function flush() {
 	await act(async () => { await Promise.resolve(); });
@@ -58,8 +69,8 @@ describe("CalendarHeatmap", () => {
 		hover(container, "2026-07-01");
 		expect(screen.getByText("未知")).toBeTruthy();
 		fireEvent.mouseLeave(container.querySelector('[data-date="2026-07-01"]')!);
-		act(() => useSessions.setState({ sessions: {} }));
-		await flush();
+		catalogUpdate("2026-07-02");
+		await settleCatalog();
 		expect(screen.getByText(/≥0 tokens/)).toBeTruthy();
 		hover(container, "2026-07-02");
 		expect(screen.getByText("0 tokens")).toBeTruthy();
@@ -108,7 +119,22 @@ describe("CalendarHeatmap", () => {
 			.toBe(container.querySelector('[data-date="2026-06-30"]')!.getAttribute("fill"));
 	});
 
-	it("refreshes when sessions change and on visibility resume without blind 30s polling", async () => {
+	it("shares a slow activity scan across remounts and refreshes after an in-flight change", async () => {
+		let resolve!: (result: ActivityUsage) => void;
+		fetchUsage.mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
+			.mockResolvedValueOnce({ days: [day("2026-07-01", 250)] });
+		render(<StrictMode><CalendarHeatmap /></StrictMode>);
+		catalogUpdate("2026-07-02");
+		await settleCatalog();
+		expect(fetchUsage).toHaveBeenCalledTimes(1);
+		await act(async () => { resolve({ days: [day("2026-07-01", 100)] }); });
+		expect(screen.getByText(/100 tokens/)).toBeTruthy();
+		await settleCatalog();
+		expect(fetchUsage).toHaveBeenCalledTimes(2);
+		expect(screen.getByText(/250 tokens/)).toBeTruthy();
+	});
+
+	it("ignores metadata-only updates and coalesces activity changes before refreshing on resume", async () => {
 		fetchUsage.mockResolvedValueOnce({ days: [day("2026-07-01", 100)] })
 			.mockResolvedValueOnce({ days: [day("2026-07-01", 200)] })
 			.mockResolvedValueOnce({ days: [day("2026-07-01", 300)] });
@@ -116,7 +142,13 @@ describe("CalendarHeatmap", () => {
 		await flush();
 		expect(screen.getByText(/100 tokens/)).toBeTruthy();
 		act(() => useSessions.setState({ sessions: { ...useSessions.getState().sessions } }));
-		await flush();
+		await settleCatalog();
+		expect(fetchUsage).toHaveBeenCalledTimes(1);
+		catalogUpdate("2026-07-01");
+		catalogUpdate("2026-07-02");
+		catalogUpdate("2026-07-03");
+		await settleCatalog();
+		catalogUpdate("2026-07-03");
 		expect(screen.getByText(/200 tokens/)).toBeTruthy();
 		await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
 		expect(fetchUsage).toHaveBeenCalledTimes(2);
@@ -145,9 +177,10 @@ describe("CalendarHeatmap", () => {
 		fetchUsage.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
 			.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
 		render(<CalendarHeatmap />);
-		act(() => useSessions.setState({ sessions: {} }));
+		catalogUpdate("2026-07-02");
 		await act(async () => { rejectFirst(new Error("scan unavailable")); await Promise.resolve(); });
 		expect(screen.getByRole("alert").textContent).toContain("scan unavailable");
+		await settleCatalog();
 		await act(async () => { resolveNext({ days: [day("2026-07-01", 42000)] }); await Promise.resolve(); });
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(screen.getByText(/42\.0k tokens/)).toBeTruthy();
@@ -185,7 +218,7 @@ describe("CalendarHeatmap", () => {
 				sessions: { s1: { id: "s1", status: "idle" } as never },
 			});
 		});
-		await flush();
+		await settleCatalog();
 		expect(fetchUsage).toHaveBeenCalledTimes(2);
 		expect(screen.getByText(/250 tokens/)).toBeTruthy();
 	});

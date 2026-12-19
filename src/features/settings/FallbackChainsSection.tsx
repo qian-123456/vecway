@@ -353,7 +353,7 @@ export function FallbackChainsSection({ cwd, query = "" }: { cwd: string | null;
 	}, [load, project]);
 
 	useEffect(() => {
-		void useModelCatalog.getState().refresh();
+		void useModelCatalog.getState().refresh("if-stale");
 	}, []);
 
 	useEffect(() => {

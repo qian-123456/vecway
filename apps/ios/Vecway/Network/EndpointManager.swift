@@ -660,6 +660,11 @@ public final class EndpointManager: @unchecked Sendable {
 
     // MARK: - Authenticated Requests
 
+    struct RequestNotSent: LocalizedError {
+        let cause: TransportError
+        var errorDescription: String? { cause.errorDescription }
+    }
+
     public func performRequest(
         method: String,
         path: String,
@@ -668,24 +673,24 @@ public final class EndpointManager: @unchecked Sendable {
         timeoutMs: Int? = nil
     ) async throws -> TransportResponse {
         if let mismatch = lock.withLock({ pinMismatch }) {
-            throw TransportError.pinMismatch(mismatch)
+            throw RequestNotSent(cause: .pinMismatch(mismatch))
         }
 
         guard currentCredentials() != nil else {
-            throw TransportError.unpaired
+            throw RequestNotSent(cause: .unpaired)
         }
 
         var conn = activeConnection()
         if conn == nil {
             _ = await reprobeConnection()
             if let mismatch = lock.withLock({ pinMismatch }) {
-                throw TransportError.pinMismatch(mismatch)
+                throw RequestNotSent(cause: .pinMismatch(mismatch))
             }
             conn = activeConnection()
         }
 
         guard let active = conn else {
-            throw TransportError.unreachable("无法连接到电脑上的 Vecway 服务")
+            throw RequestNotSent(cause: .unreachable("无法连接到电脑上的 Vecway 服务"))
         }
 
         let timeout = TimeInterval(max(timeoutMs ?? 30_000, 1_000)) / 1000.0

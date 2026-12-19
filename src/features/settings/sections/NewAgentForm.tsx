@@ -188,7 +188,7 @@ export function NewAgentForm({
 		void useOmpConfigStore.getState().load();
 	}, []);
 	useEffect(() => {
-		if (modelMode === "model") void useModelCatalog.getState().refresh();
+		if (modelMode === "model") void useModelCatalog.getState().refresh("if-stale");
 	}, [modelMode]);
 
 	/** Built-in roles first, then the custom ones from the global config. */

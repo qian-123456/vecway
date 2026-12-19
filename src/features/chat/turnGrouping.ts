@@ -8,6 +8,7 @@ import type {
 } from "../../lib/contracts";
 import { flowNoticeText, isFlowItem, persistedCompactionText } from "./flowNotice";
 import { isLocalRowItem } from "./localRows";
+import { isRetryItem } from "./retryEpisodes";
 
 export type TurnStep =
 	| {
@@ -412,7 +413,11 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 		/** The last item ended the agent's run (assistant message without tool calls). */
 		lastIdle?: boolean;
 	} | null = null;
-    const pendingModelChanges: TranscriptItem[] = [];
+	// These rows have their own controls. Folding them into generic notices
+	// loses those controls and can place the divider below a later answer.
+	const standalone = (item: TranscriptItem) =>
+		item.kind === "model_change" || item.kind === "compaction" || isRetryItem(item) || isLocalRowItem(item);
+	const pendingDividers: TranscriptItem[] = [];
 
 	// Advance the turn end. A gap after a finished assistant message is idle time
 	// (e.g. a background-job notice waking the agent a day later), not work.
@@ -459,6 +464,15 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 		currentTurn = null;
 	};
 
+	const flushDividers = () => {
+		if (!pendingDividers.length) return;
+		finalizeCurrentTurn();
+		for (const item of pendingDividers) {
+			blocks.push({ type: "protocol", id: `protocol-${item.id}`, item, allItemIds: [item.id] });
+		}
+		pendingDividers.length = 0;
+	};
+
 	// Helper to find a matching tool call in intermediateSteps to attach tool_result
 	const attachToolResult = (resultInfo: ToolResultInfo) => {
 		if (!currentTurn) return false;
@@ -484,6 +498,7 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 		for (let j = i + 1; j < items.length; j++) {
 			const next = items[j];
 			if (next.hidden) continue;
+			if (standalone(next)) return false;
 			if (next.kind === "user") return isSteer(j);
 			if (next.kind === "assistant" || next.kind === "tool_result")
 				return true;
@@ -517,18 +532,14 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 			continue;
 		}
 
-		// App-local row (slash echo / result card): a standalone row that splits
-		// the turn, so output written after it groups below instead of above.
-		if (isLocalRowItem(item)) {
-			finalizeCurrentTurn();
-			blocks.push({
-				type: "protocol",
-				id: `protocol-${item.id}`,
-				item,
-				allItemIds: [item.id],
-			});
+		if (standalone(item)) {
+			pendingDividers.push(item);
+			// Keep a tool call and its results together, but never defer past
+			// the next reply if a result was dropped from the history window.
+			if (!hasOpenToolCall()) flushDividers();
 			continue;
 		}
+		if (item.kind !== "tool_result" && !item.toolResult) flushDividers();
 
 		// User message starts a turn
 		if (item.kind === "user") {
@@ -545,17 +556,6 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 				continue;
 			}
 			finalizeCurrentTurn();
-            if (pendingModelChanges.length > 0) {
-                for (const change of pendingModelChanges) {
-                    blocks.push({
-                        type: "protocol",
-                        id: `protocol-${change.id}`,
-                        item: change,
-                        allItemIds: [change.id],
-                    });
-                }
-                pendingModelChanges.length = 0;
-            }
 			currentTurn = {
 				userItem: item,
 				intermediateSteps: [],
@@ -568,12 +568,8 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 
 		// Protocol item: mid-run it becomes a notice step inside the turn;
 		// otherwise it is a standalone ProtocolBlock between turns.
-        if (isProtocolKind(item.kind)) {
-            if (item.kind === "model_change" && hasOpenToolCall()) {
-                pendingModelChanges.push(item);
-                continue;
-            }
-            if (item.kind !== "model_change" && currentTurn && hasAgentActivityAfter(i)) {
+		if (isProtocolKind(item.kind)) {
+            if (currentTurn && hasAgentActivityAfter(i)) {
                 currentTurn.intermediateSteps.push({
                     id: `notice-${item.id}`,
                     kind: "notice",
@@ -639,18 +635,7 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 					text: item.text || item.toolResult?.text || tNow("chatView.turnGrouping.toolOutput"),
 				});
 			}
-            if (pendingModelChanges.length > 0 && !hasOpenToolCall()) {
-                finalizeCurrentTurn();
-                for (const change of pendingModelChanges) {
-                    blocks.push({
-                        type: "protocol",
-                        id: `protocol-${change.id}`,
-                        item: change,
-                        allItemIds: [change.id],
-                    });
-                }
-                pendingModelChanges.length = 0;
-            }
+			if (pendingDividers.length && !hasOpenToolCall()) flushDividers();
 			continue;
 		}
 
@@ -664,6 +649,7 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 			for (let j = i + 1; j < items.length; j++) {
 				const next = items[j];
 				if (next.hidden) continue;
+				if (standalone(next)) break;
 				if (next.kind === "user") {
 					if (isSteer(j)) continue;
 					break;
@@ -808,15 +794,8 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 		currentTurn.allItemIds.push(item.id);
 	}
 
-    finalizeCurrentTurn();
-    for (const change of pendingModelChanges) {
-        blocks.push({
-            type: "protocol",
-            id: `protocol-${change.id}`,
-            item: change,
-            allItemIds: [change.id],
-        });
-    }
+	finalizeCurrentTurn();
+	flushDividers();
 
 	return blocks;
 }

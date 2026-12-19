@@ -1,5 +1,5 @@
-//! Same-session conversation-tree navigation (phase 1): thin passthroughs to
-//! the upstream `navigate_tree` / `get_tree` RPC commands. Nothing here edits
+//! Same-session conversation-tree navigation: `navigate_tree` and the flat
+//! parent index from `get_entries`. Nothing here edits
 //! the session file; omp owns the append-only entry tree. `branch`/`fork`
 //! keep their existing "new session" semantics and are untouched.
 
@@ -61,13 +61,13 @@ pub async fn navigate(state: &AppState, session_id: &str, entry_id: &str) -> Res
     Ok(data_of(resp))
 }
 
-/// `get_tree`: the session's entry tree + current leaf id, verbatim
-/// (`{ tree: [...], leafId: string | null }`).
+/// All branches in append order, with the actual active leaf (not necessarily
+/// the newest entry). `send_command` projects the flat index before routing.
 pub async fn get_tree(session_id: &str) -> Result<Value, String> {
     let handle =
         crate::rpc::get_handle(session_id).ok_or_else(|| "session is not live".to_string())?;
-    let resp = crate::rpc::send_command(&handle, json!({"type": "get_tree"})).await?;
-    Ok(data_of(resp))
+    let mut resp = crate::rpc::send_command(&handle, json!({"type": "get_tree"})).await?;
+    Ok(resp["data"].take())
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ import { create } from "zustand";
 import { useLive } from "../../../stores/live";
 import { tNow } from "../../../stores/language";
 import { rpcSend as defaultRpcSend } from "../../../lib/ipc";
-import { toast } from "../../../lib/toast";
+import { isCompactionCancellation } from "../localRows";
 import { formatTokens } from "../sessionStats";
 import { formatDurationCompact } from "../turnGrouping";
 
@@ -49,6 +49,11 @@ export async function cancelCompaction(
 	sessionId: string,
 	deps?: { rpcSend?: (cmd: Record<string, unknown>) => Promise<unknown> },
 ): Promise<void> {
+	const live = useLive.getState();
+	const running = live.sessions[sessionId]?.flowNotices.find(
+		(n) => n.kind === "compaction" && n.status === "running",
+	);
+	if (running) live.dismissFlowNotice(sessionId, running.id);
 	const ctl = compactionControllers.get(sessionId);
 	if (ctl) {
 		ctl.abort();
@@ -60,16 +65,6 @@ export async function cancelCompaction(
 		await send({ type: "abort" });
 	} catch {
 		// Ignore abort failure (e.g. process not running)
-	}
-	const live = useLive.getState();
-	const running = live.sessions[sessionId]?.flowNotices.find(
-		(n) => n.kind === "compaction" && n.status === "running",
-	);
-	if (running) {
-		live.finishFlowNotice(sessionId, running.id, {
-			status: "error",
-			detail: tNow("chat.context.compactionCancelled"),
-		});
 	}
 }
 
@@ -84,6 +79,8 @@ export type CompactOutcome = "done" | "busy" | "nothing" | "failed";
 
 export interface CompactDeps {
 	sessionId: string;
+	/** The failure this explicit retry replaces, not unrelated history. */
+	retryOf?: number;
 	/** Optional custom compaction instructions. */
 	instructions?: string;
 	/** Optional model label for diagnostics & notices. */
@@ -170,13 +167,17 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 	const initialModel = deps.modelLabel?.trim() || liveModelLabel(sessionId);
 	const live = useLive.getState();
 	const noticeId = live.beginFlowNotice(sessionId, "compaction", {
+		manual: true,
 		instructions,
 		modelLabel: initialModel,
 		tokensBefore: initialTokens ?? undefined,
 	});
 	const startedAt = Date.now();
-	const finish = (patch: Parameters<typeof live.finishFlowNotice>[2]) =>
-		useLive.getState().finishFlowNotice(sessionId, noticeId, patch);
+	const finish = (patch: Parameters<typeof live.finishFlowNotice>[2]) => {
+		const store = useLive.getState();
+		store.finishFlowNotice(sessionId, noticeId, patch);
+		if (deps.retryOf !== undefined) store.dismissFlowNotice(sessionId, deps.retryOf);
+	};
 
 	const timeoutMs = deps.timeoutMs ?? DEFAULT_COMPACTION_TIMEOUT_MS;
 	let didTimeout = false;
@@ -198,12 +199,17 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 
 	let before: number | null = initialTokens;
 	try {
-		await deps.ensureAlive?.();
+		if (deps.ensureAlive) {
+			await Promise.race([deps.ensureAlive(), timeoutGate.promise, abortGate.promise]);
+		}
+		controller.signal.throwIfAborted();
 		if (before === null) before = readTokens();
 		const command: Record<string, unknown> = { type: "compact" };
 		if (instructions) command.customInstructions = instructions;
 		await Promise.race([deps.rpcSend(command), timeoutGate.promise, abortGate.promise]);
-		await deps.rpcSend({ type: "get_state" }).catch(() => {});
+		clearTimeout(timer);
+		await Promise.race([deps.rpcSend({ type: "get_state" }).catch(() => {}), abortGate.promise]);
+		controller.signal.throwIfAborted();
 		const after = readTokens();
 		const elapsedMs = Math.max(0, Date.now() - startedAt);
 		const finalModel = initialModel ?? liveModelLabel(sessionId);
@@ -221,13 +227,15 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 		return "done";
 	} catch (err) {
 		const elapsedMs = Math.max(0, Date.now() - startedAt);
-		const isCancel =
-			controller.signal.aborted ||
-			(err instanceof Error && err.message === tNow("chat.context.compactionCancelled"));
-		const isTimeout =
-			!isCancel &&
-			(didTimeout ||
-				(err instanceof Error && err.message === tNow("chat.context.compactionTimeout")));
+		if (controller.signal.aborted) return "failed";
+		const isTimeout = didTimeout ||
+			(err instanceof Error && err.message === tNow("chat.context.compactionTimeout"));
+		const reason = isTimeout ? undefined : deps.errorText(err);
+		if (reason === null || isCompactionCancellation(reason) ||
+			(err instanceof Error && (err.name === "AbortError" || isCompactionCancellation(err.message)))) {
+			useLive.getState().dismissFlowNotice(sessionId, noticeId);
+			return "failed";
+		}
 		if (isTimeout) {
 			// Best-effort abort of the stuck compaction on the backend BEFORE resyncing state.
 			await deps.rpcSend({ type: "abort" }).catch(() => {});
@@ -236,19 +244,12 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 		// the ring never keeps showing the pre-compaction size.
 		await deps.rpcSend({ type: "get_state" }).catch(() => {});
 		const finalModel = initialModel ?? liveModelLabel(sessionId);
-		const text = isCancel
-			? tNow("chat.context.compactionCancelled")
-			: isTimeout
-				? formatCompactionTimeoutDetail({
-						elapsedMs,
-						tokensBefore: before ?? undefined,
-						modelLabel: finalModel,
-					})
-				: deps.errorText(err);
-		if (text === null) {
-			useLive.getState().dismissFlowNotice(sessionId, noticeId);
-			return "failed";
-		}
+		if (controller.signal.aborted) return "failed";
+		const text = reason ?? formatCompactionTimeoutDetail({
+			elapsedMs,
+			tokensBefore: before ?? undefined,
+			modelLabel: finalModel,
+		});
 		if (isNothingToCompact(text)) {
 			finish({
 				status: "done",
@@ -269,13 +270,12 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 			...(finalModel ? { modelLabel: finalModel } : {}),
 			...(before !== null ? { tokensBefore: before } : {}),
 		});
-		if (!isCancel) {
-			toast.error(tNow("chat.context.compactionFailed", { error: text }));
-		}
 		return "failed";
 	} finally {
 		clearTimeout(timer);
-		compactionControllers.delete(sessionId);
-		setActive(sessionId, false);
+		if (compactionControllers.get(sessionId) === controller) {
+			compactionControllers.delete(sessionId);
+			setActive(sessionId, false);
+		}
 	}
 }

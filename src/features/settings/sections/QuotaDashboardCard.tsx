@@ -1,17 +1,13 @@
 /**
  * Settings ▸ 模型与供应商 ▸ 订阅与配额:
  * Provider quota and Coding Plans synced via `omp usage --json`.
- * Single-account providers render flat limit bars; multi-account providers show
- * pooled capacity and open `QuotaAccountSheet` for per-account detail.
+ * Shows a percentage range when account usage cannot be added.
+ * Open `QuotaAccountSheet` for per-account details.
  */
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useT } from "../../../stores/language";
-import type {
-	OmpUsageCapacityWindow,
-	OmpUsageLimit,
-	OmpUsageReportData,
-} from "../../../lib/contracts";
+import type { OmpUsageReportData } from "../../../lib/contracts";
 import { ompUsageReport } from "../../../lib/ipc";
 import { EmptyState } from "../../../components/EmptyState";
 import { Notice } from "../../../components/Notice";
@@ -23,20 +19,24 @@ import {
 } from "./QuotaAccountSheet";
 import { ProviderBrandLogo } from "./ProviderBrandLogo";
 import {
-	findWindowResetsAt,
-	formatAccountSubtitle,
-	formatHumanWindowName,
-	formatLimitStatus,
 	formatRelativeTime,
+	quotaAccountDetails,
+	quotaAccountIdentity,
+	quotaBalance,
 	resolveBrandConfig,
 } from "./quotaHelpers";
 import { buildQuotaRows } from "./quotaRows";
 
 interface ProviderGroup extends AccountSheetProvider {
 	totalAccounts: number;
-	totalCredits: number;
-	allLimits: OmpUsageLimit[];
-	capacity: OmpUsageCapacityWindow[];
+}
+
+let initialReport: Promise<OmpUsageReportData> | undefined;
+
+function readInitialReport() {
+	return initialReport ??= ompUsageReport(false).finally(() => {
+		initialReport = undefined;
+	});
 }
 
 export function QuotaDashboardCard() {
@@ -53,7 +53,7 @@ export function QuotaDashboardCard() {
 		else setLoading(true);
 		setError(null);
 		try {
-			const res = await ompUsageReport(refresh);
+			const res = await (refresh ? ompUsageReport(true) : readInitialReport());
 			setData(res);
 			setNow(Date.now());
 		} catch (err) {
@@ -81,9 +81,6 @@ export function QuotaDashboardCard() {
 					reports: [],
 					unmetered: [],
 					totalAccounts: 0,
-					totalCredits: 0,
-					allLimits: [],
-					capacity: data?.capacity?.[providerId] ?? [],
 				};
 				map.set(providerId, g);
 			}
@@ -92,8 +89,6 @@ export function QuotaDashboardCard() {
 		for (const r of data?.reports ?? []) {
 			const g = group(r.provider);
 			g.reports.push(r);
-			g.allLimits.push(...(r.limits ?? []));
-			g.totalCredits += r.resetCredits?.availableCount ?? 0;
 		}
 		for (const u of data?.accountsWithoutUsage ?? []) group(u.provider).unmetered.push(u);
 
@@ -204,20 +199,20 @@ function ProviderQuotaCard({
 	const { t } = useT();
 	const multi = p.totalAccounts > 1;
 	const single = p.reports[0];
+	const unreported = p.unmetered[0];
+	const account = multi ? null : single
+		? quotaAccountDetails(p.providerId, quotaAccountIdentity(single), single.metadata)
+		: unreported ? quotaAccountDetails(p.providerId, unreported) : null;
 	const subtitle = multi
 		? t("quota.dashboard.authorizedAccountsCount", { count: p.totalAccounts })
-		: single
-			? formatAccountSubtitle(
-					single.metadata?.email || single.metadata?.accountId,
-					single.metadata?.orgName,
-				) || t("quota.dashboard.authorizedAccount")
-			: p.unmetered[0]?.enterpriseUrl || t("quota.dashboard.connectedAccount");
-	const shortName = p.brand.name.split(" ").pop() ?? p.brand.name;
-	const rows = buildQuotaRows(p.reports, now);
-	const overage = p.reports
-		.map((r) => r.metadata?.overageBalanceUsd)
-		.filter((v): v is number => typeof v === "number");
-	const overageTotal = overage.reduce((s, v) => s + v, 0);
+		: [
+			account?.label || t(single ? "quota.dashboard.authorizedAccount" : "quota.dashboard.connectedAccount"),
+			account?.plan && t(account.planAtLogin ? "quota.sheet.planAtLogin" : "quota.sheet.planName", { name: account.plan }),
+			account?.qualifier,
+		].filter(Boolean).join(" · ");
+	const rows = buildQuotaRows(p.reports, now, p.unmetered);
+	const rejected = p.unmetered.filter((account) => account.usageAuthRejected !== undefined).length;
+	const unreportedCount = p.unmetered.length - rejected;
 
 	const body =
 		rows.length > 0 ? (
@@ -228,41 +223,21 @@ function ProviderQuotaCard({
 					usedPct={row.usedPct}
 					statusText={row.statusText}
 					caption={row.caption}
-					title={row.title}
+					title={row.caption ?? undefined}
 					tone={row.tone}
 					brandColor={p.brand.progressColor}
 				/>
 			))
-		) : p.capacity.length > 0 ? (
-			p.capacity.map((cap) => {
-				const usedPct =
-					cap.accounts > 0 ? Math.min(100, (cap.usedAccounts / cap.accounts) * 100) : 0;
-					const resetsAt = findWindowResetsAt(p.allLimits, cap.window, now);
-				const status = formatLimitStatus(usedPct, resetsAt, now);
-				return (
-					<QuotaBar
-						key={cap.window}
-						label={`${shortName} ${formatHumanWindowName(cap.window)}`}
-						usedPct={usedPct}
-						statusText={status.usedText}
-						caption={status.resetText ?? t("quota.dashboard.continuousRolling")}
-						title={t("quota.dashboard.capacityTitle")}
-						tone={status.color}
-						brandColor={p.brand.progressColor}
-					/>
-				);
-			})
 		) : (
-			<div className="text-xs text-[var(--text-dim)]">{t("quota.dashboard.noWindowLimit")}</div>
+			<div className="text-xs text-[var(--text-dim)]">
+				{t(rejected === p.totalAccounts ? "quota.sheet.usageAuthRejected" : "quota.sheet.connectedNoQuota")}
+			</div>
 		);
 
 	const footnotes = [
-		p.reports.length > 0 && p.unmetered.length > 0
-			? t("quota.dashboard.noUsageDataAccounts", { count: p.unmetered.length })
-			: null,
-		overage.length > 0
-			? t("quota.dashboard.overageBalance", { sign: overageTotal < 0 ? "-" : "", amount: Math.abs(overageTotal).toFixed(2) })
-			: null,
+		p.reports.length > 0 && unreportedCount > 0 ? t("quota.dashboard.noUsageDataAccounts", { count: unreportedCount }) : null,
+		rejected > 0 && rejected < p.totalAccounts ? t("quota.dashboard.rejectedAccounts", { count: rejected }) : null,
+		!multi ? quotaBalance(single?.metadata?.overageBalanceUsd) : null,
 		multi ? t("quota.dashboard.totalAccounts", { count: p.totalAccounts }) : null,
 	].filter(Boolean);
 
@@ -294,9 +269,8 @@ function ProviderQuotaCard({
 					>
 						{p.brand.badge}
 					</span>
-					{p.totalCredits > 0 && <Chip tone="accent">{t("quota.dashboard.creditsCount", { count: p.totalCredits })}</Chip>}
 				</div>
-				<div className="w-full break-all text-xs text-[var(--text-muted)]" title={subtitle}>
+				<div className="w-full text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]" title={subtitle}>
 					{subtitle}
 				</div>
 			</div>
@@ -313,3 +287,4 @@ function ProviderQuotaCard({
 		</div>
 	);
 }
+

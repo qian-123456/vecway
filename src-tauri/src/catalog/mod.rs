@@ -588,7 +588,15 @@ async fn live_handle_meta(state: &AppState, session_id: &str) -> Option<SessionM
         return None;
     }
     let info = handle.info();
-    if !info.session_file.is_empty() && std::path::Path::new(&info.session_file).is_file() {
+    let (history_pending, file_exists) = if info.session_file.is_empty() {
+        (true, false)
+    } else {
+        match std::fs::metadata(&info.session_file) {
+            Ok(metadata) => (false, metadata.is_file()),
+            Err(e) => (e.kind() == std::io::ErrorKind::NotFound, false),
+        }
+    };
+    if file_exists {
         recompute_async(state, Some(vec![session_id.to_string()])).await;
         if let Some(meta) = cat()
             .lock()
@@ -625,6 +633,7 @@ async fn live_handle_meta(state: &AppState, session_id: &str) -> Option<SessionM
         id: info.session_id,
         tool: "omp".into(),
         file: info.session_file,
+        history_pending,
         cwd: row.cwd_override.unwrap_or(info.cwd),
         title,
         label,

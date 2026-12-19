@@ -3,19 +3,21 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::LazyLock;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
+use ring::digest;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::contracts::{ActivityDayUsage, ActivityUsage};
+use crate::diagnostics::record_slow_phase;
 
 // Watch the same recursive session tree as the catalog, including subagents.
 // Without a working watcher, callers revalidate against the on-disk index.
@@ -87,12 +89,15 @@ fn load_cached(
 /// File signatures persist across launches. Only added/changed files are parsed;
 /// deleted files are removed. A rewrite replaces its rows rather than adding them.
 pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsage> {
+    let started = Instant::now();
     let mut db = Connection::open(cache)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != 2 {
         db.execute_batch(
             "DROP TABLE IF EXISTS events;
+             DROP TABLE IF EXISTS activity_rollup;
+             DROP TABLE IF EXISTS activity_cursors;
              DROP TABLE IF EXISTS files;
              DROP TABLE IF EXISTS models;
              PRAGMA auto_vacuum = INCREMENTAL;
@@ -123,22 +128,59 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
            is_turn INTEGER NOT NULL,
            PRIMARY KEY(file_id, event_key)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS idx_events_key ON events(event_key, file_id);",
+         CREATE INDEX IF NOT EXISTS idx_events_key ON events(event_key, file_id);
+         CREATE INDEX IF NOT EXISTS idx_events_time ON events(timestamp);
+         CREATE TABLE IF NOT EXISTS activity_cursors (
+           file_id INTEGER PRIMARY KEY, lines INTEGER NOT NULL, digest BLOB NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS activity_rollup (
+           id INTEGER PRIMARY KEY, local_day TEXT NOT NULL, usage BLOB NOT NULL
+         );
+         CREATE TRIGGER IF NOT EXISTS activity_insert AFTER INSERT ON files BEGIN
+           DELETE FROM activity_rollup;
+         END;
+         CREATE TRIGGER IF NOT EXISTS activity_update AFTER UPDATE ON files BEGIN
+           DELETE FROM activity_rollup;
+           DELETE FROM activity_cursors WHERE file_id = OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS activity_delete AFTER DELETE ON files BEGIN
+           DELETE FROM activity_rollup;
+           DELETE FROM activity_cursors WHERE file_id = OLD.id;
+         END;",
     )?;
-    let previous: HashMap<String, (i64, u64, String)> = {
-        let mut stmt = db.prepare("SELECT id, path, size, modified FROM files")?;
+    record_slow_phase("activity_usage", "database", started.elapsed());
+    let started = Instant::now();
+    let paths = session_files(root)?;
+    record_slow_phase("activity_usage", "read", started.elapsed());
+    let started = Instant::now();
+    // Installed and development windows can share this v2 index. Read the
+    // rollup and signatures in one transaction. Even an older v2 writer
+    // invalidates derived data via the file triggers above.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let local_day = Local::now().format("%Y-%m-%d %z").to_string();
+    let cached = tx
+        .query_row(
+            "SELECT usage FROM activity_rollup WHERE id = 1 AND local_day = ?1",
+            [&local_day],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+        .and_then(|bytes| serde_json::from_slice::<ActivityUsage>(&bytes).ok());
+    let mut previous: HashMap<String, (i64, u64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, path, size, modified FROM files")?;
         let rows = stmt.query_map([], |r| Ok((r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?))))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut models: HashMap<String, i64> = {
-        let mut stmt = db.prepare("SELECT id, name FROM models")?;
+        let mut stmt = tx.prepare("SELECT id, name FROM models")?;
         let rows = stmt.query_map([], |r| Ok((r.get(1)?, r.get(0)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut present = HashSet::new();
+    record_slow_phase("activity_usage", "database", started.elapsed());
+    let started = Instant::now();
+    let mut earliest = i64::MAX;
     let mut changed = false;
-    let tx = db.transaction()?;
-    for path in session_files(root)? {
+    for path in paths {
         let metadata = std::fs::metadata(&path)?;
         let size = metadata.len();
         let modified = metadata
@@ -146,17 +188,21 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
             .duration_since(UNIX_EPOCH)?
             .as_nanos()
             .to_string();
-        let name = path.to_string_lossy().into_owned();
-        present.insert(name.clone());
-        let existing_id = match previous.get(&name) {
-            Some(&(_id, s, ref m)) if s == size && *m == modified => continue,
-            Some(&(id, _, _)) => Some(id),
+        let name = path.to_string_lossy();
+        let existing = match previous.remove(name.as_ref()) {
+            Some((_, s, m)) if s == size && m == modified => continue,
+            Some((id, old_size, _)) => Some((id, old_size)),
             None => None,
         };
         changed = true;
         let (session, session_created, nested) = read_owner_header(&path, root)?;
-        let file_id = if let Some(file_id) = existing_id {
-            tx.execute("DELETE FROM events WHERE file_id = ?1", [file_id])?;
+        let mut input = ScanInput::open(&path)?;
+        let file_id = if let Some((file_id, old_size)) = existing {
+            let append = size > old_size
+                && input.resume(&tx, file_id, old_size, &session, &session_created)?;
+            if !append {
+                remove_events(&tx, file_id, &mut earliest)?;
+            }
             tx.execute(
                 "UPDATE files SET size = ?2, modified = ?3, session = ?4, session_created = ?5 WHERE id = ?1",
                 params![file_id, size, &modified, &session, &session_created],
@@ -165,7 +211,7 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
         } else {
             tx.execute(
                 "INSERT INTO files (path, size, modified, session, session_created) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![&name, size, &modified, &session, &session_created],
+                params![name.as_ref(), size, &modified, &session, &session_created],
             )?;
             tx.last_insert_rowid()
         };
@@ -178,7 +224,8 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
             let mut insert_model =
                 tx.prepare_cached("INSERT OR IGNORE INTO models (name) VALUES (?1)")?;
             let mut select_model = tx.prepare_cached("SELECT id FROM models WHERE name = ?1")?;
-            scan_file(&path, size, nested, |event| {
+            let cursor = scan_file(&path, input, size, nested, |event| {
+                earliest = earliest.min(event.timestamp);
                 let model_id = match event.model {
                     Some(model_name) => {
                         if let Some(&id) = models.get(&model_name) {
@@ -202,48 +249,103 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
                 ])?;
                 Ok(())
             })?;
+            if let Some((lines, hash)) = cursor {
+                tx.prepare_cached(
+                    "INSERT INTO activity_cursors(file_id, lines, digest) VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![file_id, lines, hash.as_ref()])?;
+            }
         }
     }
-    for (path, &(file_id, _, _)) in &previous {
-        if !present.contains(path) {
-            changed = true;
-            tx.execute("DELETE FROM events WHERE file_id = ?1", [file_id])?;
-            tx.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
+    for (file_id, _, _) in previous.into_values() {
+        changed = true;
+        remove_events(&tx, file_id, &mut earliest)?;
+        tx.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
+    }
+    record_slow_phase("activity_usage", "scan", started.elapsed());
+    let started = Instant::now();
+    let rebuild = changed || cached.is_none();
+    let usage = match cached {
+        None => aggregate(&tx, ActivityUsage::default(), None)?,
+        Some(usage) if earliest == i64::MAX => usage,
+        Some(usage) => {
+            // A UTC timestamp can land on the previous local date. Include
+            // that whole date even across DST transitions or a backdated edit.
+            let from = DateTime::<Utc>::from_timestamp_millis(earliest)
+                .and_then(|date| date.date_naive().pred_opt());
+            aggregate(&tx, usage, from)?
         }
+    };
+    record_slow_phase("activity_usage", "aggregate", started.elapsed());
+    let started = Instant::now();
+    if rebuild {
+        tx.execute(
+            "INSERT OR REPLACE INTO activity_rollup(id, local_day, usage) VALUES (1, ?1, ?2)",
+            params![local_day, serde_json::to_vec(&usage)?],
+        )?;
     }
     tx.commit()?;
     if changed {
         let _ = db.execute_batch("PRAGMA incremental_vacuum(256);");
     }
+    record_slow_phase("activity_usage", "database", started.elapsed());
+    Ok(usage)
+}
 
-    // A fork carries its parent's entries with the original ids and timestamps.
-    // Deduplicate in SQLite (picking the earliest session_created/file/timestamp
-    // per event_key) so we do not pull duplicate rows or allocate a giant
-    // HashSet<String> in the main process heap.
+fn remove_events(db: &Connection, file_id: i64, earliest: &mut i64) -> anyhow::Result<()> {
+    let first: Option<i64> = db
+        .prepare_cached("SELECT MIN(timestamp) FROM events WHERE file_id = ?1")?
+        .query_row([file_id], |row| row.get(0))?;
+    if let Some(first) = first {
+        *earliest = (*earliest).min(first);
+    }
+    db.execute("DELETE FROM events WHERE file_id = ?1", [file_id])?;
+    Ok(())
+}
+
+fn aggregate(
+    db: &Connection,
+    mut usage: ActivityUsage,
+    from: Option<NaiveDate>,
+) -> anyhow::Result<ActivityUsage> {
+    let since = if let Some(date) = from {
+        let key = date.to_string();
+        usage.days.retain(|day| day.date < key);
+        // A local midnight may precede UTC midnight by up to a day.
+        date.and_time(chrono::NaiveTime::MIN)
+            .and_utc()
+            .timestamp_millis()
+            - 86_400_000
+    } else {
+        usage.days.clear();
+        i64::MIN
+    };
+
+    // Fork copies have the same event key (including timestamp). Probe only
+    // that key's owners, rather than sorting every historical event by owner.
     let mut stmt = db.prepare(
-        "SELECT session, timestamp, model, tokens, is_turn
-         FROM (
-           SELECT f.session, e.timestamp, m.name AS model, e.tokens, e.is_turn,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY e.event_key
-                    ORDER BY f.session_created, f.path, e.timestamp
-                  ) AS rn
-           FROM events e
-           JOIN files f ON f.id = e.file_id
-           LEFT JOIN models m ON m.id = e.model_id
-         )
-         WHERE rn = 1",
+        "SELECT f.session, e.timestamp, m.name, e.tokens, e.is_turn
+         FROM events e
+         JOIN files f ON f.id = e.file_id
+         LEFT JOIN models m ON m.id = e.model_id
+         WHERE e.timestamp >= ?1 AND NOT EXISTS (
+           SELECT 1 FROM events other JOIN files owner ON owner.id = other.file_id
+           WHERE other.event_key = e.event_key AND other.file_id != e.file_id
+             AND (owner.session_created, owner.path) < (f.session_created, f.path)
+         )",
     )?;
-    let mut rows = stmt.query([])?;
-    let mut days: BTreeMap<String, Day> = BTreeMap::new();
+    let mut rows = stmt.query([since])?;
+    let mut days: BTreeMap<NaiveDate, Day> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let timestamp: i64 = row.get(1)?;
         let Some(date) = DateTime::<Utc>::from_timestamp_millis(timestamp) else {
             continue;
         };
-        let day = days
-            .entry(date.with_timezone(&Local).format("%Y-%m-%d").to_string())
-            .or_default();
+        let date = date.with_timezone(&Local).date_naive();
+        if from.is_some_and(|start| date < start) {
+            continue;
+        }
+        let day = days.entry(date).or_default();
         let session = row.get_ref(0)?.as_str()?;
         if !day.sessions.contains(session) {
             day.sessions.insert(session.to_owned());
@@ -270,23 +372,21 @@ pub(crate) fn load_from(root: &Path, cache: &Path) -> anyhow::Result<ActivityUsa
             }
         }
     }
-    Ok(ActivityUsage {
-        days: days
-            .into_iter()
-            .map(|(date, day)| ActivityDayUsage {
-                date,
-                tokens: (day.known_requests > 0 || day.missing_requests == 0).then_some(day.tokens),
-                missing_requests: day.missing_requests,
-                sessions: day.sessions.len() as u64,
-                turns: day.turns,
-                top_model: day
-                    .models
-                    .into_iter()
-                    .max_by(|(ma, a), (mb, b)| a.cmp(b).then_with(|| mb.cmp(ma)))
-                    .map(|(m, _)| m),
-            })
-            .collect(),
-    })
+    usage.days.extend(days.into_iter().map(|(date, day)| {
+        ActivityDayUsage {
+            date: date.to_string(),
+            tokens: (day.known_requests > 0 || day.missing_requests == 0).then_some(day.tokens),
+            missing_requests: day.missing_requests,
+            sessions: day.sessions.len() as u64,
+            turns: day.turns,
+            top_model: day
+                .models
+                .into_iter()
+                .max_by(|(ma, a), (mb, b)| a.cmp(b).then_with(|| mb.cmp(ma)))
+                .map(|(m, _)| m),
+        }
+    }));
+    Ok(usage)
 }
 
 #[derive(Default)]
@@ -313,13 +413,17 @@ fn session_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
         }
         for entry in std::fs::read_dir(bucket.path())? {
             let entry = entry?;
-            if entry.path().extension().is_some_and(|e| e == "jsonl")
-                && entry.file_type()?.is_file()
-            {
-                files.push(entry.path());
-                let children = entry.path().with_extension("");
-                if children.is_dir() {
-                    collect_children(&children, &mut files)?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+                files.push(path);
+            } else if kind.is_dir() {
+                // Probe only actual child directories, not a missing sibling
+                // directory for every single transcript in the bucket.
+                let mut owner = path.as_os_str().to_owned();
+                owner.push(".jsonl");
+                if Path::new(&owner).is_file() {
+                    collect_children(&path, &mut files)?;
                 }
             }
         }
@@ -393,22 +497,86 @@ fn read_owner_header(path: &Path, root: &Path) -> anyhow::Result<(String, String
     Ok((session, created, nested))
 }
 
+struct ScanInput {
+    file: File,
+    hash: digest::Context,
+    lines: u64,
+    offset: u64,
+}
+
+impl ScanInput {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            file: File::open(path)?,
+            hash: digest::Context::new(&digest::SHA256),
+            lines: 0,
+            offset: 0,
+        })
+    }
+
+    fn resume(
+        &mut self,
+        db: &Connection,
+        id: i64,
+        size: u64,
+        session: &str,
+        created: &str,
+    ) -> anyhow::Result<bool> {
+        let cursor = db
+            .prepare_cached(
+                "SELECT c.lines, c.digest FROM activity_cursors c JOIN files f ON c.file_id = f.id
+                 WHERE f.id = ?1 AND f.session = ?2 AND f.session_created = ?3",
+            )?
+            .query_row(params![id, session, created], |row| {
+                Ok((row.get::<_, u64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .optional()?;
+        let Some((lines, expected)) = cursor else {
+            return Ok(false);
+        };
+        // A growing file can still be a rewrite. Validate all previous bytes
+        // without JSON parsing, even for an edit in the middle of a large line.
+        let mut prefix = BufReader::with_capacity(256 * 1024, (&mut self.file).take(size));
+        loop {
+            let bytes = prefix.fill_buf()?;
+            if bytes.is_empty() {
+                break;
+            }
+            self.hash.update(bytes);
+            let n = bytes.len();
+            prefix.consume(n);
+        }
+        if self.hash.clone().finish().as_ref() == expected.as_slice() {
+            self.lines = lines;
+            self.offset = size;
+            return Ok(true);
+        }
+        self.file.rewind()?;
+        self.hash = digest::Context::new(&digest::SHA256);
+        Ok(false)
+    }
+}
+
 fn scan_file(
     path: &Path,
+    mut input: ScanInput,
     size: u64,
     nested: bool,
     mut emit: impl FnMut(Event) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<(u64, digest::Digest)>> {
     // Bound to the signature's snapshot; an appended partial record is retried
     // after its size/mtime changes. Reuse the line buffer, including for images.
-    let mut reader = BufReader::with_capacity(256 * 1024, File::open(path)?.take(size));
+    let mut reader = BufReader::with_capacity(256 * 1024, input.file.take(size - input.offset));
     let mut line = Vec::new();
-    let mut line_number = 0;
+    let mut line_number = input.lines;
+    let mut terminated = false;
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
+        terminated = line.last() == Some(&b'\n');
+        input.hash.update(&line);
         line_number += 1;
         // A final complete JSON record is valid even without a newline.
         // Deserialize accounting fields only; serde skips message text/images.
@@ -484,7 +652,9 @@ fn scan_file(
             is_turn: role == "user",
         })?;
     }
-    Ok(())
+    // A valid unterminated final record still counts, but any further write
+    // must reparse it (and likewise an unfinished JSON record).
+    Ok(terminated.then(|| (line_number, input.hash.finish())))
 }
 
 fn parse_timestamp(value: &Value) -> Option<i64> {
@@ -528,6 +698,73 @@ fn usage_tokens(usage: &Value) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn append_preserves_idless_rows_and_larger_rewrites_replace_the_prefix() {
+        use std::io::Write;
+        let (dir, root, cache) = fixture();
+        let path = root.join("repo/main.jsonl");
+        let old = "2026-04-01T12:00:00Z";
+        let recent = "2026-10-01T12:00:00Z";
+        let idless = |ts: &str, tokens: u64| json!({"type":"model_usage","timestamp":ts,"usage":{"totalTokens":tokens}});
+        write(&path, "s", old, &[idless(old, 20), idless(recent, 30)]);
+        let read = || {
+            load_from(&root, &cache)
+                .unwrap()
+                .days
+                .into_iter()
+                .map(|day| day.tokens.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(), [20, 30]);
+        let mut out = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(out, "{}", idless(recent, 40)).unwrap();
+        assert_eq!(read(), [20, 70]);
+        writeln!(out, "{}", idless(old, 50)).unwrap();
+        assert_eq!(read(), [70, 70]);
+        drop(out);
+        write(
+            &path,
+            "s",
+            old,
+            &[
+                idless(old, 80),
+                idless(recent, 30),
+                idless(recent, 40),
+                idless(old, 50),
+                idless(recent, 10),
+            ],
+        );
+        assert_eq!(read(), [130, 80]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_first_fork_owner_reveals_the_next_owners_usage() {
+        let (dir, root, cache) = fixture();
+        let main = root.join("repo/a.jsonl");
+        let fork = root.join("repo/b.jsonl");
+        let ts = "2026-10-01T12:00:00Z";
+        write(
+            &main,
+            "s",
+            ts,
+            &[request("a", ts, json!({"totalTokens":5}))],
+        );
+        write(
+            &fork,
+            "f",
+            ts,
+            &[request("a", ts, json!({"totalTokens":8}))],
+        );
+        assert_eq!(load_from(&root, &cache).unwrap().days[0].tokens, Some(5));
+        std::fs::remove_file(main).unwrap();
+        assert_eq!(load_from(&root, &cache).unwrap().days[0].tokens, Some(8));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn fixture() -> (PathBuf, PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("ompws-activity-{}", uuid::Uuid::new_v4()));

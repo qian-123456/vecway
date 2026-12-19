@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { openSettingsTarget } from "../features/settings/settingsTargets";
 import type { ActivityUsage } from "../lib/contracts";
-import { activityUsage } from "../lib/ipc";
+import { readActivityUsage } from "../features/home/activityUsage";
 import { useIsDark } from "../lib/theme";
 import { useT } from "../stores/language";
 
@@ -47,11 +47,13 @@ export function TopUsageStrip({ hasRightBadge = false }: { hasRightBadge?: boole
 	useEffect(() => {
 		let mounted = true;
 		let inFlight = false;
+		let lastSuccessAt = 0;
 		const refresh = () => {
 			if (inFlight || document.visibilityState === "hidden") return;
 			inFlight = true;
-			void activityUsage()
+			void readActivityUsage()
 				.then((res) => {
+					lastSuccessAt = Date.now();
 					if (mounted && res) setUsage(res);
 				})
 				.catch(() => {})
@@ -59,12 +61,15 @@ export function TopUsageStrip({ hasRightBadge = false }: { hasRightBadge?: boole
 					inFlight = false;
 				});
 		};
+		const onVisibilityChange = () => {
+			if (Date.now() - lastSuccessAt >= 60_000) refresh();
+		};
 		refresh();
-		document.addEventListener("visibilitychange", refresh);
+		document.addEventListener("visibilitychange", onVisibilityChange);
 		const timer = window.setInterval(refresh, 60_000);
 		return () => {
 			mounted = false;
-			document.removeEventListener("visibilitychange", refresh);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
 			window.clearInterval(timer);
 		};
 	}, []);

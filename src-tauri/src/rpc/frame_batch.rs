@@ -727,14 +727,36 @@ impl serde::Serialize for DesktopMessage<'_> {
     }
 }
 
-/// Desktop renders cumulative messages. Serialize without the duplicate event
-/// snapshot, borrowing the original so the bus still receives the full frame.
+/// Borrow the original for desktop delivery. Prompt inspection and mobile
+/// still need the full state, but the desktop store retains only runtime data.
 #[derive(Clone, Copy)]
 pub(crate) struct DesktopFrame<'a>(pub &'a Value);
 
 impl serde::Serialize for DesktopFrame<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let frame = self.0;
+        if frame["type"] == "response" && frame["command"] == "get_state" {
+            if let (Some(fields), Some(data)) = (frame.as_object(), frame["data"].as_object()) {
+                use serde::ser::SerializeMap;
+                struct RuntimeState<'a>(&'a serde_json::Map<String, Value>);
+                impl serde::Serialize for RuntimeState<'_> {
+                    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                        s.collect_map(self.0.iter().filter(|(key, _)| {
+                            !matches!(key.as_str(), "systemPrompt" | "dumpTools")
+                        }))
+                    }
+                }
+                let mut map = serializer.serialize_map(Some(fields.len()))?;
+                for (key, value) in fields {
+                    if key == "data" {
+                        map.serialize_entry(key, &RuntimeState(data))?;
+                    } else {
+                        map.serialize_entry(key, value)?;
+                    }
+                }
+                return map.end();
+            }
+        }
         use serde::ser::SerializeMap;
         let Some(fields) = frame.as_object() else {
             return frame.serialize(serializer);
@@ -1068,6 +1090,33 @@ mod tests {
                 OutEvent::Process { session_id, .. } => (session_id.as_str(), "process"),
             })
             .collect()
+    }
+
+    #[test]
+    fn desktop_state_keeps_runtime_fields_without_replicating_prompt_bodies() {
+        let mut frame = json!({
+            "type":"response", "id":"poll", "command":"get_state", "success":true,
+            "data":{"systemPrompt":["instructions".repeat(8192)], "dumpTools":[{"name":"read"}],
+                    "isStreaming":true, "contextUsage":{"tokens":42}, "queuedMessages":{"followUp":["next"]}}
+        });
+        let wire = serde_json::to_vec(&DesktopFrame(&frame)).unwrap();
+        let desktop: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(
+            desktop,
+            json!({
+                "type":"response", "id":"poll", "command":"get_state", "success":true,
+                "data":{"isStreaming":true, "contextUsage":{"tokens":42}, "queuedMessages":{"followUp":["next"]}}
+            })
+        );
+        assert_eq!(frame["data"]["dumpTools"][0]["name"], "read");
+        let full = serde_json::to_vec(&frame).unwrap();
+        println!(
+            "State event JSON bytes: full={}, desktop={}",
+            full.len(),
+            wire.len()
+        );
+        frame["command"] = json!("other");
+        assert_eq!(serde_json::to_value(DesktopFrame(&frame)).unwrap(), frame);
     }
 
     #[test]

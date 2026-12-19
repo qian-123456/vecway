@@ -8,8 +8,10 @@
 
 import { normalizeThinkContent } from "../lib/thinkTags";
 import { recordDiagnostic } from "../lib/diagnostics";
+import { saveReadingPosition, type ReadingPosition } from "./readingPosition";
 import { toolOutputImages } from "../lib/toolOutputImages";
 import { isSideChatPrompt, sideChatPromptToDisplay, trimSideChatItems } from "../features/chat/sideChatView";
+import { parseAnnotationQuotes } from "../features/chat/annotationQuoteParse";
 import { resolveCurrentModel } from "../lib/models";
 import {
 	type FallbackInfo,
@@ -21,7 +23,8 @@ import {
 	retryNoticeFromFrame,
 	saveRetryHistory,
 } from "./retryNotice";
-import type { DraftIdea } from "./composer";
+import { type DraftIdea, useComposer } from "./composer";
+import { useSideChatView } from "../features/sidechat/viewStore";
 import { copyPromptIdeas } from "../features/chat/promptIdeaRanges";
 import { useSessions } from "./sessions";
 import { pauseHeldAutoSend, useHeldQueue } from "../features/chat/heldQueue";
@@ -38,6 +41,7 @@ import { createFrameBatcher, scheduleFlush } from "./frameBatch";
 import { invalidateTranscriptCache, refreshTranscriptCache } from "./transcript";
 import {
 	type PersistedRow,
+	isCompactionCancellation,
 	parseLocalRows,
 	serializeLocalRows,
 } from "../features/chat/localRows";
@@ -236,6 +240,8 @@ export interface FlowNotice {
 	endedAt?: number;
 	/** Id of the last transcript item when it started: the divider sits after it. */
 	anchorId: string | null;
+	/** Settled by its own RPC, not by a potentially late auto_compaction_end. */
+	manual?: boolean;
 	tokensBefore?: number;
 	tokensAfter?: number;
 	/** Error / "nothing to compact" explanation. */
@@ -251,7 +257,7 @@ export interface FlowNotice {
 }
 
 export type FlowNoticeBeginMeta = Partial<
-	Pick<FlowNotice, "instructions" | "modelLabel" | "tokensBefore">
+	Pick<FlowNotice, "instructions" | "modelLabel" | "tokensBefore" | "manual">
 >;
 
 export type FlowNoticeFinishPatch = Pick<FlowNotice, "status"> &
@@ -275,16 +281,6 @@ export interface OmpQueue {
 }
 
 export type OmpQueueLane = keyof OmpQueue;
-
-/** Scroll position captured when leaving a session so preview → full hydration avoids jump. */
-export interface TailPreviewScrollAnchor {
-	/** Viewport was pinned/following bottom when left. */
-	atBottom: boolean;
-	/** Distance from scroll bottom edge in px. */
-	distanceFromBottom: number;
-	/** Visible turn/item id near viewport top when detached. */
-	anchorItemId?: string | null;
-}
 
 export interface HistoryWindow {
 	olderCursor: TranscriptWindowCursor | null;
@@ -321,6 +317,8 @@ export interface SessionLive {
 	startedInputMessages?: string[];
 	/** History already consumed these inputs; late live frames must not consume another echo. */
 	inputReceipts?: InputReceipt[];
+	/** Journal rows that already confirmed an echo, including rows that slid out of the window. */
+	confirmedInputIds?: string[];
 	/** Failed prompt results that arrived before their invoke acknowledgement. */
 	earlyPromptFailures?: string[];
 	/** New side-chat fork's complete inherited entry IDs, until its own first prompt lands. */
@@ -354,7 +352,7 @@ export interface SessionLive {
 	 * so revisiting renders immediately without white flash. Never treated as full `items`. */
 	tailPreviewItems?: readonly TranscriptItem[];
 	/** Scroll anchor captured when leaving this session (for preview → full swap). */
-	tailScrollAnchor?: TailPreviewScrollAnchor | null;
+	tailScrollAnchor?: ReadingPosition | null;
 	/** Byte offset for incremental transcript reads. */
 	nextOffset: number;
 	/** `tailId` of the last page read: lets the backend detect that the file
@@ -373,11 +371,11 @@ export interface SessionLive {
 	/** Thinking timing for live turn: start/end epoch ms */
 	thinkingStartedAt?: number | null;
 	thinkingEndedAt?: number | null;
-	/** Epoch ms the latest turn started (start frame seen while idle); null
-	 * when that start was missed (turn already running when this app attached).
-	 * One clock for every live 「正在处理」 header, so remounts and the
-	 * live→committed handoff never restart or shift it. */
+	/** Start of the latest run, estimated when attaching mid-flight. Retained
+	 * after settlement for the processed turn's still-running subagents. */
 	turnStartedAt?: number | null;
+	/** OMP ended a model loop but will continue the same active run. */
+	continuingTurnClock?: true;
 	/** Completed thinking durations by message/item id */
 	thinkingDurations?: Record<string, { startedAt: number; endedAt: number }>;
 	/** Completed model requests of the current turn, in arrival order
@@ -710,14 +708,21 @@ const stripMarkers = (t: string) =>
 
 const flat = (t: string) => stripMarkers(t).replace(/\s+/g, " ").trim();
 
-/** An echo is confirmed once the transcript carries a user item with
- * matching text. `includes` both ways because the agent may prepend
- * `[Image #N]` markers or drop annotation blocks. */
+/** OMP may add transport wrappers, but quoting another prompt is not sending it again. */
 export const echoMatches = (echoText: string, itemText: string): boolean => {
 	const e = flat(echoText);
 	const u = flat(itemText);
 	if (e !== "" && u !== "") {
-		return e === u || u.includes(e) || e.includes(u);
+		if (e === u) return true;
+		const echoQuote = parseAnnotationQuotes(echoText);
+		const itemQuote = parseAnnotationQuotes(itemText);
+		if (echoQuote || itemQuote) {
+			// OMP may leave out a quote block, but the body of that prompt must
+			// still be the same; the quote itself cannot acknowledge an input.
+			return echoQuote && !itemQuote ? flat(echoQuote.body) === u :
+				itemQuote && !echoQuote ? flat(itemQuote.body) === e : false;
+		}
+		return u.includes(e) || e.includes(u);
 	}
 	if (e === "" && u === "") {
 		const markerRe = /\[(?:Image|图片)\s*#\d+|🖼️\s*#\d+/i;
@@ -781,8 +786,9 @@ function reconcileEchoes(live: SessionLive, items: TranscriptItem[], alreadyFres
 	const known = alreadyFresh ? undefined : new Set(live.items.map((item) => item.id));
 	let pending = live.pendingUserEchoes;
 	let receipts = live.inputReceipts;
+	let confirmedIds = live.confirmedInputIds;
 	for (const item of items) {
-		if (item.kind !== "user" || known?.has(item.id)) continue;
+		if (item.kind !== "user" || item.hidden || known?.has(item.id) || confirmedIds?.includes(item.id)) continue;
 		known?.add(item.id);
 		const raw = item.text ?? "";
 		const shown = isSideChatPrompt(raw) ? sideChatPromptToDisplay(raw) : raw;
@@ -793,13 +799,80 @@ function reconcileEchoes(live: SessionLive, items: TranscriptItem[], alreadyFres
 			!!e.delivered && (e.deliveredAt === undefined || submittedAt === undefined));
 		const i = confirmed >= 0 ? confirmed : legacy >= 0 ? legacy : findPendingInputEcho(pending, texts, submittedAt, live.ompQueue);
 		if (i < 0) continue;
+		confirmedIds = [...(confirmedIds ?? []).slice(-31), item.id];
 		if (!pending[i].delivered && submittedAt !== undefined) {
 			receipts = [...(receipts ?? []).slice(-31), { text: raw, submittedAt }];
 		}
 		pending = [...pending.slice(0, i), ...pending.slice(i + 1)];
 		if (pending.length === 0) break;
 	}
-	return { pendingUserEchoes: pending, inputReceipts: receipts };
+	return pending === live.pendingUserEchoes ? {} : {
+		pendingUserEchoes: pending, inputReceipts: receipts, confirmedInputIds: confirmedIds,
+	};
+}
+
+/** Apply persistence evidence from a page without changing the reader's window. */
+export function reconcilePagedEchoes(
+	sessionId: string,
+	live: SessionLive,
+	items: TranscriptItem[],
+	afterResident = false,
+): Partial<SessionLive> {
+	if (!live.pendingUserEchoes.length || !items.length) return {};
+	const side = useSessions.getState().sessions[sessionId]?.kind === "side";
+	const confirmation = echoConfirmationItems(sessionId, side && afterResident ? [...live.items, ...items] : items,
+		live.sideChatInheritedIds);
+	return reconcileEchoes(live, confirmation);
+}
+
+const hasSubmissionClock = (value: number | undefined): value is number =>
+	value !== undefined && Number.isSafeInteger(value) && value > 0;
+
+/** The sparse index can confirm an already delivered input whose full row is
+ * outside the reader. Only unambiguous original submission clocks are identity;
+ * the preview may omit image markers, quoted text, or the end of the prompt. */
+export function reconcileIndexedEchoes(
+	sessionId: string,
+	live: SessionLive,
+	items: readonly TranscriptItem[],
+	window: HistoryWindow | undefined,
+	fullEvidence: Partial<SessionLive> = {},
+): Partial<SessionLive> {
+	if (!window || !isPartialHistoryWindow(window) || window.statsPending || !window.statsItems.length) return fullEvidence;
+	const echoes = fullEvidence.pendingUserEchoes ?? live.pendingUserEchoes;
+	if (!echoes.some((e) => e.delivered && hasSubmissionClock(e.deliveredAt))) return fullEvidence;
+	// The whole-session index can include fork-inherited user rows.
+	if (live.sideChatInheritedIds || useSessions.getState().sessions[sessionId]?.kind === "side") return fullEvidence;
+	const clocks = new Map<number, string | null>();
+	for (const echo of echoes) {
+		const at = echo.deliveredAt;
+		if (echo.delivered && hasSubmissionClock(at)) {
+			clocks.set(at, clocks.has(at) ? null : echo.id);
+		}
+	}
+	const matches = new Map<number, TranscriptStatItem | null>();
+	for (const stat of window.statsItems) {
+		const at = stat.userSubmittedAt;
+		if (stat.kind === "user" && at !== undefined && clocks.get(at)) {
+			matches.set(at, matches.has(at) ? null : stat);
+		}
+	}
+	let confirmedIds = fullEvidence.confirmedInputIds ?? live.confirmedInputIds;
+	const settled = new Set<string>();
+	for (const [at, stat] of matches) {
+		if (!stat || stat.tracePreview === undefined || confirmedIds?.includes(stat.id) ||
+			items.some((item) => item.id === stat.id)) continue;
+		const id = clocks.get(at);
+		if (id) {
+			settled.add(id);
+			confirmedIds = [...(confirmedIds ?? []).slice(-31), stat.id];
+		}
+	}
+	return settled.size === 0 ? fullEvidence : {
+		...fullEvidence,
+		pendingUserEchoes: echoes.filter((echo) => !settled.has(echo.id)),
+		confirmedInputIds: confirmedIds,
+	};
 }
 
 const queueTexts = (v: unknown): string[] =>
@@ -873,7 +946,7 @@ function rememberSteerDelivery(
 }
 
 /** One user/skill message has two boundaries but consumes only one queued echo. */
-function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLive {
+function deliverInput(sessionId: string, live: SessionLive, frame: Frame, text: string): SessionLive {
 	const stamp = asFrame(frame.message).timestamp;
 	const submittedAt = typeof stamp === "number" ? stamp : undefined;
 	const key = str(frame.messageId) || `input:${submittedAt ?? ""}:${text}`;
@@ -893,13 +966,14 @@ function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLiv
 	const echoes = live.pendingUserEchoes;
 	const startedAt = Date.now();
 	const i = findPendingInputEcho(echoes, [text], submittedAt, live.ompQueue);
-	return {
+	if (i < 0) return { ...live, startedInputMessages };
+	const next = {
 		...live,
 		startedInputMessages,
 		steerDeliveryTimes: echoes[i]?.steer
 			? rememberSteerDelivery(live.steerDeliveryTimes, submittedAt, startedAt)
 			: live.steerDeliveryTimes,
-		pendingUserEchoes: i < 0 ? echoes : echoes.map((e, j) =>
+		pendingUserEchoes: echoes.map((e, j) =>
 			j === i ? {
 				...e, delivered: true, deliveredAt: submittedAt, deliveryPhase: undefined,
 				...(e.steer && {
@@ -908,6 +982,7 @@ function deliverInput(live: SessionLive, frame: Frame, text: string): SessionLiv
 				}),
 			} : e),
 	};
+	return { ...next, ...reconcileIndexedEchoes(sessionId, next, next.items, next.historyWindow) };
 }
 
 /** The terminal `agent_end` ended because the user stopped the turn. */
@@ -1026,6 +1101,7 @@ export function beginFlowNotice(
 		status: "running",
 		startedAt: now,
 		anchorId: live.items[live.items.length - 1]?.id ?? null,
+		...(meta?.manual ? { manual: true } : {}),
 		...(instructions ? { instructions } : {}),
 		...(modelLabel ? { modelLabel } : {}),
 		...(meta?.tokensBefore !== undefined ? { tokensBefore: meta.tokensBefore } : {}),
@@ -1219,7 +1295,7 @@ function reduce(
 			const isAssistant = !ended.role || ended.role === "assistant";
 			const deliveredText = deliveredInputText(ended as Frame);
 			if (deliveredText !== null) {
-				return deliverInput(live, frame, deliveredText);
+				return deliverInput(sessionId, live, frame, deliveredText);
 			}
 			if (turnSettled(live)) return live;
 			// Skip ends for messages we never tracked (e.g. user echoes).
@@ -1379,7 +1455,11 @@ function reduce(
 				// terminal end: the wake-up / next user turn must not replay them.
 				// Running detached children stay observable through
 				// `live.subagents` (lifecycle / progress frames), not the tool map.
-				if (frame.awaitingAsyncWork !== true) return live;
+				if (frame.awaitingAsyncWork !== true) {
+					return live.streaming && !live.continuingTurnClock
+						? { ...live, continuingTurnClock: true }
+						: live;
+				}
 				return {
 					...live,
 					streaming: false,
@@ -1420,9 +1500,10 @@ function reduce(
 			const successful = frame.skipped !== true && frame.aborted !== true && !error && frame.result != null;
 			const next = successful ? clearCompactedContext(live) : live;
 			const running = [...live.flowNotices].reverse().find((n) => n.status === "running");
-			if (!running) return next;
+			if (!running || running.manual) return next;
 			const now = Date.now();
-			if (frame.skipped === true) {
+			if (frame.skipped === true || (running.kind === "compaction" &&
+				(frame.aborted === true || isCompactionCancellation(error)))) {
 				return { ...live, flowNotices: live.flowNotices.filter((n) => n.id !== running.id) };
 			}
 			if (frame.aborted === true || error) {
@@ -1448,7 +1529,7 @@ function reduce(
 			const msg = asFrame(frame.message);
 			const text = deliveredInputText(msg);
 			if (text === null) return live;
-			return deliverInput(live, frame, text);
+			return deliverInput(sessionId, live, frame, text);
 		}
 		case "extension_ui_request": {
 			const method = str(frame.method);
@@ -1789,27 +1870,12 @@ function reduce(
 							ompQueue,
 						};
 					}
-					// Mid-flight attach: the start frame was missed, so the exact
-					// start is unknown — approximate it with now. Without a stamp
-					// `turnSettled` never fires for this turn and a late replay of
-					// its `message_update` frames resurrects the bubble after it
-					// ends. Keep an existing stamp ("survives the turn's end").
-					const turnStartedAt =
-						live.turnStartedAt != null
-							? live.turnStartedAt
-							: typeof frame.timestamp === "number"
-								? frame.timestamp
-								: Date.now();
-					return { ...noted, state, streaming: true, ompQueue, turnStartedAt };
+					return { ...noted, state, streaming: true, ompQueue };
 				}
-				case "get_available_commands":
-					return {
-						...live,
-						commands:
-							normalizeCommands(data.commands).length > 0
-								? normalizeCommands(data.commands)
-								: live.commands,
-					};
+				case "get_available_commands": {
+					const commands = normalizeCommands(data.commands);
+					return commands.length ? { ...live, commands } : live;
+				}
 				case "compact":
 					return frame.data == null ? live : clearCompactedContext(live);
 				case "set_model": {
@@ -1981,19 +2047,27 @@ export interface LiveState {
 	markFallbackUndone(sessionId: string, fallbackId: string): void;
 }
 
-/** `turnStartedAt` follows idle→running transitions: a start frame seen while
- * idle stamps it; running announced any other way (get_state on reattach,
- * "already processing") means the start was missed — an existing stamp is kept
- * (the get_state branch approximates one when unknown), so the turn can still
- * be marked settled once it ends. It survives the turn's end: the committed
- * header keeps ticking on it while subagents the turn dispatched are still
- * running. */
 function stampTurnStart(prev: SessionLive, next: SessionLive, frame: Frame): SessionLive {
-	if (prev.streaming || !next.streaming) return next;
-	const started = frame.type === "agent_start" || frame.type === "turn_start";
-	if (!started && next.turnStartedAt != null) return next;
-	const turnStartedAt = started ? Date.now() : null;
-	return next.turnStartedAt === turnStartedAt ? next : { ...next, turnStartedAt };
+	if (!next.streaming) {
+		return next.continuingTurnClock ? { ...next, continuingTurnClock: undefined } : next;
+	}
+	if (next === prev) return next;
+	// OMP announces every model loop with agent_start. A non-terminal end
+	// that kept the run active is what makes the next loop a continuation.
+	// get_state can say "streaming" during prompt setup (including compaction)
+	// before the real agent_start, so the streaming flag alone is not identity.
+	const agentStarted = frame.type === "agent_start";
+	const continued = prev.streaming && prev.continuingTurnClock;
+	if (!prev.streaming || (agentStarted && !continued) ||
+		(next.turnStartedAt == null && (agentStarted || frame.type === "turn_start" ||
+			(frame.type === "response" && frame.command === "get_state")))) {
+		return {
+			...next,
+			turnStartedAt: typeof frame.timestamp === "number" ? frame.timestamp : Date.now(),
+			continuingTurnClock: undefined,
+		};
+	}
+	return agentStarted && continued ? { ...next, continuingTurnClock: undefined } : next;
 }
 
 /** Put unsent user texts back into the composer draft (after any text already
@@ -2144,11 +2218,26 @@ export const useLive = create<LiveState>((set) => ({
 		const role = messageBoundary ? str(asFrame(f.message).role) : "";
 		const nextRequest = f.type === "message_start" && role === "assistant";
 		if ((nextRequest || f.type === "turn_end") && shownTranscripts.has(sessionId) &&
+			!useSessions.getState().sessions[sessionId]?.historyPending &&
 			useLive.getState().sessions[sessionId]?.pendingUserEchoes.some((echo) =>
 				echo.delivered && (!nextRequest || echo.steer))) {
 			// A delivered steer belongs in history before the next request's tools.
 			// A turn boundary also catches up if OMP had not flushed the earlier read.
 			void refreshTranscriptCache(sessionId, true).catch(() => {});
+		}
+		if (f.type === "agent_end" && !useLive.getState().sessions[sessionId]?.streaming) {
+			const pending = useSessions.getState().sessions[sessionId];
+			if (pending?.historyPending) {
+				const ipc = ipcMod ??= import("../lib/ipc");
+				// The catalog watcher normally publishes readiness. Also check
+				// after the first turn, in case the watcher missed the write.
+				void ipc.then((m) => m.getSessionMeta(sessionId)).then((meta) => {
+					const current = useSessions.getState().sessions[sessionId];
+					if (meta && !meta.historyPending && current?.historyPending && current.file === pending.file) {
+						useSessions.getState().upsert([meta]);
+					}
+				}).catch(() => {});
+			}
 		}
 		if (role === "user" || role === "assistant") {
 			const meta = useSessions.getState().sessions[sessionId];
@@ -2193,6 +2282,7 @@ export const useLive = create<LiveState>((set) => ({
 						processExited: true,
 						streaming: false,
 						turnStartedAt: null,
+						continuingTurnClock: undefined,
 						streamingMessage: null,
 						pendingUi: [],
 						tools: {},
@@ -2251,7 +2341,7 @@ export const useLive = create<LiveState>((set) => ({
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
-						...reconcileEchoes(live, confirmation),
+						...reconcileIndexedEchoes(sessionId, live, items, historyWindow, reconcileEchoes(live, confirmation)),
 					},
 				},
 			};
@@ -2275,11 +2365,12 @@ export const useLive = create<LiveState>((set) => ({
 					[sessionId]: {
 						...live,
 						items: merged,
-					historyWindow: historyWindow ?? live.historyWindow,
+						historyWindow: historyWindow ?? live.historyWindow,
 						nextOffset,
 						tailId: tailId ?? null,
 						sideChatInheritedIds: confirmation.length ? undefined : live.sideChatInheritedIds,
-						...reconcileEchoes(live, confirmation === merged ? fresh : confirmation, confirmation === merged),
+						...reconcileIndexedEchoes(sessionId, live, merged, historyWindow ?? live.historyWindow,
+							reconcileEchoes(live, confirmation === merged ? fresh : confirmation, confirmation === merged)),
 					},
 				},
 			};
@@ -2651,15 +2742,6 @@ export const useLive = create<LiveState>((set) => ({
 		}),
 }));
 
-// Persist each session's retry history whenever it changes.
-useLive.subscribe((s, prev) => {
-	for (const [sid, live] of Object.entries(s.sessions)) {
-		if (live.retryHistory && live.retryHistory !== prev.sessions[sid]?.retryHistory) {
-			saveRetryHistory(sid, live.retryHistory);
-		}
-	}
-});
-
 // ---- Streaming snapshot retention (未完成半句恢复) ----
 
 /** Sessions whose snapshot was already restored this app run. */
@@ -2690,8 +2772,14 @@ if (typeof window !== "undefined") {
 }
 
 useLive.subscribe((s, prev) => {
-	for (const [sid, live] of Object.entries(s.sessions)) {
+	for (const sid in s.sessions) {
+		const live = s.sessions[sid];
 		const before = prev.sessions[sid];
+		if (live === before) continue;
+		if (live.retryHistory && live.retryHistory !== before?.retryHistory) {
+			saveRetryHistory(sid, live.retryHistory);
+		}
+		syncLocalRows(sid, live, before);
 		// Stream in progress: keep the latest snapshot, throttled per session.
 		const restored = live.restoredUnfinished;
 		if (restored && (
@@ -2768,6 +2856,17 @@ useLive.subscribe((s, prev) => {
 				treeNavigatedSessions.delete(sid);
 			}
 			evictLeftTranscripts();
+		} else if (before && !shownTranscripts.has(sid) && leftTranscripts.length && (
+			(before.restoredUnfinished && !live.restoredUnfinished) ||
+			(before.pendingUserEchoes !== live.pendingUserEchoes &&
+				before.pendingUserEchoes.some((echo) => !echo.delivered) &&
+				!live.pendingUserEchoes.some((echo) => !echo.delivered)) ||
+			((before.flowNotices !== live.flowNotices || before.state !== live.state) &&
+				isFlowBusy(before) && !isFlowBusy(live))
+		)) {
+			// The last reader may have left while this guard was active. No
+			// expiry timer runs for pinned history, so retry on release.
+			evictLeftTranscripts();
 		}
 	}
 });
@@ -2794,17 +2893,25 @@ const MAX_TAIL_PREVIEW_ITEMS = 20;
 const TAIL_PREVIEW_TEXT_CAP = 12_000;
 const TAIL_PREVIEW_THINKING_CAP = 4_000;
 
-const transcriptWeights = new WeakMap<readonly TranscriptItem[], number>();
+type WeightedRows = readonly (TranscriptItem | TranscriptStatItem)[];
+const transcriptWeights = new WeakMap<WeightedRows, number>();
 
 // Estimate the normalized JSON held by WebKit without serializing/copying it.
 // Only measure hidden histories; stop at the limit and memoize immutable pages.
-function transcriptWeight(items: readonly TranscriptItem[], cap = WARM_IDLE_TRANSCRIPT_BYTES): number {
+function transcriptWeight(items: WeightedRows, cap = WARM_IDLE_TRANSCRIPT_BYTES): number {
 	const cached = transcriptWeights.get(items);
 	if (cached !== undefined && cached <= cap) return cached;
 	let bytes = 0;
 	function count(value: unknown): void {
 		if (typeof value === "string") bytes += 16 + 2 * value.length;
-		else if (value && typeof value === "object") {
+		else if (Array.isArray(value)) {
+			bytes += 32;
+			for (const row of value) {
+				bytes += 8;
+				count(row);
+				if (bytes > cap) break;
+			}
+		} else if (value && typeof value === "object") {
 			bytes += 32;
 			for (const key in value) {
 				bytes += 8;
@@ -2851,17 +2958,11 @@ export function setTreeResendActive(sessionId: string, active: boolean): void {
 }
 
 /** Record the scroll anchor captured when leaving a session (used on preview -> full swap). */
-export function setTailScrollAnchor(sessionId: string, anchor: TailPreviewScrollAnchor | null): void {
+export function setTailScrollAnchor(sessionId: string, anchor: ReadingPosition | null): void {
+	saveReadingPosition(sessionId, anchor);
 	useLive.setState((s) => {
 		const live = s.sessions[sessionId];
-		if (!live) return s;
-		if (
-			live.tailScrollAnchor?.atBottom === anchor?.atBottom &&
-			live.tailScrollAnchor?.distanceFromBottom === anchor?.distanceFromBottom &&
-			live.tailScrollAnchor?.anchorItemId === anchor?.anchorItemId
-		) {
-			return s;
-		}
+		if (!live || live.tailScrollAnchor === anchor) return s;
 		return {
 			sessions: {
 				...s.sessions,
@@ -2871,15 +2972,21 @@ export function setTailScrollAnchor(sessionId: string, anchor: TailPreviewScroll
 	});
 }
 
+/** A substring can pin the entire original buffer after the journal is
+ * evicted. Materialize just the bounded preview (at most 12k UTF-16 units). */
+function previewText(value: string | null, limit: number): string | null {
+	if (!value || value.length <= limit) return value;
+	const last = value.charCodeAt(limit - 1);
+	const end = last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
+	const units = new Uint16Array(end + 1);
+	for (let i = 0; i < end; i++) units[i] = value.charCodeAt(i);
+	units[end] = 0x2026;
+	return String.fromCharCode(...units);
+}
+
 function slimPreviewItem(item: TranscriptItem): TranscriptItem {
-	const text =
-		typeof item.text === "string" && item.text.length > TAIL_PREVIEW_TEXT_CAP
-			? `${item.text.slice(0, TAIL_PREVIEW_TEXT_CAP)}…`
-			: item.text;
-	const thinking =
-		typeof item.thinking === "string" && item.thinking.length > TAIL_PREVIEW_THINKING_CAP
-			? `${item.thinking.slice(0, TAIL_PREVIEW_THINKING_CAP)}…`
-			: item.thinking;
+	const text = previewText(item.text, TAIL_PREVIEW_TEXT_CAP);
+	const thinking = previewText(item.thinking, TAIL_PREVIEW_THINKING_CAP);
 	const toolResult = item.toolResult
 		? {
 				toolCallId: item.toolResult.toolCallId,
@@ -2925,7 +3032,7 @@ export function extractTailPreviewItems(
 	isSideChat = false,
 ): TranscriptItem[] {
 	if (items.length === 0) return [];
-	const scoped = isSideChat ? trimSideChatItems([...items], true) : items;
+	const scoped = isSideChat ? trimSideChatItems(items, true) : items;
 	if (scoped.length === 0) return [];
 
 	// Locate the start of the last 2 user turns (falling back to last 1 turn, then last 20 items).
@@ -2958,10 +3065,15 @@ export function extractTailPreviewItems(
 	return preview;
 }
 
-function isUnstartedSideChat(id: string, live: SessionLive): boolean {
-	if (live.sideChatInheritedIds !== undefined) return true;
-	const meta = useSessions.getState().sessions[id];
-	return meta?.kind === "side" && trimSideChatItems(live.items, true).length === 0;
+function isSideChatTranscript(live: SessionLive, kind?: string | null): boolean {
+	return kind === "side" || live.sideChatInheritedIds !== undefined ||
+		live.items.some((item) => item.kind === "user" && isSideChatPrompt(item.text)) ||
+		live.tailPreviewItems?.some((item) => item.kind === "user" && isSideChatPrompt(item.text)) === true;
+}
+
+function isUnstartedSideChat(live: SessionLive, kind?: string | null): boolean {
+	return (kind === "side" || live.sideChatInheritedIds !== undefined) &&
+		!live.items.some((item) => item.kind === "user" && isSideChatPrompt(item.text));
 }
 
 function hasUnfinishedStreamSnapshot(id: string, live: SessionLive): boolean {
@@ -3008,8 +3120,9 @@ export function holdTranscript(sessionId: string): () => void {
 
 function trackHiddenTranscript(id: string): void {
 	if (shownTranscripts.has(id)) return;
-	leftTranscripts = leftTranscripts.filter((left) => left.id !== id);
-	leftTranscripts.push({ id, leftAt: Date.now() });
+	if (!leftTranscripts.some((entry) => entry.id === id)) {
+		leftTranscripts.push({ id, leftAt: Date.now() });
+	}
 	evictLeftTranscripts();
 }
 
@@ -3060,6 +3173,7 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			const hasHeavyData =
 				live != null &&
 				(live.items.length > 0 ||
+					(live.historyWindow?.statsItems?.length ?? 0) > 0 ||
 					Object.keys(live.tools).length > 0 ||
 					live.liveRequests.length > 0 ||
 					Object.keys(live.subagents).length > 0 ||
@@ -3070,15 +3184,20 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			}
 
 			const meta = useSessions.getState().sessions[id];
-			// Safety skip boundaries: never compress sessions without a backing file,
-			// actively streaming/compacting sessions, pending unsent echoes, unstarted
-			// side-chats, sessions with unfinished stream snapshots, or tree-navigated sessions.
+			// A loaded history window/cursor proves the backing transcript even if the
+			// paged catalog has since dropped this session's metadata.
+			const hasPersistedTranscript = Boolean(
+				meta?.file || live.historyWindow || live.nextOffset > 0 || live.tailId != null,
+			);
+			// Safety skip boundaries: never compress active work, undelivered inputs,
+			// unstarted side-chats, sessions with unfinished stream snapshots, or
+			// tree-navigated sessions.
 			if (
-				!meta?.file ||
+				!hasPersistedTranscript ||
 				live.streaming ||
 				(live.alive && isFlowBusy(live)) ||
-				live.pendingUserEchoes.length > 0 ||
-				isUnstartedSideChat(id, live) ||
+				live.pendingUserEchoes.some((echo) => !echo.delivered) ||
+				isUnstartedSideChat(live, meta?.kind) ||
 				hasUnfinishedStreamSnapshot(id, live) ||
 				isTreeNavigatedSession(id)
 			) {
@@ -3087,17 +3206,18 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			}
 
 			const ageMs = Math.max(0, now - leftAt);
-			const weight = transcriptWeight(live.items, WARM_IDLE_TRANSCRIPT_BYTES);
-			if (
-				keptWarm < WARM_IDLE_TRANSCRIPTS &&
-				ageMs < WARM_IDLE_TRANSCRIPT_MS &&
-				weight + warmBytes <= WARM_IDLE_TRANSCRIPT_BYTES
-			) {
-				warmBytes += weight;
-				keptWarm++;
-				remaining.push(entry);
-				nextExpiryMs = Math.min(nextExpiryMs, Math.max(1, WARM_IDLE_TRANSCRIPT_MS - ageMs));
-				continue;
+			if (keptWarm < WARM_IDLE_TRANSCRIPTS && ageMs < WARM_IDLE_TRANSCRIPT_MS) {
+				let weight = transcriptWeight(live.items);
+				if (weight + warmBytes <= WARM_IDLE_TRANSCRIPT_BYTES && live.historyWindow?.statsItems?.length) {
+					weight += transcriptWeight(live.historyWindow.statsItems);
+				}
+				if (weight + warmBytes <= WARM_IDLE_TRANSCRIPT_BYTES) {
+					warmBytes += weight;
+					keptWarm++;
+					remaining.push(entry);
+					nextExpiryMs = Math.min(nextExpiryMs, Math.max(1, WARM_IDLE_TRANSCRIPT_MS - ageMs));
+					continue;
+				}
 			}
 
 			// Tier 2 compression: clear full `items`, reset `nextOffset`/`tailId`, and
@@ -3107,7 +3227,7 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			evictedIds.push(id);
 			const preview =
 				live.items.length > 0
-					? extractTailPreviewItems(live.items, meta.kind === "side")
+					? extractTailPreviewItems(live.items, isSideChatTranscript(live, meta?.kind))
 					: live.tailPreviewItems
 						? [...live.tailPreviewItems]
 						: [];
@@ -3154,7 +3274,6 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			sessions[id] = {
 				...live,
 				tailPreviewItems: undefined,
-				tailScrollAnchor: null,
 			};
 		}
 		tailPreviewOrder = keptPreviews.reverse();
@@ -3175,9 +3294,8 @@ export function evictLeftTranscripts(now = Date.now()): void {
 	}
 }
 
-/** Grace before a removed session's composer state is dropped: a catalog
- * rebuild can report a session gone and bring it back moments later, and a
- * typed draft must survive that. */
+/** Catalog rebuilds may briefly remove a session. Keep drafts, their
+ * side-chat tab identities and unsent held messages until it stays gone. */
 const COMPOSER_PRUNE_GRACE_MS = 30_000;
 
 /**
@@ -3192,6 +3310,7 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 	leftTranscripts = leftTranscripts.filter((entry) => !gone.has(entry.id));
 	tailPreviewOrder = tailPreviewOrder.filter((id) => !gone.has(id));
 	for (const id of gone) {
+		saveReadingPosition(id, null);
 		treeNavigatedSessions.delete(id);
 		treeResendSessions.delete(id);
 		streamSnapshotsHydrated.delete(id);
@@ -3215,13 +3334,11 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 			/* storage unavailable */
 		}
 	}
-	useHeldQueue.getState().pruneSessions(ids);
 	// Edit drafts are keyed by item id: collect them before the transcripts go.
 	const itemIds: string[] = [];
 	for (const id of gone) for (const item of useLive.getState().sessions[id]?.items ?? []) itemIds.push(item.id);
 	// Dynamic: these modules pull in UI code that imports this store (cycle).
 	void Promise.all([
-		import("../features/sidechat/viewStore"),
 		import("../features/chat/ask/AskPanel"),
 		import("../features/chat/toolCardState"),
 		import("../features/chat/editDrafts"),
@@ -3229,8 +3346,7 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 		import("./filePreview"),
 		import("./tree"),
 		import("../features/chat/PlanPanel"),
-	]).then(([side, ask, tool, list, ui, files, tree, plan]) => {
-		side.useSideChatView.getState().pruneSessions(ids);
+	]).then(([ask, tool, list, ui, files, tree, plan]) => {
 		ask.pruneAskState(ids);
 		tool.pruneToolCards(ids);
 		list.pruneEditDrafts(itemIds);
@@ -3254,13 +3370,18 @@ export function pruneRemovedSessions(ids: readonly string[]): void {
 		return sessions === s.sessions ? s : { sessions };
 	});
 	setTimeout(() => {
-		void Promise.all([import("./sessions"), import("./composer")]).then(
-			([{ useSessions }, { useComposer }]) => {
-				const known = useSessions.getState().sessions;
-				const still = [...gone].filter((id) => !(id in known));
-				if (still.length > 0) useComposer.getState().pruneSessions(still);
-			},
-		);
+		const known = useSessions.getState().sessions;
+		const still = [...gone].filter((id) => !(id in known));
+		if (!still.length) return;
+		useHeldQueue.getState().pruneSessions(still);
+		useSideChatView.getState().pruneSessions(still);
+		// forkDraft imports send → stopHint, which subscribes to useLive at
+		// module load. A static import would run it before this store exists.
+		void import("../features/sessions/forkDraft").then(({ pruneForkDrafts }) => {
+			const sessions = useSessions.getState().sessions;
+			pruneForkDrafts(still.filter((id) => !(id in sessions)));
+		});
+		useComposer.getState().pruneSessions(still);
 	}, COMPOSER_PRUNE_GRACE_MS);
 }
 
@@ -3458,34 +3579,23 @@ function saveLocalRows(sessionId: string): void {
 
 // Persist each session's local rows whenever they change (debounced); a
 // session with settled rows but no stored copy read yet is hydrated first.
-useLive.subscribe((s, prev) => {
-	for (const [sid, live] of Object.entries(s.sessions)) {
-		const before = prev.sessions[sid];
-		if (
-			live.localEchoes === before?.localEchoes &&
-			live.commandOutputs === before?.commandOutputs &&
-			live.flowNotices === before?.flowNotices
-		) {
-			continue;
-		}
-		if (!live.localRowsLoaded) {
-			const settled = serializeLocalRows(
-				live.localEchoes ?? [],
-				live.commandOutputs ?? [],
-				live.flowNotices ?? [],
-			);
-			if (settled.length > 0) {
-				loadLocalRows(sid);
-			}
-			continue;
-		}
-		clearTimeout(localRowsTimers.get(sid));
-		localRowsTimers.set(
-			sid,
-			setTimeout(() => saveLocalRows(sid), 300),
-		);
+function syncLocalRows(sid: string, live: SessionLive, before?: SessionLive): void {
+	if (
+		live.localEchoes === before?.localEchoes &&
+		live.commandOutputs === before?.commandOutputs &&
+		live.flowNotices === before?.flowNotices
+	) return;
+	if (!live.localRowsLoaded) {
+		const settled = serializeLocalRows(live.localEchoes ?? [], live.commandOutputs ?? [], live.flowNotices ?? []);
+		if (settled.length > 0) loadLocalRows(sid);
+		return;
 	}
-});
+	clearTimeout(localRowsTimers.get(sid));
+	localRowsTimers.set(sid, setTimeout(() => {
+		localRowsTimers.delete(sid);
+		saveLocalRows(sid);
+	}, 300));
+}
 
 let ipcMod: Promise<typeof IpcModule> | null = null;
 
@@ -3510,7 +3620,7 @@ export function startLiveEvents(): void {
 		) {
 			ipcMod ??= import("../lib/ipc");
 			void ipcMod
-				.then((m) => m.rpcSend(payload.sessionId, { type: "get_state" }))
+				.then((m) => m.rpcSend(payload.sessionId, { type: "get_state", eventOnly: true }))
 				.catch(() => {});
 		}
 	}, scheduleFlush);
@@ -3535,7 +3645,7 @@ export function startLiveEvents(): void {
 				});
 				void ipcMod
 					.then((m) =>
-						m.rpcSend(payload.sessionId, { type: "get_state" }),
+						m.rpcSend(payload.sessionId, { type: "get_state", eventOnly: true }),
 					)
 					.then(() => recordDiagnostic({
 						event: "frontend.reconnect_finished", source: "reconnect",

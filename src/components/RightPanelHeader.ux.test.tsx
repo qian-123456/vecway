@@ -7,7 +7,7 @@ import { useFilePreview } from "../stores/filePreview";
 import { useLive } from "../stores/live";
 import { useSessions } from "../stores/sessions";
 import { type RightTab, useUi } from "../stores/ui";
-import { RightPanelHeader, _clearClosedBlankSideChatDrafts } from "./RightPanelHeader";
+import { RightPanelHeader } from "./RightPanelHeader";
 
 vi.mock("../features/terminal/terminalTarget", () => ({
 	useTerminalScope: () => ({ scope: "", ready: true, error: null }),
@@ -31,8 +31,7 @@ describe("RightPanelHeader tab UX", () => {
 	beforeEach(() => {
 		vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 		localStorage.clear();
-		_clearClosedBlankSideChatDrafts();
-		useSideChatView.setState({ openTabs: {}, openChild: {}, usedAt: {} });
+		useSideChatView.setState({ openTabs: {}, openChild: {}, usedAt: {}, closedDrafts: {} });
 		useFilePreview.setState({ tabs: [], activePath: null });
 		useLive.setState({ sessions: {} });
 		useSessions.setState({ sessions: {}, workspaces: [] });

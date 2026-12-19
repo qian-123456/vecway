@@ -211,7 +211,7 @@ function NewSessionForm({ props }: { props: Record<string, unknown> }) {
 
 		void useModelCatalog
 			.getState()
-			.refresh()
+			.refresh("if-stale")
 			.then(() => {
 				if ((useModelCatalog.getState().models?.length ?? 0) > 0) return;
 				const liveSession = Object.values(useSessions.getState().sessions).find(

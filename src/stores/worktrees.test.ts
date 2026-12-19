@@ -16,6 +16,22 @@ function createResolver<T>() {
 }
 
 describe("WorkspaceRefreshRunner (C13)", () => {
+	it("shares a background read but reloads the same path after a mutation", async () => {
+		const runner = new WorkspaceRefreshRunner();
+		const gate = createResolver<WorktreeInfo[]>();
+		const after = [{ path: "/r", branch: "main", head: "abc", dirty: 1, sessionIds: [], ahead: 0, behind: 0 }];
+		const mockGit = vi.mocked(gitListWorktrees).mockReset();
+		mockGit.mockReturnValueOnce(gate.promise).mockResolvedValueOnce(after);
+		const onResult = vi.fn();
+		const first = runner.request("ws", "/r", onResult, "join");
+		const focus = runner.request("ws", "/r", onResult, "join");
+		const mutation = runner.request("ws", "/r", onResult);
+		gate.resolve([]);
+		expect(await Promise.all([first, focus, mutation])).toEqual([[], [], after]);
+		expect(mockGit).toHaveBeenCalledTimes(2);
+		expect(onResult).toHaveBeenLastCalledWith("ws", after);
+	});
+
 	it("re-checks queued requests after trailing fetch finishes and resolves all awaiting promises", async () => {
 		const runner = new WorkspaceRefreshRunner();
 		const mockGit = vi.mocked(gitListWorktrees);

@@ -295,6 +295,27 @@ describe("startSessionInDir with groupId", () => {
 		expect(useUi.getState().selectedSessionId).toBe("draft-1");
 		expect(toast.success).toHaveBeenCalledWith("已在分组「omp相关」新建会话");
 	});
+
+	it.each(["optimistic", "moved", "removed"] as const)("does not restore stale session metadata when regroup fails (%s)", async (state) => {
+		const draft = makeSession({
+			id: "draft-1", cwd: "/global", mode: "chat", live: true, historyPending: true,
+		});
+		let reject!: (error: Error) => void;
+		vi.mocked(ipc.setSessionGroup).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+		const store = useSessions.getState();
+		store.upsert([draft]);
+		await startSessionInDir(chatGlobal, false, "g_omp");
+
+		const indexed = { ...draft, title: "First prompt", historyPending: false, groupId: state === "moved" ? "other" : "g_omp" };
+		if (state === "removed") store.remove([draft.id]);
+		else store.upsert([indexed]);
+		reject(new Error("regroup failed"));
+		await Promise.resolve();
+
+		expect(useSessions.getState().sessions[draft.id]).toEqual(
+			state === "removed" ? undefined : { ...indexed, groupId: state === "moved" ? "other" : null },
+		);
+	});
 });
 
 describe("startSessionInDir local drafts", () => {

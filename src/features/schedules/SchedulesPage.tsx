@@ -20,7 +20,7 @@ import { InfoTip } from "../../components/InfoTip";
 import { LoadFailed } from "../../components/LoadFailed";
 import { SearchInput } from "../../components/SearchInput";
 import { Segmented } from "../../components/Segmented";
-import type { Schedule, ScheduleDraft, ScheduleRun } from "../../lib/contracts";
+import type { Schedule, ScheduleDraft, ScheduleRun, Workspace } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
 import { addWorkspace } from "../../lib/ipc";
 import { deriveLoadState } from "../../lib/loadState";
@@ -32,7 +32,7 @@ import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { Composer } from "../chat/Composer";
 import { resolveNewSessionTargetWorkspace } from "../sessions/modes";
-import { isLocalDraftId, usePendingSession } from "../sessions/pendingSession";
+import { isBlankLocalDraft, type LocalDraft, usePendingSession } from "../sessions/pendingSession";
 import { useSidebarStore } from "../sessions/sidebarStore";
 import { Switch } from "../settings/Switch";
 import { focusDeferred, useSlashSearch } from "../shortcuts/searchShortcut";
@@ -69,6 +69,23 @@ function countPendingSkips(runs: ScheduleRun[] | undefined): number {
 	return count;
 }
 
+function isStudioDraft(draft: LocalDraft): boolean {
+	const { automationMode, appendSystemPrompt, workspaceId } = draft.opts;
+	// Config/modify assistance also sets automationMode, but carries a private
+	// prompt and no workspace. A workspace-bound studio survives prompt updates.
+	return appendSystemPrompt === AUTOMATION_COMPOSER_SYSTEM_PROMPT ||
+		Boolean(automationMode && (workspaceId != null || !appendSystemPrompt));
+}
+
+function matchesStudioWorkspace(draft: LocalDraft, target: Workspace, workspaces: Workspace[]): boolean {
+	if (draft.mode !== target.mode || draft.cwd !== target.path || draft.groupId !== null || !isStudioDraft(draft)) {
+		return false;
+	}
+	if (draft.opts.workspaceId != null) return draft.opts.workspaceId === target.id;
+	// Older drafts without an explicit workspace are safe only for a unique match.
+	return !workspaces.some((w) => w.mode === target.mode && w.path === target.path && w.id !== target.id);
+}
+
 /**
  * Real `<Composer />` studio when the user explicitly chooses AI conversational
  * creation. Gates behind project directory selection matching `StartPage`.
@@ -79,6 +96,7 @@ function AutomationComposerStudio() {
 	const workspaces = useSessions((s) => s.workspaces);
 	const sessions = useSessions((s) => s.sessions);
 	const selectedSessionId = useUi((s) => s.selectedSessionId);
+	const inSchedules = useUi((s) => s.centerView === "schedules");
 	const ready = workspaces.some((w) => w.mode === activeMode);
 	const sessionsLoadState = deriveLoadState(
 		useSessions((s) => s.hasLoaded),
@@ -99,58 +117,49 @@ function AutomationComposerStudio() {
 		[activeMode, selectedSessionId, sessions, workspaces],
 	);
 
-	const selectedDraftId = usePendingSession((s) =>
-		s.selectedId &&
-		isLocalDraftId(s.selectedId) &&
-		(s.drafts[s.selectedId]?.opts.automationMode ||
-			s.drafts[s.selectedId]?.opts.appendSystemPrompt ===
-				AUTOMATION_COMPOSER_SYSTEM_PROMPT)
-			? s.selectedId
-			: null,
-	);
+	const selectedDraftId = usePendingSession((s) => {
+		const draft = s.selectedId ? s.drafts[s.selectedId] : undefined;
+		return draft && targetWs && matchesStudioWorkspace(draft, targetWs, workspaces) ? draft.id : null;
+	});
 	const startError = usePendingSession((s) =>
 		selectedDraftId ? (s.drafts[selectedDraftId]?.startError ?? null) : null,
 	);
 
 	useEffect(() => {
-		if (!ready || sessionsLoadState !== "ready" || !targetWs) return;
-		const pending = usePendingSession.getState();
-		const current = pending.selectedId
-			? pending.drafts[pending.selectedId]
-			: undefined;
-		if (
-			current &&
-			current.mode === activeMode &&
-			(current.opts.automationMode ||
-				current.opts.appendSystemPrompt === AUTOMATION_COMPOSER_SYSTEM_PROMPT)
-		) {
-			useComposer.getState().focusComposer(current.id);
+		if (!inSchedules || !ready || sessionsLoadState !== "ready" || !targetWs) return;
+		if (selectedDraftId) {
+			useComposer.getState().focusComposer(selectedDraftId);
 			return;
 		}
-		const draftId = pending.open({
+		// Selection is transient. Drafts retain creation order across persistence;
+		// prefer the last nonblank match without merging or removing older drafts.
+		const pending = usePendingSession.getState();
+		let resumeId: string | null = null;
+		for (const id in pending.drafts) {
+			const draft = pending.drafts[id];
+			if (matchesStudioWorkspace(draft, targetWs, workspaces) && !isBlankLocalDraft(draft)) {
+				resumeId = id;
+			}
+		}
+		if (resumeId) {
+			pending.select(resumeId);
+			return;
+		}
+		pending.open({
 			cwd: targetWs.path,
 			workspaceId: targetWs.id,
 			mode: activeMode,
 			appendSystemPrompt: AUTOMATION_COMPOSER_SYSTEM_PROMPT,
 			automationMode: true,
 		});
-		useComposer.getState().focusComposer(draftId);
-	}, [ready, sessionsLoadState, targetWs, activeMode]);
+	}, [inSchedules, ready, sessionsLoadState, targetWs, activeMode, workspaces, selectedDraftId]);
 
 	const pickDirectory = async () => {
 		try {
 			const sel = await openDialog({ directory: true, multiple: false });
 			if (typeof sel !== "string") return;
-			const ws = await addWorkspace(sel, activeMode);
+			await addWorkspace(sel, activeMode);
 			await useSessions.getState().load();
-			const draftId = usePendingSession.getState().open({
-				cwd: ws.path,
-				workspaceId: ws.id,
-				mode: activeMode,
-				appendSystemPrompt: AUTOMATION_COMPOSER_SYSTEM_PROMPT,
-				automationMode: true,
-			});
-			useComposer.getState().focusComposer(draftId);
 		} catch (e) {
 			toast.error(errMsg(e));
 		}
@@ -494,13 +503,7 @@ export function SchedulesPage() {
 				const curDraft = pending.selectedId
 					? pending.drafts[pending.selectedId]
 					: undefined;
-				const cwd =
-					curDraft &&
-					(curDraft.opts.automationMode ||
-						curDraft.opts.appendSystemPrompt ===
-							AUTOMATION_COMPOSER_SYSTEM_PROMPT)
-						? curDraft.opts.cwd
-						: undefined;
+				const cwd = curDraft && isStudioDraft(curDraft) ? curDraft.cwd : undefined;
 				setCreatingViaChat(false);
 				openCreate(cwd ? { cwd } : undefined);
 			}

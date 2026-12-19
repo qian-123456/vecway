@@ -264,6 +264,23 @@ export function saveChip(sessionId: string, chip: CommandChip | null): void {
 	}
 }
 
+/** A legacy chip can be the entire draft, with no corresponding text key. */
+export function pruneChips(removed: (id: string) => boolean): void {
+	const map = readAll();
+	let changed = false;
+	for (const id of Object.keys(map)) {
+		if (!removed(id)) continue;
+		delete map[id];
+		changed = true;
+	}
+	if (!changed) return;
+	try {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+	} catch {
+		/* storage unavailable */
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Sent-message display: a leading `/skill:x` (or known registry command), or
 // the mid-text `/skill:x` omp expands, renders as the same token the composer

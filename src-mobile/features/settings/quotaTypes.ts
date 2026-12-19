@@ -2,25 +2,45 @@
  * Normalized quota contracts and display helpers for mobile /quota page.
  */
 
+import type { ResetStock } from "../../../src/lib/quotaResets";
+
 export interface QuotaLimit {
 	name: string;
-	used: number;
-	total: number;
-	unit?: string; // "percent", "tokens", "requests", "usd", etc.
-	resetAt?: number | null; // epoch ms
+	used?: number;
+	total?: number;
+	remaining?: number;
+	usedFraction?: number;
+	remainingFraction?: number;
+	unit?: string;
+	resetAt?: number;
+	resetLabel?: string;
+	status?: string;
+	balance?: boolean;
 }
 
 export interface QuotaAccount {
 	id: string;
+	credentialId?: number;
+	credentialIds?: number[];
+	accountId?: string;
 	email?: string | null;
 	plan?: string | null;
+	accountLabel?: string;
+	orgName?: string;
+	orgId?: string;
+	planEnd?: number;
+	projectId?: string;
+	overageBalanceUsd?: number;
+	fetchedAt?: number;
+	usageAuthRejected?: number;
+	resetCredits?: ResetStock;
+	resetOutcomeUnknown?: boolean;
 	limits: QuotaLimit[];
 }
 
 export interface QuotaProvider {
 	id: string;
 	name: string;
-	badge?: string;
 	accounts: QuotaAccount[];
 }
 
@@ -31,129 +51,102 @@ export interface QuotaResponse {
 
 export interface ProviderBrandStyle {
 	name: string;
-	badge: string;
+	badge?: string;
 }
 
-const ANTIGRAVITY_BRAND: ProviderBrandStyle = {
-	name: "Google Antigravity",
-	badge: "Gemini / Claude / GPT",
-};
+const ANTIGRAVITY_BRAND: ProviderBrandStyle = { name: "Google Antigravity" };
 
 export const KNOWN_BRANDS: Record<string, ProviderBrandStyle> = {
-	anthropic: {
-		name: "Anthropic Claude",
-		badge: "Claude Pro/Max",
-	},
-	"openai-codex": {
-		name: "ChatGPT Plus/Pro",
-		badge: "Codex Subscription",
-	},
-	openai: {
-		name: "OpenAI / ChatGPT",
-		badge: "ChatGPT Plus/Pro",
-	},
+	anthropic: { name: "Anthropic Claude" },
+	"openai-codex": { name: "Codex" },
+	openai: { name: "OpenAI / ChatGPT" },
 	"google-antigravity": ANTIGRAVITY_BRAND,
 	"antigravity-cli": ANTIGRAVITY_BRAND,
-	google: {
-		name: "Google Gemini",
-		badge: "Gemini Code Assist",
-	},
-	zai: {
-		name: "Z.AI (GLM Coding Plan)",
-		badge: "GLM Coding Plan",
-	},
-	"zai-coding-plan": {
-		name: "Z.AI (GLM Coding Plan)",
-		badge: "Coding Plan",
-	},
-	codegeex: {
-		name: "CodeGeeX (智谱)",
-		badge: "Coding Plan",
-	},
-	"zhipu-coding-plan": {
-		name: "智谱 CodeGeeX",
-		badge: "Coding Plan",
-	},
-	devin: {
-		name: "Devin AI",
-		badge: "Cognition Devin",
-	},
-	"github-copilot": {
-		name: "GitHub Copilot",
-		badge: "Copilot Business/Individual",
-	},
-	deepseek: {
-		name: "DeepSeek",
-		badge: "DeepSeek API",
-	},
-	moonshot: {
-		name: "Moonshot (Kimi)",
-		badge: "Kimi Coding",
-	},
+	google: { name: "Google Gemini" },
+	zai: { name: "Z.AI" },
+	"zai-coding-plan": { name: "Z.AI Coding Plan" },
+	codegeex: { name: "CodeGeeX (智谱)" },
+	"zhipu-coding-plan": { name: "智谱 Coding Plan" },
+	devin: { name: "Devin AI" },
+	"github-copilot": { name: "GitHub Copilot" },
+	deepseek: { name: "DeepSeek" },
+	moonshot: { name: "Moonshot (Kimi)" },
+	stencil: { name: "OMP Pass" },
 };
 
 export function resolveBrand(id: string, name?: string): ProviderBrandStyle {
 	const lower = id.toLowerCase();
-	if (KNOWN_BRANDS[lower]) return KNOWN_BRANDS[lower];
+	if (Object.prototype.hasOwnProperty.call(KNOWN_BRANDS, lower)) return KNOWN_BRANDS[lower];
 	if (lower.startsWith("antigravity-")) return ANTIGRAVITY_BRAND;
-	for (const [key, b] of Object.entries(KNOWN_BRANDS)) {
-		if (lower.includes(key)) return b;
-	}
-	const fallbackName = name || id;
-	return {
-		name: fallbackName,
-		badge: "",
-	};
+	return { name: name || id };
 }
 
 export function formatWindowLabel(name: string): string {
-	const lower = name.toLowerCase();
-	if (lower.includes("5h") || lower.includes("5-hour") || lower.includes("5 hour")) {
-		return "5 小时滚动限额";
-	}
-	if (lower.includes("7d") || lower.includes("weekly") || lower.includes("7-day") || lower.includes("7 day")) {
-		return "7 天周期限额";
-	}
-	if (lower.includes("1d") || lower.includes("daily") || lower.includes("day")) {
-		return "每日限额";
-	}
-	if (lower.includes("30d") || lower.includes("monthly") || lower.includes("month")) {
-		return "每月限额";
-	}
-	if (lower.includes("prompt")) return "Prompt 配额";
-	if (lower.includes("flow")) return "Flow 配额";
+	const lower = name.trim().toLowerCase();
+	if (/^(?:5\s*h|5[- ]hours?)(?: (?:rolling|window|limit))*$/.test(lower)) return "5 小时滚动限额";
+	if (/^(?:7\s*d|7[- ]days?|weekly)(?: (?:window|limit))*$/.test(lower)) return "7 天周期限额";
+	if (/^(?:1\s*d|daily)(?: (?:window|limit))*$/.test(lower)) return "每日限额";
+	if (/^(?:30\s*d|monthly)(?: (?:window|limit))*$/.test(lower)) return "每月限额";
+	if (lower === "primary") return "主要额度窗口";
+	if (lower === "secondary") return "次要额度窗口";
 	return name;
 }
 
-export function computePercentage(used: number, total: number, unit?: string): { usedPct: number; remainingPct: number } {
-	if (unit === "percent") {
-		const usedPct = Math.max(0, Math.min(100, used));
-		return { usedPct, remainingPct: Math.max(0, 100 - usedPct) };
-	}
-	if (total <= 0) return { usedPct: 0, remainingPct: 100 };
-	const pct = Math.max(0, Math.min(100, (used / total) * 100));
-	return { usedPct: pct, remainingPct: Math.max(0, 100 - pct) };
+function measuredPercentage(value: number | undefined, fraction: number | undefined, total: number | undefined) {
+	const pct = fraction !== undefined ? fraction * 100
+		: value !== undefined && total !== undefined && total > 0
+			? (total === 100 ? value : (value / total) * 100)
+			: undefined;
+	return pct !== undefined && Number.isFinite(pct) ? pct : undefined;
 }
 
-export function formatCountdown(resetAt: number | null | undefined, now: number): string | null {
-	if (!resetAt) return null;
-	const diff = resetAt - now;
-	if (diff <= 0) return "即将重置";
-	const totalSec = Math.floor(diff / 1000);
-	const days = Math.floor(totalSec / 86400);
-	const hours = Math.floor((totalSec % 86400) / 3600);
-	const minutes = Math.floor((totalSec % 3600) / 60);
+export function computePercentage({ used, total, remaining, unit, usedFraction, remainingFraction, balance }: QuotaLimit) {
+	const denominator = unit === "percent" ? 100 : balance ? undefined : total;
+	const reportedUsedPct = measuredPercentage(used, usedFraction, denominator);
+	const remainingPct = measuredPercentage(remaining, remainingFraction, denominator);
+	// A known 0–100 share of a quota can be expressed as used; a balance cannot.
+	const usedPct = balance ? undefined : reportedUsedPct ?? (
+		remainingPct !== undefined && remainingPct >= 0 && remainingPct <= 100 ? 100 - remainingPct : undefined
+	);
+	// An independently reported remainder may include adjustments and need not be the complement.
+	return {
+		usedPct,
+		remainingPct: usedPct !== undefined && remainingPct !== undefined && Math.abs(usedPct + remainingPct - 100) < 1e-9
+			? undefined : remainingPct,
+	};
+}
 
-	if (days >= 1) {
-		return hours > 0 ? `${days} 天 ${hours} 小时后重置` : `${days} 天后重置`;
-	}
-	if (hours >= 1) {
-		return minutes > 0 ? `${hours} 小时 ${minutes} 分后重置` : `${hours} 小时后重置`;
-	}
-	if (minutes >= 1) {
-		return `${minutes} 分钟后重置`;
-	}
-	return "不到 1 分钟后重置";
+const quantityFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+const usdFormatter = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const QUANTITY_UNITS: Record<string, string> = { credits: "积分", requests: "次请求", minutes: "分钟", bytes: "字节" };
+
+export function formatQuotaQuantity(value: number, unit?: string): string {
+	if (unit === "usd") return usdFormatter.format(value);
+	const suffix = unit === "unknown" ? undefined : (unit && Object.prototype.hasOwnProperty.call(QUANTITY_UNITS, unit) ? QUANTITY_UNITS[unit] : unit);
+	return quantityFormatter.format(value) + (suffix ? ` ${suffix}` : "");
+}
+
+export function formatQuotaDate(value: number | string | undefined): string | undefined {
+	if (value === undefined) return undefined;
+	const date = new Date(value);
+	return Number.isFinite(date.getTime()) ? date.toLocaleString() : undefined;
+}
+
+export function formatCountdown(resetAt: number | null | undefined, now: number, resetLabel?: string): string | null {
+	if (!resetAt) return null;
+	const ending = resetLabel === "tick" || resetLabel === "regen" ? "回补"
+		: resetLabel === "expires" ? "到期"
+			: resetLabel === "retry-after" ? "可再尝试" : "重置";
+	const diff = resetAt - now;
+	if (diff <= 0) return resetLabel === "expires" ? "到期时间已过" : `预定${ending}时间已过 · 请刷新确认`;
+	const seconds = Math.max(1, Math.floor(diff / 1000));
+	const days = Math.floor(seconds / 86_400);
+	const hours = Math.floor((seconds % 86_400) / 3600);
+	const minutes = Math.floor((seconds % 3600) / 60);
+	const duration = days ? `${days}d${hours ? ` ${hours}h` : ""}`
+		: hours ? `${hours}h${minutes ? ` ${minutes}m` : ""}`
+			: minutes ? `${minutes}m` : `${seconds}s`;
+	return `${duration} 后${ending}`;
 }
 
 export function formatRelativeTime(ts: number | undefined, now: number): string {
@@ -167,112 +160,127 @@ export function formatRelativeTime(ts: number | undefined, now: number): string 
 	return `${Math.floor(diffHour / 24)} 天前更新`;
 }
 
-/**
- * Normalizes backend responses from either:
- * 1) Mobile endpoint: { providers: [{ id, name, accounts: [{ id, email, plan, limits }] }], updatedAt }
- * 2) Desktop CLI report: { generatedAt, reports: [{ provider, metadata, limits: [{ name, amount, window }] }] }
- */
-export function normalizeQuotaData(raw: unknown): QuotaResponse {
-	if (!raw || typeof raw !== "object") {
-		return { providers: [], updatedAt: Date.now() };
-	}
+type JsonObject = Record<string, unknown>;
+const record = (value: unknown): JsonObject =>
+	value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
+const records = (value: unknown): JsonObject[] => Array.isArray(value) ? value.map(record) : [];
+const text = (value: unknown): string | undefined => typeof value === "string" ? value.trim() || undefined : undefined;
+const finite = (value: unknown): number | undefined => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+const count = (value: unknown): number | undefined =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
-	const data = raw as Record<string, unknown>;
-
-	// Format 1: Already has `providers` array
-	if (Array.isArray(data.providers)) {
-		const rawProviders = data.providers as Array<Record<string, unknown>>;
-		const providers: QuotaProvider[] = rawProviders.map((p) => {
-			const id = String(p.id ?? p.provider ?? "unknown");
-			const nameVal = typeof p.name === "string" ? p.name : undefined;
-			const brand = resolveBrand(id, nameVal);
-			const rawAccounts = Array.isArray(p.accounts) ? (p.accounts as Array<Record<string, unknown>>) : [];
-			const accounts: QuotaAccount[] = rawAccounts.map((a) => {
-				const rawLimits = Array.isArray(a.limits) ? (a.limits as Array<Record<string, unknown>>) : [];
-				return {
-					id: String(a.id ?? "default"),
-					email: typeof a.email === "string" ? a.email : null,
-					plan: typeof a.plan === "string" ? a.plan : null,
-					limits: rawLimits.map((l) => ({
-						name: String(l.name ?? l.label ?? "默认限额"),
-						used: Number(l.used ?? 0),
-						total: Number(l.total ?? l.limit ?? 100),
-						unit: typeof l.unit === "string" ? l.unit : "percent",
-						resetAt: l.resetAt ? Number(l.resetAt) : null,
-					})),
-				};
-			});
-
-			return {
-				id,
-				name: nameVal || brand.name,
-				badge: brand.badge,
-				accounts,
-			};
-		});
-
-		return {
-			providers,
-			updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
-		};
-	}
-
-	// Format 2: Desktop raw `reports` array from `OmpUsageReportData`
-	if (Array.isArray(data.reports)) {
-		const providerMap = new Map<string, QuotaAccount[]>();
-		const generatedAt = typeof data.generatedAt === "number" ? data.generatedAt : Date.now();
-		const rawReports = data.reports as Array<Record<string, unknown>>;
-
-		for (const r of rawReports) {
-			const providerId = String(r.provider ?? "unknown");
-			const meta = (r.metadata && typeof r.metadata === "object" ? r.metadata : {}) as Record<string, unknown>;
-			const email = typeof meta.email === "string" ? meta.email : null;
-			const plan = typeof meta.planType === "string" ? meta.planType : null;
-			const acctId = typeof meta.accountId === "string" ? meta.accountId : (email ?? "default");
-
-			const rawLimits = Array.isArray(r.limits) ? (r.limits as Array<Record<string, unknown>>) : [];
-			const limits: QuotaLimit[] = rawLimits.map((l) => {
-				const amount = (l.amount && typeof l.amount === "object" ? l.amount : {}) as Record<string, unknown>;
-				const unit = typeof amount.unit === "string" ? amount.unit : "percent";
-				const used =
-					unit === "percent"
-						? Number(amount.used ?? (typeof amount.usedFraction === "number" ? amount.usedFraction * 100 : 0))
-						: Number(amount.used ?? 0);
-				const total = unit === "percent" ? 100 : Number(amount.limit ?? 100);
-				const win = (l.window && typeof l.window === "object" ? l.window : {}) as Record<string, unknown>;
-				const resetAt = win.resetsAt ? Number(win.resetsAt) : null;
-				return {
-					name: String(l.label ?? l.name ?? "限额"),
-					used,
-					total,
-					unit,
-					resetAt,
-				};
-			});
-
-			const acct: QuotaAccount = { id: acctId, email, plan, limits };
-			if (!providerMap.has(providerId)) {
-				providerMap.set(providerId, []);
-			}
-			providerMap.get(providerId)!.push(acct);
+function quotaCredentials(account: JsonObject, metadata: JsonObject, projected: boolean) {
+	const ids = new Set<number>();
+	let ambiguous = false;
+	const add = (value: unknown) => {
+		if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) ids.add(value);
+		else ambiguous = true;
+	};
+	for (const source of metadata === account ? [account] : [account, metadata]) {
+		if (source.credentialId != null) add(source.credentialId);
+		if (source.credentialIds == null) continue;
+		if (!Array.isArray(source.credentialIds)) {
+			ambiguous = true;
+			continue;
 		}
-
-		const providers: QuotaProvider[] = [];
-		for (const [id, accounts] of providerMap.entries()) {
-			const brand = resolveBrand(id);
-			providers.push({
-				id,
-				name: brand.name,
-				badge: brand.badge,
-				accounts,
-			});
-		}
-
-		return {
-			providers,
-			updatedAt: generatedAt,
-		};
+		if (source.credentialIds.length > 1) ambiguous = true;
+		for (const value of source.credentialIds) add(value);
 	}
-
-	return { providers: [], updatedAt: Date.now() };
+	// The mobile DTO omits credentialId for ambiguous rows, even when only one valid member remains.
+	const credentialId = !ambiguous && ids.size === 1 && (projected ? account.credentialId != null : metadata.credentialId != null)
+		? ids.values().next().value : undefined;
+	return { credentialId, credentialIds: credentialId === undefined && ids.size > 0 ? [...ids] : undefined };
 }
+
+export function quotaOrganization(provider: string, name?: string, id?: string): string | undefined {
+	// Codex's orgName is its login-time plan and orgId is a workspace identifier.
+	return provider === "openai-codex" ? undefined : name ?? id;
+}
+
+function normalizeLimit(limit: JsonObject, reportSignalOnly: boolean): QuotaLimit {
+	const amount = limit.amount === undefined ? limit : record(limit.amount);
+	const scope = record(limit.scope);
+	const window = record(limit.window);
+	const signalOnly = reportSignalOnly || window.id === "retry-after" || limit.resetLabel === "retry-after";
+	const name = text(limit.label) ?? text(limit.name) ?? text(window.label) ?? text(window.id) ?? text(limit.id) ?? "限额";
+	return {
+		name,
+		used: signalOnly ? undefined : finite(amount.used),
+		total: signalOnly ? undefined : finite(amount.total) ?? finite(amount.limit),
+		remaining: signalOnly ? undefined : finite(amount.remaining),
+		usedFraction: signalOnly ? undefined : finite(amount.usedFraction),
+		remainingFraction: signalOnly ? undefined : finite(amount.remainingFraction),
+		unit: text(amount.unit),
+		resetAt: finite(window.resetsAt) ?? finite(limit.resetAt) ?? finite(limit.resetsAt),
+		resetLabel: signalOnly ? "retry-after" : text(window.resetLabel) ?? text(limit.resetLabel),
+		status: text(limit.status),
+		balance: limit.balance === true || scope.windowId === "balance" || /balance/i.test(name) || /balance/i.test(text(limit.id) ?? ""),
+	};
+}
+
+function normalizeAccount(account: JsonObject, provider: string, fallbackId: string, source: "projected" | "report" | "connected"): QuotaAccount {
+	const metadata = account.metadata === undefined ? account : record(account.metadata);
+	const connectedOnly = source === "connected";
+	const observedPlan = text(metadata.planType);
+	const planType = provider === "opencode-go" && observedPlan === "OpenCode Go" ? undefined : observedPlan;
+	const plan = connectedOnly ? undefined : text(metadata.subscriptionPlan) ?? (
+		provider === "github-copilot" || provider === "umans" ? text(metadata.plan) ?? planType
+			: provider === "muse-code" ? text(metadata.tier) ?? planType : planType
+	) ?? text(metadata.plan);
+	const reset = record(account.resetCredits);
+	const availability = count(reset.availableCount);
+	const redeemable = count(reset.redeemableCount);
+	const accountId = text(metadata.accountId);
+	const signalOnly = metadata.source === "retry-after";
+	return {
+		id: text(account.id) ?? accountId ?? fallbackId,
+		...quotaCredentials(account, metadata, source === "projected"),
+		accountId,
+		email: text(metadata.email),
+		plan,
+		accountLabel: text(account.accountLabel) ?? accountId ?? (connectedOnly ? text(account.enterpriseUrl) : undefined),
+		orgName: text(metadata.orgName),
+		orgId: text(metadata.orgId),
+		projectId: text(metadata.projectId),
+		planEnd: finite(metadata.planEnd),
+		overageBalanceUsd: finite(metadata.overageBalanceUsd),
+		fetchedAt: finite(account.fetchedAt),
+		usageAuthRejected: finite(account.usageAuthRejected),
+		resetCredits: availability === undefined && redeemable === undefined
+			? undefined : { availableCount: availability, redeemableCount: redeemable },
+		resetOutcomeUnknown: account.resetOutcomeUnknown === true,
+		limits: records(account.limits).map((limit) => normalizeLimit(limit, signalOnly)),
+	};
+}
+
+/** Accept both the mobile endpoint and older callers passing raw CLI reports. */
+export function normalizeQuotaData(raw: unknown): QuotaResponse {
+	const data = record(raw);
+	const updatedAt = finite(data.updatedAt) ?? finite(data.generatedAt);
+	if (Array.isArray(data.providers)) {
+		return {
+			providers: records(data.providers).map((p) => {
+				const id = text(p.id) ?? text(p.provider) ?? "unknown";
+				const name = id === "openai-codex" ? resolveBrand(id).name : text(p.name) ?? resolveBrand(id).name;
+				return { id, name, accounts: records(p.accounts).map((a, idx) => normalizeAccount(a, id, `${id}-${idx}`, "projected")) };
+			}),
+			updatedAt,
+		};
+	}
+
+	const providers = new Map<string, QuotaProvider>();
+	const add = (account: JsonObject, index: number, connectedOnly: boolean) => {
+		const id = text(account.provider);
+		if (!id) return;
+		let provider = providers.get(id);
+		if (!provider) {
+			provider = { id, name: resolveBrand(id).name, accounts: [] };
+			providers.set(id, provider);
+		}
+		provider.accounts.push(normalizeAccount(account, id, `${connectedOnly ? "connected" : "report"}-${index}`, connectedOnly ? "connected" : "report"));
+	};
+	records(data.reports).forEach((account, index) => add(account, index, false));
+	records(data.accountsWithoutUsage).forEach((account, index) => add(account, index, true));
+	return { providers: [...providers.values()], updatedAt };
+}
+

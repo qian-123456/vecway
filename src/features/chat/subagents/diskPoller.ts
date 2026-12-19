@@ -26,6 +26,7 @@ interface Entry {
 	inflight: boolean;
 	discardResult: boolean;
 	dirty: boolean;
+	lastReadFailed: boolean;
 	dead: boolean;
 }
 
@@ -46,7 +47,7 @@ function onVisibilityChange(): void {
 		return;
 	}
 	for (const [file, entry] of entries) {
-		if (entry.dirty) request(file, entry);
+		if (entry.dirty || entry.lastReadFailed) request(file, entry);
 	}
 }
 
@@ -108,10 +109,15 @@ function fetchNow(file: string, e: Entry): void {
 	subagentList(file)
 		.then((list) => {
 			if (e.dead || e.discardResult) return;
+			e.lastReadFailed = false;
 			e.last = list;
 			for (const l of [...e.listeners.keys()]) l(list);
 		})
-		.catch(() => {})
+		.catch(() => {
+			// Keep the last successful rows. An idle pane can retry when
+			// shown again without scheduling permanent background polling.
+			if (!e.dead && !e.discardResult) e.lastReadFailed = true;
+		})
 		.finally(() => {
 			e.inflight = false;
 			if (e.dead) return;
@@ -151,6 +157,7 @@ export function subscribeDiskSubagents(
 			inflight: false,
 			discardResult: false,
 			dirty: false,
+			lastReadFailed: false,
 			dead: false,
 		};
 		if (entries.size === 0) document.addEventListener("visibilitychange", onVisibilityChange);

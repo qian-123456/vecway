@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useRef, useCallback, useEffect } from "react";
 import { useSessions } from "../../stores/sessions";
-import { activityUsage } from "../../lib/ipc";
+import { readActivityUsage } from "./activityUsage";
 import clsx from "clsx";
 import { useT } from "../../stores/language";
 import { useIsDark } from "../../lib/theme";
@@ -78,28 +78,38 @@ function HeatmapContent() {
 	const isZh = locale?.startsWith("zh") ?? true;
 	const isDark = useIsDark();
 	const levelColors = isDark ? DARK_LEVEL_COLORS : LIGHT_LEVEL_COLORS;
-	const sessions = useSessions((s) => s.sessions);
 
 	const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 	const [popoverPos, setPopoverPos] = useState<{ x: number; y: number; xAlign: string; yAlign: string } | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [usage, setUsage] = useState<ActivityUsage | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const refreshRef = useRef<() => void>(() => {});
-	const didInitialFetchRef = useRef(false);
 
 	useEffect(() => {
 		let mounted = true;
 		let inFlight = false;
 		let pending = false;
 		let lastSuccessAt = 0;
+		let timer: number | undefined;
+		let working = Object.values(useSessions.getState().sessions).some((s) => s.status === "working");
+		const schedule = () => {
+			pending = true;
+			if (working || inFlight || document.visibilityState === "hidden" || timer !== undefined) return;
+			// Let the filesystem watcher settle and the last scan's 3s cache
+			// expire. Coalesce a catalog burst into one trailing refresh.
+			const delay = Math.max(350, lastSuccessAt + 3_000 - Date.now());
+			timer = window.setTimeout(() => {
+				timer = undefined;
+				if (!working && document.visibilityState !== "hidden") refresh();
+			}, delay);
+		};
 		const refresh = () => {
-			if (inFlight) {
-				pending = true;
-				return;
-			}
+			if (inFlight || document.visibilityState === "hidden") return;
+			window.clearTimeout(timer);
+			timer = undefined;
+			pending = false;
 			inFlight = true;
-			void activityUsage().then((result) => {
+			void readActivityUsage().then((result) => {
 				if (mounted) {
 					lastSuccessAt = Date.now();
 					setUsage(result);
@@ -109,33 +119,34 @@ function HeatmapContent() {
 				if (mounted) setError(String(err));
 			}).finally(() => {
 				inFlight = false;
-				if (mounted && pending) {
-					pending = false;
-					refresh();
-				}
+				if (mounted && pending) schedule();
 			});
 		};
-		refreshRef.current = refresh;
+		refresh();
+		const unsubscribe = useSessions.subscribe(({ sessions }, previous) => {
+			if (sessions === previous.sessions) return;
+			const wasWorking = working;
+			const current = Object.values(sessions);
+			working = current.some((s) => s.status === "working");
+			if (working) return;
+			if (wasWorking || current.length !== Object.keys(previous.sessions).length || current.some((s) => {
+				const old = previous.sessions[s.id];
+				return !old || old.updatedAt !== s.updatedAt || old.file !== s.file;
+			})) schedule();
+		});
 		const onVisibilityChange = () => {
-			if (document.visibilityState === "visible" && Date.now() - lastSuccessAt >= 60_000) {
-				refresh();
-			}
+			if (document.visibilityState !== "visible") return;
+			if (pending) schedule();
+			else if (Date.now() - lastSuccessAt >= 60_000) refresh();
 		};
 		document.addEventListener("visibilitychange", onVisibilityChange);
 		return () => {
 			mounted = false;
-			didInitialFetchRef.current = false;
-			refreshRef.current = () => {};
+			unsubscribe();
+			window.clearTimeout(timer);
 			document.removeEventListener("visibilitychange", onVisibilityChange);
 		};
 	}, []);
-
-	useEffect(() => {
-		const anyWorking = Object.values(sessions).some((s) => s.status === "working");
-		if (didInitialFetchRef.current && anyWorking) return;
-		didInitialFetchRef.current = true;
-		refreshRef.current();
-	}, [sessions]);
 
 	const { gridDays, monthLabels, grandTokens, grandMissingRequests, grandSessions, grandTurns } = useMemo(() => {
 		const now = new Date();

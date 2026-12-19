@@ -9,6 +9,7 @@ import type { TranscriptItem } from "../../lib/contracts";
 import type { FlowNotice } from "../../stores/live";
 import { formatTokens } from "./sessionStats";
 import { tNow } from "../../stores/language";
+import { isCompactionCancellation, rowSlots, type RowWindow } from "./localRows";
 
 /** Transcript item that may stand for a live compaction/handoff notice, or a
  * persisted compaction item enriched with metadata (such as custom
@@ -80,7 +81,7 @@ function noticeItem(n: FlowNotice): FlowItem {
 	return {
 		id: `${FLOW_ID_PREFIX}${n.id}`,
 		parentId: null,
-		ts: new Date(n.endedAt ?? n.startedAt).toISOString(),
+		ts: new Date(n.startedAt).toISOString(),
 		kind: "compaction",
 		text: null,
 		thinking: null,
@@ -101,68 +102,52 @@ const hasPreservableMeta = (n: FlowNotice): boolean =>
 	Boolean(n.modelLabel) ||
 	n.elapsedMs !== undefined;
 
-/**
- * Splice live notices into `items`. A non-error notice yields once the
- * transcript has a compaction entry written at/after its start (that entry is
- * the same event, at its exact position). Any preservable metadata (custom
- * instructions, token counts, model, duration) is attached onto that persisted
- * compaction entry as `flowMeta` so reloading never drops it.
- */
+/** A persisted compaction owns its position; match once, within the operation's
+ * lifetime, so a later unrelated compaction never inherits older instructions. */
 export function withFlowNotices(
 	items: TranscriptItem[],
 	notices: readonly FlowNotice[],
+	window?: RowWindow,
 ): TranscriptItem[] {
 	if (notices.length === 0) return items;
-	const persistedEntries = items
-		.map((it, idx) => ({
-			idx,
-			ts: it.kind === "compaction" ? Date.parse(it.ts) : Number.NaN,
-		}))
-		.filter((e) => !Number.isNaN(e.ts));
-
-	const claimed = new Set<number>();
-	const attachedMeta = new Map<number, FlowNotice>();
-	const shown: FlowNotice[] = [];
-
-	for (const n of notices) {
-		if (n.status === "error") {
-			shown.push(n);
-			continue;
-		}
-		const match =
-			persistedEntries.find((e) => !claimed.has(e.idx) && e.ts >= n.startedAt - 5_000) ??
-			persistedEntries.find((e) => e.ts >= n.startedAt - 5_000);
-		if (!match) {
-			shown.push(n);
-			continue;
-		}
-		claimed.add(match.idx);
-		if (hasPreservableMeta(n)) {
-			attachedMeta.set(match.idx, n);
-		}
-	}
-
-	if (shown.length === 0 && attachedMeta.size === 0) return items;
-	if (shown.length === 0) {
-		return items.map((it, i) => {
-			const meta = attachedMeta.get(i);
-			return meta ? ({ ...it, flowMeta: meta } satisfies FlowItem) : it;
-		});
-	}
-
-	const anchorIndex = new Map<string, number>();
-	items.forEach((it, i) => anchorIndex.set(it.id, i));
-	const after = new Map<number, FlowNotice[]>(); // item index (-1 = head) → notices
-	for (const n of shown) {
-		const idx = n.anchorId === null ? -1 : (anchorIndex.get(n.anchorId) ?? items.length - 1);
-		after.set(idx, [...(after.get(idx) ?? []), n]);
-	}
-	const out: FlowItem[] = [];
-	for (const n of after.get(-1) ?? []) out.push(noticeItem(n));
-	items.forEach((it, i) => {
-		const meta = attachedMeta.get(i);
-		out.push(meta ? ({ ...it, flowMeta: meta } satisfies FlowItem) : it);
-		for (const n of after.get(i) ?? []) out.push(noticeItem(n));
+	const slots = rowSlots(items, window);
+	const persisted: { idx: number; ts: number }[] = [];
+	items.forEach((it, idx) => {
+		if (it.kind === "compaction" && !isFlowItem(it)) persisted.push({ idx, ts: Date.parse(it.ts) });
 	});
-	return out;
+	let enriched: FlowItem[] | undefined;
+	const seen = new Set<string>();
+	for (const n of [...notices].sort((a, b) => a.startedAt - b.startedAt)) {
+		if (n.kind === "compaction" && n.status === "error" && isCompactionCancellation(n.detail)) continue;
+		const key = `${n.kind}:${n.startedAt}:${n.endedAt}:${n.status}:${n.anchorId}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		if (n.kind === "compaction" && n.status !== "error" && !n.detail) {
+			const end = n.endedAt ?? n.startedAt + (n.elapsedMs ?? 900_000);
+			const anchor = n.anchorId === null ? undefined : slots.anchors.get(n.anchorId);
+			let match = -1;
+			let distance = Infinity;
+			for (let i = 0; i < persisted.length; i++) {
+				const { idx, ts } = persisted[i];
+				if (anchor !== undefined && idx <= anchor) continue;
+				if (ts < n.startedAt - 5_000 || ts > end + 5_000) continue;
+				const delta = Math.abs(ts - (n.endedAt ?? n.startedAt));
+				if (delta < distance) {
+					match = i;
+					distance = delta;
+				}
+			}
+			if (match !== -1) {
+				const [{ idx }] = persisted.splice(match, 1);
+				if (hasPreservableMeta(n)) {
+					enriched ??= items.slice();
+					enriched[idx] = { ...items[idx], flowMeta: n };
+				}
+				continue;
+			}
+		}
+		const idx = slots.slot(n.startedAt, n.anchorId);
+		if (idx !== undefined) slots.add(idx, n.startedAt, noticeItem(n));
+	}
+	return slots.merge(enriched);
 }

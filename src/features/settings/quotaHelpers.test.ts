@@ -1,24 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { OmpUsageLimit } from "../../lib/contracts";
+import { useLanguageStore } from "../../stores/language";
 import {
 	dedupeLimits,
-	findWindowResetsAt,
 	formatHumanWindowName,
-	formatAccountSubtitle,
-	formatCountdown,
-	formatCountdownCompact,
-	formatLimitStatus,
+	limitUsedPct,
 	formatRelativeTime,
+	quotaAccountDetails,
+	quotaAccountIdentity,
+	quotaAmounts,
+	quotaResetText,
 	resolveProviderMeta,
 } from "./sections/quotaHelpers";
-import { limitUsedPct } from "./sections/QuotaAccountSheet";
 
 describe("quotaHelpers", () => {
 	describe("resolveProviderMeta", () => {
 		it("resolves known providers with specialized badges", () => {
 			expect(resolveProviderMeta("anthropic")).toEqual({
 				name: "Anthropic Claude",
-				badge: "Claude Pro/Max",
+				badge: "Claude",
 			});
 			expect(resolveProviderMeta("devin")).toEqual({
 				name: "Devin AI",
@@ -36,7 +36,7 @@ describe("quotaHelpers", () => {
 		it("formats unknown provider ids cleanly", () => {
 			expect(resolveProviderMeta("custom-agent-service")).toEqual({
 				name: "Custom Agent Service",
-				badge: "账号订阅",
+				badge: "账号用量",
 			});
 		});
 	});
@@ -71,28 +71,6 @@ describe("quotaHelpers", () => {
 		});
 	});
 
-	describe("formatCountdown", () => {
-		it("formats days, hours, minutes, and expired values", () => {
-			expect(formatCountdown(-1000)).toBe("即将重置");
-			expect(formatCountdown(0)).toBe("即将重置");
-
-			// 2 days + 3 hours
-			const msDays = (2 * 24 + 3) * 3600 * 1000;
-			expect(formatCountdown(msDays)).toBe("2 天 3 小时后重置");
-
-			// 3 hours + 28 mins
-			const msHours = (3 * 60 + 28) * 60 * 1000;
-			expect(formatCountdown(msHours)).toBe("3 小时 28 分后重置");
-
-			// 45 mins
-			const msMins = 45 * 60 * 1000;
-			expect(formatCountdown(msMins)).toBe("45 分钟后重置");
-
-			// 25 secs
-			expect(formatCountdown(25 * 1000)).toBe("25 秒后重置");
-		});
-	});
-
 	describe("formatRelativeTime", () => {
 		const now = 1000000;
 
@@ -105,68 +83,44 @@ describe("quotaHelpers", () => {
 	});
 });
 
-describe("compact quota status helpers", () => {
-	const H = 3600000;
-	const M = 60000;
-
-	it("formatCountdownCompact formats each magnitude", () => {
-		expect(formatCountdownCompact(0)).toBe("已到期");
-		expect(formatCountdownCompact(-5)).toBe("已到期");
-		expect(formatCountdownCompact(2 * 24 * H + 8 * H + 5 * M)).toBe("2 天 8 小时");
-		expect(formatCountdownCompact(4 * H + 49 * M)).toBe("4 小时 49 分");
-		expect(formatCountdownCompact(45 * M)).toBe("45 分钟");
-		expect(formatCountdownCompact(12000)).toBe("12 秒");
+describe("quota amount and time semantics", () => {
+	it("expresses different provider events without inventing a time or full reset", () => {
+		const now = 1_000;
+		const window = { id: "5h", label: "5h", resetsAt: now + 45 * 60_000 };
+		expect(quotaResetText(window, now, false)).toBe("45 分钟后重置");
+		expect(quotaResetText(window, now, true)).toBe("45 分钟后恢复");
+		expect(quotaResetText({ ...window, resetsAt: now + 299 * 60_000 }, now, false, true)).toBe("4h 59m 后重置");
+		expect(quotaResetText({ ...window, resetLabel: "regen" }, now, true, true)).toBe("45m 后补充额度");
+		expect(quotaResetText({ ...window, resetLabel: "tick" }, now, false)).toBe("45 分钟后按周期更新");
+		expect(quotaResetText({ ...window, resetLabel: "refills" }, now, false, true)).toBe("45m 后「refills」");
+		expect(quotaResetText({ ...window, id: "retry-after" }, now, true, true)).toBe("45m 后可再尝试");
+		expect(quotaResetText({ ...window, resetsAt: now - 1 }, now, true)).toBeNull();
+		expect(quotaResetText(undefined, now, true)).toBeNull();
 	});
 
-	it("findWindowResetsAt resolves 5h and 7d windows independently", () => {
-		const mk = (id: string, windowId: string, resetsAt: number): OmpUsageLimit => ({
-			id,
-			label: id,
-			scope: { windowId },
-			window: { id: windowId, label: windowId, durationMs: 0, resetsAt },
-			amount: { unit: "percent", usedFraction: 0.5 },
-		});
-		const limits = [mk("anthropic:7d", "7d", 2000), mk("anthropic:5h", "5h", 1000)];
-		expect(findWindowResetsAt(limits, "5h")).toBe(1000);
-		expect(findWindowResetsAt(limits, "7d")).toBe(2000);
-		expect(findWindowResetsAt(limits, "weekly")).toBe(2000);
-		expect(findWindowResetsAt(limits, "1d")).toBeNull();
+	it.each([
+		{ locale: "zh-CN", tick: "4h 59m 后按周期更新", providerEvent: "4h 59m 后「refills」", retry: "4h 59m 后可再尝试" },
+		{ locale: "en-US", tick: "Next scheduled update in 4h 59m", providerEvent: "refills in 4h 59m", retry: "Can retry in 4h 59m" },
+	] as const)("$locale: compact provider events have exactly the expected spacing", ({ locale, tick, providerEvent, retry }) => {
+		const previous = useLanguageStore.getState().locale;
+		useLanguageStore.setState({ locale });
+		try {
+			const now = 1_000;
+			const window = { id: "5h", label: "5h", resetsAt: now + 299 * 60_000 };
+			expect(quotaResetText({ ...window, resetLabel: "tick" }, now, false, true)).toBe(tick);
+			expect(quotaResetText({ ...window, resetLabel: "refills" }, now, false, true)).toBe(providerEvent);
+			expect(quotaResetText({ ...window, id: "retry-after" }, now, true, true)).toBe(retry);
+		} finally {
+			useLanguageStore.setState({ locale: previous });
+		}
 	});
 
-	it("matches exact periods and chooses the earliest future reset", () => {
-		const window = (id: string, resetsAt: number): OmpUsageLimit => ({
-			id: `openai-codex:primary:${id}`,
-			label: id,
-			window: { id, label: id, durationMs: 0, resetsAt },
-			amount: { unit: "percent", used: 0 },
-		});
-		const limits = [window("15h", 1100), window("5 Hours", 5000), window("5h", 900), window("5h", 2000)];
-		expect(findWindowResetsAt(limits, "5h", 1000)).toBe(2000);
-		expect(findWindowResetsAt(limits, "15h", 1000)).toBe(1100);
+	it("localizes exact named periods", () => {
 		expect(formatHumanWindowName("30 Days")).toBe(formatHumanWindowName("30d"));
 		expect(formatHumanWindowName("30 Days")).not.toBe(formatHumanWindowName("daily"));
 	});
 
-	it("formatLimitStatus reports exhausted, warning, and normal", () => {
-		const now = 1_000_000;
-		expect(formatLimitStatus(100, now + 4 * H + 49 * M, now)).toEqual({
-			text: "100% 耗尽 · 4 小时 49 分后恢复",
-			usedText: "100% 耗尽",
-			resetText: "4 小时 49 分后恢复",
-			badge: "已耗尽",
-			isExhausted: true,
-			isWarning: false,
-			color: "rose",
-		});
-		expect(formatLimitStatus(100, null, now).text).toBe("100% 耗尽 · 恢复中");
-		const warn = formatLimitStatus(85, now + 45 * M, now);
-		expect(warn).toMatchObject({ text: "已用 85.0% · 45 分钟后重置", badge: "高用量", isWarning: true, color: "amber" });
-		const normal = formatLimitStatus(32, now + 2 * 24 * H + 8 * H, now);
-		expect(normal).toMatchObject({ text: "已用 32.0% · 2 天 8 小时后重置", badge: "正常", isExhausted: false, color: "neutral" });
-		expect(formatLimitStatus(32, now - 1, now).text).toBe("已用 32.0%");
-	});
-
-	it("limitUsedPct calculates percentages and clamps bounds cleanly", () => {
+	it("calculates a percentage only when supported, preserving real zero and overage", () => {
 		expect(
 			limitUsedPct({
 				id: "t1",
@@ -194,61 +148,62 @@ describe("compact quota status helpers", () => {
 				label: "t4",
 				amount: { unit: "percent", used: 150 },
 			}),
-		).toBe(100);
+		).toBe(150);
+		const meter = (amount: OmpUsageLimit["amount"]): OmpUsageLimit => ({ id: "meter", label: "Meter", amount });
+		expect(limitUsedPct(meter({ unit: "percent" }))).toBeNull();
+		expect(limitUsedPct(meter({ unit: "requests", limit: 200 }))).toBeNull();
+		expect(limitUsedPct(meter({ unit: "credits", remaining: 55 }))).toBeNull();
+		expect(limitUsedPct(meter({ unit: "requests", remaining: 150, limit: 200 }))).toBe(25);
+		expect(limitUsedPct(meter({ unit: "percent", remainingFraction: 1 }))).toBe(0);
 	});
 });
 
-describe("formatAccountSubtitle", () => {
-	it("deduplicates when orgName is email's Organization", () => {
-		expect(
-			formatAccountSubtitle(
-				"user@example.com",
-				"user@example.com's Organization",
-			),
-		).toBe("user@example.com");
+describe("provider account metadata", () => {
+	it("prefers subscriptionPlan and does not mistake an old Codex tier for an organization", () => {
+		expect(quotaAccountDetails("openai-codex", { email: "a@example.com", orgName: "plus", orgId: "workspace-1" }, { subscriptionPlan: "Free", planType: "free" }))
+			.toMatchObject({ label: "a@example.com", plan: "Free", planAtLogin: false, qualifier: undefined });
+		expect(quotaAccountDetails("openai-codex", { email: "a@example.com", orgName: "pro_lite" }))
+			.toMatchObject({ plan: "pro_lite", planAtLogin: true, qualifier: undefined });
+		expect(quotaAccountDetails("openai-codex", { orgId: "workspace-1", accountId: "workspace-1" }))
+			.toMatchObject({ label: undefined, qualifier: undefined });
+		expect(quotaAccountDetails("anthropic", { orgId: "org-1", orgName: "Research" }).qualifier).toBe("组织：Research");
+		expect(quotaAccountDetails("anthropic", { orgId: "org-1" }).qualifier).toBeUndefined();
 	});
 
-	it("deduplicates when orgName uses curly apostrophe", () => {
-		expect(
-			formatAccountSubtitle(
-				"user@example.com",
-				"user@example.com’s Organization",
-			),
-		).toBe("user@example.com");
+	it("keeps same-email accounts distinguishable even when workspace data is missing or repeated", () => {
+		const identities = [
+			{ email: "a@example.com", orgId: "workspace-1", accountId: "account-1" },
+			{ email: "a@example.com", orgId: "workspace-1" },
+			{ email: "a@example.com" },
+		];
+		expect(identities.map((identity, index) =>
+			quotaAccountDetails("openai-codex", identity, undefined, { identities, index }).qualifier,
+		)).toEqual(["工作区 ID：workspace-1 · account-1", "工作区 ID：workspace-1 · 账号 2", "账号 3"]);
+		expect(quotaAccountDetails("anthropic", identities[0], undefined, { identities, index: 0 }).qualifier)
+			.toBe("组织 ID：workspace-1 · account-1");
 	});
 
-	it("deduplicates when orgName equals email or account", () => {
-		expect(
-			formatAccountSubtitle(
-				"user@example.com",
-				"user@example.com",
-			),
-		).toBe("user@example.com");
+	it("uses provider-specific billing labels, but omits the static OpenCode Go label", () => {
+		expect(quotaAccountDetails("github-copilot", {}, { plan: "Copilot Pro", planType: "generic" }).plan).toBe("Copilot Pro");
+		expect(quotaAccountDetails("umans", {}, { plan: "Builder" }).plan).toBe("Builder");
+		expect(quotaAccountDetails("muse-code", {}, { tier: "Premium" }).plan).toBe("Premium");
+		expect(quotaAccountDetails("opencode-go", {}, { planType: "OpenCode Go" }).plan).toBeUndefined();
 	});
 
-	it("deduplicates when orgName is prefix username's Organization", () => {
-		expect(
-			formatAccountSubtitle(
-				"alice@company.com",
-				"alice's Organization",
-			),
-		).toBe("alice@company.com");
+	it("uses consistent scope identity for display without arbitrarily choosing one of two accounts", () => {
+		const limit = (id: string, accountId: string): OmpUsageLimit => ({
+			id, label: id, amount: { unit: "percent" }, scope: { accountId },
+		});
+		const base = { provider: "custom", fetchedAt: 1 };
+		expect(quotaAccountIdentity({ ...base, limits: [limit("5h", "first"), limit("7d", "first")] }).accountId).toBe("first");
+		expect(quotaAccountIdentity({ ...base, limits: [limit("5h", "first"), limit("7d", "second")] }).accountId).toBeUndefined();
 	});
+});
 
-	it("keeps genuine company or team org names intact", () => {
-		expect(
-			formatAccountSubtitle(
-				"user@example.com",
-				"Acme Corp",
-			),
-		).toBe("user@example.com · Acme Corp");
-	});
-
-	it("handles missing email or missing orgName gracefully", () => {
-		expect(formatAccountSubtitle("user@example.com", undefined)).toBe(
-			"user@example.com",
-		);
-		expect(formatAccountSubtitle(undefined, "Acme Corp")).toBe("Acme Corp");
-		expect(formatAccountSubtitle(null, null)).toBe("");
-	});
+it("does not turn a prepaid balance into quota usage", () => {
+	expect(quotaAmounts({
+		id: "charm-hyper:balance", label: "Credit balance",
+		scope: { windowId: "balance", shared: true },
+		amount: { unit: "credits", remaining: 0 },
+	})).toEqual({ usedPct: null, statusText: "0 点额度", remainingText: null });
 });

@@ -887,6 +887,95 @@ pub async fn oauth_login_status() -> Result<Option<serde_json::Value>, String> {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogoutIdentity {
+    email: Option<String>,
+    account_id: Option<String>,
+}
+
+impl LogoutIdentity {
+    fn matches(&self, key: &str, email: Option<&str>, account_id: Option<&str>) -> bool {
+        // OMP may qualify a base identity with `|org:<id>`. The organization
+        // itself is not an account ID, nor is an arbitrary substring a key.
+        let base = key.split_once("|org:").map_or(key, |(base, _)| base);
+        let key_email = base.strip_prefix("email:").filter(|v| !v.is_empty());
+        let key_account = base.strip_prefix("account:").filter(|v| !v.is_empty());
+        let data_email = self
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let data_account = self
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+
+        // Disagreeing persisted identities cannot safely identify a target.
+        if key_email
+            .zip(data_email)
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+            || key_account.zip(data_account).is_some_and(|(a, b)| a != b)
+        {
+            return false;
+        }
+        let stored_email = key_email.or(data_email);
+        let stored_account = key_account.or(data_account);
+        (stored_email.is_some() || stored_account.is_some())
+            && email.is_none_or(|e| stored_email.is_some_and(|s| s.eq_ignore_ascii_case(e)))
+            && account_id.is_none_or(|id| stored_account == Some(id))
+    }
+}
+
+fn unique_logout_id(
+    conn: &rusqlite::Connection,
+    provider_id: &str,
+    email: Option<&str>,
+    account_id: Option<&str>,
+) -> Result<i64, String> {
+    let read_error = |e| format!("读取凭据失败: {e}");
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, identity_key, data, credential_type IS 'oauth' FROM auth_credentials \
+             WHERE provider = ?1 AND disabled_cause IS NULL",
+        )
+        .map_err(read_error)?;
+    let rows = stmt
+        .query_map([provider_id], |row| {
+            let id = row.get::<_, i64>(0)?;
+            if !row.get::<_, bool>(3)? {
+                return Ok((id, false));
+            }
+            let key = row.get::<_, Option<String>>(1)?;
+            // Sealed OMP rows expose only identity_key. Never infer a second
+            // selector from an org qualifier or assume an unreadable field matched.
+            let identity: LogoutIdentity = match row.get_ref(2)? {
+                rusqlite::types::ValueRef::Text(data) => {
+                    serde_json::from_slice(data).unwrap_or_default()
+                }
+                _ => LogoutIdentity::default(),
+            };
+            let matches = identity.matches(key.as_deref().unwrap_or_default(), email, account_id);
+            Ok((id, matches))
+        })
+        .map_err(read_error)?;
+
+    let mut matched = None;
+    for row in rows {
+        let (id, matches) = row.map_err(read_error)?;
+        // Omitted selectors are supported only for a sole, named credential.
+        if !matches && (email.is_some() || account_id.is_some()) {
+            continue;
+        }
+        if !matches || matched.is_some() {
+            return Err("无法唯一识别授权账号，未退出任何账号".to_string());
+        }
+        matched = Some(id);
+    }
+    matched.ok_or_else(|| "未找到匹配的授权账号，未退出任何账号".to_string())
+}
+
 /// Soft-disable stored credentials for one identified account, or all accounts when explicitly requested.
 pub fn logout_credentials_conn(
     conn: &mut rusqlite::Connection,
@@ -895,86 +984,31 @@ pub fn logout_credentials_conn(
     account_id: Option<&str>,
     logout_all: bool,
 ) -> Result<u32, String> {
-    let email = email.map(str::trim).filter(|s| !s.is_empty());
-    let account_id = account_id.map(str::trim).filter(|s| !s.is_empty());
-    let rows: Vec<(i64, String, String)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, identity_key, data FROM auth_credentials \
-                 WHERE provider = ?1 AND disabled_cause IS NULL",
-            )
-            .map_err(|e| format!("读取凭据失败: {e}"))?;
-        let mapped = stmt
-            .query_map([provider_id], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                ))
-            })
-            .map_err(|e| format!("读取凭据失败: {e}"))?;
-        mapped
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("读取凭据失败: {e}"))?
-    };
-
-    let mut matched: Vec<i64> = Vec::new();
-    let mut identities: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (id, key, data) in &rows {
-        let json: serde_json::Value = serde_json::from_str(data).unwrap_or(serde_json::Value::Null);
-        let d_email = json.get("email").and_then(|v| v.as_str());
-        let d_acct = json.get("accountId").and_then(|v| v.as_str());
-        let ident = if !key.is_empty() {
-            key.clone()
-        } else if let Some(e) = d_email {
-            format!("email:{e}")
-        } else if let Some(a) = d_acct {
-            format!("account:{a}")
-        } else {
-            "unnamed".to_string()
-        };
-        identities.insert(ident);
-        let email_hit = email.is_some_and(|e| {
-            key.contains(&format!("email:{e}"))
-                || d_email.is_some_and(|x| x.eq_ignore_ascii_case(e))
-        });
-        let acct_hit =
-            account_id.is_some_and(|a| key.contains(&format!("account:{a}")) || d_acct == Some(a));
-        if email_hit || acct_hit {
-            matched.push(*id);
-        }
-    }
-
-    if logout_all {
-        matched = rows.iter().map(|(id, _, _)| *id).collect();
-    } else if matched.is_empty() {
-        if email.is_some() || account_id.is_some() {
-            return Err("未找到匹配的授权账号；若无法精确识别，请使用清除全部授权".to_string());
-        }
-        if identities.len() > 1 || identities.contains("unnamed") {
-            return Err(
-                "无法唯一识别授权账号；若要清除该供应商的所有授权，请使用清除全部授权".to_string(),
-            );
-        }
-        matched = rows.iter().map(|(id, _, _)| *id).collect();
-    }
-
+    // Match and disable in one snapshot, so a concurrent login cannot replace
+    // the selected credential or add a second match between these operations.
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| format!("退出登录失败: {e}"))?;
-    let mut count = 0u32;
-    for id in &matched {
-        let n = tx
-            .execute(
-                "UPDATE auth_credentials SET disabled_cause = 'deleted by user', \
-                 updated_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ?1",
-                [id],
-            )
-            .map_err(|e| format!("退出登录失败: {e}"))?;
-        count += n as u32;
-    }
+    let id = if logout_all {
+        None
+    } else {
+        Some(unique_logout_id(
+            &tx,
+            provider_id,
+            email.map(str::trim),
+            account_id.map(str::trim),
+        )?)
+    };
+    let count = tx
+        .execute(
+            "UPDATE auth_credentials SET disabled_cause = 'deleted by user', \
+             updated_at = CAST(strftime('%s','now') AS INTEGER) \
+             WHERE provider = ?1 AND disabled_cause IS NULL AND (?2 OR id = ?3)",
+            rusqlite::params![provider_id, logout_all, id],
+        )
+        .map_err(|e| format!("退出登录失败: {e}"))?;
     tx.commit().map_err(|e| format!("退出登录失败: {e}"))?;
-    Ok(count)
+    Ok(count as u32)
 }
 
 /// Log out of a provider account: stop any running login, disable credentials, drop usage cache.
@@ -1192,6 +1226,101 @@ mod tests {
         assert!(logout_credentials_conn(&mut conn, "p", Some("c@x.com"), None, false).is_err());
         assert!(logout_credentials_conn(&mut conn, "p", None, None, false).is_err());
         assert_eq!(active(&conn), 2);
+    }
+
+    #[test]
+    fn logout_requires_full_identity_not_a_prefix_or_embedded_key() {
+        let mut conn = logout_db();
+        add_cred(&conn, "p", "email:a@x.com.au|org:personal", "{}");
+        add_cred(&conn, "p", "account:acct-123|org:team", "{}");
+        add_cred(&conn, "p", "project:email:a@x.com", "{}");
+        add_cred(&conn, "p", "org:account:acct-1", "{}");
+        assert!(logout_credentials_conn(&mut conn, "p", Some("a@x.com"), None, false).is_err());
+        assert!(logout_credentials_conn(&mut conn, "p", None, Some("acct-1"), false).is_err());
+        assert!(logout_credentials_conn(&mut conn, "p", None, Some("ACCT-123"), false).is_err());
+        assert_eq!(active(&conn), 4);
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", Some("A@x.com.au"), None, false),
+            Ok(1)
+        );
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", None, Some("acct-123"), false),
+            Ok(1)
+        );
+        assert_eq!(active(&conn), 2);
+    }
+
+    #[test]
+    fn logout_shared_email_requires_a_unique_matching_account() {
+        let mut conn = logout_db();
+        add_cred(&conn, "p", "email:a@x.com|org:one", r#"{"accountId":"one"}"#);
+        add_cred(&conn, "p", "email:A@x.com|org:two", r#"{"accountId":"two"}"#);
+        add_cred(&conn, "p", "email:b@x.com|org:two", r#"{"accountId":"two"}"#);
+        for (email, id) in [
+            (Some("a@x.com"), None),
+            (None, Some("two")),
+            (Some("b@x.com"), Some("one")),
+            (Some("a@x.com"), Some("stale")),
+        ] {
+            assert!(logout_credentials_conn(&mut conn, "p", email, id, false).is_err());
+        }
+        assert_eq!(active(&conn), 3);
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", Some("a@x.com"), Some("two"), false),
+            Ok(1)
+        );
+        let disabled: String = conn
+            .query_row(
+                "SELECT identity_key FROM auth_credentials WHERE disabled_cause IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(disabled, "email:A@x.com|org:two");
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", Some("a@x.com"), None, false),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn logout_sealed_rows_only_match_the_visible_identity() {
+        let mut conn = logout_db();
+        add_cred(&conn, "p", "email:a@x.com|org:org-1", "sealed-data");
+        add_cred(&conn, "p", "account:acct-2", "sealed-data");
+        assert!(logout_credentials_conn(
+            &mut conn,
+            "p",
+            Some("a@x.com"),
+            Some("org-1"),
+            false,
+        )
+        .is_err());
+        assert!(logout_credentials_conn(&mut conn, "p", None, Some("org-1"), false).is_err());
+        assert_eq!(active(&conn), 2);
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", Some("a@x.com"), None, false),
+            Ok(1)
+        );
+        assert_eq!(
+            logout_credentials_conn(&mut conn, "p", None, Some("acct-2"), false),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn logout_duplicate_rows_and_conflicting_identities_fail_closed() {
+        let mut conn = logout_db();
+        assert!(logout_credentials_conn(&mut conn, "p", None, None, false).is_err());
+        add_cred(&conn, "p", "account:one", "{}");
+        assert!(logout_credentials_conn(&mut conn, "p", None, Some(" "), false).is_err());
+        add_cred(&conn, "p", "account:one", "{}");
+        assert!(logout_credentials_conn(&mut conn, "p", None, None, false).is_err());
+        assert!(logout_credentials_conn(&mut conn, "p", None, Some("one"), false).is_err());
+        add_cred(&conn, "p", "email:a@x.com", r#"{"email":"b@x.com"}"#);
+        assert!(logout_credentials_conn(&mut conn, "p", Some("a@x.com"), None, false).is_err());
+        assert!(logout_credentials_conn(&mut conn, "p", Some("b@x.com"), None, false).is_err());
+        assert_eq!(active(&conn), 3);
     }
 
     #[test]

@@ -7,6 +7,8 @@ import { create } from "zustand";
 import { remapLegacyImagePath } from "../lib/paths";
 import type { AttachedIdeaItem, ImageAttachment } from "../lib/contracts";
 import { mergeAttachedIdeas } from "../features/backlog/attachedIdeaUtils";
+import { forkDraftPrefix } from "../features/sessions/forkDraftKey";
+import { draftTextStorage } from "./draftTextStorage";
 
 export interface Annotation {
 	id: string;
@@ -177,8 +179,8 @@ function saveHistory(history: string[]): void {
 	}
 }
 
-const STORAGE_KEY_DRAFTS = "omp_composer_drafts";
-const STORAGE_KEY_SIDECHAT_DRAFTS = "omp_sidechat_drafts";
+const composerText = draftTextStorage("omp_composer_drafts");
+const sideChatText = draftTextStorage("omp_sidechat_drafts");
 const STORAGE_KEY_ANNOTATION_TARGET = "ompws:annotation-target";
 
 /** Destination of an annotation selected in the main chat. */
@@ -197,135 +199,31 @@ function loadAnnotationTarget(): AnnotationTarget {
 export const sideChatAnnKey = (parentId: string): string =>
 	`sidechat:${parentId}`;
 
-/** Load a string->string map; empty values are dropped. */
-function loadMap(key: string): Record<string, string> {
-	try {
-		if (typeof localStorage === "undefined") return {};
-		const raw = localStorage.getItem(key);
-		if (!raw) return {};
-		const parsed: unknown = JSON.parse(raw);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-			return {};
-		const out: Record<string, string> = {};
-		for (const [k, v] of Object.entries(parsed)) {
-			if (typeof v === "string" && v) out[k] = v;
-		}
-		return out;
-	} catch {
-		return {};
+function loadSideChatDrafts(): Record<string, string> {
+	const drafts: Record<string, string> = Object.create(null);
+	for (const [id, value] of sideChatText.load()) {
+		if (typeof value === "string" && value) drafts[id] = value;
 	}
+	return drafts;
 }
 
 function loadComposerDrafts(): Pick<ComposerState, "drafts" | "draftIdeas"> {
-	const drafts: Record<string, string> = {};
-	const draftIdeas: Record<string, DraftIdea[]> = {};
-	try {
-		const values: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY_DRAFTS) ?? "{}");
-		if (values && typeof values === "object" && !Array.isArray(values)) {
-			for (const [id, value] of Object.entries(values)) {
-				if (typeof value === "string" && value) drafts[id] = value;
-				else if (value && typeof value.text === "string" && value.text) {
-					drafts[id] = value.text;
-					if (Array.isArray(value.ideas)) {
-						draftIdeas[id] = value.ideas.filter((idea: DraftIdea | null) =>
-							idea && typeof idea.id === "string" && Number.isInteger(idea.start)
-							&& Number.isInteger(idea.end) && idea.start >= 0
-							&& idea.start < idea.end && idea.end <= value.text.length);
-					}
-				}
+	const drafts: Record<string, string> = Object.create(null);
+	const draftIdeas: Record<string, DraftIdea[]> = Object.create(null);
+	for (const [id, value] of composerText.load()) {
+		if (typeof value === "string" && value) drafts[id] = value;
+		else if (value && typeof value === "object" && "text" in value && typeof value.text === "string" && value.text) {
+			const { text } = value;
+			drafts[id] = text;
+			if ("ideas" in value && Array.isArray(value.ideas)) {
+				draftIdeas[id] = value.ideas.filter((idea: DraftIdea | null) =>
+					idea && typeof idea.id === "string" && Number.isInteger(idea.start)
+					&& Number.isInteger(idea.end) && idea.start >= 0
+					&& idea.start < idea.end && idea.end <= text.length);
 			}
 		}
-	} catch { /* storage unavailable */ }
+	}
 	return { drafts, draftIdeas };
-}
-
-const DRAFT_PERSIST_DEBOUNCE_MS = 250;
-let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingDraftSnapshot: {
-	drafts: Record<string, string>;
-	draftIdeas: Record<string, DraftIdea[]>;
-} | null = null;
-let sideChatPersistTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingSideChatDrafts: Record<string, string> | null = null;
-
-function cancelDraftPersistTimer(): void {
-	if (draftPersistTimer !== null) {
-		clearTimeout(draftPersistTimer);
-		draftPersistTimer = null;
-	}
-	pendingDraftSnapshot = null;
-}
-
-function cancelSideChatPersistTimer(): void {
-	if (sideChatPersistTimer !== null) {
-		clearTimeout(sideChatPersistTimer);
-		sideChatPersistTimer = null;
-	}
-	pendingSideChatDrafts = null;
-}
-
-function scheduleSaveComposerDrafts(
-	drafts: Record<string, string>,
-	draftIdeas: Record<string, DraftIdea[]>,
-): void {
-	pendingDraftSnapshot = { drafts, draftIdeas };
-	if (draftPersistTimer !== null) clearTimeout(draftPersistTimer);
-	draftPersistTimer = setTimeout(() => {
-		draftPersistTimer = null;
-		const snap = pendingDraftSnapshot;
-		pendingDraftSnapshot = null;
-		if (snap) saveComposerDrafts(snap.drafts, snap.draftIdeas);
-	}, DRAFT_PERSIST_DEBOUNCE_MS);
-}
-
-function scheduleSaveSideChatDrafts(sideChatDrafts: Record<string, string>): void {
-	pendingSideChatDrafts = sideChatDrafts;
-	if (sideChatPersistTimer !== null) clearTimeout(sideChatPersistTimer);
-	sideChatPersistTimer = setTimeout(() => {
-		sideChatPersistTimer = null;
-		const snap = pendingSideChatDrafts;
-		pendingSideChatDrafts = null;
-		if (snap) saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, snap);
-	}, DRAFT_PERSIST_DEBOUNCE_MS);
-}
-
-/** Flush any debounced draft persistence to localStorage immediately. */
-export function flushPendingDraftPersistence(): void {
-	if (draftPersistTimer !== null) {
-		clearTimeout(draftPersistTimer);
-		draftPersistTimer = null;
-	}
-	if (pendingDraftSnapshot) {
-		const snap = pendingDraftSnapshot;
-		pendingDraftSnapshot = null;
-		saveComposerDrafts(snap.drafts, snap.draftIdeas);
-	}
-	if (sideChatPersistTimer !== null) {
-		clearTimeout(sideChatPersistTimer);
-		sideChatPersistTimer = null;
-	}
-	if (pendingSideChatDrafts) {
-		const snap = pendingSideChatDrafts;
-		pendingSideChatDrafts = null;
-		saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, snap);
-	}
-}
-
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-	window.addEventListener("beforeunload", flushPendingDraftPersistence);
-	window.addEventListener("pagehide", flushPendingDraftPersistence);
-}
-
-function saveComposerDrafts(drafts: Record<string, string>, draftIdeas: Record<string, DraftIdea[]>): void {
-	try {
-		const values: Record<string, string | { text: string; ideas: DraftIdea[] }> = {};
-		for (const [id, text] of Object.entries(drafts)) {
-			if (!text) continue;
-			const ideas = draftIdeas[id];
-			values[id] = ideas?.length ? { text, ideas } : text;
-		}
-		globalThis.localStorage?.setItem(STORAGE_KEY_DRAFTS, JSON.stringify(values));
-	} catch { /* storage unavailable */ }
 }
 
 /** Translate an edit in UTF-16 textarea coordinates. Removed ranges do not
@@ -370,16 +268,37 @@ function remapDraftIdeas(ideas: DraftIdea[], before: string, after: string, edit
 	});
 }
 
-function saveMap(key: string, map: Record<string, string>): void {
+const STORAGE_KEY_ANNOTATIONS = "omp_composer_annotations";
+
+function loadAnnotations(): Record<string, Annotation[]> {
 	try {
-		if (typeof localStorage === "undefined") return;
-		const compact: Record<string, string> = {};
-		for (const [k, v] of Object.entries(map)) if (v) compact[k] = v;
-		localStorage.setItem(key, JSON.stringify(compact));
+		const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY_ANNOTATIONS) ?? "{}");
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		const out: Record<string, Annotation[]> = Object.create(null);
+		for (const [id, value] of Object.entries(parsed)) {
+			if (!Array.isArray(value)) continue;
+			const annotations: Annotation[] = value.filter((a): a is Annotation =>
+				a && typeof a.id === "string" && typeof a.text === "string"
+				&& (a.source === "message" || a.source === "diff" || a.source === "doc" || a.source === "terminal"),
+			).map((a) => Array.isArray(a.images) ? {
+				...a, images: a.images.filter((path) => typeof path === "string").map(remapLegacyImagePath),
+			} : a);
+			if (annotations.length) out[id] = annotations;
+		}
+		return out;
 	} catch {
-		/* storage unavailable */
+		return {};
 	}
 }
+
+function saveAnnotationDrafts(annotations: Record<string, Annotation[]>): void {
+	try {
+		const nonempty = Object.fromEntries(Object.entries(annotations).filter(([, list]) => list.length > 0));
+		globalThis.localStorage?.setItem(STORAGE_KEY_ANNOTATIONS, JSON.stringify(nonempty));
+	} catch { /* Storage unavailable. */ }
+}
+
+const initialAnnotations = loadAnnotations();
 
 const STORAGE_KEY_IMAGES = "omp_composer_images";
 
@@ -480,6 +399,7 @@ function loadAttachedIdeas(): Record<string, AttachedIdeaItem[]> {
 					images: item.images
 						.filter((p): p is string => typeof p === "string")
 						.map((p) => remapLegacyImagePath(p)),
+					...(Array.isArray(item.files) ? { files: item.files.filter((p): p is string => typeof p === "string") } : {}),
 				}));
 			if (ideas.length > 0) out[sid] = ideas;
 		}
@@ -503,7 +423,7 @@ function saveAttachedIdeas(attachedIdeas: Record<string, AttachedIdeaItem[]>): v
 }
 
 const initialAttachedIdeas = loadAttachedIdeas();
-// Restored ids are `cimg-N` / `cfile-N`: continue numbering past them.
+// Continue numbering past attachment and annotation ids restored from disk.
 let nextId =
 	1 +
 	Math.max(
@@ -514,10 +434,13 @@ let nextId =
 		...Object.values(initialFiles).flatMap((l) =>
 			l.map((f) => Number(/^cfile-(\d+)$/.exec(f.id)?.[1] ?? 0)),
 		),
+		...Object.values(initialAnnotations).flatMap((l) =>
+			l.map((a) => Number(/^ann-(\d+)$/.exec(a.id)?.[1] ?? 0)),
+		),
 	);
 
 export const useComposer = create<ComposerState>((set, get) => ({
-	annotations: {},
+	annotations: initialAnnotations,
 	addAnnotation: (sessionId, a) =>
 		set((s) => ({
 			annotations: {
@@ -746,8 +669,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 	...loadComposerDrafts(),
 	setDraft: (sessionId, text, addedIdeas, consumedPrefix = 0, edit) =>
 		set((s) => {
-			const previous = s.drafts[sessionId] ?? "";
-			const drafts = { ...s.drafts, [sessionId]: text };
+			const previous = s.drafts[sessionId];
 			let draftIdeas = s.draftIdeas;
 			let existing = s.draftIdeas[sessionId];
 			if (existing?.length || addedIdeas?.length) {
@@ -757,36 +679,29 @@ export const useComposer = create<ComposerState>((set, get) => ({
 					}));
 				}
 				const adjusted = existing?.length && edit !== null
-					? remapDraftIdeas(existing, previous.slice(consumedPrefix), text, edit)
+					? remapDraftIdeas(existing, (previous ?? "").slice(consumedPrefix), text, edit)
 					: [];
 				const next = addedIdeas?.length ? [...adjusted, ...addedIdeas] : adjusted;
 				draftIdeas = { ...draftIdeas };
 				if (next.length) draftIdeas[sessionId] = next;
 				else delete draftIdeas[sessionId];
 			}
-			scheduleSaveComposerDrafts(drafts, draftIdeas);
+			if (previous === text && draftIdeas === s.draftIdeas) return s;
+			const drafts = { ...s.drafts, [sessionId]: text };
+			const ideas = draftIdeas[sessionId];
+			composerText.write(sessionId, text ? (ideas?.length ? { text, ideas } : text) : null);
 			return { drafts, draftIdeas };
 		}),
-	clearDraft: (sessionId) => {
-		get().setDraft(sessionId, "");
-		cancelDraftPersistTimer();
-		const s = get();
-		saveComposerDrafts(s.drafts, s.draftIdeas);
-	},
-	sideChatDrafts: loadMap(STORAGE_KEY_SIDECHAT_DRAFTS),
+	clearDraft: (sessionId) => get().setDraft(sessionId, ""),
+	sideChatDrafts: loadSideChatDrafts(),
 	setSideChatDraft: (parentId, text) =>
 		set((s) => {
+			if (s.sideChatDrafts[parentId] === text) return s;
 			const sideChatDrafts = { ...s.sideChatDrafts, [parentId]: text };
-			scheduleSaveSideChatDrafts(sideChatDrafts);
+			sideChatText.write(parentId, text || null);
 			return { sideChatDrafts };
 		}),
-	clearSideChatDraft: (parentId) =>
-		set((s) => {
-			const sideChatDrafts = { ...s.sideChatDrafts, [parentId]: "" };
-			cancelSideChatPersistTimer();
-			saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
-			return { sideChatDrafts };
-		}),
+	clearSideChatDraft: (parentId) => get().setSideChatDraft(parentId, ""),
 	history: loadHistory(),
 	pushHistory: (entry) => {
 		const trimmed = entry.trim();
@@ -826,10 +741,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			};
 			const drafts = stripOne(s.drafts);
 			const draftIdeas = stripOne(s.draftIdeas);
-			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) {
-				cancelDraftPersistTimer();
-				saveComposerDrafts(drafts, draftIdeas);
-			}
+			composerText.write(sessionId, null);
 			return {
 				annotations: stripOne(s.annotations),
 				images: stripOne(s.images),
@@ -844,8 +756,14 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		}),
 	pruneSessions: (ids) =>
 		set((s) => {
-			// A removed session's own keys plus its staged side-chat annotations.
+			// A removed session owns its own input, staged auxiliary quotes, and unsent forks.
 			const gone = new Set(ids.flatMap((id) => [id, sideChatAnnKey(id)]));
+			const forkPrefixes = ids.map(forkDraftPrefix);
+			for (const map of [s.drafts, s.annotations, s.images, s.files, s.attachedIdeas]) {
+				for (const key of Object.keys(map)) {
+					if (key.startsWith("fork-draft:") && forkPrefixes.some((prefix) => key.startsWith(prefix))) gone.add(key);
+				}
+			}
 			const strip = <T>(m: Record<string, T>): Record<string, T> => {
 				if (!Object.keys(m).some((k) => gone.has(k))) return m;
 				return Object.fromEntries(Object.entries(m).filter(([k]) => !gone.has(k)));
@@ -853,13 +771,9 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			const drafts = strip(s.drafts);
 			const draftIdeas = strip(s.draftIdeas);
 			const sideChatDrafts = strip(s.sideChatDrafts);
-			if (drafts !== s.drafts || draftIdeas !== s.draftIdeas) {
-				cancelDraftPersistTimer();
-				saveComposerDrafts(drafts, draftIdeas);
-			}
-			if (sideChatDrafts !== s.sideChatDrafts) {
-				cancelSideChatPersistTimer();
-				saveMap(STORAGE_KEY_SIDECHAT_DRAFTS, sideChatDrafts);
+			for (const id of gone) {
+				if (id in s.drafts) composerText.write(id, null);
+				if (id in s.sideChatDrafts) sideChatText.write(id, null);
 			}
 			return {
 				annotations: strip(s.annotations),
@@ -896,6 +810,10 @@ useComposer.subscribe((s) => {
 	if (s.attachedIdeas === lastSavedAttachedIdeas) return;
 	lastSavedAttachedIdeas = s.attachedIdeas;
 	saveAttachedIdeas(s.attachedIdeas);
+});
+
+useComposer.subscribe((state, previous) => {
+	if (state.annotations !== previous.annotations) saveAnnotationDrafts(state.annotations);
 });
 
 /**

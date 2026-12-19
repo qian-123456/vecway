@@ -123,6 +123,27 @@ describe("subscribeDiskSubagents", () => {
 		child.unsubscribe();
 	});
 
+	it("retains completed rows after a failed refresh and retries when shown again", async () => {
+		subagentList.mockResolvedValueOnce([agent("completed")])
+			.mockRejectedValueOnce(new Error("permission denied"))
+			.mockResolvedValueOnce([agent("failed")]);
+		const listener = vi.fn();
+		const sub = subscribeDiskSubagents("/retry.jsonl", listener, true);
+		await flush();
+
+		sub.setParentActive(false);
+		await flush();
+		await tick();
+		expect(subagentList).toHaveBeenCalledTimes(2);
+		expect(listener).toHaveBeenCalledExactlyOnceWith([agent("completed")]);
+
+		setVisibility("hidden");
+		setVisibility("visible");
+		await flush();
+		expect(listener).toHaveBeenLastCalledWith([agent("failed")]);
+		sub.unsubscribe();
+	});
+
 	it("waits for an obsolete read to settle before catching up and drops its result", async () => {
 		let resolveOld!: (list: SubagentSummary[]) => void;
 		// The ES2021 lib target does not provide Promise.withResolvers.

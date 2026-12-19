@@ -305,6 +305,8 @@ test('accepts producer-shaped stdin, stdout and fatal startup phases without ech
     ['rpc.io_failed', { ...processFields, source: 'stdout', phase: 'read', outcome: 'error', code: 'io_permission_denied' }],
     ['rpc.stdout_closed', { ...processFields, source: 'stdout', phase: 'read', outcome: 'error', code: 'io_permission_denied' }],
     ['rpc.stdout_closed', { ...processFields, source: 'stdout', phase: 'eof', outcome: 'observed' }],
+    ['rpc.lifecycle', { ...processFields, source: 'other', outcome: 'observed' }],
+    ...['oversized', 'parse', 'reassembly'].map((phase) => ['rpc.protocol_invalid', { source: 'stdout', phase, outcome: 'error', code: 'protocol_invalid' }]),
     ...['ensure_dirs', 'database', 'global_workspace', 'tauri_setup', 'tauri_build'].map((phase) => ['app.startup_failed', { source: 'startup', phase, outcome: 'error' }]),
   ];
   for (const [name, fields] of cases) {
@@ -328,6 +330,51 @@ test('accepts producer-shaped stdin, stdout and fatal startup phases without ech
   }
 });
 
+test('reading corrections, slow phases and installed error fingerprints survive summary projection', async (t) => {
+  const f = await fixture(t);
+  const info = { operation: null, level: 'INFO' };
+  const observation = { code: undefined, command: undefined, outcome: 'observed', requestId: undefined, childPid: undefined };
+  const error = { ...observation, outcome: 'error', code: 'js_error', source: 'window_error', appVersion: '2.0.1',
+    sourceFile: 'assets/index-dfQ9gf2a.js', sourceLine: 8, sourceColumn: 42, frames: 'assets/index-dfQ9gf2a.js:8:42', message: SECRET };
+  const reading = { ...observation, source: 'layout', before: 900, after: 130, following: false, text: SECRET };
+  const slow = { ...observation, source: 'performance', command: 'git_list_worktrees', phase: 'git', durationMs: 585 };
+  await f.write([
+    event('frontend.error', { ...error, errorKind: 'TypeError' }, { operation: null }),
+    event('frontend.error', { ...error, errorKind: 'RangeError' }, { operation: null }),
+    event('frontend.error', { ...error, errorKind: 'TypeError', appVersion: '2.0.2' }, { operation: null }),
+    event('frontend.reading_changed', reading, info),
+    event('backend.slow_phase', slow, { ...info, level: 'WARN' }),
+    event('frontend.error', { ...error, errorKind: SECRET }),
+    event('frontend.reading_changed', { ...reading, after: SECRET }, info),
+    event('backend.slow_phase', { ...slow, command: SECRET.toLowerCase() }, info),
+    event('rpc.protocol_invalid', { phase: SECRET }),
+  ]);
+  const result = await f.query();
+  assert.equal(result.coverage.counts.invalidRecords, 4);
+  assert.deepEqual(result.issues.map(({ evidence: e }) => `${e.appVersion}:${e.errorKind}`).sort(),
+    ['2.0.1:RangeError', '2.0.1:TypeError', '2.0.2:TypeError']);
+  assert.ok(result.issues.every(({ evidence }) => evidence.frames === error.frames));
+  assert.deepEqual(result.events.map((e) => e.event), ['backend.slow_phase', 'frontend.reading_changed']);
+  assert.equal(result.events[0].phase, 'git');
+  const { source, before, after, following } = result.events[1];
+  assert.deepEqual({ source, before, after, following }, { source: 'layout', before: 900, after: 130, following: false });
+  bounded(result);
+});
+
+test('cancelled RPC command completions keep command identity without creating failures', async (t) => {
+  const f = await fixture(t);
+  const commands = ['get_entries', 'get_tree', 'get_available_commands', 'get_messages', 'set_session_name'];
+  await f.write(commands.map((command) => event('rpc.command_finished', {
+    command, phase: 'cancelled', outcome: 'observed', code: undefined,
+  }, { level: 'INFO' })));
+  const result = await f.query({ command: 'trace', operation: OPERATION });
+  assert.equal(result.coverage.completion, 'observed');
+  assert.deepEqual(result.events.map((e) => e.command).sort(), commands.sort());
+  assert.ok(result.events.every((e) => e.phase === 'cancelled'));
+  assert.deepEqual((await f.query()).issues, []);
+  bounded(result);
+});
+
 test('health is observed only for fresh counters from the latest run, never inferred from missing errors', async (t) => {
   const f = await fixture(t);
   const health = event('diagnostics.health', { code: undefined, outcome: undefined, droppedEvents: 2, writeFailures: 1, rejectedEvents: 3 }, { operation: null, level: 'INFO', timestamp: time(-10000) });
@@ -335,8 +382,12 @@ test('health is observed only for fresh counters from the latest run, never infe
   const observed = await f.query();
   assert.deepEqual(observed.health, { status: 'observed', observedAt: health.timestamp, appRunId: RUN, droppedEvents: 2, writeFailures: 1, rejectedEvents: 3 });
   const stale = await f.query({ clock: () => NOW + 120000 }); assert.equal(stale.health.status, 'unknown');
+  await f.write([{ ...health, fields: { ...health.fields, heartbeatSeconds: 300 } }]);
+  assert.equal((await f.query({ clock: () => NOW + 290000 })).health.writeFailures, 1);
+  assert.equal((await f.query({ clock: () => NOW + 330000 })).health.status, 'unknown');
   await f.write([health, event('app.exit', { code: undefined, outcome: 'ok' }, { level: 'INFO', operation: null })]);
   assert.equal((await f.query()).health.status, 'unknown');
+  assert.deepEqual((await f.query()).coverage.warnings, ['run_dropped_events', 'run_write_failures', 'run_rejected_events']);
   const exit = event('app.exit', { code: undefined, outcome: 'ok' }, { level: 'INFO', operation: null, timestamp: time(-5000) });
   const finalHealth = { ...health, timestamp: time(-4990) };
   await f.write([exit, finalHealth]);

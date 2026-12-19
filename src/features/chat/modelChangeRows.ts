@@ -10,6 +10,7 @@ import { tNow } from "../../stores/language";
 import type { TranscriptItem } from "../../lib/contracts";
 import { resolveCurrentModel } from "../../lib/models";
 import type { ModelSwitchNotice } from "../../stores/live";
+import { rowSlots, type RowWindow } from "./localRows";
 
 const ID_PREFIX = "model-notice-";
 
@@ -31,20 +32,27 @@ const noticeItem = (n: ModelSwitchNotice): TranscriptItem => ({
 export function withModelNotices(
 	items: TranscriptItem[],
 	notices: readonly ModelSwitchNotice[] | undefined,
+	window?: RowWindow,
 ): TranscriptItem[] {
 	if (!notices || notices.length === 0) return items;
-	const anchorIndex = new Map<string, number>();
-	items.forEach((it, i) => anchorIndex.set(it.id, i));
-	const after = new Map<number, ModelSwitchNotice[]>(); // item index (-1 = head) → notices
+	const slots = rowSlots(items, window);
+	const claimed = new Set<number>();
 	let previousAnchor = -1;
-	for (const n of notices) {
-		const matchedAnchor = n.anchorId === null ? undefined : anchorIndex.get(n.anchorId);
-		const idx = n.anchorId === null ? -1 : (matchedAnchor ?? items.length - 1);
+	for (const n of [...notices].sort((a, b) => a.ts - b.ts)) {
+		const matchedAnchor = n.anchorId === null ? undefined : slots.anchors.get(n.anchorId);
+		const idx = slots.slot(n.ts, n.anchorId);
+		if (idx === undefined) continue;
 		const anchor = items[idx];
 		let persisted = false;
-		for (let i = Math.max(0, idx, previousAnchor + 1); i < items.length; i++) {
+		// A missing anchor can also have been replaced by a persisted switch
+		// and its first reply. Search both sides of the recovered time slot.
+		const from = matchedAnchor === undefined ? 0 : Math.max(0, idx, previousAnchor + 1);
+		for (let i = from; i < items.length; i++) {
 			const it = items[i];
-			if (it.kind === "model_change" && resolveCurrentModel(it.model).value === n.model) {
+			if (it.kind !== "model_change" || claimed.has(i)) continue;
+			if (matchedAnchor === undefined && !(Math.abs(Date.parse(it.ts) - n.ts) <= 5_000)) continue;
+			if (resolveCurrentModel(it.model).value === n.model) {
+				claimed.add(i);
 				persisted = true;
 				break;
 			}
@@ -61,14 +69,7 @@ export function withModelNotices(
 		}
 		previousAnchor = idx;
 		if (persisted) continue;
-		after.set(idx, [...(after.get(idx) ?? []), n]);
+		slots.add(idx, n.ts, noticeItem(n));
 	}
-	if (after.size === 0) return items;
-	const out: TranscriptItem[] = [];
-	for (const n of after.get(-1) ?? []) out.push(noticeItem(n));
-	items.forEach((it, i) => {
-		out.push(it);
-		for (const n of after.get(i) ?? []) out.push(noticeItem(n));
-	});
-	return out;
+	return slots.merge();
 }

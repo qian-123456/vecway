@@ -4,7 +4,7 @@
  * file, no process. The real fork (`fork_session`) happens at the user's FIRST
  * SEND, computed at send time; the typed text is the only thing ever sent.
  *
- * The draft owns a synthetic id (`fork-draft:<uuid>`). The regular Composer and
+ * The draft owns a stable composer key per parent and pinned answer. Composer and
  * MessageList run against it; `sendPrompt` routes sends for that id through
  * {@link sendFromForkDraft}, which forks, swaps the view to the real session and
  * then sends the user's text there.
@@ -20,10 +20,16 @@ import { useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { tNow } from "../../stores/language";
+import { mergeFailedDraft } from "../chat/composerRelease";
+import { pruneChips, saveChip } from "../chat/slash/chip";
+import { transferDraft } from "./draftSession";
+import { FORK_DRAFT_PREFIX, forkDraftId, forkDraftPrefix } from "./forkDraftKey";
+import { hasComposerContent, usePendingSession } from "./pendingSession";
 
-const DRAFT_PREFIX = "fork-draft:";
+export const isForkDraftId = (id: string): boolean => id.startsWith(FORK_DRAFT_PREFIX);
 
-export const isForkDraftId = (id: string): boolean => id.startsWith(DRAFT_PREFIX);
+// Unlike the pane, the first-send operation outlives navigation.
+const creating = new Set<string>();
 
 export interface ForkDraft {
 	/** Synthetic session id used by the Composer / MessageList. */
@@ -66,21 +72,33 @@ function dropLive(id: string) {
 	});
 }
 
-function clearComposer(id: string) {
-	const c = useComposer.getState();
-	c.clearDraft(id);
-	c.clearImages(id);
-	c.clearFiles(id);
-	c.clearAnnotations(id);
-}
-
-/** Discard the draft (and its synthetic live/composer state). */
-export function closeForkDraft(): void {
+function dismissForkDraft(discard: boolean): void {
 	const draft = useForkDraft.getState().draft;
-	if (!draft) return;
+	if (!draft || (discard && draft.sending)) return;
 	useForkDraft.setState({ draft: null });
 	dropLive(draft.id);
-	clearComposer(draft.id);
+	if (discard) saveChip(draft.id, null);
+	if (discard || (!creating.has(draft.id) && !hasComposerContent(draft.id))) {
+		useComposer.getState().clearSession(draft.id);
+	}
+}
+
+/** Navigation releases the transcript, not the user's input. */
+export function hideForkDraft(): void {
+	dismissForkDraft(false);
+}
+
+/** Explicit discard, never called by navigation or an async completion. */
+export function closeForkDraft(): void {
+	dismissForkDraft(true);
+}
+
+/** Called together with composer pruning only after the catalog removal grace period. */
+export function pruneForkDrafts(parentIds: readonly string[]): void {
+	const draft = useForkDraft.getState().draft;
+	if (draft && parentIds.includes(draft.parentId)) hideForkDraft();
+	const prefixes = parentIds.map(forkDraftPrefix);
+	pruneChips((id) => isForkDraftId(id) && prefixes.some((prefix) => id.startsWith(prefix)));
 }
 
 /**
@@ -89,48 +107,53 @@ export function closeForkDraft(): void {
  * when the user sends. Creates nothing on the backend. Returns the draft id.
  */
 export function openForkDraft(parentId: string, entryId?: string | null): string {
-	closeForkDraft();
-	const id = `${DRAFT_PREFIX}${crypto.randomUUID()}`;
+	const id = forkDraftId(parentId, entryId);
+	const current = useForkDraft.getState().draft;
+	if (current?.id !== id) hideForkDraft();
+	const pending = usePendingSession.getState();
+	if (pending.selectedId) pending.select(null);
 	// Same placement as the new-session placeholder: session pane, nothing selected.
 	useUi.setState({ selectedSessionId: null, centerView: "session" });
-	useForkDraft.setState({
-		draft: { id, parentId, entryId: entryId || null, items: null, sending: false },
-	});
+	if (current?.id !== id) {
+		useForkDraft.setState({
+			draft: { id, parentId, entryId: entryId || null, items: null, sending: creating.has(id) },
+		});
+	}
 	useComposer.getState().focusComposer(id);
 	return id;
 }
 
-// Navigating away from the pane discards the draft (settings overlay keeps it).
+// A local draft and a fork both use a session pane with no real session selected.
 useUi.subscribe((s) => {
 	if (!useForkDraft.getState().draft) return;
-	if (s.selectedSessionId !== null || (s.centerView !== "session" && s.centerView !== "settings")) {
-		closeForkDraft();
+	if (s.selectedSessionId !== null || usePendingSession.getState().selectedId !== null ||
+		(s.centerView !== "session" && s.centerView !== "settings")) {
+		hideForkDraft();
 	}
 });
 
 /**
  * First send from a draft: show the typed message at once, fork the parent now,
  * swap the view to the new session, then send ONLY the typed text there.
- * `send(newSessionId)` performs the ordinary prompt send. Rejects (after
- * unwinding the local echo) when the fork cannot be created, so the composer
- * can restore the text; a failed send after creation is toasted and the text
- * is put back into the new session's composer.
+ * The composer releases the submitted input on echo. Retarget its retry to
+ * the real session after handoff; before that, errors belong to this draft.
  */
 export async function sendFromForkDraft(
 	draftId: string,
 	text: string,
-	opts: { images?: ImageAttachment[]; onEchoed?: () => void },
+	opts: { images?: ImageAttachment[]; onEchoed?: () => void; onHandoff?: (sessionId: string) => void },
 	send: (sessionId: string) => Promise<void>,
 ): Promise<void> {
 	const draft = useForkDraft.getState().draft;
 	if (!draft || draft.id !== draftId) throw new Error(tNow("sessions.forkDraftClosedError"));
 	if (draft.sending) throw new Error(tNow("sessions.forkDraftCreatingError"));
+	creating.add(draftId);
 	useForkDraft.setState({ draft: { ...draft, sending: true } });
-	useLive.getState().addUserEcho(draftId, text, opts.images);
-	opts.onEchoed?.();
 
 	let newId: string;
 	try {
+		useLive.getState().addUserEcho(draftId, text, opts.images);
+		opts.onEchoed?.();
 		const info = await forkSession(draft.parentId, draft.entryId ?? undefined);
 		newId = info.sessionId;
 		await useSessions.getState().load().catch(() => {});
@@ -143,27 +166,34 @@ export async function sendFromForkDraft(
 			if (cur.items) useLive.getState().setItems(draftId, cur.items, 0);
 		}
 		throw err;
+	} finally {
+		creating.delete(draftId);
 	}
 
-	const ui = useUi.getState();
-	const visible =
-		useForkDraft.getState().draft?.id === draftId &&
-		ui.selectedSessionId === null &&
-		(ui.centerView === "session" || ui.centerView === "settings");
-	closeForkDraft();
-	if (visible) useUi.getState().selectSession(newId);
+	// A parent `/fork text` command has no composer handoff: leave any
+	// parked, unpinned input alone. Slash commands inside a fork release later.
+	if (opts.onEchoed || opts.onHandoff) transferDraft(draftId, newId);
+	opts.onHandoff?.(newId);
+	if (useForkDraft.getState().draft?.id === draftId) {
+		hideForkDraft();
+		useUi.getState().selectSession(newId);
+	}
 	try {
 		await send(newId);
 	} catch (err) {
-		useComposer.getState().setDraft(newId, text);
+		if (opts.onHandoff) throw err;
+		// Non-composer sends have no restore callback. Keep later edits and ranges.
+		const composer = useComposer.getState();
+		const current = composer.drafts[newId] ?? "";
+		composer.setDraft(newId, mergeFailedDraft(text, current, 0, 0), undefined, 0, { start: 0, end: 0 });
 		toast.error(tNow("sessions.sendFailed", { error: errMsg(err) }));
 	}
 }
 
 /**
  * `/fork <text>`: the user already spoke, so fork now and send that text. The
- * draft is shown for the moment it takes; on failure it is discarded and the
- * view returns to the parent.
+ * draft is shown for the moment it takes; on failure return to the parent
+ * only if this operation still owns the pane.
  */
 export async function forkAndSend(
 	parentId: string,
@@ -174,8 +204,11 @@ export async function forkAndSend(
 	try {
 		await sendFromForkDraft(id, text, {}, send);
 	} catch (err) {
-		closeForkDraft();
-		useUi.getState().selectSession(parentId);
+		const current = useForkDraft.getState().draft;
+		if (current?.id === id && !current.sending) {
+			hideForkDraft();
+			useUi.getState().selectSession(parentId);
+		}
 		throw err;
 	}
 }
@@ -193,20 +226,25 @@ export function isParentBusy(parentId: string): boolean {
 
 /**
  * Fork entry point (answer-footer icon, `/fork` without text). Decided at click
- * time: an idle parent is forked IMMEDIATELY (no prompt is sent; the new real
- * session opens with an empty focused composer); a running parent opens the
- * lazy draft and forks at the user's first send. `entryId` pins an answer.
+ * time: resume a saved draft even when the parent has since become idle.
+ * Otherwise only a busy parent waits for first send; idle forks immediately.
  */
 export async function startFork(parentId: string, entryId?: string | null): Promise<void> {
-	if (isParentBusy(parentId)) {
+	const id = forkDraftId(parentId, entryId);
+	if (isParentBusy(parentId) || creating.has(id) || hasComposerContent(id)) {
 		openForkDraft(parentId, entryId);
 		return;
 	}
+	const ui = useUi.getState();
+	const pendingId = usePendingSession.getState().selectedId;
+	const activeDraft = useForkDraft.getState().draft;
 	try {
 		const info = await forkSession(parentId, entryId || undefined);
 		await useSessions.getState().load().catch(() => {});
-		closeForkDraft();
-		useUi.getState().selectSession(info.sessionId);
+		const current = useUi.getState();
+		if (current.selectedSessionId !== ui.selectedSessionId || current.centerView !== ui.centerView ||
+			usePendingSession.getState().selectedId !== pendingId || useForkDraft.getState().draft !== activeDraft) return;
+		current.selectSession(info.sessionId);
 		useComposer.getState().focusComposer(info.sessionId);
 	} catch (err) {
 		toast.error(tNow("sessions.createForkFailed", { error: errMsg(err) }));

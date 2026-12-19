@@ -1214,9 +1214,8 @@ async fn navigate_tree<B: Backend>(
     ))
 }
 
-/// `GET /sessions/{id}/tree` → upstream `get_tree` data verbatim
-/// (`{tree, leafId}`), so clients can filter the transcript to the
-/// root→leaf path.
+/// `GET /sessions/{id}/tree` → `{tree: [{id, parentId}], leafId}` for all
+/// branches, including hidden entries needed to walk the root→leaf path.
 async fn session_tree<B: Backend>(
     State(ctx): State<Arc<Ctx<B>>>,
     Path(id): Path<String>,

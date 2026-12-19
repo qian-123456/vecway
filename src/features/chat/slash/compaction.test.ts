@@ -110,13 +110,44 @@ describe("compaction", () => {
 		await Promise.resolve();
 		expect(isCompacting("s6")).toBe(true);
 
-		await cancelCompaction("s6", { rpcSend });
+		const abort = cancelCompaction("s6", { rpcSend });
+		expect(rows("s6")).toEqual([]);
+		await abort;
 		gate.resolve();
 		const result = await task;
 		expect(result).toBe("failed");
 		expect(isCompacting("s6")).toBe(false);
 		expect(sent).toContain("abort");
-		expect(rows("s6")[0]).toMatchObject({ status: "error", detail: "上下文压缩已取消" });
+		expect(rows("s6")).toEqual([]);
+	});
+
+	it("cancels before startup without dispatching a late compact or clearing a new run", async () => {
+		const sessionId = "cancel-startup";
+		const ready = deferred<void>();
+		const gate = deferred<void>();
+		const send = vi.fn(async () => ({}));
+		const first = runCompaction({ sessionId, ensureAlive: () => ready.promise, rpcSend: send, errorText: String });
+		const abort = cancelCompaction(sessionId, { rpcSend: async () => ({}) });
+		const second = runCompaction({ sessionId, rpcSend: () => gate.promise, errorText: String });
+		await abort;
+		ready.resolve();
+		await first;
+		expect(send).not.toHaveBeenCalled();
+		expect(isCompacting(sessionId)).toBe(true);
+		expect(rows(sessionId).map((r) => r.status)).toEqual(["running"]);
+		gate.resolve();
+		expect(await second).toBe("done");
+	});
+
+	it("successful retry removes only its source failure", async () => {
+		const sessionId = "retry";
+		const store = useLive.getState();
+		const id = store.beginFlowNotice(sessionId, "compaction");
+		store.finishFlowNotice(sessionId, id, { status: "error", detail: "rate limit" });
+		const other = store.beginFlowNotice(sessionId, "handoff");
+		store.finishFlowNotice(sessionId, other, { status: "error", detail: "handoff error" });
+		await runCompaction({ sessionId, retryOf: id, rpcSend: async () => ({}), errorText: String });
+		expect(rows(sessionId)).toMatchObject([{ id: other, status: "error" }, { kind: "compaction", status: "done" }]);
 	});
 
 	it("defaults timeoutMs to 15 minutes (aligned with backend LONG_CMD_TIMEOUT)", () => {

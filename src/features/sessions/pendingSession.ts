@@ -44,7 +44,7 @@ interface PendingState {
 }
 
 /** Composer content of a draft id: text, attachments, quotes, chip or plan mode. */
-function hasComposerContent(id: string): boolean {
+export function hasComposerContent(id: string): boolean {
 	const c = useComposer.getState();
 	return Boolean(
 		(c.drafts[id] ?? "").trim() ||
@@ -112,6 +112,7 @@ export function draftMeta(draft: LocalDraft): SessionMeta {
 function matches(d: LocalDraft, opts: CreateSessionOpts): boolean {
 	return d.cwd === opts.cwd && d.mode === (opts.mode ?? "code") &&
 		d.groupId === (opts.groupId ?? null) &&
+		(!opts.automationMode || (d.opts.workspaceId ?? null) === (opts.workspaceId ?? null)) &&
 		(d.opts.model ?? null) === (opts.model ?? null) &&
 		(d.opts.appendSystemPrompt ?? null) === (opts.appendSystemPrompt ?? null) &&
 		Boolean(d.opts.automationMode) === Boolean(opts.automationMode);

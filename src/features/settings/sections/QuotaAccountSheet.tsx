@@ -1,5 +1,5 @@
 /**
- * Slide-over sheet listing every bound account of a multi-account quota provider.
+ * Dialog listing every bound account of a multi-account quota provider.
  */
 import { CheckCircle2, Clock, LogIn, LogOut, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -15,18 +15,23 @@ import { oauthLoginProviders, oauthLogout } from "../../../lib/ipc";
 import { confirmDialog, errMsg } from "../../../lib/dialogs";
 import { toast } from "../../../lib/toast";
 import { OauthLoginDialog } from "../../providers/OauthLoginDialog";
-import { Button, Chip, IconButton } from "../ui";
+import { Button, IconButton } from "../ui";
 import { ProviderBrandLogo } from "./ProviderBrandLogo";
 import {
 	type ProviderBrandConfig,
 	dedupeLimits,
-	formatLimitStatus,
 	formatRelativeTime,
 	limitIsExhausted,
 	localizeQuotaLabel,
+	quotaAccountDetails,
+	quotaAccountIdentity,
+	quotaAmounts,
+	quotaBalance,
 	quotaLimitKey,
+	quotaResetText,
 	quotaWindowDuration,
 } from "./quotaHelpers";
+import { QuotaResetInventory, QuotaResets } from "./QuotaResets";
 
 export interface AccountSheetProvider {
 	providerId: string;
@@ -47,20 +52,6 @@ export interface QuotaAccountSheetProps {
 	onRefresh: () => Promise<void> | void;
 }
 
-/** Used percentage (0–100) of a single limit, for percent and absolute units. */
-export function limitUsedPct(lim: OmpUsageLimit): number {
-	const a = lim.amount;
-	const pct =
-		a.unit === "percent"
-			? (a.used ?? (a.usedFraction != null ? a.usedFraction * 100 : 0))
-			: a.usedFraction != null
-				? a.usedFraction * 100
-				: a.limit
-					? ((a.used ?? 0) / a.limit) * 100
-					: 0;
-	return Math.min(100, Math.max(0, pct));
-}
-
 const STATUS_TEXT_CLASS = {
 	rose: "text-[var(--status-error)] font-semibold",
 	amber: "text-[var(--status-warning)] font-semibold",
@@ -78,7 +69,7 @@ export function QuotaBar({
 	title,
 }: {
 	label: string;
-	usedPct: number;
+	usedPct: number | null;
 	/** Short right-aligned value, e.g. "已用 49.0%". */
 	statusText: string;
 	/** Muted line under the bar (reset countdown, pool remainder). */
@@ -89,62 +80,75 @@ export function QuotaBar({
 }) {
 	const fill =
 		tone === "rose" ? "var(--status-error)" : tone === "amber" ? "var(--status-warning)" : brandColor;
-	const clampedPct = Number.isFinite(usedPct) ? Math.min(100, Math.max(0, usedPct)) : 0;
-	const fillWidthPct = clampedPct > 0 ? Math.max(1.5, clampedPct) : 0;
+	const fillWidthPct = usedPct !== null && usedPct > 0 ? Math.min(100, Math.max(1.5, usedPct)) : 0;
 	return (
 		<div className="space-y-1.5" title={title}>
-			<div className="flex items-baseline justify-between gap-3 text-xs">
+			<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
 				<span className="min-w-0 break-words font-medium text-[var(--text)]">{label}</span>
-				<span
-					className={`shrink-0 whitespace-nowrap font-mono text-[11px] ${STATUS_TEXT_CLASS[tone]}`}
-				>
-					{statusText}
-				</span>
+				{statusText && (
+					<span className={`max-w-full text-right tabular-nums text-[11px] [overflow-wrap:anywhere] ${STATUS_TEXT_CLASS[tone]}`}>
+						{statusText}
+					</span>
+				)}
 			</div>
-			<div className="h-1 w-full overflow-hidden rounded-full bg-[var(--track-bg)]">
-				{fillWidthPct > 0 ? (
-					<div
-						className="h-full rounded-full transition-colors duration-200"
-						style={{ width: `${fillWidthPct}%`, backgroundColor: fill }}
-					/>
-				) : null}
-			</div>
+			{usedPct !== null && (
+				<div aria-hidden="true" className="h-1 w-full overflow-hidden rounded-full bg-[var(--track-bg)]">
+					{fillWidthPct > 0 && (
+						<div
+							className="h-full rounded-full transition-colors duration-200"
+							style={{ width: `${fillWidthPct}%`, backgroundColor: fill }}
+						/>
+					)}
+				</div>
+			)}
 			{caption ? (
-				<div className="text-right text-[11px] text-[var(--text-dim)]">{caption}</div>
+				<div className="text-right text-[11px] text-[var(--text-dim)] [overflow-wrap:anywhere]">{caption}</div>
 			) : null}
 		</div>
 	);
 }
 
-export function LimitBar({
-	lim,
-	now,
-	brandColor,
-}: {
-	lim: OmpUsageLimit;
-	now: number;
-	brandColor: string;
-}) {
+function AccountLimitRow({ lim, now }: { lim: OmpUsageLimit; now: number }) {
 	const { t } = useT();
-	const usedPct = limitUsedPct(lim);
-	const status = formatLimitStatus(usedPct, lim.window?.resetsAt ?? null, now, limitIsExhausted(lim, usedPct));
-	const reset = status.resetText ? t("quota.sheet.resetSuffix", { text: status.resetText }) : "";
-	const title = t("quota.sheet.titlePercent", {
-		used: usedPct.toFixed(1),
-		remaining: (100 - usedPct).toFixed(1),
-		accountInfo: "",
-		reset,
-	});
+	const { usedPct, statusText, remainingText } = quotaAmounts(lim);
+	const exhausted = limitIsExhausted(lim, usedPct);
+	const showExhaustion = exhausted && lim.window?.id !== "retry-after";
+	const color = exhausted
+		? "var(--status-error)"
+		: (usedPct !== null && usedPct >= 80) || lim.status === "warning"
+			? "var(--status-warning)"
+			: "var(--status-success)";
+	const resetText = quotaResetText(lim.window, now, exhausted, true);
+	const fillWidthPct = usedPct !== null && usedPct > 0 ? Math.min(100, Math.max(1.5, usedPct)) : 0;
+	const usedText = statusText || (!remainingText && !exhausted ? t("quota.sheet.noUsageData") : null);
 	return (
-		<QuotaBar
-			label={localizeQuotaLabel(lim.label)}
-			usedPct={usedPct}
-			statusText={status.usedText}
-			caption={status.resetText}
-			tone={status.color}
-			brandColor={brandColor}
-			title={title}
-		/>
+		<li
+			className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] [overflow-wrap:anywhere]"
+			title={[usedText, remainingText, resetText].filter(Boolean).join(" · ")}
+		>
+			<span className="max-w-full text-xs font-medium text-[var(--text)]">
+				{localizeQuotaLabel(lim.label)}
+			</span>
+			{(usedPct !== null || usedText) && (
+				<span className="inline-flex max-w-full items-center gap-1.5">
+					{usedPct !== null && (
+						<span aria-hidden="true" className="h-1 w-10 shrink-0 overflow-hidden rounded-full bg-[var(--track-bg)]">
+							{fillWidthPct > 0 && (
+								<span className="block h-full rounded-full" style={{ width: `${fillWidthPct}%`, backgroundColor: color }} />
+							)}
+						</span>
+					)}
+					{usedText && <span className="min-w-0 tabular-nums text-[var(--text-muted)]" style={exhausted && !showExhaustion ? { color } : undefined}>{usedText}</span>}
+				</span>
+			)}
+			{showExhaustion && (
+				<span className="max-w-full font-medium" style={{ color }}>{t("quota.helpers.exhaustedBadge")}</span>
+			)}
+			{remainingText && <span className="max-w-full tabular-nums text-[var(--text-dim)]">{remainingText}</span>}
+			{resetText && (
+				<span className="max-w-full tabular-nums text-[var(--text-dim)]">{resetText}</span>
+			)}
+		</li>
 	);
 }
 
@@ -183,6 +187,7 @@ export function QuotaAccountSheet({
 
 	if (!isOpen || !provider) return null;
 
+	const providerId = provider.providerId;
 	const { brand } = provider;
 	const totalAccounts = provider.reports.length + provider.unmetered.length;
 	const latestFetchedAt = provider.reports.reduce<number | null>(
@@ -190,6 +195,50 @@ export function QuotaAccountSheet({
 		null,
 	);
 	const canRelogin = oauthIds.has(provider.providerId);
+	const selectors = [...provider.reports.map((r) => r.metadata), ...provider.unmetered];
+	const reportIdentities = provider.reports.map(quotaAccountIdentity);
+	const identities = [...reportIdentities, ...provider.unmetered];
+	// A credential mentioned by an aggregate is not unique to any displayed row
+	// that also references it. Never fall back to a descriptive identity.
+	const credentialRefs = new Map<number, number>();
+	for (const identity of selectors) {
+		const id = identity?.credentialId;
+		const members = Array.isArray(identity?.credentialIds) ? identity.credentialIds : undefined;
+		if (id !== undefined && !members?.includes(id)) credentialRefs.set(id, (credentialRefs.get(id) ?? 0) + 1);
+		if (members) {
+			for (const member of new Set(members)) credentialRefs.set(member, (credentialRefs.get(member) ?? 0) + 1);
+		}
+	}
+	function uniqueCredentialId(identity?: { credentialId?: number; credentialIds?: number[] }) {
+		const id = identity?.credentialId;
+		const members = identity?.credentialIds;
+		if (members !== undefined && (!Array.isArray(members) || members.length !== 1 || members[0] !== id)) return undefined;
+		return id !== undefined && Number.isSafeInteger(id) && id > 0 && credentialRefs.get(id) === 1 ? id : undefined;
+	}
+	function logoutSelector(identity: { email?: string; accountId?: string } | undefined): { email?: string; accountId?: string } | null {
+		// Do not offer per-account sign-out for ambiguous displayed identities.
+		// The native command also checks the entire credential store for uniqueness.
+		const email = identity?.email?.trim();
+		const emailKey = email?.toLowerCase();
+		const accountId = identity?.accountId?.trim();
+		if (!email && !accountId) return null;
+		let emailMatches = 0;
+		let accountMatches = 0;
+		let pairMatches = 0;
+		for (const selector of selectors) {
+			const sameEmail = emailKey !== undefined && selector?.email?.trim().toLowerCase() === emailKey;
+			const sameAccount = accountId !== undefined && selector?.accountId?.trim() === accountId;
+			if (sameEmail) emailMatches++;
+			if (sameAccount) accountMatches++;
+			if (sameEmail && sameAccount) pairMatches++;
+		}
+		// OMP stores email first for org-scoped providers, account ID first otherwise.
+		const emailFirst = ["anthropic", "openai-codex", "devin", "factory-droid"].includes(providerId);
+		if (emailFirst && emailMatches === 1) return { email };
+		if (accountMatches === 1) return { accountId };
+		if (emailMatches === 1) return { email };
+		return pairMatches === 1 ? { email, accountId } : null;
+	}
 	const handleLogout = async (
 		accountKey: string,
 		label: string,
@@ -248,7 +297,7 @@ export function QuotaAccountSheet({
 
 	return createPortal(
 		<div
-			className="apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-6"
+			className="apple-modal-backdrop fixed inset-0 z-(--z-modal) flex items-center justify-center bg-[var(--overlay)] p-3 sm:p-6"
 			onMouseDown={(e) => {
 				backdropPressedRef.current = e.target === e.currentTarget;
 			}}
@@ -263,10 +312,10 @@ export function QuotaAccountSheet({
 				role="dialog"
 				aria-modal="true"
 				aria-label={t("quota.sheet.dialogAria", { brand: brand.name })}
-				className="apple-modal-panel apple-modal-surface flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl hairline shadow-apple-modal"
+				className="apple-modal-panel apple-modal-surface flex max-h-[85vh] w-full max-w-[42.5rem] flex-col overflow-hidden rounded-2xl hairline shadow-apple-modal"
 				onClick={(e) => e.stopPropagation()}
 			>
-				<div className="flex items-center justify-between gap-3 border-b border-[var(--border-divider)] px-4 py-3.5">
+				<div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-divider)] px-4 py-3 sm:px-5">
 					<div className="flex min-w-0 items-center gap-3">
 						<div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-divider)] bg-[var(--well-bg)]">
 							<ProviderBrandLogo
@@ -277,13 +326,11 @@ export function QuotaAccountSheet({
 							/>
 						</div>
 						<div className="min-w-0">
-							<div className="flex items-center gap-2">
-								<span className="truncate text-sm font-semibold text-[var(--text)]">
+							<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+								<span className="min-w-0 text-sm font-semibold text-[var(--text)] [overflow-wrap:anywhere]">
 									{brand.name}
 								</span>
-								<span
-									className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${brand.badgeClass}`}
-								>
+								<span className="min-w-0 text-[11px] font-medium text-[var(--text-muted)] [overflow-wrap:anywhere]">
 									{brand.badge}
 								</span>
 							</div>
@@ -295,136 +342,143 @@ export function QuotaAccountSheet({
 					<IconButton icon={X} label={t("quota.sheet.closeAria")} onClick={onClose} />
 				</div>
 
-				<div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+				<div className="@container min-h-0 flex-1 overflow-y-auto px-4 sm:px-5">
+				<QuotaResetInventory key={providerId} providerId={providerId} reportSnapshot={provider} onRefresh={onRefresh}>
+				<ul role="list" className="divide-y divide-[var(--border-divider)]">
 					{provider.reports.map((report, idx) => {
 						const meta = report.metadata;
 						const limits = dedupeLimits(report.limits ?? []).sort((a, b) =>
 							(quotaWindowDuration(a) ?? Number.MAX_VALUE) - (quotaWindowDuration(b) ?? Number.MAX_VALUE));
-						const credits = report.resetCredits?.availableCount ?? 0;
-						const accountKey = meta?.email || meta?.accountId || `report-${idx}`;
-						const label = meta?.email || meta?.accountId || t("quota.sheet.primaryAccount");
+						const identity = reportIdentities[idx];
+						const account = quotaAccountDetails(providerId, identity, meta, { identities, index: idx });
+						const id = meta?.credentialId;
+						const credentialId = report.provider === providerId ? uniqueCredentialId(meta) : undefined;
+						const accountKey = id !== undefined && credentialRefs.get(id) === 1 ? `credential-${id}`
+							: JSON.stringify(["report", identity.email, identity.accountId, identity.orgId, identity.projectId, idx]);
+						const label = account.label || t("quota.sheet.connectedAccount", { brand: brand.name });
+						const actionLabel = account.qualifier ? `${label} · ${account.qualifier}` : label;
+						const selector = (meta?.credentialIds?.length ?? 0) > 1 ? null : logoutSelector(meta);
+						const balance = quotaBalance(meta?.overageBalanceUsd);
 						return (
-							<div
-								key={accountKey}
-								className="space-y-2.5 rounded-xl border border-[var(--border-divider)] bg-[var(--well-bg)] p-3.5"
-							>
-								<div className="flex items-start justify-between gap-3">
-									<div className="min-w-0 flex-1">
-										<div className="flex flex-wrap items-center gap-2">
-											<span
-												className="break-all text-xs font-semibold text-[var(--text)]"
-												title={meta?.email || meta?.accountId || undefined}
-											>
-												{label}
+							<li key={accountKey} className="space-y-1.5 py-2.5">
+								<div className="flex items-start gap-3">
+									<div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-1 text-[11px] text-[var(--text-dim)] [overflow-wrap:anywhere]">
+										<span className="max-w-full text-xs font-semibold text-[var(--text)]">
+											{label}
+										</span>
+										{account.plan && (
+											<span className="max-w-full font-medium text-[var(--text-muted)]">
+												{t(account.planAtLogin ? "quota.sheet.planAtLogin" : "quota.sheet.planName", { name: account.plan })}
 											</span>
-											{meta?.planType && <Chip>{meta.planType}</Chip>}
-										</div>
-										{meta?.orgName && (
-											<div className="mt-0.5 break-words text-xs text-[var(--text-dim)]">
-												{t("quota.sheet.organizationName", { name: meta.orgName })}
-											</div>
 										)}
-									</div>
-									<div className="flex shrink-0 items-center gap-2.5">
-										<div className="flex flex-col items-end gap-0.5 text-[11px] text-[var(--text-dim)]">
-											<span className="flex items-center gap-1 font-mono">
-												<Clock className="h-2.5 w-2.5" />
-												{formatRelativeTime(report.fetchedAt, now)}
+										{account.qualifier && <span className="max-w-full select-text">{account.qualifier}</span>}
+										{report.fetchedAt !== latestFetchedAt && (
+											<span className="inline-flex max-w-full items-center gap-1 tabular-nums">
+												<Clock aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
+												<span className="min-w-0">{formatRelativeTime(report.fetchedAt, now)}</span>
 											</span>
-											{credits > 0 && (
-												<span className="font-semibold text-[var(--accent)]">
-													{t("quota.sheet.creditsCount", { count: credits })}
-												</span>
-											)}
-											{meta?.overageBalanceUsd != null && (
-												<span className="text-[var(--text-muted)]">
-													{t("quota.sheet.overageBalance", { amount: meta.overageBalanceUsd.toFixed(2) })}
-												</span>
-											)}
-										</div>
+										)}
+										{balance && (
+											<span className="max-w-full tabular-nums text-[var(--text-muted)]">
+												{balance}
+											</span>
+										)}
+										{!selector && <span>{t("quota.sheet.accountLogoutUnknown")}</span>}
+									</div>
+									{selector && (
 										<Button
-											variant="danger"
+											variant="ghost"
 											size="sm"
 											icon={LogOut}
-											className="whitespace-nowrap"
+											className="shrink-0"
 											loading={loggingOutKey === accountKey}
 											disabled={loggingOutKey !== null}
-											onClick={() =>
-												void handleLogout(
-													accountKey,
-													label,
-													meta?.email,
-													meta?.accountId,
-												)
-											}
+											onClick={() => void handleLogout(accountKey, actionLabel, selector.email, selector.accountId)}
 										>
 											{t("quota.sheet.logout")}
 										</Button>
-									</div>
+									)}
 								</div>
-								{limits.length > 0 ? (
-									<div className="space-y-2.5">
-										{limits.map((lim) => (
-											<LimitBar
-												key={quotaLimitKey(lim)}
-												lim={lim}
-												now={now}
-												brandColor={brand.progressColor}
-											/>
-										))}
-									</div>
-								) : (
-									<div className="text-xs text-[var(--text-dim)]">{t("quota.sheet.noWindowLimit")}</div>
-								)}
-							</div>
+								<QuotaResets rowKey={accountKey} credentialId={credentialId} identity={identity} label={actionLabel}
+									reportStock={report.resetCredits} reportFetchedAt={report.fetchedAt}
+									resetOutcomeUnknown={report.resetOutcomeUnknown}
+									renderSummary={(entry) => {
+										if (limits.length === 0) return <>
+											<div className="text-xs text-[var(--text-dim)]">{t("quota.sheet.connectedNoQuota")}</div>
+											{entry}
+										</>;
+										const hasOpenSlot = limits.length % 2 === 1;
+										return <>
+											<ul role="list" className="grid grid-cols-1 items-start gap-x-5 gap-y-1 @min-[29.25rem]:grid-cols-2">
+												{limits.map((lim) => (
+													<AccountLimitRow key={quotaLimitKey(lim)} lim={lim} now={now} />
+												))}
+												{hasOpenSlot && entry && <li className="min-w-0">{entry}</li>}
+											</ul>
+											{!hasOpenSlot && entry}
+										</>;
+									}}
+								/>
+							</li>
 						);
 					})}
 
 					{provider.unmetered.map((u, idx) => {
-						const accountKey = `unmetered-${u.enterpriseUrl || idx}`;
-						const label = u.enterpriseUrl || t("quota.sheet.connectedAccount", { brand: brand.name });
+						const account = quotaAccountDetails(providerId, u, undefined, { identities, index: provider.reports.length + idx });
+						const credentialId = u.provider === providerId ? uniqueCredentialId(u) : undefined;
+						const accountKey = credentialId !== undefined ? `unreported-credential-${credentialId}`
+							: JSON.stringify(["unreported", u.email, u.accountId, u.orgId, u.projectId, u.enterpriseUrl, idx]);
+						const label = account.label || t("quota.sheet.connectedAccount", { brand: brand.name });
+						const actionLabel = account.qualifier ? `${label} · ${account.qualifier}` : label;
+						const selector = u.type === "api_key" ? null : logoutSelector(u);
 						return (
-							<div
-								key={accountKey}
-								className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-divider)] bg-[var(--well-bg)] p-3.5 text-xs"
-							>
-								<span className="min-w-0 break-all font-medium text-[var(--text)]" title={u.enterpriseUrl}>
-									{label}
-								</span>
-								<span className="flex shrink-0 items-center gap-2 text-xs text-[var(--text-dim)]">
-									<span className="flex items-center gap-1 whitespace-nowrap">
-										<CheckCircle2 className="h-3 w-3" />
-										{t("quota.sheet.connectedNoQuota")}
-									</span>
-									<Button
-										variant="danger"
-										size="sm"
-										icon={LogOut}
-										className="whitespace-nowrap"
-										loading={loggingOutKey === accountKey}
-										disabled={loggingOutKey !== null}
-										onClick={() => void handleLogout(accountKey, label, null, null)}
-									>
-										{t("quota.sheet.logout")}
-									</Button>
-								</span>
-							</div>
+							<li key={accountKey} className="space-y-1.5 py-2.5">
+								<div className="flex items-start gap-3">
+									<div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-1 [overflow-wrap:anywhere]">
+										<span className="max-w-full text-xs font-semibold text-[var(--text)]">
+											{label}
+										</span>
+										{account.plan && (
+											<span className="max-w-full text-[11px] text-[var(--text-muted)]">{t(account.planAtLogin ? "quota.sheet.planAtLogin" : "quota.sheet.planName", { name: account.plan })}</span>
+										)}
+										{account.qualifier && <span className="max-w-full select-text text-[11px] text-[var(--text-dim)]">{account.qualifier}</span>}
+										<span className="inline-flex max-w-full items-center gap-1 text-[11px] text-[var(--text-dim)]">
+											{u.usageAuthRejected === undefined && <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />}
+											<span className="min-w-0">{t(u.usageAuthRejected === undefined ? "quota.sheet.connectedNoQuota" : "quota.sheet.usageAuthRejected")}</span>
+										</span>
+										{!selector && u.type !== "api_key" && (
+											<span className="text-[11px] text-[var(--text-dim)]">{t("quota.sheet.accountLogoutUnknown")}</span>
+										)}
+									</div>
+									{selector && (
+										<Button
+											variant="ghost"
+											size="sm"
+											icon={LogOut}
+											className="shrink-0"
+											loading={loggingOutKey === accountKey}
+											disabled={loggingOutKey !== null}
+											onClick={() => void handleLogout(accountKey, actionLabel, selector.email, selector.accountId)}
+										>
+											{t("quota.sheet.logout")}
+										</Button>
+									)}
+								</div>
+								{u.type !== "api_key" && u.usageAuthRejected === undefined && <QuotaResets rowKey={accountKey} credentialId={credentialId} identity={u} label={actionLabel}
+									resetOutcomeUnknown={u.resetOutcomeUnknown} />}
+							</li>
 						);
 					})}
+				</ul>
+				</QuotaResetInventory>
 				</div>
 
-				<div className="space-y-2 border-t border-[var(--border-divider)] px-4 py-3">
+				<div className="shrink-0 space-y-2 border-t border-[var(--border-divider)] px-4 py-3 sm:px-5">
 					{error ? (
-						<pre className="w-full select-text whitespace-pre-wrap break-words rounded-md border border-[var(--status-error)] p-2 text-xs text-[var(--status-error)]">
+						<pre role="alert" tabIndex={0} className="max-h-[25vh] select-text overflow-y-auto whitespace-pre-wrap text-xs text-[var(--status-error)] [overflow-wrap:anywhere]">
 							{t("quota.sheet.refreshFailed", { error })}
 						</pre>
 					) : null}
-					<div className="flex items-center gap-1 text-xs text-[var(--text-dim)]">
-						<Clock className="h-3 w-3" />
-						{latestFetchedAt != null
-							? t("quota.sheet.updatedAt", { time: formatRelativeTime(latestFetchedAt, now) })
-							: t("quota.sheet.noUsageData")}
-					</div>
 					<div className="flex flex-wrap items-center gap-2">
 						<Button
 							variant="primary"
@@ -447,10 +501,18 @@ export function QuotaAccountSheet({
 								{totalAccounts > 0 ? t("quota.sheet.addAccount") : t("quota.sheet.loginAccount")}
 							</Button>
 						)}
+						<span className="inline-flex max-w-full items-center gap-1 text-[11px] text-[var(--text-dim)]">
+							<Clock aria-hidden="true" className="h-3 w-3 shrink-0" />
+							<span className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
+								{latestFetchedAt != null
+									? t("quota.sheet.updatedAt", { time: formatRelativeTime(latestFetchedAt, now) })
+									: t("quota.sheet.noUsageData")}
+							</span>
+						</span>
 						<Button
 							variant="danger"
 							size="sm"
-							className="whitespace-nowrap"
+							className="ms-auto"
 							loading={loggingOutKey === "all"}
 							disabled={loggingOutKey !== null}
 							onClick={() => void handleLogoutAll()}

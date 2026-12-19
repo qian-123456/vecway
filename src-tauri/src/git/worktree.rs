@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::Instant;
 
 use super::cmd::{git, git_ok};
 use crate::contracts::WorktreeInfo;
@@ -115,11 +117,12 @@ pub fn slugify(name: &str) -> String {
     out.strip_suffix(".lock").unwrap_or(out).to_string()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WtEntry {
     pub path: String,
     pub head: String,
     pub branch: Option<String>,
+    #[serde(skip)]
     pub bare: bool,
 }
 
@@ -161,22 +164,43 @@ pub fn parse_worktree_list(raw: &[u8]) -> Vec<WtEntry> {
 }
 
 pub fn list_entries(repo: &Path) -> Result<Vec<WtEntry>, String> {
-    let out = git_ok(repo, &["worktree", "list", "--porcelain", "-z"])?;
-    Ok(parse_worktree_list(out.as_bytes()))
+    let out = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    if !out.ok() {
+        return Err(out.err_msg());
+    }
+    Ok(parse_worktree_list(&out.stdout))
 }
 
-/// Number of uncommitted changes (tracked or untracked) in a worktree.
-pub fn dirty_count(path: &Path) -> u32 {
-    git(path, &["status", "--porcelain", "-z"])
-        .ok()
-        .filter(|o| o.ok())
-        .map(|o| porcelain_z_entries(&o.stdout))
-        .unwrap_or(0)
+/// The lightweight list used for terminal scope and branch selection. Never
+/// expose unknown dirty/progress fields as zero to a cleanup or merge caller.
+pub(super) fn list_refs(repo: &Path) -> Result<Vec<WtEntry>, String> {
+    let mut entries = list_entries(repo)?;
+    entries.retain(|e| !e.bare);
+    for entry in &mut entries {
+        entry.path = canon(Path::new(&entry.path)).to_string_lossy().into_owned();
+    }
+    Ok(entries)
 }
 
-/// Whether a worktree has uncommitted changes (tracked or untracked).
-pub fn is_dirty(path: &Path) -> bool {
-    dirty_count(path) > 0
+fn dirty_count(path: &Path) -> Result<u32, String> {
+    let out = git(path, &["status", "--porcelain", "-z"])?;
+    if !out.ok() {
+        return Err(out.err_msg());
+    }
+    Ok(porcelain_z_entries(&out.stdout))
+}
+
+/// Share only overlapping status processes. A later refresh (including after
+/// an edit that didn't move HEAD or touch the index) must inspect disk again.
+fn listed_dirty_count(path: &Path) -> u32 {
+    type Flights = HashMap<PathBuf, Arc<OnceLock<u32>>>;
+    static RUNNING: LazyLock<parking_lot::Mutex<Flights>> = LazyLock::new(Default::default);
+    let flight = RUNNING.lock().entry(path.to_owned()).or_default().clone();
+    *flight.get_or_init(|| {
+        let count = dirty_count(path).unwrap_or_default();
+        RUNNING.lock().remove(path);
+        count
+    })
 }
 
 /// Count entries in `git status --porcelain -z` output. Renames/copies carry
@@ -229,66 +253,115 @@ pub fn sessions_for_path(
     sessions_for_canon(path, all_paths, &canon_sessions)
 }
 
-/// Session cwds repeat on every `list` call and number in the thousands, so
-/// successful canonicalizations are memoized (failures are not: the dir may
-/// appear later). Bounded so a long-lived process cannot grow it forever.
-fn canon_cwd_cached(cwd: &str) -> PathBuf {
-    static CACHE: std::sync::OnceLock<parking_lot::Mutex<HashMap<String, PathBuf>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(p) = cache.lock().get(cwd) {
-        return p.clone();
+pub(super) fn record_list_phase(phase: &'static str, start: Instant) {
+    let elapsed = start.elapsed();
+    if elapsed.as_millis() >= 500 {
+        crate::diagnostics::record_slow_phase("git_list_worktrees", phase, elapsed);
     }
-    match std::fs::canonicalize(cwd) {
-        Ok(p) => {
-            let mut c = cache.lock();
-            if c.len() >= 8192 {
-                c.clear();
-            }
-            c.insert(cwd.to_string(), p.clone());
-            p
+}
+
+fn row(entry: WtEntry) -> WorktreeInfo {
+    WorktreeInfo {
+        path: entry.path,
+        branch: entry.branch,
+        head: entry.head,
+        ..Default::default()
+    }
+}
+
+/// Resolve each distinct cwd once per snapshot, not once per worktree. Walking
+/// ancestors preserves deepest ownership and the catalog's session order.
+fn assign_sessions(rows: &mut [WorktreeInfo], sessions: &[(String, String)]) {
+    if sessions.is_empty() {
+        return;
+    }
+    let mut roots: HashMap<&Path, &mut Vec<String>> = rows
+        .iter_mut()
+        .map(|w| (Path::new(&w.path), &mut w.session_ids))
+        .collect();
+    let mut owners = HashMap::new();
+    for (id, cwd) in sessions {
+        let owner = owners.entry(cwd).or_insert_with(|| {
+            canon(Path::new(cwd))
+                .ancestors()
+                .find_map(|p| roots.get_key_value(p).map(|(&root, _)| root))
+        });
+        if let Some(root) = *owner {
+            roots.get_mut(root).unwrap().push(id.clone());
         }
-        Err(_) => PathBuf::from(cwd),
     }
+}
+
+fn fill_progress(repo: &Path, rows: &mut [WorktreeInfo]) {
+    if rows.is_empty() {
+        return;
+    }
+    let Some((branch, base)) = super::history::local_base_commit(repo) else {
+        return;
+    };
+    let mut counts = HashMap::new();
+    for wt in rows {
+        if wt.head == base || wt.head.is_empty() || wt.branch.as_ref() == Some(&branch) {
+            continue;
+        }
+        if Path::new(&wt.path).is_dir() {
+            (wt.ahead, wt.behind) = *counts
+                .entry(wt.head.as_str())
+                .or_insert_with(|| ahead_behind(repo, &base, &wt.head));
+        }
+    }
+}
+
+fn fill_dirty(rows: &mut [WorktreeInfo]) {
+    // The sidebar already refreshes multiple repositories concurrently. Limit
+    // additional Git processes across those requests, not just per repository.
+    static EXTRA_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let workers = rows.len().min(4);
+    let pending = parking_lot::Mutex::new(rows.iter_mut());
+    let scan = || loop {
+        let Some(wt) = pending.lock().next() else {
+            break;
+        };
+        let path = Path::new(&wt.path);
+        if path.is_dir() {
+            wt.dirty = listed_dirty_count(path);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            let Ok(permit) = EXTRA_WORKERS.try_acquire() else {
+                break;
+            };
+            scope.spawn(move || {
+                let _permit = permit;
+                scan();
+            });
+        }
+        scan();
+    });
 }
 
 /// List worktrees of `repo` with dirty flags and session mapping.
 pub fn list(repo: &Path, sessions: &[(String, String)]) -> Result<Vec<WorktreeInfo>, String> {
-    let entries: Vec<WtEntry> = list_entries(repo)?
-        .into_iter()
-        .filter(|e| !e.bare)
-        .collect();
-    let paths: Vec<PathBuf> = entries.iter().map(|e| canon(Path::new(&e.path))).collect();
-    // Pre-canonicalize session paths once before the loop (avoids O(worktrees * sessions) syscalls)
-    let canon_sessions: Vec<(&str, PathBuf)> = sessions
-        .iter()
-        .map(|(id, cwd)| (id.as_str(), canon_cwd_cached(cwd)))
-        .collect();
-    let base = super::history::local_base(repo);
-    Ok(entries
-        .into_iter()
-        .zip(paths.iter())
-        .map(|(e, p)| {
-            let (ahead, behind) = match base.as_deref() {
-                Some(b) if p.is_dir() && e.branch.as_deref() != Some(b) => ahead_behind(p, b),
-                _ => (0, 0),
-            };
-            WorktreeInfo {
-                dirty: if p.is_dir() { dirty_count(p) } else { 0 },
-                session_ids: sessions_for_canon(p, &paths, &canon_sessions),
-                path: p.to_string_lossy().into_owned(),
-                branch: e.branch,
-                head: e.head,
-                ahead,
-                behind,
-            }
-        })
-        .collect())
+    let start = Instant::now();
+    let entries = list_refs(repo);
+    record_list_phase("scan", start);
+    let mut rows: Vec<_> = entries?.into_iter().map(row).collect();
+    let start = Instant::now();
+    assign_sessions(&mut rows, sessions);
+    record_list_phase("aggregate", start);
+    let start = Instant::now();
+    fill_progress(repo, &mut rows);
+    record_list_phase("git", start);
+    let start = Instant::now();
+    fill_dirty(&mut rows);
+    record_list_phase("status", start);
+    Ok(rows)
 }
 
-/// `(ahead, behind)` of HEAD in `dir` relative to `base`; failures → (0, 0).
-pub fn ahead_behind(dir: &Path, base: &str) -> (u32, u32) {
-    let range = format!("{base}...HEAD");
+/// Compare the exact commits from this listing, including detached worktrees.
+fn ahead_behind(dir: &Path, base: &str, head: &str) -> (u32, u32) {
+    let range = format!("{base}...{head}");
     git_ok(dir, &["rev-list", "--left-right", "--count", &range])
         .ok()
         .and_then(|t| {
@@ -325,12 +398,16 @@ pub fn ensure_excluded(common_dir: &Path) -> Result<(), String> {
     std::fs::write(&file, next).map_err(|e| format!("write {}: {e}", file.display()))
 }
 
-fn info_for(path: &Path, sessions: &[(String, String)]) -> Result<WorktreeInfo, String> {
+fn info_for(path: &Path) -> Result<WorktreeInfo, String> {
     let canon_path = canon(path);
-    list(path, sessions)?
+    let mut wt = list_refs(path)?
         .into_iter()
-        .find(|w| Path::new(&w.path) == canon_path)
-        .ok_or_else(|| "worktree not found after creation".to_string())
+        .find(|entry| Path::new(&entry.path) == canon_path)
+        .map(row)
+        .ok_or_else(|| "worktree not found after creation".to_string())?;
+    fill_progress(path, std::slice::from_mut(&mut wt));
+    wt.dirty = dirty_count(path).unwrap_or_default();
+    Ok(wt)
 }
 
 /// `git worktree add` into `<root>/.worktrees/<slug>` checking out `branch`
@@ -413,7 +490,7 @@ pub fn create(
     inherit_main_roles(Path::new(&main.path), &target)?;
     inherit_mcp_config(&root, &target);
     super::invalidate_cache(&target);
-    info_for(&target, &[])
+    info_for(&target)
 }
 
 /// Copy the project's untracked `.omp/mcp.json` / `.omp/.mcp.json` into a new
@@ -644,7 +721,7 @@ pub fn remove(repo: &Path, path: &Path, delete_branch: bool, force: bool) -> Res
         .iter()
         .find(|e| canon(Path::new(&e.path)) == target)
         .ok_or("不是该仓库的 worktree")?;
-    if target.is_dir() && !force && is_dirty(&target) {
+    if target.is_dir() && !force && dirty_count(&target)? > 0 {
         return Err("worktree 有未提交的改动，已拒绝删除（可选择强制删除）".into());
     }
     let target_s = target.to_string_lossy().into_owned();
@@ -678,17 +755,35 @@ pub fn orphans(workspace_paths: &[String], sessions: &[(String, String)]) -> Vec
     roots.sort();
     roots.dedup();
     let active = super::tm::list();
+    let mut occupied = HashMap::new();
+    for (_, cwd) in sessions {
+        occupied.entry(cwd).or_insert_with(|| canon(Path::new(cwd)));
+    }
     let mut out = Vec::new();
     for root in roots {
         let dir = root.join(WORKTREES_DIR);
-        let Ok(list) = list(&root, sessions) else {
+        let Ok(entries) = list_refs(&root) else {
             continue;
         };
-        out.extend(list.into_iter().filter(|w| {
-            Path::new(&w.path).starts_with(&dir)
-                && w.session_ids.is_empty()
-                && ensure_unused(Path::new(&w.path), sessions, &active).is_ok()
+        let first = out.len();
+        out.extend(entries.into_iter().filter_map(|entry| {
+            let path = Path::new(&entry.path);
+            if !path.starts_with(&dir)
+                || occupied.values().any(|cwd| cwd.starts_with(path))
+                || ensure_unused(path, &[], &active).is_err()
+            {
+                return None;
+            }
+            let dirty = if path.is_dir() {
+                dirty_count(path).ok()?
+            } else {
+                0
+            };
+            let mut wt = row(entry);
+            wt.dirty = dirty;
+            Some(wt)
         }));
+        fill_progress(&root, &mut out[first..]);
     }
     out
 }

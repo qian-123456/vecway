@@ -638,6 +638,52 @@ fn head(dir: &Path) -> String {
 }
 
 #[test]
+fn worktree_lists_preserve_independent_status_and_nested_ownership_at_shared_heads() {
+    let (repo, wt) = repo_with_worktree("shared-head");
+    let initial = head(&wt);
+    let detached = worktree::create_detached(&repo, "detached", &initial).unwrap();
+    commit(&repo, "new.txt", "change", "move base");
+    std::fs::write(wt.join("a.txt"), "dirty").unwrap();
+    let cwd = wt.to_string_lossy().into_owned();
+    let sessions = vec![
+        ("new".into(), cwd.clone()),
+        ("main".into(), repo.to_string_lossy().into_owned()),
+        ("old".into(), cwd.clone()),
+    ];
+    let list = worktree::list(&repo, &sessions).unwrap();
+    assert_eq!(list[0].session_ids, ["main"]);
+    let linked = list.iter().find(|row| row.path == cwd).unwrap();
+    assert_eq!(linked.session_ids, ["new", "old"]);
+    assert_eq!((linked.ahead, linked.behind, linked.dirty), (0, 1, 1));
+    let snapshot = list
+        .iter()
+        .find(|row| Path::new(&row.path) == detached)
+        .unwrap();
+    assert_eq!(snapshot.branch, None);
+    assert_eq!((snapshot.ahead, snapshot.behind, snapshot.dirty), (0, 1, 0));
+
+    let refs = worktree::list_refs(&repo).unwrap();
+    let refs = serde_json::to_value(commands::WorktreeListing::Refs(refs)).unwrap();
+    assert_eq!(refs[0]["branch"], "main");
+    assert!(refs.as_array().unwrap().iter().any(|entry| {
+        entry["path"] == cwd && entry["head"] == initial && entry.get("dirty").is_none()
+    }));
+    let branches = commands::list_branches_detailed(&repo).unwrap();
+    let busy = branches
+        .iter()
+        .find(|b| b.name == "omp/shared-head")
+        .unwrap();
+    assert_eq!(busy.worktree_path.as_deref(), Some(cwd.as_str()));
+
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    std::fs::write(detached.join("untracked"), "new").unwrap();
+    let refreshed = worktree::list(&repo, &[]).unwrap();
+    assert_eq!(refreshed.iter().find(|w| w.path == cwd).unwrap().dirty, 0);
+    assert!(worktree::remove(&repo, &detached, false, false).is_err());
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn sync_with_base_merges_and_fast_forwards_checked_out_base() {
     let (repo, wt) = repo_with_worktree("sync");
     commit(&repo, "b.txt", "b\n", "main work");

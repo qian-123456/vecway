@@ -268,8 +268,8 @@ final class EndpointManagerTests: XCTestCase {
         do {
             _ = try await manager.performRequest(method: "GET", path: "/api/sessions")
             XCTFail("Expected hard-block pinMismatch error")
-        } catch let error as TransportError {
-            XCTAssertEqual(error, .pinMismatch(expectedMismatch))
+        } catch let error as EndpointManager.RequestNotSent {
+            XCTAssertEqual(error.cause, .pinMismatch(expectedMismatch))
         } catch {
             XCTFail("Unexpected error: \(error)")
         }

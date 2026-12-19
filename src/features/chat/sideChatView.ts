@@ -57,8 +57,16 @@ export function sideChatPromptToDisplay(text: string): string {
  */
 export function trimSideChatItems<T extends { kind: string; text?: string | null; hidden?: boolean }>(
 	items: T[],
+	isSideChat?: boolean,
+): T[];
+export function trimSideChatItems<T extends { kind: string; text?: string | null; hidden?: boolean }>(
+	items: readonly T[],
+	isSideChat: true,
+): T[];
+export function trimSideChatItems<T extends { kind: string; text?: string | null; hidden?: boolean }>(
+	items: readonly T[],
 	isSideChat = false,
-): T[] {
+): readonly T[] {
 	let start = -1;
 	for (let i = items.length - 1; i >= 0; i--) {
 		const it = items[i];

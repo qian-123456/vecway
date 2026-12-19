@@ -51,10 +51,69 @@ function rowItem(
 	};
 }
 
-interface Placed {
-	ts: number;
-	anchorId: string | null;
-	item: LocalRowItem;
+export interface RowWindow {
+	hasOlderHistory: boolean;
+	hasNewerHistory: boolean;
+}
+
+/** Old versions saved translated cancellations as ordinary failures. */
+export function isCompactionCancellation(detail: string | undefined): boolean {
+	return /^(?:(?:上下文)?压缩已取消|已取消|(?:context compaction |compaction )?(?:cancelled|canceled|aborted))$/i.test(
+		detail?.trim() ?? "",
+	);
+}
+
+/** Only synthetic rows move. A missing anchor is not evidence of a tail event. */
+export function rowSlots(items: TranscriptItem[], window?: RowWindow) {
+	const anchors = new Map<string, number>();
+	const times = items.map((it, i) => {
+		anchors.set(it.id, i);
+		return Date.parse(it.ts);
+	});
+	const first = window?.hasOlderHistory ? times.find(Number.isFinite) : undefined;
+	let last: number | undefined;
+	if (window?.hasNewerHistory) {
+		for (let i = times.length - 1; i >= 0; i--) {
+			if (!Number.isFinite(times[i])) continue;
+			last = times[i];
+			break;
+		}
+	}
+	const after = new Map<number, { ts: number; item: TranscriptItem }[]>();
+	const slot = (ts: number, anchorId?: string | null) => {
+		const anchor = anchorId == null ? undefined : anchors.get(anchorId);
+		if (anchor !== undefined && !(times[anchor] > ts)) {
+			// Earlier passes may already have inserted other notices in this gap.
+			let i = anchor;
+			while (times[i + 1] <= ts && /^(model-notice-|flow-notice-|retry-episode-)/.test(items[i + 1].id)) i++;
+			return i;
+		}
+		if ((first !== undefined && ts < first) || (last !== undefined && ts > last)) return;
+		let idx = -1;
+		for (let i = 0; i < times.length; i++) {
+			if (times[i] > ts) break;
+			if (Number.isFinite(times[i])) idx = i;
+		}
+		return idx;
+	};
+	const add = (idx: number | undefined, ts: number, item: TranscriptItem) => {
+		if (idx === undefined || anchors.has(item.id)) return;
+		anchors.set(item.id, idx);
+		const rows = after.get(idx);
+		if (rows) rows.push({ ts, item });
+		else after.set(idx, [{ ts, item }]);
+	};
+	const merge = (base = items) => {
+		if (!after.size) return base;
+		const out: TranscriptItem[] = [];
+		for (let i = -1; i < base.length; i++) {
+			if (i >= 0) out.push(base[i]);
+			const rows = after.get(i);
+			if (rows) for (const row of rows.sort((a, b) => a.ts - b.ts)) out.push(row.item);
+		}
+		return out;
+	};
+	return { slot, add, merge, anchors };
 }
 
 /**
@@ -68,12 +127,13 @@ export function withLocalRows(
 	items: TranscriptItem[],
 	echoes: readonly UserEcho[],
 	outputs: readonly CommandOutputEntry[],
+	window?: RowWindow,
 ): TranscriptItem[] {
 	if (echoes.length === 0 && outputs.length === 0) return items;
-	const users = items
+	const slots = rowSlots(items, window);
+	const users = echoes.length ? items
 		.filter((i) => i.kind === "user")
-		.map((i) => ({ text: norm(i.text ?? ""), ts: Date.parse(i.ts) }));
-	const placed: Placed[] = [];
+		.map((i) => ({ text: norm(i.text ?? ""), ts: Date.parse(i.ts) })) : [];
 	for (const echo of echoes) {
 		const ts = Date.parse(echo.ts);
 		const text = norm(echo.text ?? "");
@@ -85,53 +145,13 @@ export function withLocalRows(
 				u.ts <= ts + ECHO_AFTER_MS,
 		);
 		if (dup) continue;
-		placed.push({
-			ts,
-			anchorId: echo.anchorId ?? null,
-			item: rowItem(`local-echo-${echo.id}`, ts, { type: "echo", echo }),
-		});
+		slots.add(slots.slot(ts, echo.anchorId), ts, rowItem(`local-echo-${echo.id}`, ts, { type: "echo", echo }));
 	}
 	for (const entry of outputs) {
-		placed.push({
-			ts: entry.ts,
-			anchorId: entry.anchorId ?? null,
-			item: rowItem(`local-output-${entry.id}`, entry.ts, { type: "output", entry }),
-		});
+		slots.add(slots.slot(entry.ts, entry.anchorId), entry.ts,
+			rowItem(`local-output-${entry.id}`, entry.ts, { type: "output", entry }));
 	}
-	if (placed.length === 0) return items;
-
-	const anchorIndex = new Map<string, number>();
-	const times = items.map((it, i) => {
-		anchorIndex.set(it.id, i);
-		return Date.parse(it.ts);
-	});
-	const slotOf = (p: Placed): number => {
-		const byAnchor = p.anchorId === null ? undefined : anchorIndex.get(p.anchorId);
-		if (byAnchor !== undefined) return byAnchor;
-		let idx = -1;
-		times.forEach((t, i) => {
-			if (!Number.isNaN(t) && t <= p.ts) idx = i;
-		});
-		return idx;
-	};
-	const after = new Map<number, Placed[]>(); // item index (-1 = head) → rows
-	for (const p of placed) {
-		const idx = slotOf(p);
-		after.set(idx, [...(after.get(idx) ?? []), p]);
-	}
-	const emit = (idx: number, out: TranscriptItem[]) => {
-		const rows = after.get(idx);
-		if (!rows) return;
-		// Array#sort is stable: echoes (pushed first) stay before an equal-time card.
-		for (const p of [...rows].sort((a, b) => a.ts - b.ts)) out.push(p.item);
-	};
-	const out: TranscriptItem[] = [];
-	emit(-1, out);
-	items.forEach((it, i) => {
-		out.push(it);
-		emit(i, out);
-	});
-	return out;
+	return slots.merge();
 }
 
 // ---- Persistence (opaque JSON array per session, see ipc localRowsGet/Set) ----
@@ -207,6 +227,7 @@ export function serializeLocalRows(
 	}
 	for (const f of flows) {
 		if (f.status === "running") continue;
+		if (f.kind === "compaction" && f.status === "error" && isCompactionCancellation(f.detail)) continue;
 		const instructions = f.instructions?.trim() || undefined;
 		const modelLabel = f.modelLabel?.trim() || undefined;
 		rows.push({
@@ -272,6 +293,8 @@ export function parseLocalRows(raw: unknown): PersistedRow[] {
 			(r.status === "done" || r.status === "error") &&
 			typeof r.startedAt === "number"
 		) {
+			if (r.kind === "compaction" && r.status === "error" &&
+				typeof r.detail === "string" && isCompactionCancellation(r.detail)) continue;
 			const num = (v: unknown) => (typeof v === "number" ? v : undefined);
 			const instructions =
 				typeof r.instructions === "string" && r.instructions.trim()

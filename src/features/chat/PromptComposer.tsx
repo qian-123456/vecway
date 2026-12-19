@@ -948,7 +948,7 @@ export function PromptComposer({
 								onModelOpenChange={setModelOpen}
 								thinkingOpen={thinkingOpen}
 								onThinkingOpenChange={setThinkingOpen}
-								onEnsureModels={() => void useModelCatalog.getState().refresh()}
+								onEnsureModels={() => void useModelCatalog.getState().refresh("if-stale")}
 								onSelectModel={handleSelectModel}
 								onSelectThinking={handleSelectThinking}
 							/>

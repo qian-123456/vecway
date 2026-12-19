@@ -15,84 +15,54 @@ export interface WorktreesState {
 	byWorkspace: Record<string, WorktreeInfo[]>;
 	/**
 	 * Refresh `byWorkspace` for the given project workspaces (defaults to the
-	 * sessions store list). Non-repos and failures store `[]`. In-flight
-	 * refreshes per workspace queue one trailing refresh if called while in flight,
-	 * returning a promise that resolves after the fresh data lands.
+	 * sessions store list). Non-repos and failures store `[]`. Background
+	 * observers may join a pending read. After mutations always request a
+	 * fresh snapshot, coalescing overlapping writes into one trailing read.
 	 */
-	refresh(workspaces?: Workspace[]): Promise<void>;
+	refresh(workspaces?: Workspace[], mode?: "join" | "fresh"): Promise<void>;
 }
 
 export class WorkspaceRefreshRunner {
-	private inFlight: Promise<WorktreeInfo[]> | null = null;
-	private hasTrailing = false;
-	private trailingPath = "";
-	private trailingResolvers: Array<(res: WorktreeInfo[]) => void> = [];
+	private active: { path: string; promise: Promise<WorktreeInfo[]> } | null = null;
+	private queued: { path: string; promise: Promise<WorktreeInfo[]> } | null = null;
 
-	async request(
+	request(
 		wsId: string,
 		wsPath: string,
 		onResult: (id: string, list: WorktreeInfo[]) => void,
+		mode: "join" | "fresh" = "fresh",
 	): Promise<WorktreeInfo[]> {
-		if (this.inFlight) {
-			this.hasTrailing = true;
-			this.trailingPath = wsPath;
-			return new Promise<WorktreeInfo[]>((resolve) => {
-				this.trailingResolvers.push(resolve);
-			});
+		if (this.queued) {
+			this.queued.path = wsPath;
+			return this.queued.promise;
 		}
-
-		const runLoop = async (): Promise<WorktreeInfo[]> => {
-			const fetch = async (path: string): Promise<WorktreeInfo[]> => {
-				let list: WorktreeInfo[];
-				try {
-					list = await gitListWorktrees(path);
-				} catch {
-					list = [];
-				}
-				onResult(wsId, list);
-				return list;
+		if (this.active) {
+			if (mode === "join" && this.active.path === wsPath) return this.active.promise;
+			const start = () => {
+				const path = this.queued!.path;
+				this.queued = null;
+				return this.request(wsId, path, onResult);
 			};
-
-			const initialResult = await fetch(wsPath);
-
-			while (this.hasTrailing) {
-				this.hasTrailing = false;
-				const nextPath = this.trailingPath;
-				const currentResolvers = this.trailingResolvers;
-				this.trailingResolvers = [];
-
-				const nextResult = await fetch(nextPath);
-				for (const r of currentResolvers) {
-					try {
-						r(nextResult);
-					} catch {
-						// ignore
-					}
-				}
-			}
-
-			return initialResult;
-		};
-
-		const promise = runLoop();
-		this.inFlight = promise;
-		try {
-			return await promise;
-		} finally {
-			this.inFlight = null;
-			if (this.trailingResolvers.length > 0) {
-				const leftover = this.trailingResolvers;
-				this.trailingResolvers = [];
-				this.hasTrailing = false;
-				for (const r of leftover) {
-					try {
-						r([]);
-					} catch {
-						// ignore
-					}
-				}
-			}
+			const promise = this.active.promise.then(start, start);
+			this.queued = { path: wsPath, promise };
+			return promise;
 		}
+
+		const fetch = async () => {
+			let list: WorktreeInfo[];
+			try {
+				list = await gitListWorktrees(wsPath);
+			} catch {
+				list = [];
+			}
+			onResult(wsId, list);
+			return list;
+		};
+		const promise = fetch().finally(() => {
+			this.active = null;
+		});
+		this.active = { path: wsPath, promise };
+		return promise;
 	}
 }
 
@@ -109,7 +79,7 @@ function getRunner(wsId: string): WorkspaceRefreshRunner {
 
 export const useWorktrees = create<WorktreesState>((set) => ({
 	byWorkspace: {},
-	refresh: async (workspaces) => {
+	refresh: async (workspaces, mode) => {
 		const list = (workspaces ?? useSessions.getState().workspaces).filter(
 			(ws) => ws.kind !== "global",
 		);
@@ -117,7 +87,7 @@ export const useWorktrees = create<WorktreesState>((set) => ({
 			set((s) => ({ byWorkspace: { ...s.byWorkspace, [wsId]: list } }));
 		};
 		await Promise.all(
-			list.map((ws) => getRunner(ws.id).request(ws.id, ws.path, onResult)),
+			list.map((ws) => getRunner(ws.id).request(ws.id, ws.path, onResult, mode)),
 		);
 	},
 }));

@@ -14,11 +14,15 @@ globalThis.localStorage = {
 
 const rpcSend = vi.fn();
 const ensureLive = vi.fn();
+const rpcStart = vi.fn();
 const confirmDialog = vi.fn();
 const imageContentsFromPaths = vi.fn();
 const toastError = vi.fn();
 
 vi.mock("../../lib/ipc", () => ({
+	rpcStart: (...args: unknown[]) => rpcStart(...args),
+	gitBadge: async () => null,
+	gitRepoRoot: async () => null,
 	rpcSend: (...a: unknown[]) => rpcSend(...a),
 	imageContentsFromPaths: (...args: unknown[]) => imageContentsFromPaths(...args),
 	takeoverExternal: vi.fn(),
@@ -43,6 +47,8 @@ import { ResumeCancelledError, isResumeCancelled } from "../../lib/ensureLive";
 import { emptySessionLive, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
+import { useUi } from "../../stores/ui";
+import { loadChip, saveChip } from "./slash/chip";
 import { tNow } from "../../stores/language";
 import { abortTurn, interruptAndWait, sendPrompt, useAbortState } from "./send";
 import { heldQueueItems, isHeldAutoSendPaused, resumeHeldAutoSend, useHeldQueue } from "./heldQueue";
@@ -58,12 +64,14 @@ beforeEach(() => {
 	useHeldQueue.setState({ queues: {}, dismissed: {} });
 	rpcSend.mockReset().mockResolvedValue(undefined);
 	ensureLive.mockReset().mockResolvedValue({});
+	rpcStart.mockReset();
 	confirmDialog.mockReset();
 	imageContentsFromPaths.mockReset().mockImplementation(async (paths: string[]) =>
 		paths.map(() => ({ type: "image", data: "AAAA", mimeType: "image/png" })),
 	);
 	toastError.mockReset();
 	mem.clear();
+	useComposer.setState({ drafts: {}, draftIdeas: {}, images: {}, files: {}, annotations: {}, attachedIdeas: {} });
 	useLive.setState({ sessions: {} });
 	useSessions.setState({ sessions: {} });
 });
@@ -95,6 +103,59 @@ describe("sendPrompt rollback", () => {
 		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
 		await sendPrompt(SID, "hi");
 		expect(echoes()).toHaveLength(1);
+	});
+
+	it("moves the next draft before retrying a missing blank session, without releasing the input twice", async () => {
+		const replacement = "fresh";
+		useSessions.setState({ sessions: { [SID]: { id: SID, cwd: "/work" } as never } });
+		useUi.getState().selectSession(SID);
+		const resume = deferred<void>();
+		ensureLive.mockReturnValueOnce(resume.promise);
+		rpcStart.mockResolvedValueOnce({ sessionId: replacement, cwd: "/work" });
+		const onEchoed = vi.fn();
+		const pending = sendPrompt(SID, "first", { onEchoed });
+		expect(echoes()).toMatchObject([{ text: "first" }]);
+		const store = useComposer.getState();
+		const ideas = [{ id: "next", start: 0, end: 4 }];
+		store.setDraft(SID, "next 🖼️#1 📎#1", ideas);
+		store.setImages(SID, [{ id: "image", path: "/next.png" }]);
+		store.setFiles(SID, [{ id: "file", path: "/next.txt" }]);
+		store.addAnnotation(SID, { source: "message", text: "next quote" });
+		const chip = { name: "goal", title: "Goal" };
+		saveChip(SID, chip);
+		resume.reject("cannot locate session file for s1");
+		await pending;
+
+		expect(useUi.getState().selectedSessionId).toBe(replacement);
+		expect(useSessions.getState().sessions[SID]).toBeUndefined();
+		expect(onEchoed).toHaveBeenCalledExactlyOnceWith(SID);
+		expect(rpcSend).toHaveBeenCalledExactlyOnceWith(replacement, { type: "prompt", message: "first" });
+		expect(echoes()).toEqual([]);
+		expect(useLive.getState().sessions[replacement].pendingUserEchoes).toMatchObject([{ text: "first" }]);
+		const next = useComposer.getState();
+		expect(next.drafts).toEqual({ [replacement]: "next 🖼️#1 📎#1" });
+		expect(next.draftIdeas).toEqual({ [replacement]: ideas });
+		expect(next.images).toEqual({ [replacement]: [{ id: "image", path: "/next.png" }] });
+		expect(next.files).toEqual({ [replacement]: [{ id: "file", path: "/next.txt" }] });
+		expect(next.annotations[replacement]).toMatchObject([{ text: "next quote" }]);
+		expect(loadChip(replacement)).toEqual(chip);
+		expect(loadChip(SID)).toBeNull();
+	});
+
+	it("hands off recovery before retry preparation and propagates a second missing-file error", async () => {
+		useSessions.setState({ sessions: { [SID]: { id: SID, cwd: "/work" } as never } });
+		rpcStart.mockResolvedValueOnce({ sessionId: "fresh", cwd: "/work" });
+		ensureLive.mockRejectedValueOnce("cannot locate session file for s1");
+		let owner = SID;
+		ensureLive.mockImplementationOnce(async () => {
+			expect(owner).toBe("fresh");
+			throw "cannot locate session file for fresh";
+		});
+		await expect(sendPrompt(SID, "first", { onHandoff: (id) => { owner = id; } }))
+			.rejects.toBe("cannot locate session file for fresh");
+		expect(rpcStart).toHaveBeenCalledTimes(1);
+		expect(useLive.getState().sessions.fresh.pendingUserEchoes).toEqual([]);
+		expect(rpcSend).not.toHaveBeenCalled();
 	});
 
 	it.each(["before", "after"])("restores an undelivered prompt when compaction aborts %s IPC acknowledgement", async (order) => {

@@ -8,7 +8,10 @@ import {
 	persistedCompactionText,
 	withFlowNotices,
 } from "./flowNotice";
-import { parseLocalRows, serializeLocalRows } from "./localRows";
+import { parseLocalRows, serializeLocalRows, withLocalRows } from "./localRows";
+import { withModelNotices } from "./modelChangeRows";
+import { withRetryEpisodes } from "./retryEpisodes";
+import { groupTurnBlocks } from "./turnGrouping";
 
 const item = (id: string, kind: TranscriptItem["kind"], ts = "2026-10-18T03:00:00.000Z"): TranscriptItem => ({
 	id,
@@ -82,18 +85,64 @@ describe("withFlowNotices", () => {
 		expect(out[1].kind).toBe("compaction");
 	});
 
-	it("head anchor and unknown anchor", () => {
-		expect(withFlowNotices(items, [notice({ anchorId: null })]).map((i) => i.id)).toEqual([
-			"flow-notice-1",
-			"a",
-			"b",
+	it("places restored rows by time, before later replies, without sorting real transcript items", () => {
+		const before = item("u", "user", "2026-12-19T10:10:00Z");
+		const after = item("a", "assistant", "2026-12-19T10:23:00Z");
+		const start = Date.parse("2026-12-19T10:15:00Z");
+		const done = notice({ anchorId: "gone", status: "done", startedAt: start, endedAt: start + 60_000 });
+		const history = [before, after, item("late", "system", before.ts)];
+		const visible = withFlowNotices(history, [
+			notice({ id: 2, anchorId: null, startedAt: start + 80_000 }),
+			done, { ...done, id: 3 },
 		]);
-		expect(withFlowNotices(items, [notice({ anchorId: "gone" })]).map((i) => i.id)).toEqual([
-			"a",
-			"b",
-			"flow-notice-1",
+		expect(visible.map((it) => it.id)).toEqual(["u", "flow-notice-1", "flow-notice-2", "a", "late"]);
+		expect(withFlowNotices([after], [done], { hasOlderHistory: true, hasNewerHistory: false })).toEqual([after]);
+		expect(withFlowNotices([before], [done], { hasOlderHistory: false, hasNewerHistory: true })).toEqual([before]);
+		expect(withFlowNotices([before, after], [{ ...done, anchorId: "a" }]).map((it) => it.id))
+			.toEqual(["u", "flow-notice-1", "a"]);
+	});
+
+	it("keeps model, command, compaction and retry controls in event order before the next answer", () => {
+		const base = notice().startedAt;
+		const history = [item("a", "assistant"), item("reply", "assistant", "2026-10-18T03:10:00Z")];
+		const models = withModelNotices(history, [{ id: 2, model: "p/new", ts: base - 500, anchorId: "gone" }]);
+		const flows = withFlowNotices(models, [notice()]);
+		const retry = { id: "r", endedAt: base + 2_000, notices: [] };
+		const retries = withRetryEpisodes(flows, [{ ...retry, id: "s", endedAt: base + 3_000 }, retry, retry]);
+		const rows = withLocalRows(retries, [], [{ id: 3, ts: base + 1_000, anchorId: "a", text: "ok", kind: "app" }]);
+		expect(groupTurnBlocks(rows).map((b) => b.id)).toEqual([
+			"turn-a", "protocol-model-notice-2", "protocol-flow-notice-1", "protocol-local-output-3",
+			"protocol-retry-episode-r", "protocol-retry-episode-s", "turn-reply",
 		]);
 	});
+
+	it("matches the nearest settlement instead of stealing a preceding compaction inside clock skew", () => {
+		const first = item("old", "compaction", "2026-10-18T03:00:08Z");
+		const second = item("new", "compaction", "2026-10-18T03:00:18Z");
+		const done = notice({ status: "done", endedAt: notice().startedAt + 8_000, instructions: "keep this" });
+		const visible = withFlowNotices([items[0], first, second], [done]);
+		expect(flowMetaOf(visible[1])).toBeUndefined();
+		expect(flowMetaOf(visible[2])?.instructions).toBe("keep this");
+	});
+
+	it("does not give unrelated later compactions or handoffs another operation's metadata", () => {
+		const later = item("later", "compaction", "2026-10-18T03:10:00Z");
+		const done = notice({ status: "done", endedAt: notice().startedAt + 10_000, instructions: "first" });
+		const visible = withFlowNotices([items[0], later], [done, { ...done, id: 2, kind: "handoff" }]);
+		expect(visible.map((it) => it.id)).toEqual(["a", "flow-notice-1", "flow-notice-2", "later"]);
+		expect(flowMetaOf(visible[3])).toBeUndefined();
+	});
+
+	it.each(["已取消", "上下文压缩已取消", "Cancelled", "Context compaction cancelled"])(
+		"removes legacy cancellations (%s) on reopen without swallowing genuine failures", (detail) => {
+			const failed = notice({ status: "error", detail });
+			expect(serializeLocalRows([], [], [failed])).toEqual([]);
+			expect(parseLocalRows([{ t: "flow", ...failed }])).toEqual([]);
+			expect(withFlowNotices(items, [failed])).toBe(items);
+			expect(parseLocalRows([{ t: "flow", ...failed, detail: "cancelled connection: HTTP 500" }]))
+				.toMatchObject([{ status: "error" }]);
+		},
+	);
 
 	it("yields to the persisted compaction entry of the same event, keeps errors, and preserves instructions/metadata", () => {
 		const persisted = [...items, item("c", "compaction", "2026-10-18T03:00:20.000Z")];

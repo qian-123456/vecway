@@ -389,6 +389,18 @@ describe("turnGrouping", () => {
         expect(blocks[1].type === "protocol" && blocks[1].item.id).toBe("switch");
     });
 
+	it("flushes pending dividers before a reply even when the tool result is missing", () => {
+		const call: ToolCall = { id: "c", name: "read", args: {}, intent: null };
+		const blocks = groupTurnBlocks([
+			makeItem({ id: "u", kind: "user" }),
+			makeItem({ id: "tool", kind: "assistant", toolCalls: [call] }),
+			makeItem({ id: "changed", kind: "model_change" }),
+			makeItem({ id: "compact", kind: "compaction" }),
+			makeItem({ id: "reply", kind: "assistant", text: "done" }),
+		]);
+		expect(blocks.map((b) => b.id)).toEqual(["turn-u", "protocol-changed", "protocol-compact", "turn-reply"]);
+	});
+
 	it("keeps a mid-run visible notice inside the turn as a notice step", () => {
 		const call1: ToolCall = { id: "call-1", name: "run", args: {}, intent: null };
 		const call2: ToolCall = { id: "call-2", name: "run", args: {}, intent: null };

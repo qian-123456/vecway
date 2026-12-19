@@ -685,7 +685,7 @@ export function SessionSidebar() {
 	);
 	const visibleProjectIds = useMemo(() => new Set(visibleProjects.map((ws) => ws.id)), [visibleProjects]);
 	useEffect(() => {
-		void useWorktrees.getState().refresh(visibleProjects);
+		void useWorktrees.getState().refresh(visibleProjects, "join");
 	}, [visibleProjects]);
 
 	useEffect(() => {
@@ -694,7 +694,7 @@ export function SessionSidebar() {
 			await useSessions.getState().refreshWorkspaces();
 			// A changed list triggers the effect above; don't query the old list too.
 			if (mounted && useSessions.getState().workspaces === workspaces) {
-				void useWorktrees.getState().refresh(visibleProjects);
+				void useWorktrees.getState().refresh(visibleProjects, "join");
 			}
 		};
 		window.addEventListener("focus", onFocus);
@@ -708,17 +708,15 @@ export function SessionSidebar() {
 	const worktreeRefreshTimer = useRef<number | null>(null);
 	const unmatchedCwdSigRef = useRef<string | null>(null);
 	useEffect(() => {
-		const sig = Object.values(sessions)
-			.filter(
-				(s) =>
-					s.workspaceId &&
-					visibleProjectIds.has(s.workspaceId) &&
-					inferWorktreeName(s.cwd) !== null &&
-					!(worktrees[s.workspaceId] ?? []).some((w) => isInside(s.cwd, w.path)),
-			)
-			.map((s) => s.id)
-			.sort()
-			.join(",");
+		const unmatched = Object.values(sessions).filter(
+			(s) =>
+				s.workspaceId &&
+				visibleProjectIds.has(s.workspaceId) &&
+				inferWorktreeName(s.cwd) !== null &&
+				worktrees[s.workspaceId] !== undefined &&
+				!worktrees[s.workspaceId].some((w) => isInside(s.cwd, w.path)),
+		);
+		const sig = unmatched.map((s) => s.id).sort().join(",");
 
 		if (sig.length === 0) {
 			unmatchedCwdSigRef.current = "";
@@ -737,7 +735,8 @@ export function SessionSidebar() {
 		clearTimeout(worktreeRefreshTimer.current ?? undefined);
 		worktreeRefreshTimer.current = window.setTimeout(() => {
 			worktreeRefreshTimer.current = null;
-			void useWorktrees.getState().refresh(visibleProjects);
+			const ids = new Set(unmatched.map((s) => s.workspaceId));
+			void useWorktrees.getState().refresh(visibleProjects.filter((ws) => ids.has(ws.id)));
 		}, 500);
 	}, [sessions, worktrees, visibleProjects, visibleProjectIds]);
 

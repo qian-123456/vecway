@@ -6,15 +6,26 @@ import type {
 	TranscriptWindowPage,
 } from "../lib/contracts";
 import { getTranscript, getTranscriptWindow } from "../lib/ipc";
+import { buildPreview, stripImageMarkers } from "../lib/transcriptPreview";
 import type { TrimPlan } from "../features/chat/historyWindowPolicy";
-import { isPartialHistoryWindow, isTreeNavigatedSession, useLive } from "./live";
+import { isPartialHistoryWindow, isTreeNavigatedSession, reconcileIndexedEchoes, reconcilePagedEchoes, useLive } from "./live";
 import { useTree } from "./tree";
+import { readingPosition } from "./readingPosition";
 
 const requests = new Map<string, symbol>();
 const olderRequests = new Map<string, Promise<boolean>>();
 const newerRequests = new Map<string, Promise<boolean>>();
 const hydrateRequests = new Map<string, Promise<boolean>>();
-const fullRequests = new Map<string, Promise<boolean>>();
+const fullRequests = new Map<string, { promise: Promise<boolean>; messageOnly: boolean }>();
+
+function joinFullRead(sessionId: string, messageOnly = false): Promise<boolean> | undefined {
+	const request = fullRequests.get(sessionId);
+	if (!request) return;
+	// A refresh or tree navigation sharing the read still needs its result
+	// even when the original question jump has since been interrupted.
+	if (!messageOnly) request.messageOnly = false;
+	return request.promise;
+}
 
 function sameCursor(a: TranscriptWindowCursor | null | undefined, b: TranscriptWindowCursor): boolean {
 	return (
@@ -39,15 +50,23 @@ function sameAfterCursor(
 
 /** Project a resident display item into the compact whole-session stats shape
  * (matching Rust's `WindowLine::into_stats`) before trimming a full window. */
-export function projectStatItem(item: TranscriptItem): TranscriptStatItem | null {
+function projectStatItem(item: TranscriptItem, needsAnswer: boolean): TranscriptStatItem | null {
 	if (item.kind === "user") {
-		return { id: item.id, kind: "user", ts: item.ts };
+		return {
+			id: item.id,
+			kind: "user",
+			ts: item.ts,
+			...(item.userSubmittedAt !== undefined && { userSubmittedAt: item.userSubmittedAt }),
+			...(!item.hidden && { tracePreview: buildPreview([stripImageMarkers(item.text ?? "")], "") }),
+		};
 	}
 	if (item.kind === "assistant") {
+		const tracePreview = needsAnswer && !item.hidden && item.text ? buildPreview([item.text], "") : "";
 		return {
 			id: item.id,
 			kind: "assistant",
 			ts: item.ts,
+			...(tracePreview && { tracePreview }),
 			stopReason: item.stopReason,
 			usage: item.usage,
 			duration: item.duration,
@@ -70,9 +89,12 @@ export function projectStatItem(item: TranscriptItem): TranscriptStatItem | null
 
 function projectStatsFromItems(items: readonly TranscriptItem[]): TranscriptStatItem[] {
 	const out: TranscriptStatItem[] = [];
+	let needsAnswer = false;
 	for (const item of items) {
-		const stat = projectStatItem(item);
-		if (stat) out.push(stat);
+		const stat = projectStatItem(item, needsAnswer);
+		if (!stat) continue;
+		if (stat.tracePreview !== undefined) needsAnswer = stat.kind === "user";
+		out.push(stat);
 	}
 	return out;
 }
@@ -106,7 +128,7 @@ export function invalidateTranscriptCache(sessionIds: readonly string[]): void {
 
 /** Every writer of a real session's transcript cache shares request ordering. */
 export function refreshTranscriptCache(sessionId: string, incremental = false): Promise<boolean> {
-	const all = fullRequests.get(sessionId);
+	const all = joinFullRead(sessionId);
 	if (all) return all;
 	if (incremental && useLive.getState().sessions[sessionId]?.historyWindow) {
 		return appendTranscriptWindow(sessionId);
@@ -154,6 +176,8 @@ async function appendTranscriptWindow(sessionId: string): Promise<boolean> {
 							nextOffset: page.nextOffset,
 							tailId: page.tailId ?? null,
 							historyWindow: { ...hw, statsItems: nextStats },
+							...reconcileIndexedEchoes(sessionId, latest, latest.items, { ...hw, statsItems: nextStats },
+								reconcilePagedEchoes(sessionId, latest, page.items, true)),
 						},
 					},
 				};
@@ -224,18 +248,18 @@ function hydrateTranscriptWindowStats(sessionId: string): Promise<boolean> {
 				const nextStats = partial
 					? mergeStatsById(page.statsItems ?? [], hw.statsItems)
 					: [];
+				const nextWindow = {
+					...hw, olderCursor: nextOlder, snapshot: hw.snapshot ?? page.snapshot,
+					statsPending: false, statsItems: nextStats,
+				};
 				return {
 					sessions: {
 						...state.sessions,
 						[sessionId]: {
 							...cur,
-							historyWindow: {
-								...hw,
-								olderCursor: nextOlder,
-								snapshot: hw.snapshot ?? page.snapshot,
-								statsPending: false,
-								statsItems: nextStats,
-							},
+							historyWindow: nextWindow,
+							...reconcileIndexedEchoes(sessionId, cur, cur.items, nextWindow,
+								reconcilePagedEchoes(sessionId, cur, page.items)),
 						},
 					},
 				};
@@ -264,7 +288,7 @@ export async function openTranscriptWindow(
 	sessionId: string,
 	options?: { fastTail?: boolean },
 ): Promise<boolean> {
-	const all = fullRequests.get(sessionId);
+	const all = joinFullRead(sessionId);
 	if (all) return all;
 	if (isTreeNavigatedSession(sessionId)) return readTranscriptCache(sessionId, false);
 	const request = Symbol(sessionId);
@@ -295,8 +319,7 @@ export async function openTranscriptWindow(
 		const current = useLive.getState().sessions[sessionId];
 		const previous = current?.historyWindow;
 		const leaf = useTree.getState().leaf[sessionId];
-		const saved = current?.tailScrollAnchor;
-		const savedItem = saved && !saved.atBottom ? saved.anchorItemId : null;
+		const savedItem = readingPosition(sessionId, current?.tailScrollAnchor)?.anchorItemId;
 		if (page.requiresFull || isTreeNavigatedSession(sessionId)) return readTranscriptCache(sessionId, false);
 		if (page.unchanged) {
 			// A trim raced this read. Reopen without opting in so the new gap
@@ -329,7 +352,7 @@ export async function openTranscriptWindow(
 		);
 		const canShow = (id: string) =>
 			latestIds.has(id) || (keep && current?.items.some((item) => item.id === id));
-		if (page.olderCursor && ((leaf && !canShow(leaf)) || (!previous && savedItem && !canShow(savedItem)))) {
+		if (page.olderCursor && ((leaf && !canShow(leaf)) || (savedItem && !canShow(savedItem)))) {
 			return readTranscriptCache(sessionId, false);
 		}
 		const store = useLive.getState();
@@ -372,16 +395,19 @@ export async function openTranscriptWindow(
 }
 
 /** A jump to a nonresident record or tree navigation can materialize the complete history. */
-export function loadCompleteTranscript(sessionId: string): Promise<boolean> {
-	const existing = fullRequests.get(sessionId);
+export function loadCompleteTranscript(sessionId: string, reason?: "message"): Promise<boolean> {
+	const messageOnly = reason === "message";
+	const existing = joinFullRead(sessionId, messageOnly);
 	if (existing) return existing;
 	olderRequests.delete(sessionId);
 	newerRequests.delete(sessionId);
 	hydrateRequests.delete(sessionId);
-	const flight = readTranscriptCache(sessionId, false).finally(() => {
-		if (fullRequests.get(sessionId) === flight) fullRequests.delete(sessionId);
+	const flight = readTranscriptCache(sessionId, false, false, () =>
+		!fullRequests.get(sessionId)?.messageOnly || Boolean(useLive.getState().sessions[sessionId]?.scrollRequest),
+	).finally(() => {
+		if (fullRequests.get(sessionId)?.promise === flight) fullRequests.delete(sessionId);
 	});
-	fullRequests.set(sessionId, flight);
+	fullRequests.set(sessionId, { promise: flight, messageOnly });
 	return flight;
 }
 
@@ -421,6 +447,7 @@ export function loadOlderTranscript(
 						[sessionId]: {
 							...cur,
 							items: older.length ? [...older, ...cur.items] : cur.items,
+							...reconcilePagedEchoes(sessionId, cur, older),
 							historyWindow: {
 								...hw,
 								olderCursor: page.olderCursor,
@@ -474,20 +501,24 @@ export function loadNewerTranscript(sessionId: string, maxRows?: number): Promis
 					: reachedTail && page.statsItems?.length
 						? page.statsItems
 						: hw.statsItems;
+				const items = newer.length ? [...cur.items, ...newer] : cur.items;
+				const historyWindow = {
+					...hw,
+					newerCursor: nextNewer,
+					snapshot: reachedTail ? (page.snapshot ?? hw.snapshot) : hw.snapshot,
+					statsItems: nextStats,
+				};
 				return {
 					sessions: {
 						...state.sessions,
 						[sessionId]: {
 							...cur,
-							items: newer.length ? [...cur.items, ...newer] : cur.items,
+							items,
+							...reconcileIndexedEchoes(sessionId, cur, items, historyWindow,
+								reconcilePagedEchoes(sessionId, cur, newer, true)),
 							nextOffset: reachedTail ? page.nextOffset : cur.nextOffset,
 							tailId: reachedTail ? (page.tailId ?? null) : cur.tailId,
-							historyWindow: {
-								...hw,
-								newerCursor: nextNewer,
-								snapshot: reachedTail ? (page.snapshot ?? hw.snapshot) : hw.snapshot,
-								statsItems: nextStats,
-							},
+							historyWindow,
 						},
 					},
 				};
@@ -625,6 +656,7 @@ async function readTranscriptCache(
 	sessionId: string,
 	incremental: boolean,
 	prepareFirstPrompt = false,
+	shouldApply?: () => boolean,
 ): Promise<boolean> {
 	const request = Symbol(sessionId);
 	requests.set(sessionId, request);
@@ -636,7 +668,7 @@ async function readTranscriptCache(
 			incremental ? from : undefined,
 			incremental ? live?.tailId : undefined,
 		);
-		if (requests.get(sessionId) !== request) return false;
+		if (requests.get(sessionId) !== request || (shouldApply && !shouldApply())) return false;
 		if (
 			prepareFirstPrompt &&
 			(!Array.isArray(page.items) || !Number.isSafeInteger(page.nextOffset) || page.nextOffset < 0)

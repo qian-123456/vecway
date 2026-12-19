@@ -136,7 +136,9 @@ export function onScrollPosition(
 	userActive = true,
 ): { state: FollowScrollState; trusted: boolean } {
 	if (now < st.suppressUntil) return { state: st, trusted: false };
-	if (st.phase === "following" && dist >= NEAR_BOTTOM_PX && !userActive) {
+	// A shrinking page can clamp a detached viewport to its temporary bottom.
+	// Only a reader gesture or an explicit navigation may resume following.
+	if (!userActive && (st.phase === "free" || (st.phase === "following" && dist >= NEAR_BOTTOM_PX))) {
 		return { state: st, trusted: false };
 	}
 	const nearBottom = dist < NEAR_BOTTOM_PX && !(st.phase === "free" && movedUp);
@@ -153,29 +155,18 @@ export function onScrollPosition(
 export const USER_INPUT_WINDOW_MS = 400;
 
 /**
- * Whether a row whose measured size just changed should shift `scrollTop` so
- * visible content stays put. Same rules as the TanStack default, minus its
- * scroll-direction clause: the default skips re-measurements during a
- * backward (upward) scroll, which leaves an above-fold resize uncompensated
- * and makes the visible content jump. Here an above-fold resize is always
- * compensated, whatever the direction.
- *
- * - first measurement: compensate when the estimated block started above
- *   the fold (`start < viewportTop`).
- * - re-measurement: compensate only when the item sits entirely above the
- *   fold (`end <= viewportTop`). An item spanning the fold, such as the
- *   latest turn growing while streaming, must not be shifted; that is the
- *   TanStack #1218 drag-down bug.
+ * Compensate for size changes entirely above the reader, in either scroll
+ * direction. When a row spans the fold, the reader is inside that row; its
+ * height delta does not move its origin, even when replacing an estimate.
  */
 export function shouldCompensateResize(
-	item: { start: number; end: number },
+	item: { end: number },
 	viewportTop: number,
-	firstMeasure: boolean,
 	following = false,
 ): boolean {
 	// A pinned stream re-pins to the bottom after every size change; shifting
 	// scrollTop from the virtualizer's cached (stale-after-pin) offset on top
 	// of that fights the pin and can strand the viewport mid-answer.
 	if (following) return false;
-	return firstMeasure ? item.start < viewportTop : item.end <= viewportTop;
+	return item.end <= viewportTop;
 }

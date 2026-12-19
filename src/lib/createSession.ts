@@ -69,6 +69,7 @@ export async function createSession(
 		id: live.sessionId,
 		tool: "omp",
 		file: live.sessionFile,
+		historyPending: true,
 		cwd: live.cwd,
 		title: "",
 		label: "",

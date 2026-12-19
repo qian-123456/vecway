@@ -23,6 +23,7 @@ export interface SlashDeps {
 	/** Open the composer's context-usage popover. */
 	openContextPopover(): void;
 	insertText(text: string): void;
+	onHandoff?: (sessionId: string) => void;
 }
 
 /** Send a `/name args` line to omp as a prompt, tagging the following
@@ -32,10 +33,11 @@ export async function sendSlashPrompt(
 	text: string,
 	images?: ImageAttachment[],
 	ideaRanges?: readonly DraftIdea[],
+	onHandoff?: SlashDeps["onHandoff"],
 ): Promise<void> {
 	const name = text.trim().match(/^\/([^\s/]+)/)?.[1];
 	if (name) useLive.getState().noteCommandSent(sessionId, name);
-	await sendPrompt(sessionId, text, images?.length || ideaRanges?.length ? { images, ideaRanges } : undefined);
+	await sendPrompt(sessionId, text, { images, ideaRanges, onHandoff });
 }
 
 export function buildSlashContext(
@@ -52,7 +54,7 @@ export function buildSlashContext(
 		args,
 		rpcSend: (command) =>
 			rpcSend(sessionId, command) as Promise<Record<string, unknown>>,
-		sendPromptText: (text) => sendSlashPrompt(sessionId, text),
+		sendPromptText: (text) => sendSlashPrompt(sessionId, text, undefined, undefined, deps.onHandoff),
 		pushOutput: (command, text) =>
 			useLive.getState().addCommandOutput(sessionId, command, text),
 		track: (command, runningText, work) => {
@@ -92,7 +94,7 @@ export async function runSlashInput(
 		...base,
 		sendPromptText: async (text) => {
 			if (ideaRanges?.length && text.trim() === trimmed) {
-				await sendSlashPrompt(sessionId, trimmed, undefined, ideaRanges);
+				await sendSlashPrompt(sessionId, trimmed, undefined, ideaRanges, deps.onHandoff);
 			} else {
 				await base.sendPromptText(text);
 			}

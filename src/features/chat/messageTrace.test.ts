@@ -1,16 +1,14 @@
-import { stripImageMarkers } from "./userTextChips";
+import { buildPreview, splitPreviewParagraphs, stripImageMarkers, truncatePreview } from "../../lib/transcriptPreview";
 import { describe, expect, it } from "vitest";
-import type { TranscriptItem } from "../../lib/contracts";
+import type { TranscriptItem, TranscriptStatItem } from "../../lib/contracts";
 import {
-	buildPreview,
 	buildToolResultsMap,
 	collectChatTraceEntries,
 	collectKnownToolCallIds,
 	filterVisibleItems,
 	isLastInTurn,
+	mergeChatTraceEntries,
 	resolveToolStatus,
-	splitPreviewParagraphs,
-	truncatePreview,
 } from "./messageTrace";
 
 function makeItem(partial: Partial<TranscriptItem>): TranscriptItem {
@@ -190,6 +188,8 @@ describe("messageTrace helpers", () => {
 	it("truncatePreview clamps long text with an ellipsis and floors at 8 chars", () => {
 		expect(truncatePreview("0123456789abcdef", 10)).toBe("0123456...");
 		expect(truncatePreview("short", 4)).toBe("short");
+		expect(truncatePreview("😃".repeat(10), 10)).toBe("😃".repeat(10));
+		expect(truncatePreview("😃".repeat(11), 10)).toBe(`${"😃".repeat(7)}...`);
 	});
 
 	it("buildPreview joins paragraphs and falls back when empty", () => {
@@ -258,6 +258,32 @@ describe("messageTrace helpers", () => {
 		expect(entries[1].isRunning).toBe(true);
 		expect(entries[1].assistantPreviewKind).toBe("text");
 		expect(entries[1].assistantPreview).toContain("正在生成的内容");
+	});
+
+	it("merges unloaded image questions and their first indexed reply with resident turns and optimistic echoes", () => {
+		const resident = makeItem({ id: "resident", text: "resident question" });
+		const reply = makeItem({ id: "reply", kind: "assistant", text: "resident reply\n\nsecond paragraph" });
+		const echo = makeItem({ id: "echo", text: "outgoing question" });
+		const stat = (id: string, kind: TranscriptStatItem["kind"], tracePreview?: string): TranscriptStatItem => ({
+			id, kind, ts: resident.ts, tracePreview,
+		});
+		const stats = [
+			stat("image", "user", ""),
+			stat("hidden", "user"),
+			stat("thinking", "assistant"),
+			stat("first", "assistant", "first indexed reply"),
+			stat("later", "assistant", "later assistant text"),
+			stat("resident", "user", "indexed question"),
+			stat("reply", "assistant", "indexed reply"),
+		];
+		const current = collectChatTraceEntries([resident, reply], [echo], null);
+		const entries = mergeChatTraceEntries(current, stats);
+
+		expect(entries.map(({ id }) => id)).toEqual(["image", "resident", "echo"]);
+		expect(entries[0].userPreview).not.toBe("");
+		expect(entries[0].assistantPreview).toBe("first indexed reply");
+		expect(entries[1].userPreview).toBe("resident question");
+		expect(entries[1].assistantPreview).toBe("resident reply\nsecond paragraph");
 	});
 
 	it("collectChatTraceEntries merges echoes into the running unit, splits them when idle", () => {

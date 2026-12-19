@@ -146,7 +146,10 @@ export function useReplacementModelCatalog() {
 }
 
 export async function refreshReplacementModelCatalog(force = false): Promise<void> {
-	await Promise.all([useModelKindCatalog.getState().load(force), useModelCatalog.getState().refresh()]);
+	await Promise.all([
+		useModelKindCatalog.getState().load(force),
+		useModelCatalog.getState().refresh(force ? undefined : "if-stale"),
+	]);
 }
 
 export interface ServiceModelConfigurationOrigin {

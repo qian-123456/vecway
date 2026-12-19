@@ -1,7 +1,7 @@
 import { invoke, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import type {
 	DiagnosticAck, DiagnosticCode, DiagnosticContext, FrontendDiagnosticInput,
-	FrontendDiagnosticSource,
+	DiagnosticErrorKind, FrontendDiagnosticSource, ReadingChangeSource,
 } from "./contracts";
 
 export type ErrorSource = Extract<FrontendDiagnosticSource,
@@ -14,9 +14,18 @@ const RPC_COMMANDS: Record<string, true> = {
 const EVENTS: Record<string, true> = {
 	"frontend.ipc_started": true, "frontend.ipc_finished": true, "frontend.error": true,
 	"frontend.state_reconciled": true, "frontend.process_observed": true,
+	"frontend.reading_changed": true,
 	"frontend.reconnect_started": true, "frontend.reconnect_finished": true,
 };
+const READING_SOURCES: Record<ReadingChangeSource, true> = {
+	restore: true, layout: true, history: true, follow: true, jump: true, stream: true, compaction: true,
+};
+const ERROR_KINDS: readonly DiagnosticErrorKind[] = [
+	"TypeError", "ReferenceError", "RangeError", "SyntaxError", "URIError", "EvalError",
+	"AggregateError", "DOMException", "AbortError", "ResizeObserverLoop", "ScriptError", "Error", "other",
+];
 const SOURCES: Record<string, true> = {
+	...READING_SOURCES,
 	bootstrap: true, root_boundary: true, app_boundary: true, aside_boundary: true, window_error: true,
 	unhandled_rejection: true, resource_error: true, ipc: true, state_reconcile: true,
 	process_observed: true, reconnect: true,
@@ -39,6 +48,7 @@ interface Runtime {
 	inFlight: boolean;
 	timer?: ReturnType<typeof setTimeout>;
 	seen: WeakMap<object, number>;
+	reading?: Map<ReadingChangeSource, { sessionId: string; following: boolean; up?: number; down?: number }>;
 	dispose?: () => void;
 	closed: boolean;
 }
@@ -58,6 +68,7 @@ function discardPending(state: Runtime): void {
 	state.dropped = 0;
 	state.inFlight = false;
 	state.seen = new WeakMap();
+	state.reading = undefined;
 }
 
 /** The settings store supplies the persisted preference; unknown startup state stays quiet. */
@@ -74,25 +85,23 @@ function positive(value: unknown): value is number {
 function sourceFile(value: unknown): string | undefined {
 	if (typeof value !== "string" || value.length > 256 || !/^[A-Za-z0-9_./@+-]+$/.test(value)) return;
 	if (value.split("/").some((part) => !part || part === "." || part === "..")) return;
-	if ((value.startsWith("src/") && value.length > 4) || /^assets\/[^/]+$/.test(value)) return value;
+	if (value === "index.html" || /^src\/.+\.(?:[jt]sx?|[mc][jt]s)$/.test(value) || /^assets\/[\w.-]+\.m?js$/.test(value)) return value;
+}
+
+function modulePath(value: unknown): string | undefined {
+	if (typeof value !== "string" || value.length > 4096) return;
+	// Match before URL normalization can hide traversal. Only local WebView/dev
+	// origins and application-root paths are eligible.
+	const path = value.split(/[?#]/, 1)[0];
+	const origin = /^(?:(?:tauri|asset):\/\/localhost|https?:\/\/(?:tauri\.localhost|localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?)\//.exec(path);
+	if (origin) return sourceFile(path.slice(origin[0].length) || "index.html");
+	return sourceFile(path.startsWith("/") ? path.slice(1) : path);
 }
 
 function location(value: string): { sourceFile: string; sourceLine: number; sourceColumn: number } | undefined {
 	const match = /^(.*):(\d+):(\d+)$/.exec(value);
 	if (!match) return;
-	let path = match[1];
-	if (path.split(/[?#]/, 1)[0].split("/").some((part) => part === ".." || part === ".")) return;
-	// Only application-root URL paths are useful. Never salvage src/ from a home path.
-	if (/^(https?|tauri|asset):\/\//.test(path)) {
-		try {
-			const pathname = new URL(path).pathname;
-			if (!pathname.startsWith("/src/") && !pathname.startsWith("/assets/")) return;
-			path = pathname.slice(1);
-		} catch { return; }
-	} else {
-		path = path.split(/[?#]/, 1)[0];
-	}
-	const file = sourceFile(path);
+	const file = modulePath(match[1]);
 	const line = Number(match[2]);
 	const column = Number(match[3]);
 	if (file && positive(line) && positive(column)) return { sourceFile: file, sourceLine: line, sourceColumn: column };
@@ -112,7 +121,8 @@ function safeFrames(stack: unknown, stackSyntax: boolean, message = "", name = "
 			if (!text || message.includes(text) || text === name || text.startsWith(`${name}:`)
 				|| /^(?:[\w$.]*Error|Exception)(?::|$)/.test(text)) continue;
 			const frame = /^\s*at (?:[^()]* \()?(.+?:\d+:\d+)\)?\s*$/.exec(line)
-				?? /^(?:[^\s@:]+|global code|module code)?@(.+?:\d+:\d+)\s*$/.exec(line);
+				?? /^(?:[^\s@:]+|global code|module code|eval code|async [^\s@:]+)?@(.+?:\d+:\d+)\s*$/.exec(line)
+				?? /^((?:tauri:\/\/localhost|https?:\/\/tauri\.localhost)\/[^\s]+:\d+:\d+)\s*$/.exec(line);
 			if (!frame) continue;
 			candidate = frame[1];
 		}
@@ -196,6 +206,16 @@ export function recordDiagnostic(input: FrontendDiagnosticInput): void {
 		const event: FrontendDiagnosticInput = {
 			...safeContext(input), event: input.event, occurredAt: input.occurredAt, source: input.source,
 		};
+		if (input.event === "frontend.error" && input.errorKind && ERROR_KINDS.includes(input.errorKind)) {
+			event.errorKind = input.errorKind;
+		}
+		if (input.event === "frontend.reading_changed") {
+			if (READING_SOURCES[input.source as ReadingChangeSource] !== true || !event.sessionId
+				|| !pixel(input.before) || !pixel(input.after) || typeof input.following !== "boolean") return;
+			event.before = input.before;
+			event.after = input.after;
+			event.following = input.following;
+		} else if (READING_SOURCES[input.source as ReadingChangeSource] === true) return;
 		const frames = safeFrames(input.frames, false);
 		if (frames) event.frames = frames;
 		if (new TextEncoder().encode(JSON.stringify(event)).byteLength > 4096) { state.dropped++; return; }
@@ -204,6 +224,32 @@ export function recordDiagnostic(input: FrontendDiagnosticInput): void {
 		if (state.queue.length >= 20) flush(state);
 		else schedule(state);
 	} catch { /* Diagnostics cannot alter a business operation. */ }
+}
+
+function pixel(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+}
+
+/** Keep discrete reading corrections and reversals, not animation frames or sub-line drift. */
+export function recordReadingChange(sessionId: string, source: ReadingChangeSource, before: number, after: number, following: boolean): void {
+	const state = runtime();
+	if (!state.enabled || state.closed || !UUID.test(sessionId) || READING_SOURCES[source] !== true) return;
+	const from = Math.round(before);
+	const to = Math.round(after);
+	if (!pixel(from) || !pixel(to) || (source !== "follow" && Math.abs(to - from) < 16)) return;
+	const recent = state.reading ??= new Map();
+	let last = recent.get(source);
+	if (last?.sessionId !== sessionId || last.following !== following) {
+		last = { sessionId, following };
+		recent.set(source, last);
+	}
+	const at = performance.now();
+	const direction = to < from ? "up" : "down";
+	const previous = last[direction];
+	if (previous !== undefined && at - previous < 1000) return;
+	last[direction] = at;
+	recordDiagnostic({ event: "frontend.reading_changed", occurredAt: new Date().toISOString(),
+		sessionId, source, before: from, after: to, following });
 }
 
 function classify(error: unknown): DiagnosticCode {
@@ -224,7 +270,29 @@ function classify(error: unknown): DiagnosticCode {
 	}
 }
 
+function errorKind(name: unknown, message: unknown): DiagnosticErrorKind {
+	if (message === "ResizeObserver loop limit exceeded" || message === "ResizeObserver loop completed with undelivered notifications.") return "ResizeObserverLoop";
+	if (message === "Script error." || message === "Script error") return "ScriptError";
+	if (typeof name === "string" && ERROR_KINDS.includes(name as DiagnosticErrorKind)) return name as DiagnosticErrorKind;
+	// Some WebKit ErrorEvents carry only a message; never persist the match input.
+	if (typeof message === "string") {
+		const prefix = /^(?:Uncaught )?([A-Za-z]+Error):/.exec(message)?.[1];
+		if (prefix && ERROR_KINDS.includes(prefix as DiagnosticErrorKind)) return prefix as DiagnosticErrorKind;
+	}
+	return "other";
+}
+
+function errorLocation(url: unknown, line: unknown, column: unknown): DiagnosticContext | undefined {
+	const file = modulePath(url);
+	if (!file) return;
+	return { sourceFile: file, ...(positive(line) && { sourceLine: line }), ...(positive(column) && { sourceColumn: column }) };
+}
+
 export function captureDiagnosticError(source: ErrorSource, error: unknown, context: DiagnosticContext = {}): void {
+	captureError(source, error, context);
+}
+
+function captureError(source: ErrorSource, error: unknown, context: DiagnosticContext, windowMessage?: string): void {
 	try {
 		const state = runtime();
 		if (!state.enabled || state.closed) return;
@@ -241,10 +309,24 @@ export function captureDiagnosticError(source: ErrorSource, error: unknown, cont
 		const code = source === "resource_error" ? "resource_load_error"
 			: source === "unhandled_rejection" ? "promise_rejection" : "js_error";
 		let frames: string | undefined;
-		try { frames = error instanceof Error ? safeFrames(error.stack, true, error.message, error.name) : undefined; }
-		catch { /* Keep the event even when its source location is unavailable. */ }
+		let kind = errorKind(undefined, windowMessage);
+		let fallback: DiagnosticContext | undefined;
+		if (error instanceof Error || (source === "window_error" && typeof error === "object" && error !== null)) {
+			// WebKit may supply a cross-realm error, sourceURL/line/column instead
+			// of filename/lineno/colno, or an incomplete location with column 0.
+			const detail = error as Error & { sourceURL?: unknown; line?: unknown; column?: unknown };
+			try { kind = errorKind(detail.name, detail.message || windowMessage); } catch { /* hostile getter */ }
+			try { frames = safeFrames(detail.stack, true, detail.message || windowMessage, detail.name); } catch { /* no usable stack */ }
+			try { fallback = errorLocation(detail.sourceURL, detail.line, detail.column); } catch { /* no usable location */ }
+		}
 		const first = frames ? location(frames.split("\n", 1)[0]) : undefined;
-		recordDiagnostic({ ...safeContext(context), ...first, event: "frontend.error", source,
+		const safe = safeContext(context);
+		const best = first ?? (fallback && (!safe.sourceFile || (fallback.sourceLine && !safe.sourceColumn)) ? fallback : undefined);
+		if (best && best.sourceFile !== safe.sourceFile) {
+			delete safe.sourceLine;
+			delete safe.sourceColumn;
+		}
+		recordDiagnostic({ ...safe, ...best, event: "frontend.error", source, errorKind: kind,
 			occurredAt: new Date().toISOString(), code, outcome: "error", ...(frames ? { frames } : {}) });
 	} catch { /* Do not inspect/stringify arbitrary rejection objects. */ }
 }
@@ -320,10 +402,9 @@ export function installGlobalDiagnostics(): () => void {
 			const error = event as ErrorEvent;
 			let context: DiagnosticContext = {};
 			try {
-				const file = location(`${error.filename}:${error.lineno}:${error.colno}`);
-				if (file) context = file;
+				context = errorLocation(error.filename, error.lineno, error.colno) ?? {};
 			} catch { /* Untrusted source location. */ }
-			captureDiagnosticError("window_error", error.error ?? event, context);
+			captureError("window_error", error.error ?? event, context, error.message);
 		};
 		const onRejection = (event: PromiseRejectionEvent) => {
 			if (state.enabled && !state.closed) captureDiagnosticError("unhandled_rejection", event.reason);

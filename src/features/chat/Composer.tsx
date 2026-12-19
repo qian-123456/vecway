@@ -1258,10 +1258,9 @@ export function Composer({
 		(live?.flowNotices?.some((n) => n.kind === "compaction" && n.status === "running") ?? false);
 	const compacting = isManualCompacting || isAutoCompacting;
 	const compactModelLabel = current.value ? current.label : undefined;
-	const compactContext = async (instructions?: string, overrideModelLabel?: string) => {
-		await runCompaction({
+	const compactContext = (overrideModelLabel?: string) =>
+		runCompaction({
 			sessionId,
-			instructions,
 			modelLabel: overrideModelLabel ?? compactModelLabel,
 			rpcSend: (command) => rpcSend(sessionId, command),
 			ensureAlive: async () => {
@@ -1269,7 +1268,7 @@ export function Composer({
 			},
 			errorText: (err) => (isResumeCancelled(err) ? null : errMsg(err)),
 		});
-	};
+	const compactCurrent = async () => { await compactContext(); };
 	const handleCompactWithModel = async (candidate: ModelOption, switchBack: boolean) => {
 		const originalKey = current.value;
 		const candidateKey = toModelKey(candidate.provider, candidate.id);
@@ -1282,19 +1281,20 @@ export function Composer({
 				await rpcSend(sessionId, setPayload);
 				await rpcSend(sessionId, { type: "get_state" });
 			}
-			await compactContext(undefined, candidate.name || candidateKey);
+			const outcome = await compactContext(candidate.name || candidateKey);
 			if (switchBack && originalKey) {
 				const revertPayload = buildSetModelPayload(originalKey, models);
 				if (revertPayload) {
 					await rpcSend(sessionId, revertPayload);
 					await rpcSend(sessionId, { type: "get_state" });
 				}
+				if (outcome !== "done") return;
 				toast.success(
 					t("chat.overflow.switchedAndCompacted", {
 						model: currentModelOption?.name || originalKey,
 					}),
 				);
-			} else {
+			} else if (outcome === "done") {
 				toast.success(t("chat.overflow.compacted"));
 			}
 		} catch (err) {
@@ -1306,7 +1306,7 @@ export function Composer({
 	const loadModels = async () => {
 		// Catalog (`omp models --json`) first; get_available_models is only a
 		// fallback — large catalogs exceed the rpc transport limit there.
-		await useModelCatalog.getState().refresh();
+		await useModelCatalog.getState().refresh("if-stale");
 		if ((useModelCatalog.getState().models?.length ?? 0) > 0) return;
 		try {
 			if (live?.alive) {
@@ -1634,6 +1634,10 @@ export function Composer({
 		});
 		const ownsSubmittedDraft = (targetId: string) =>
 			!relinquishedDrafts.has(sessionId) && !relinquishedDrafts.has(targetId);
+		const onHandoff = (targetId: string) => {
+			if (relinquishedDrafts.has(inputOwner)) relinquishedDrafts.add(targetId);
+			inputOwner = targetId;
+		};
 		try {
 			setPrefillHint(sessionId, null);
 			if (planIntent && !planMode) {
@@ -1854,7 +1858,7 @@ export function Composer({
 					const outcome = await runSlashInput(
 						target,
 						slashText,
-						makeSlashDeps(),
+						{ ...makeSlashDeps(), onHandoff },
 						slashIdeas,
 					);
 					if (outcome === "keep") {
@@ -1881,16 +1885,17 @@ export function Composer({
 							quoteBlocks ? `${command.trimEnd()}\n\n${quoteBlocks}` : command,
 							[...slashAttachments, ...annotationImageAttachments(textAnnotations, slashAttachments)],
 							quoteBlocks ? copyPromptIdeas(slashIdeas, 0, command.trimEnd().length) : slashIdeas,
+							onHandoff,
 						);
 						finishPrivacySend();
-						releaseComposer(target, true, true, true, false);
+						releaseComposer(inputOwner, true, true, true, false);
 					} else {
 						// A native command ran: nothing was sent, so attachments and
 						// quotes stay for the next real message. A registry command
 						// that forwarded a prompt (/plan, /goal, …) already carried the
 						// image paths inline, so those images are consumed.
 						finishPrivacySend();
-						releaseComposer(target, outcome === "sent", false, false, false);
+						releaseComposer(inputOwner, outcome === "sent", false, false, false);
 					}
 				} catch (err) {
 					restoreSlash();
@@ -1970,6 +1975,8 @@ export function Composer({
 				releaseComposer();
 				return;
 			}
+			// A handoff changes where a failed batch is restored, not its reservation key.
+			const heldOwner = inputOwner;
 			setBusy(true);
 			// Release the input as soon as the message is echoed into the thread; the
 			// resume/RPC awaits below can take seconds. Restore everything if the send fails.
@@ -1981,7 +1988,7 @@ export function Composer({
 						? await interruptAndWait(inputOwner, INTERRUPT_WAIT_MS)
 						: true;
 				if (idle) {
-					heldBatch = takeReadyHeldBatch(inputOwner, true);
+					heldBatch = takeReadyHeldBatch(heldOwner, true);
 					if (heldBatch) {
 						const merged = mergeHeldItems([
 							...heldBatch.items,
@@ -2007,6 +2014,7 @@ export function Composer({
 						...(outgoingIdeaIds?.length ? { ideaIds: outgoingIdeaIds } : {}),
 						...(outgoingAttachedIdeas?.length ? { attachedIdeas: outgoingAttachedIdeas, userText: outgoingUserText } : {}),
 						onEchoed: releaseComposer,
+						onHandoff,
 					});
 					// Cancelled takeover returns without echoing: keep the draft and queue for retry.
 					if (!released) {
@@ -2034,7 +2042,7 @@ export function Composer({
 				}
 				if (!isResumeCancelled(err)) toast.error(t("composer.sendFailed", { error: errMsg(err) }));
 			} finally {
-				if (heldBatch) releaseReadyHeldBatch(inputOwner);
+				if (heldBatch) releaseReadyHeldBatch(heldOwner);
 				setBusy(false);
 			}
 		} finally {
@@ -3129,7 +3137,7 @@ export function Composer({
 						compacting={compacting}
 						highlighted={overflowHighlighted}
 						onCompactWithModel={handleCompactWithModel}
-						onCompactCurrent={() => compactContext()}
+						onCompactCurrent={compactCurrent}
 					/>
 				)}
 				{/* Textarea container with mirrored syntax-highlighting backdrop */}
@@ -3496,7 +3504,7 @@ export function Composer({
 						<ContextRing
 							usageObj={contextUsageObj}
 							totalTokensStr={totalTokensStr}
-							onCompact={() => compactContext()}
+							onCompact={compactCurrent}
 							onCancelCompact={() => cancelCompaction(sessionId)}
 							compactDisabled={streaming || readonly}
 							compacting={compacting}

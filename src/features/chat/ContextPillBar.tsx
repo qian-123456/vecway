@@ -22,7 +22,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FloatingLayer, usableViewport } from "../../components/FloatingLayer";
 import type { BranchInfo, Workspace, WorktreeInfo } from "../../lib/contracts";
 import { errMsg } from "../../lib/dialogs";
-import { addWorkspace, gitBadge, gitListBranchesDetailed, gitListWorktrees, gitRepoRoot } from "../../lib/ipc";
+import { addWorkspace, gitBadge, gitListBranchesDetailed, gitListWorktreeRefs, gitRepoRoot } from "../../lib/ipc";
 import { toast } from "../../lib/toast";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
@@ -393,6 +393,8 @@ export function CreateBranchDialog({
 	);
 }
 
+type WorktreeRef = Pick<WorktreeInfo, "path" | "branch" | "head">;
+
 function BranchPickerPopover({
 	anchor,
 	ignoreRef,
@@ -413,24 +415,13 @@ function BranchPickerPopover({
 	const { t } = useT();
 	const [query, setQuery] = useState("");
 	const [branches, setBranches] = useState<BranchInfo[] | null>(null);
-	// branch name -> path of the *other* worktree that has it checked out
-	// (git refuses `checkout` of such a branch).
-	const [occupied, setOccupied] = useState<Record<string, string>>({});
+	const here = cwd.replace(/\/+$/, "");
 	useEffect(() => {
 		let cancelled = false;
 		void (async () => {
 			const root = (await gitRepoRoot(cwd).catch(() => null)) ?? cwd;
-			const [list, wts] = await Promise.all([
-				gitListBranchesDetailed(root).catch(() => []),
-				gitListWorktrees(root).catch(() => []),
-			]);
+			const list = await gitListBranchesDetailed(root).catch(() => []);
 			if (cancelled) return;
-			const here = cwd.replace(/\/+$/, "");
-			const occ: Record<string, string> = {};
-			for (const w of wts) {
-				if (w.branch && w.path.replace(/\/+$/, "") !== here) occ[w.branch] = w.path;
-			}
-			setOccupied(occ);
 			setBranches(list.filter((b) => !b.isRemote));
 		})();
 		return () => {
@@ -454,12 +445,17 @@ function BranchPickerPopover({
 		}
 	};
 
-	const checkout = (name: string) => {
+	const otherCheckout = ({ worktreePath }: BranchInfo) => {
+		if (!worktreePath || worktreePath.replace(/\/+$/, "") === here) return null;
+		return worktreePath;
+	};
+	const checkout = (branch: BranchInfo) => {
+		const { name } = branch;
 		if (name === currentBranch) {
 			onClose();
 			return;
 		}
-		const other = occupied[name];
+		const other = otherCheckout(branch);
 		if (other) {
 			onClose();
 			void startSessionInWorktree(other);
@@ -497,7 +493,7 @@ function BranchPickerPopover({
 				placeholder={t("chat.pill.searchBranch")}
 				onEnter={() => {
 					if (filtered[0]) {
-						checkout(filtered[0].name);
+						checkout(filtered[0]);
 					} else {
 						setShowCreateDialog(true);
 					}
@@ -511,13 +507,13 @@ function BranchPickerPopover({
 					<div className="px-2 py-2 text-[12px] text-[var(--text-40,var(--text-dim))]">{t("chat.pill.noMatchingBranch")}</div>
 				) : (
 					filtered.map((b) => {
-						const other = occupied[b.name];
+						const other = otherCheckout(b);
 						return (
 							<button
 								key={b.name}
 								type="button"
 								title={other ? t("chat.pill.worktreeExistsNewSession", { path: other }) : undefined}
-								onClick={() => checkout(b.name)}
+								onClick={() => checkout(b)}
 								className={ROW}
 							>
 								<GitBranch size={13} className="shrink-0 text-[var(--text-40,var(--text-dim))]" />
@@ -647,7 +643,7 @@ export function ContextPillBar({
 	const [branchOpen, setBranchOpen] = useState(false);
 	const runModeRef = useRef<HTMLButtonElement>(null);
 	const [runModeOpen, setRunModeOpen] = useState(false);
-	const [earWorktrees, setEarWorktrees] = useState<WorktreeInfo[]>([]);
+	const [earWorktrees, setEarWorktrees] = useState<WorktreeRef[]>([]);
 	const [branch, setBranch] = useState<string | null | undefined>(undefined);
 	const [nonce, setNonce] = useState(0);
 	const branchRefreshSession = useRef(sessionId);
@@ -661,7 +657,7 @@ export function ContextPillBar({
 			return;
 		}
 		let cancelled = false;
-		void gitListWorktrees(earRepoLookup)
+		void gitListWorktreeRefs(earRepoLookup)
 			.then((list) => {
 				if (!cancelled) setEarWorktrees(list ?? []);
 			})
@@ -676,9 +672,9 @@ export function ContextPillBar({
 	const { mainWorktree, linkedWorktrees, activeLinkedWorktree } = useMemo(() => {
 		if (!automationEar || earWorktrees.length === 0) {
 			return {
-				mainWorktree: null as WorktreeInfo | null,
-				linkedWorktrees: [] as WorktreeInfo[],
-				activeLinkedWorktree: null as WorktreeInfo | null,
+				mainWorktree: null as WorktreeRef | null,
+				linkedWorktrees: [] as WorktreeRef[],
+				activeLinkedWorktree: null as WorktreeRef | null,
 			};
 		}
 		const main = earWorktrees[0] ?? null;

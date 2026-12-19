@@ -4,6 +4,7 @@
 //! logged or returned to the frontend (except the explicit clipboard export).
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -1443,7 +1444,76 @@ pub async fn omp_usage_report(
     state: tauri::State<'_, crate::state::AppState>,
     refresh: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    run_usage_report(state.inner(), refresh.unwrap_or(false)).await
+    run_usage_report_with_reset_warnings(state.inner(), refresh.unwrap_or(false)).await
+}
+
+#[derive(PartialEq, Eq)]
+struct UsageReportKey {
+    binary: String,
+    agent: std::path::PathBuf,
+    // Never retain vault contents or credentials in a cache key.
+    inputs: [Option<(std::time::SystemTime, u64)>; 5],
+}
+
+impl UsageReportKey {
+    fn new(binary: String) -> Self {
+        let agent = omp_config::home_agent_dir();
+        let inputs = [
+            agent.join("agent.db"),
+            agent.join("agent.db-wal"),
+            agent.join("models.yml"),
+            agent.join("config.yml"),
+            vault::vault_path(),
+        ]
+        .map(|path| {
+            let meta = std::fs::metadata(path).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        });
+        Self {
+            binary,
+            agent,
+            inputs,
+        }
+    }
+}
+
+struct UsageReportSnapshot {
+    key: UsageReportKey,
+    finished: Instant,
+    refreshed: bool,
+    result: Result<Value, String>,
+}
+
+type UsageReportGate = tokio::sync::Mutex<Option<UsageReportSnapshot>>;
+
+async fn cached_usage_report(
+    gate: &UsageReportGate,
+    key: UsageReportKey,
+    refresh: bool,
+    fetch: impl Future<Output = Result<Value, String>>,
+) -> Result<Value, String> {
+    let requested = Instant::now();
+    let mut last = gate.lock().await;
+    crate::diagnostics::record_slow_phase("omp_usage_report", "queue", requested.elapsed());
+    if let Some(prev) = last.as_ref() {
+        // Share failures only with concurrent waiters. A new retry must run, and
+        // a forced refresh can only join another forced refresh, never a read.
+        let joined = prev.finished >= requested && (!refresh || prev.refreshed);
+        let fresh =
+            !refresh && prev.result.is_ok() && prev.finished.elapsed() < Duration::from_secs(30);
+        if prev.key == key && (joined || fresh) {
+            return prev.result.clone();
+        }
+    }
+    *last = None;
+    let result = fetch.await;
+    *last = Some(UsageReportSnapshot {
+        key,
+        finished: Instant::now(),
+        refreshed: refresh,
+        result: result.clone(),
+    });
+    result
 }
 
 /// Core of [`omp_usage_report`], shared with the quota switch poller
@@ -1452,52 +1522,87 @@ pub(crate) async fn run_usage_report(
     state: &crate::state::AppState,
     refresh: bool,
 ) -> Result<serde_json::Value, String> {
-    let path = crate::terminal::env::augmented_path();
-    let bin_setting = state.settings.read().omp_binary.clone();
-    let bin = if !bin_setting.trim().is_empty() {
-        bin_setting
-    } else {
-        crate::terminal::env::which("omp")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "omp".to_string())
-    };
+    static REPORT: UsageReportGate = tokio::sync::Mutex::const_new(None);
+    let binary = state.settings.read().omp_binary.clone();
+    let started = Instant::now();
+    let key = tokio::task::spawn_blocking(move || UsageReportKey::new(binary))
+        .await
+        .map_err(|e| format!("读取 OMP 配置失败: {e}"))?;
+    crate::diagnostics::record_slow_phase("omp_usage_report", "cache", started.elapsed());
+    let bin = key.binary.clone();
+    cached_usage_report(&REPORT, key, refresh, query_usage_report(bin, refresh)).await
+}
 
-    let vault_envs = vault::list_env_vars();
-    if refresh {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::process::Command::new(&bin)
-                .args(["usage", "invalidate"])
-                .env("PATH", &path)
-                .envs(vault_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                .current_dir(std::env::temp_dir())
-                .output(),
-        )
-        .await;
-    }
+pub(crate) async fn run_usage_report_with_reset_warnings(
+    state: &crate::state::AppState,
+    refresh: bool,
+) -> Result<Value, String> {
+    let mut report = run_usage_report(state, refresh).await?;
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        super::resets::annotate_usage_reset_warnings(&mut report, &db.lock())
+            .map_err(|e| format!("读取配额重置结果失败: {e}"))?;
+        Ok(report)
+    })
+    .await
+    .map_err(|e| format!("读取配额重置结果失败: {e}"))?
+}
 
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio::process::Command::new(&bin)
-            .args(["usage", "--json"])
+async fn query_usage_report(bin: String, refresh: bool) -> Result<Value, String> {
+    // Login-shell discovery and vault reads are synchronous. Do them only for
+    // the leader and never block a Tokio runtime thread.
+    let started = Instant::now();
+    let (path, bin, vault_envs) = tokio::task::spawn_blocking(move || {
+        let path = crate::terminal::env::augmented_path();
+        let bin = if bin.trim().is_empty() {
+            crate::todos::omp::resolve_binary("omp", &path)
+        } else {
+            std::path::PathBuf::from(bin)
+        };
+        (path, bin, vault::list_env_vars())
+    })
+    .await
+    .map_err(|e| format!("读取 OMP 环境失败: {e}"))?;
+    crate::diagnostics::record_slow_phase("omp_usage_report", "read", started.elapsed());
+    let command = || {
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.kill_on_drop(true)
             .env("PATH", &path)
             .envs(vault_envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .current_dir(std::env::temp_dir())
-            .output(),
+            .current_dir(std::env::temp_dir());
+        cmd
+    };
+    if refresh {
+        let started = Instant::now();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            command().args(["usage", "invalidate"]).output(),
+        )
+        .await;
+        crate::diagnostics::record_slow_phase("omp_usage_report", "refresh", started.elapsed());
+    }
+
+    let started = Instant::now();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        command().args(["usage", "--json"]).output(),
     )
-    .await
-    .map_err(|_| "获取 OMP 配额超时".to_string())?
-    .map_err(|e| format!("执行 omp usage 失败: {e}"))?;
+    .await;
+    crate::diagnostics::record_slow_phase("omp_usage_report", "cli", started.elapsed());
+    let output = output
+        .map_err(|_| "获取 OMP 配额超时".to_string())?
+        .map_err(|e| format!("执行 omp usage 失败: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("omp usage 退出异常 ({}): {stderr}", output.status));
     }
 
-    let val: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("解析 omp usage 输出失败: {e}"))?;
-
-    Ok(val)
+    let started = Instant::now();
+    let result =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("解析 omp usage 输出失败: {e}"));
+    crate::diagnostics::record_slow_phase("omp_usage_report", "parse", started.elapsed());
+    result
 }
 
 /// Map an OMP `api` string to a workbench protocol. `None` = not a protocol
@@ -1591,6 +1696,56 @@ pub fn provider_read_env_file(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn usage_key(binary: &str) -> UsageReportKey {
+        UsageReportKey {
+            binary: binary.into(),
+            agent: "profile".into(),
+            inputs: [None; 5],
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_reads_join_but_only_refreshes_can_satisfy_a_forced_refresh() {
+        let gate = UsageReportGate::new(None);
+        let read = cached_usage_report(&gate, usage_key("omp"), false, async {
+            tokio::task::yield_now().await;
+            Ok(json!(1))
+        });
+        let refresh = cached_usage_report(&gate, usage_key("omp"), true, async {
+            tokio::task::yield_now().await;
+            Ok(json!(2))
+        });
+        let duplicate = cached_usage_report(&gate, usage_key("omp"), true, async {
+            panic!("concurrent refresh ran a second CLI")
+        });
+        let (a, b, c) = tokio::join!(biased; read, refresh, duplicate);
+        assert_eq!(
+            (a.unwrap(), b.unwrap(), c.unwrap()),
+            (json!(1), json!(2), json!(2))
+        );
+        let cached = cached_usage_report(&gate, usage_key("omp"), false, async {
+            panic!("a recent refreshed report was discarded")
+        });
+        assert_eq!(cached.await.unwrap(), json!(2));
+        let different =
+            cached_usage_report(&gate, usage_key("other-omp"), false, async { Ok(json!(3)) });
+        assert_eq!(different.await.unwrap(), json!(3));
+    }
+
+    #[tokio::test]
+    async fn failed_usage_refresh_does_not_mask_retry_with_an_old_report() {
+        let gate = UsageReportGate::new(None);
+        cached_usage_report(&gate, usage_key("omp"), false, async { Ok(json!(1)) })
+            .await
+            .unwrap();
+        let err = cached_usage_report(&gate, usage_key("omp"), true, async {
+            Err("offline".to_owned())
+        });
+        assert_eq!(err.await.unwrap_err(), "offline");
+        let retry = cached_usage_report(&gate, usage_key("omp"), false, async { Ok(json!(2)) });
+        assert_eq!(retry.await.unwrap(), json!(2));
+    }
 
     #[test]
     fn count_models_reads_data_and_models_arrays() {

@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
 import { tNow } from "../../stores/language";
 import { emptySessionLive, useLive } from "../../stores/live";
+import { trimTranscriptWindow } from "../../stores/transcript";
 import { useTurnNav } from "../../stores/turnNav";
+import { ChatTrace } from "./ChatTrace";
 import { MessageList } from "./MessageList";
+import { TRIM_IDLE_MS } from "./historyWindowPolicy";
 
 const capture = vi.hoisted(() => ({ current: null as Virtualizer<HTMLDivElement, Element> | null }));
 vi.mock("@tanstack/react-virtual", async (importOriginal) => {
@@ -52,11 +55,112 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	localStorage.removeItem("vecway.readingPositions.v1");
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 describe("MessageList with a paged transcript", () => {
+	it("keeps the same long-answer paragraph mounted at the same height through an idle trim", async () => {
+		vi.useFakeTimers();
+		const paragraphs = Array.from({ length: 250 }, (_, i) =>
+			`Paragraph ${i}: ${"a line of explanatory text ".repeat(2)}`).join("\n\n");
+		const items = [1, 2, 3, 4].flatMap(n => [
+			item(`u${n}`, "user", `Question ${n}`),
+			item(`a${n}`, "assistant", paragraphs),
+		]);
+		useLive.setState({ sessions: { [sid]: {
+			...emptySessionLive(), items, historyWindow: { ...windowPage, olderCursor: null },
+		} } });
+		const scrollRef = createRef<HTMLDivElement>();
+		const loadAll = vi.fn(async () => false);
+		vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(2400);
+		vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+		render(<>
+			<ChatTrace sessionId={sid} scrollRef={scrollRef} />
+			<div ref={scrollRef}>
+				<MessageList sessionId={sid} scrollRef={scrollRef}
+					onTrimHistoryWindow={(plan, capture) => trimTranscriptWindow(sid, plan, capture)}
+					onLoadOlderHistory={async () => false}
+					onLoadAllHistory={loadAll} />
+			</div>
+		</>);
+		const rail = screen.getByRole("navigation");
+		expect(rail.querySelectorAll("button")).toHaveLength(4);
+		const el = scrollRef.current!;
+		const v = capture.current!;
+		const lastTurn = v.measurementsCache.filter(row => String(row.key).startsWith("turn-u4#"));
+		const middle = lastTurn[Math.floor(lastTurn.length / 2)];
+		Object.defineProperties(el, {
+			clientHeight: { value: 600 },
+			scrollHeight: { get: () => v.getTotalSize() },
+		});
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === el) return new DOMRect(0, 0, 800, 600);
+			const row = this.closest<HTMLElement>("[data-row-key]");
+			const span = row && v.measurementsCache[Number(row.dataset.index)];
+			return span ? new DOMRect(0, span.start - el.scrollTop, 800, span.size) : new DOMRect();
+		});
+		el.scrollTop = el.scrollHeight - el.clientHeight;
+		fireEvent.wheel(el, { deltaY: -100 });
+		el.scrollTop = middle.start + 25;
+		fireEvent.scroll(el);
+		const selector = `[data-row-key="${middle.key}"] p`;
+		const paragraph = el.querySelector(selector)!;
+		const top = paragraph.getBoundingClientRect().top;
+		act(() => vi.advanceTimersByTime(TRIM_IDLE_MS + 1));
+		expect(useLive.getState().sessions[sid].items.map(row => row.id)).toEqual(["u4", "a4"]);
+		expect(el.querySelector(selector) === paragraph).toBe(true);
+		expect(paragraph.getBoundingClientRect().top).toBe(top);
+		expect(screen.getByRole("navigation") === rail).toBe(true);
+		expect(rail.querySelectorAll("button")).toHaveLength(4);
+		expect(loadAll).not.toHaveBeenCalled();
+		fireEvent.click(rail.querySelector("button")!);
+		expect(loadAll).toHaveBeenCalledTimes(1);
+		expect(useLive.getState().sessions[sid].scrollRequest?.itemId).toBe("u1");
+		await act(async () => { await Promise.resolve(); });
+		expect(useLive.getState().sessions[sid].scrollRequest).toBeFalsy();
+	});
+
+	it("lands on the first indexed question from a cold window containing only question 16", async () => {
+		const items = Array.from({ length: 16 }, (_, i) => [
+			item(`u${i + 1}`, "user", `Question ${i + 1}`),
+			item(`a${i + 1}`, "assistant", `Answer ${i + 1}`),
+		]).flat();
+		const statsItems = items.map(({ id, ts, kind, text }) => ({ id, ts, kind, tracePreview: text! }));
+		useLive.setState({ sessions: { [sid]: {
+			...emptySessionLive(), items: items.slice(-2), historyWindow: { ...windowPage, statsItems },
+		} } });
+		const scrollRef = createRef<HTMLDivElement>();
+		vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+		vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(9600);
+		const loadAll = vi.fn(async () => {
+			await Promise.resolve();
+			useLive.getState().setItems(sid, items, 80, "a16");
+			return true;
+		});
+		render(<>
+			<ChatTrace sessionId={sid} scrollRef={scrollRef} />
+			<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} onLoadAllHistory={loadAll} /></div>
+		</>);
+		const el = scrollRef.current!;
+		el.scrollTop = 9000;
+		fireEvent.scroll(el);
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === el) return new DOMRect(0, 0, 800, 600);
+			const row = this.closest<HTMLElement>("[data-row-key]");
+			return row ? new DOMRect(0, Number(row.dataset.index) * 600 - el.scrollTop, 800, 600) : new DOMRect();
+		});
+		expect(el.querySelector("#msg-u1")).toBeNull();
+		const buttons = screen.getByRole("navigation").querySelectorAll("button");
+		expect(buttons).toHaveLength(16);
+		await act(async () => { fireEvent.click(buttons[0]); });
+		expect(loadAll).toHaveBeenCalledTimes(1);
+		expect(el.querySelector("#msg-u1")?.getBoundingClientRect().top).toBe(0);
+		expect(useLive.getState().sessions[sid].scrollRequest).toBeFalsy();
+	});
+
 	it("reserves header space, preserves the row offset when prepending, and does not flag new replies", async () => {
 		let beforeApply: () => void = () => {};
 		let finish: (applied: boolean) => void = () => {};

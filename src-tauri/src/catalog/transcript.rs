@@ -24,6 +24,8 @@ use crate::contracts::{
 const WINDOW_ROWS: usize = 250;
 const WINDOW_BYTES: usize = 2 * 1024 * 1024;
 const WINDOW_PROJECTION_BUFFER: usize = 256 * 1024;
+const TRACE_PREVIEW_CHARS: usize = 220;
+const TRACE_PREVIEW_BUDGET: usize = 64 * 1024;
 // Don't parse a giant older row merely to discover that its display body will
 // not fit in this page. A page beginning with that row can still return it whole.
 const WINDOW_RAW_DEFER_BYTES: u64 = 8 * 1024 * 1024;
@@ -65,53 +67,54 @@ fn present_nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Deserialize)]
 struct WindowDetails {
-    #[serde(default, deserialize_with = "is_string")]
-    prompt: bool,
+    #[serde(default, deserialize_with = "window_prompt")]
+    prompt: Option<String>,
 }
 
-fn is_string<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
-    struct IsString;
-    impl<'de> Visitor<'de> for IsString {
-        type Value = bool;
+fn window_prompt<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    struct Prompt;
+    impl<'de> Visitor<'de> for Prompt {
+        type Value = Option<String>;
         fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             fmt.write_str("a JSON value")
         }
-        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
-            Ok(true)
+        fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+            Ok(Some(trace_snippet(text)))
         }
-        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
-            Ok(false)
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
         }
-        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
-            Ok(false)
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
         }
-        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
-            Ok(false)
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
         }
-        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
-            Ok(false)
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
         }
-        fn visit_unit<E>(self) -> Result<bool, E> {
-            Ok(false)
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
         }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(false)
+            Ok(None)
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok(false)
+            Ok(None)
         }
     }
-    de.deserialize_any(IsString)
+    de.deserialize_any(Prompt)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowMessage {
     role: Option<String>,
-    #[serde(default, deserialize_with = "window_tool_calls")]
-    content: Vec<TranscriptStatsToolCall>,
+    timestamp: Option<Value>,
+    #[serde(default, deserialize_with = "window_content")]
+    content: WindowContent,
     #[serde(default, deserialize_with = "present_nullable")]
     tool_call_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_nullable")]
@@ -125,9 +128,13 @@ struct WindowMessage {
     error_message: Option<String>,
 }
 
-fn window_tool_calls<'de, D: Deserializer<'de>>(
-    de: D,
-) -> Result<Vec<TranscriptStatsToolCall>, D::Error> {
+#[derive(Default)]
+struct WindowContent {
+    calls: Vec<TranscriptStatsToolCall>,
+    has_text_block: bool,
+}
+
+fn window_content<'de, D: Deserializer<'de>>(de: D) -> Result<WindowContent, D::Error> {
     #[derive(Deserialize)]
     struct Block {
         #[serde(rename = "type")]
@@ -135,31 +142,122 @@ fn window_tool_calls<'de, D: Deserializer<'de>>(
         id: Option<String>,
     }
 
-    struct ToolCalls;
-    impl<'de> Visitor<'de> for ToolCalls {
-        type Value = Vec<TranscriptStatsToolCall>;
+    struct Content;
+    impl<'de> Visitor<'de> for Content {
+        type Value = WindowContent;
         fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             fmt.write_str("message content")
         }
         fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(Vec::new())
+            Ok(WindowContent::default())
         }
         fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
+            Ok(WindowContent::default())
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut calls = Vec::new();
+            let mut content = WindowContent::default();
             while let Some(block) = seq.next_element::<Block>()? {
-                if block.kind.as_deref() == Some("toolCall") {
-                    calls.push(TranscriptStatsToolCall {
+                match block.kind.as_deref() {
+                    Some("toolCall") => content.calls.push(TranscriptStatsToolCall {
                         id: block.id.unwrap_or_default(),
-                    });
+                    }),
+                    Some("text") => content.has_text_block = true,
+                    _ => {}
                 }
             }
-            Ok(calls)
+            Ok(content)
         }
     }
-    de.deserialize_any(ToolCalls)
+    de.deserialize_any(Content)
+}
+
+fn trace_snippet(text: &str) -> String {
+    use super::parse::{snippet, strip_image_markers};
+    if !text.contains('[') {
+        return snippet(text, TRACE_PREVIEW_CHARS);
+    }
+    // Strip markers before truncating so a long attachment path cannot leak
+    // through a partial marker. The display parser also handles annotations.
+    static ATTACHMENT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"\[(?:Image|图片|File|文件)(?:\s*#\d+(?:,\s*\d+x\d+)?)?(?::\s*[^\]]+)?(?:\]|$)",
+        )
+        .unwrap()
+    });
+    let clean = strip_image_markers(text);
+    snippet(&ATTACHMENT.replace_all(&clean, ""), TRACE_PREVIEW_CHARS)
+}
+
+fn user_text_hidden(raw: &str, clean: &str, has_image: bool) -> bool {
+    (clean.is_empty() && !has_image) || raw.trim_start().starts_with("<system-reminder>")
+}
+
+// Decode text only after the stats projection has established the role.
+// Tool results (including role=user), arguments, image data and thinking
+// never need to be deserialized for the navigator.
+#[derive(Deserialize)]
+struct TraceLine {
+    message: TraceMessage,
+}
+
+#[derive(Deserialize)]
+struct TraceMessage {
+    #[serde(default)]
+    content: TraceContent,
+}
+
+#[derive(Default)]
+struct TraceContent {
+    text: String,
+    image: bool,
+}
+
+impl<'de> Deserialize<'de> for TraceContent {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Block {
+            #[serde(rename = "type")]
+            kind: Option<String>,
+            text: Option<String>,
+        }
+
+        struct Content;
+        impl<'de> Visitor<'de> for Content {
+            type Value = TraceContent;
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("message content")
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(TraceContent::default())
+            }
+            fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(TraceContent {
+                    text: text.to_owned(),
+                    ..Default::default()
+                })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut content = TraceContent::default();
+                while let Some(block) = seq.next_element::<Block>()? {
+                    match block.kind.as_deref() {
+                        Some("image") => content.image = true,
+                        Some("text") => {
+                            let text = block.text.unwrap_or_default();
+                            if content.text.is_empty() {
+                                content.text = text;
+                            } else if content.text.len() < WINDOW_PROJECTION_BUFFER {
+                                content.text.push('\n');
+                                content.text.push_str(&text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(content)
+            }
+        }
+        de.deserialize_any(Content)
+    }
 }
 
 impl WindowLine {
@@ -176,27 +274,36 @@ impl WindowLine {
                 && self.id.as_ref().is_some_and(|id| !id.is_empty())))
     }
 
-    fn into_stats(self) -> Option<TranscriptStatsItem> {
+    fn into_stats(
+        self,
+        awaiting_answer: &mut bool,
+        content: impl FnOnce() -> std::io::Result<TraceContent>,
+    ) -> std::io::Result<Option<TranscriptStatsItem>> {
         let kind = self.kind();
         let is_message = kind == "message";
         let skill_prompt = kind == "custom_message"
             && self.custom_type.as_deref() == Some("skill-prompt")
-            && self.display == Some(true)
-            && self.details.is_some_and(|details| details.prompt);
+            && self.display == Some(true);
         let mut item = TranscriptStatsItem {
             id: self.id.unwrap_or_default(),
             ts: self.timestamp.unwrap_or_default(),
             ..Default::default()
         };
         if skill_prompt {
-            item.kind = TranscriptKind::User;
-            return Some(item);
+            if let Some(prompt) = self.details.and_then(|details| details.prompt) {
+                item.kind = TranscriptKind::User;
+                item.trace_preview = Some(prompt);
+                *awaiting_answer = true;
+                return Ok(Some(item));
+            }
         }
         if !is_message {
-            return None;
+            return Ok(None);
         }
-        let msg = self.message?;
-        match msg.role.as_deref()? {
+        let Some(msg) = self.message else {
+            return Ok(None);
+        };
+        match msg.role.as_deref().unwrap_or_default() {
             "assistant" => {
                 item.kind = TranscriptKind::Assistant;
                 item.stop_reason = msg.stop_reason;
@@ -212,10 +319,31 @@ impl WindowLine {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .map(str::to_string);
-                item.tool_calls = msg.content;
+                item.tool_calls = msg.content.calls;
+                if *awaiting_answer {
+                    let prose = if msg.content.has_text_block {
+                        content()?
+                    } else {
+                        TraceContent::default()
+                    };
+                    let text = if prose.text.trim().is_empty() {
+                        item.error_message.as_deref().unwrap_or_default()
+                    } else {
+                        &prose.text
+                    };
+                    item.trace_preview = opt(trace_snippet(text));
+                    *awaiting_answer = item.trace_preview.is_none();
+                }
             }
             "user" if msg.tool_call_id.is_none() && msg.tool_name.is_none() => {
                 item.kind = TranscriptKind::User;
+                let prose = content()?;
+                let clean = super::parse::strip_system_reminders(&prose.text);
+                item.user_submitted_at = msg.timestamp.as_ref().and_then(Value::as_i64);
+                if !user_text_hidden(&prose.text, clean, prose.image) {
+                    item.trace_preview = Some(trace_snippet(clean));
+                    *awaiting_answer = true;
+                }
             }
             "toolResult" | "user" => {
                 item.kind = TranscriptKind::ToolResult;
@@ -223,9 +351,9 @@ impl WindowLine {
                     tool_call_id: msg.tool_call_id.flatten().unwrap_or_default(),
                 });
             }
-            _ => return None,
+            _ => return Ok(None),
         }
-        Some(item)
+        Ok(Some(item))
     }
 
     fn can_follow(&self, previous_id: Option<&String>, ids: &mut HashSet<String>) -> bool {
@@ -476,6 +604,7 @@ struct WindowIndex {
     previous_id: Option<String>,
     tail_id: Option<String>,
     stats: Vec<TranscriptStatsItem>,
+    awaiting_answer: bool,
     requires_full: bool,
     last_accessed: Instant,
     access_seq: u64,
@@ -528,6 +657,7 @@ impl WindowIndex {
                 .map(|s| {
                     s.id.capacity()
                         + s.ts.capacity()
+                        + s.trace_preview.as_ref().map_or(0, String::capacity)
                         + s.stop_reason.as_ref().map_or(0, String::capacity)
                         + s.error_message.as_ref().map_or(0, String::capacity)
                         + s.tool_calls.capacity() * std::mem::size_of::<TranscriptStatsToolCall>()
@@ -887,6 +1017,136 @@ fn project_window_line_opt(
     Ok(None)
 }
 
+// serde_json's reader buffers a whole requested string, even when the
+// visitor only needs its prefix. Limit strings in the optional preview pass
+// on giant rows, never in the authoritative metadata or display parsers.
+struct TraceReader<R> {
+    input: std::io::Bytes<R>,
+    in_string: bool,
+    escaped: bool,
+    remaining: usize,
+    skipping: bool,
+    unicode_digits: u8,
+    unicode: u16,
+}
+
+impl<R: Read> Read for TraceReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let mut written = 0;
+        while written < out.len() {
+            let Some(byte) = self.input.next() else {
+                break;
+            };
+            let b = byte?;
+            if b == b'"' && !self.escaped {
+                self.in_string = !self.in_string;
+                self.remaining = 16 * 1024;
+                self.skipping = false;
+            } else if self.in_string {
+                let escaped = self.escaped;
+                self.escaped = !escaped && b == b'\\';
+                let continuation = b & 0xc0 == 0x80;
+                if self.skipping || (self.remaining == 0 && !continuation) {
+                    self.skipping = true;
+                    continue;
+                }
+                // Count complete characters so a cut cannot bisect UTF-8,
+                // an escape sequence, or a UTF-16 surrogate pair.
+                if self.unicode_digits > 0 {
+                    self.unicode =
+                        (self.unicode << 4) | (b as char).to_digit(16).unwrap_or(0) as u16;
+                    self.unicode_digits -= 1;
+                    if self.unicode_digits == 0 && !(0xd800..=0xdbff).contains(&self.unicode) {
+                        self.remaining -= 1;
+                    }
+                } else if escaped && b == b'u' {
+                    self.unicode_digits = 4;
+                    self.unicode = 0;
+                } else if !self.escaped && !continuation {
+                    self.remaining -= 1;
+                }
+            }
+            out[written] = b;
+            written += 1;
+        }
+        Ok(written)
+    }
+}
+
+fn trace_content(
+    reader: &mut BufReader<&mut File>,
+    start: u64,
+    end: u64,
+    line: &[u8],
+) -> std::io::Result<TraceContent> {
+    let result: serde_json::Result<TraceLine> = if end - start == line.len() as u64 {
+        serde_json::from_slice(line)
+    } else {
+        reader.seek(SeekFrom::Start(start))?;
+        serde_json::from_reader(TraceReader {
+            input: reader.take(end - start).bytes(),
+            in_string: false,
+            escaped: false,
+            remaining: 0,
+            skipping: false,
+            unicode_digits: 0,
+            unicode: 0,
+        })
+    };
+    match result {
+        Ok(line) => Ok(line.message.content),
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => {
+            // A malformed optional field must not leave the main scanner
+            // halfway through a giant row.
+            if end - start != line.len() as u64 {
+                reader.seek(SeekFrom::Start(end))?;
+            }
+            Ok(TraceContent::default())
+        }
+    }
+}
+
+// In very long chats prioritize a usable label for every question over a
+// large hover payload. Never remove a visible question's presence marker.
+fn bound_trace_previews(stats: &mut [TranscriptStatsItem]) {
+    if stats.len() <= TRACE_PREVIEW_BUDGET / (4 * TRACE_PREVIEW_CHARS) {
+        return;
+    }
+    let mut bytes = 0;
+    let mut questions = 0;
+    let mut previews = 0;
+    for item in stats.iter() {
+        if let Some(text) = &item.trace_preview {
+            previews += 1;
+            bytes += text.len();
+            questions += usize::from(item.kind == TranscriptKind::User);
+        }
+    }
+    if bytes <= TRACE_PREVIEW_BUDGET {
+        return;
+    }
+    let questions_only = TRACE_PREVIEW_BUDGET / previews < 16;
+    let labels = if questions_only {
+        questions.max(1)
+    } else {
+        previews
+    };
+    let limit = TRACE_PREVIEW_BUDGET / labels;
+    for item in stats {
+        if questions_only && item.kind == TranscriptKind::Assistant {
+            item.trace_preview = None;
+        } else if let Some(text) = &mut item.trace_preview {
+            let mut end = limit.min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.shrink_to_fit();
+        }
+    }
+}
+
 fn scan_index_range(
     file: &mut File,
     index: &mut WindowIndex,
@@ -955,9 +1215,14 @@ fn scan_index_range(
                 end: offset,
                 id,
             });
-            index.stats.extend(entry.into_stats());
+            index
+                .stats
+                .extend(entry.into_stats(&mut index.awaiting_answer, || {
+                    trace_content(&mut reader, start, offset, &line)
+                })?);
         }
     }
+    bound_trace_previews(&mut index.stats);
     index.scanned_offset = offset;
     index.stamp = format!("{:x}", index.prefix_hash.clone().finalize());
     index.record_snapshot(offset, index.stamp.clone());
@@ -984,6 +1249,7 @@ fn build_fresh_window_index(
         previous_id: None,
         tail_id: None,
         stats: Vec::new(),
+        awaiting_answer: false,
         requires_full: false,
         last_accessed: Instant::now(),
         access_seq: 0,
@@ -1469,13 +1735,7 @@ fn read_window_once(
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             evict_window_index(session_id);
-            return Ok(TranscriptWindowPage {
-                reset: before.is_some()
-                    || after.is_some()
-                    || known_snapshot.is_some_and(|known| known.offset > 0),
-                stats_items: (before.is_none() && after.is_none()).then(Vec::new),
-                ..empty()
-            });
+            return Err(e);
         }
         Err(e) => return Err(e),
     };
@@ -1821,11 +2081,7 @@ pub fn read_window_delta(
         reset: true,
         ..empty()
     };
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(reset()),
-        Err(e) => return Err(e),
-    };
+    let mut file = File::open(path)?;
     let initial_metadata = file.metadata()?;
     let length = initial_metadata.len();
     if delta.offset == 0 || delta.offset > length {
@@ -1838,6 +2094,9 @@ pub fn read_window_delta(
     let mut offset = delta.offset;
     let mut entries = Vec::new();
     let mut stats = Vec::new();
+    // The preceding question may be outside the verified delta. Supply the
+    // first answer candidate; the merged rail keeps the first across deltas.
+    let mut awaiting_answer = true;
     let mut ids = HashSet::new();
     let mut side_ids = HashSet::new();
     let mut scratch = Vec::new();
@@ -1896,7 +2155,9 @@ pub fn read_window_delta(
                     end,
                     id: entry.id.clone().unwrap_or_default(),
                 });
-                stats.extend(entry.into_stats());
+                stats.extend(entry.into_stats(&mut awaiting_answer, || {
+                    trace_content(&mut reader, offset, end, &scratch)
+                })?);
             }
             offset = end;
         }
@@ -2699,8 +2960,7 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem, compact: bool) {
                 // Hidden only when there is nothing to show: a message whose
                 // only content is an image keeps its text empty but must stay
                 // visible (the UI renders the attachments).
-                item.hidden = (clean.is_empty() && item.images.is_empty())
-                    || raw.trim_start().starts_with("<system-reminder>");
+                item.hidden = user_text_hidden(&raw, clean, !item.images.is_empty());
                 item.text = opt(clean.to_string());
             }
         }
@@ -3354,6 +3614,29 @@ mod tests {
     }
 
     #[test]
+    fn deleted_transcript_is_a_read_error_not_an_empty_window() {
+        let fixture = WindowFixture::new(&[window_entry(0, "existing message")]);
+        let page = fixture.window(None, None);
+        let delta = TranscriptWindowDelta {
+            offset: page.next_offset,
+            tail_id: page.tail_id,
+        };
+        std::fs::remove_file(&fixture.0).unwrap();
+        assert_eq!(
+            read_window(&fixture.0, "s", None, page.snapshot.as_ref())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            read_window_delta(&fixture.0, "s", &delta)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
     fn window_pages_keep_physical_order_and_full_totals_on_append() {
         let rows = (0..601)
             .map(|index| window_entry(index, "one ordinary prompt"))
@@ -3518,7 +3801,7 @@ mod tests {
     }
 
     #[test]
-    fn window_detects_same_size_rewrites_truncation_and_removed_files() {
+    fn window_detects_same_size_rewrites_and_truncation() {
         let mut rows = (0..255)
             .map(|index| window_entry(index, "original"))
             .collect::<Vec<_>>();
@@ -3537,10 +3820,6 @@ mod tests {
         fixture.write(&rows[..7]);
         assert!(fixture.window(None, replaced.snapshot.as_ref()).reset);
         assert!(fixture.window(replaced.older_cursor.as_ref(), None).reset);
-        std::fs::remove_file(&fixture.0).unwrap();
-        let missing = fixture.window(None, replaced.snapshot.as_ref());
-        assert!(missing.reset);
-        assert!(missing.items.is_empty());
     }
 
     #[test]
@@ -3571,7 +3850,9 @@ mod tests {
         assert!(!append.reset);
         assert_eq!(append.items.len(), 1);
         assert_eq!(append.items[0].id, "entry-300");
-        assert_eq!(append.stats_items.unwrap()[0].id, "entry-300");
+        let stats = append.stats_items.unwrap();
+        assert_eq!(stats[0].id, "entry-300");
+        assert_eq!(stats[0].trace_preview.as_deref(), Some("new"));
         assert_eq!(append.tail_id.as_deref(), Some("entry-300"));
         assert!(append.snapshot.is_none() && append.older_cursor.is_none());
 
@@ -3634,7 +3915,11 @@ mod tests {
         assert!(!first.requires_full);
         assert_eq!(first.items.len(), 1);
         assert_eq!(first.items[0].text.as_deref(), Some("latest"));
-        assert_eq!(first.stats_items.unwrap().len(), 3);
+        let stats = first.stats_items.unwrap();
+        assert_eq!(stats.len(), 3);
+        let preview = stats[1].trace_preview.as_deref().unwrap();
+        assert_eq!(preview.chars().count(), TRACE_PREVIEW_CHARS);
+        assert!(preview.starts_with("GGG"));
         let oversized = fixture.window(first.older_cursor.as_ref(), None);
         assert!(!oversized.reset);
         assert_eq!(oversized.items.len(), 1);
@@ -3713,17 +3998,88 @@ mod tests {
             serde_json::json!({"toolCallId":"call-1"})
         );
         assert_eq!(stats[3]["kind"], "user");
+        assert_eq!(stats[0]["tracePreview"], "prompt body");
+        assert_eq!(stats[1]["tracePreview"], "large body");
+        assert!(stats[2].get("tracePreview").is_none());
+        assert_eq!(stats[3]["tracePreview"], "skill body");
         let encoded = stats.to_string();
-        for omitted in [
-            "large body",
-            "reason",
-            "prompt body",
-            "skill body",
-            "result body",
-            "sensitive details",
-        ] {
+        for omitted in ["reason", "result body", "sensitive details"] {
             assert!(!encoded.contains(omitted));
         }
+    }
+
+    #[test]
+    fn window_trace_skips_giant_attachments_and_keeps_unicode_questions() {
+        let mut image = window_entry(0, "");
+        image["message"]["content"] = serde_json::json!([
+            {"type":"image","data":"a\\\"".repeat(WINDOW_PROJECTION_BUFFER / 2)},
+            {"type":"text","text":"问题".repeat(WINDOW_PROJECTION_BUFFER / 5)}
+        ]);
+        let fixture = WindowFixture::new(&[image, window_entry(1, "after")]);
+        let page =
+            read_window_with_options(&fixture.0, "s", None, None, None, Some(1), Regular).unwrap();
+        assert_eq!(page.items.len(), 1);
+        let stats = page.stats_items.unwrap();
+        let preview = stats[0].trace_preview.as_deref().unwrap();
+        assert!(preview.starts_with("问题"));
+        assert_eq!(preview.chars().count(), TRACE_PREVIEW_CHARS);
+        assert_eq!(stats[1].trace_preview.as_deref(), Some("after"));
+    }
+
+    #[test]
+    fn window_trace_matches_visible_questions_and_first_answer_across_appends() {
+        let mut rows = (0..9).map(|i| window_entry(i, "")).collect::<Vec<_>>();
+        rows[0] = window_entry(0, " <system-reminder>private</system-reminder> hidden");
+        rows[1] = window_entry(1, "  ");
+        rows[1]["message"]["timestamp"] = serde_json::json!(1_767_225_600_000_i64);
+        rows[2]["message"]["content"] = serde_json::json!([{"type":"image","data":"private"}]);
+        rows[2]["message"]["timestamp"] = serde_json::json!(1_767_225_600_000_i64);
+        rows[3]["message"] = serde_json::json!({"role":"assistant","content":[
+            {"type":"thinking","thinking":"private"},
+            {"type":"toolCall","id":"c","arguments":{"text":"private"}}
+        ]});
+        rows[4]["message"] =
+            serde_json::json!({"role":"user","toolName":"read","content":"private"});
+        rows[5]["message"] =
+            serde_json::json!({"role":"assistant","content":[{"type":"text","text":"answer"}]});
+        rows[6]["message"] =
+            serde_json::json!({"role":"assistant","content":[{"type":"text","text":"later"}]});
+        rows[7] = serde_json::json!({"type":"custom_message","id":"entry-7","parentId":"entry-6",
+            "customType":"skill-prompt","display":false,"details":{"prompt":"private"}});
+        rows[8]["message"]["content"] = serde_json::json!(
+            "<system-notice>private</system-notice> [File #1: /private] actual question"
+        );
+        let fixture = WindowFixture::new(&rows);
+        let page = fixture.window(None, None);
+        let stats = page.stats_items.unwrap();
+        let submitted = stats
+            .iter()
+            .filter(|s| s.user_submitted_at == Some(1_767_225_600_000))
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(submitted, ["entry-1", "entry-2"]);
+        let previews = stats
+            .iter()
+            .filter_map(|s| s.trace_preview.as_deref().map(|text| (s.id.as_str(), text)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            previews,
+            [
+                ("entry-2", ""),
+                ("entry-5", "answer"),
+                ("entry-8", "actual question"),
+            ]
+        );
+        let mut next = window_entry(9, &"答".repeat(400));
+        next["message"]["role"] = serde_json::json!("assistant");
+        fixture.append(format!("{next}\n").as_bytes());
+        let appended = fixture
+            .window(None, page.snapshot.as_ref())
+            .stats_items
+            .unwrap();
+        let preview = appended.last().unwrap().trace_preview.as_deref().unwrap();
+        assert_eq!(preview.chars().count(), TRACE_PREVIEW_CHARS);
+        assert!(preview.starts_with('答'));
     }
 
     #[test]
@@ -3803,6 +4159,7 @@ mod tests {
                 previous_id: None,
                 tail_id: None,
                 stats: Vec::new(),
+                awaiting_answer: false,
                 requires_full: false,
                 last_accessed: accessed,
                 access_seq: 0,
@@ -4064,7 +4421,13 @@ mod tests {
                 .unwrap();
         assert!(!hydrated.stats_pending);
         assert!(hydrated.snapshot.is_some());
-        assert_eq!(hydrated.stats_items.unwrap().len(), 340);
+        let stats = hydrated.stats_items.unwrap();
+        assert_eq!(stats.len(), 340);
+        assert_eq!(stats[0].trace_preview.as_deref(), Some("check this file"));
+        assert_eq!(
+            stats.iter().filter(|s| s.trace_preview.is_some()).count(),
+            170
+        );
         assert_eq!(hydrated.items.len(), 1);
         assert_eq!(hydrated.items.last().unwrap().id, "entry-339");
         evict_window_index(&sid);

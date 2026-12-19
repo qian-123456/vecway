@@ -53,22 +53,11 @@ pub fn best_of(
     }
 }
 
-struct Scan {
-    size: u64,
-    compaction: Option<(u64, String)>,
-}
-
-async fn scan(file: PathBuf) -> Option<Scan> {
-    tokio::task::spawn_blocking(move || {
-        let content = transcript::read_all(&file).ok()?;
-        Some(Scan {
-            size: content.len() as u64,
-            compaction: transcript::latest_compaction(&content),
-        })
-    })
-    .await
-    .ok()
-    .flatten()
+async fn scan(file: PathBuf) -> Option<transcript::CompactionScan> {
+    tokio::task::spawn_blocking(move || transcript::scan_compaction(&file).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 pub async fn get(state: &AppState, session_id: &str, ensure: bool) -> Option<String> {

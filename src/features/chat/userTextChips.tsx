@@ -10,21 +10,6 @@ import { getImageTokenPalette } from "./imageTokens";
 import { parseCommandToken } from "./slash/chip";
 import { CommandChipBadge } from "./slash/CommandChip";
 
-/** Image/file markers and annotation-header noise removed; plain prose left. */
-export function stripImageMarkers(text: string): string {
-	return text
-		.replace(
-			/\[\d+\]\s*\([^)]*?\.(?:png|jpe?g|gif|webp|svg|bmp)[^)]*\)\s*\n?>?\s*(?:\[图片:[^\]]+\])?/gi,
-			"",
-		)
-		.replace(
-			/\[(?:Image|图片)\s*#\d+(?:,\s*\d+x\d+)?(?::\s*[^\]]+)?\]|\[(?:Image|图片|File|文件):\s*[^\]]+\]|🖼️\s*#\d+|\[(?:File|文件)\s*#\d+(?::\s*[^\]]+)?\]|📎\s*#\d+/gu,
-			"",
-		)
-		.trim();
-}
-
-
 const USER_MARKER_RE =
 	/\[(?:Image|图片)\s*#(\d+)(?:,\s*\d+x\d+)?(?::\s*([^\]]+))?\]|🖼️\s*#(\d+)|\[(?:Image|图片):\s*([^\]]+)\]/gu;
 

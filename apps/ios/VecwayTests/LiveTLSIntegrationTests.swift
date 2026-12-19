@@ -375,8 +375,8 @@ final class LiveTLSIntegrationTests: XCTestCase {
         do {
             _ = try await badManager.performRequest(method: "GET", path: "/api/device")
             XCTFail("Expected latched pinMismatch hard block")
-        } catch let error as TransportError {
-            XCTAssertEqual(error, .pinMismatch(mismatch))
+        } catch let error as EndpointManager.RequestNotSent {
+            XCTAssertEqual(error.cause, .pinMismatch(mismatch))
         }
     }
 }

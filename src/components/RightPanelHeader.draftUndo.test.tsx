@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	RightPanelHeader,
-	_clearClosedBlankSideChatDrafts,
 	getClosedBlankSideChatDraft,
 	getClosedBlankSideChatDrafts,
 	restoreClosedBlankSideChatDraft,
@@ -22,8 +21,8 @@ describe("RightPanelHeader blank side-chat close undo", () => {
 				disconnect() {}
 			} as unknown as typeof ResizeObserver;
 		}
-		_clearClosedBlankSideChatDrafts();
-		useSideChatView.setState({ openTabs: {}, openChild: {}, usedAt: {} });
+		localStorage.clear();
+		useSideChatView.setState({ openTabs: {}, openChild: {}, usedAt: {}, closedDrafts: {} });
 		useToasts.setState({ items: [] });
 		useComposer.setState({ sideChatDrafts: {}, images: {}, files: {}, drafts: {}, annotations: {} });
 		useSessions.setState({
@@ -68,6 +67,35 @@ describe("RightPanelHeader blank side-chat close undo", () => {
 		expect(useComposer.getState().images[restoredId]).toEqual([{ id: "img-1", path: "/tmp/a.png" }]);
 	});
 
+	it("keeps closed drafts off the tab strip and available to restore after a cold restart", async () => {
+		const id = useSideChatView.getState().openBlankTab("p1");
+		useComposer.getState().setSideChatDraft(id, "Follow up");
+		useComposer.getState().addFile(id, "/tmp/example.txt");
+		const header = render(<RightPanelHeader activeTab="sidechat" tabBadges={{} as never} />);
+		fireEvent.click(screen.getByRole("button", { name: /关闭标签页/ }));
+		header.unmount();
+		sessionStorage.clear();
+		// Reload the modules, not just React, to lose all in-memory snapshots.
+		vi.resetModules();
+		const fresh = await import("./RightPanelHeader");
+		const view = (await import("../features/sidechat/viewStore")).useSideChatView;
+		const composer = (await import("../stores/composer")).useComposer;
+		expect(view.getState().openTabs.p1).toBeUndefined();
+		expect(fresh.restoreClosedBlankSideChatDraft("p2", id)).toBeNull();
+		const restored = fresh.restoreClosedBlankSideChatDraft("p1", id)!;
+		expect(view.getState().openChild.p1).toBe(restored);
+		expect(composer.getState().sideChatDrafts[restored]).toBe("Follow up");
+		expect(composer.getState().files[restored][0].path).toBe("/tmp/example.txt");
+		const oldFile = composer.getState().files[restored][0];
+		composer.getState().addFile(restored, "/tmp/next.txt");
+		composer.getState().removeFile(restored, oldFile.id);
+		expect(composer.getState().files[restored].map((f) => f.path)).toEqual(["/tmp/next.txt"]);
+		vi.resetModules();
+		const restarted = (await import("../features/sidechat/viewStore")).useSideChatView.getState();
+		expect(restarted.closedDrafts.p1).toBeUndefined();
+		expect(restarted.openChild.p1).toBe(restored);
+	});
+
 	it("retains snapshot after toast dismissal/eviction, overwrites per parent, and scopes Undo UI switch to original parent", () => {
 		const blankId = useSideChatView.getState().openBlankTab("p1");
 		useComposer.getState().setSideChatDraft(blankId, "Draft for p1");
@@ -100,6 +128,7 @@ describe("RightPanelHeader blank side-chat close undo", () => {
 		expect(getClosedBlankSideChatDraft("p1")).toBeUndefined();
 
 		// Switch back to p1 (closing restoredId first) and verify closing two blank tabs retains both snapshots and binds toasts per tabId (H7)
+		useComposer.getState().pruneSessions([restoredId!]);
 		useSideChatView.getState().closeTab("p1", restoredId!);
 		useUi.getState().selectSession("p1");
 		useUi.setState({ rightTab: "sidechat", openRightTabs: ["sidechat"], rightOpen: true });
@@ -113,7 +142,6 @@ describe("RightPanelHeader blank side-chat close undo", () => {
 		expect(getClosedBlankSideChatDrafts("p1").map((d) => d.tabId)).toEqual([tabB, tabA]);
 		expect(getClosedBlankSideChatDraft("p1", tabA)?.text).toBe("Draft A");
 		expect(getClosedBlankSideChatDraft("p1", tabB)?.text).toBe("Draft B");
-		expect(sessionStorage.getItem("omp_closed_blank_sidechat_drafts")).toContain("Draft A");
 
 		// Older toast (index 0) restores tabA specifically, leaving tabB retained
 		const toasts = useToasts.getState().items;
@@ -182,7 +210,6 @@ describe("RightPanelHeader blank side-chat close undo", () => {
 			"Saved draft #2",
 			"Saved draft #1",
 		]);
-		expect(sessionStorage.getItem("omp_closed_blank_sidechat_drafts")).toContain("Saved draft #1");
 
 		// Open restore popover and explicitly discard only Saved draft #3
 		fireEvent.click(screen.getByRole("button", { name: "恢复草稿 (7)" }));

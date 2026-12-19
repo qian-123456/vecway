@@ -1,7 +1,7 @@
 //! Lightweight read-only scanning of OMP session JSONL files (summaries, diagnose).
 //! Only the bits D needs; full normalization lives in the catalog module (A).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
@@ -15,12 +15,6 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
-}
-
-/// Read the whole file (lossy UTF-8).
-pub fn read_all(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Read at most the last `max_bytes` of the file, dropping a leading partial line.
@@ -39,19 +33,22 @@ pub fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     f.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::with_capacity((len - start) as usize);
     f.read_to_end(&mut buf)?;
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    if at_line_start {
-        return Ok(text);
+    if !at_line_start {
+        let Some(end) = buf.iter().position(|&byte| byte == b'\n') else {
+            return Ok(String::new());
+        };
+        buf.drain(..=end);
     }
-    Ok(match text.find('\n') {
-        Some(i) => text[i + 1..].to_string(),
-        None => String::new(),
+    Ok(match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     })
 }
 
-fn entries(content: &str) -> impl Iterator<Item = Value> + '_ {
+fn newest_entries(content: &str) -> impl Iterator<Item = Value> + '_ {
     content
         .lines()
+        .rev()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
 }
@@ -85,8 +82,53 @@ fn ts(entry: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Latest `compaction` summary and the byte offset just past its line.
-pub fn latest_compaction(content: &str) -> Option<(u64, String)> {
+pub(super) struct CompactionScan {
+    pub size: u64,
+    pub compaction: Option<(u64, String)>,
+}
+
+/// Count bytes in the same lossy UTF-8 representation as the whole file. Retain the
+/// delimiter so both LF and CRLF count toward the offset just past each record.
+pub(super) fn scan_compaction(path: &Path) -> std::io::Result<CompactionScan> {
+    let mut reader = BufReader::new(std::fs::File::open(path)?);
+    let mut buf = Vec::new();
+    let mut size = 0;
+    let mut compaction = None;
+    while reader.read_until(b'\n', &mut buf)? != 0 {
+        let line = String::from_utf8_lossy(&buf);
+        size += line.len() as u64;
+        if let Some(summary) = compaction_summary(&line) {
+            compaction = Some((size, summary));
+        }
+        buf.clear();
+    }
+    Ok(CompactionScan { size, compaction })
+}
+
+fn compaction_summary(line: &str) -> Option<String> {
+    if !line.contains("\"compaction\"") {
+        return None;
+    }
+    let mut entry = serde_json::from_str::<Value>(line.trim()).ok()?;
+    if entry.get("type")?.as_str()? != "compaction" {
+        return None;
+    }
+    let Value::String(summary) = entry.get_mut("summary")?.take() else {
+        return None;
+    };
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == summary.len() {
+        Some(summary)
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Whole-file reference for the streaming scanner.
+#[cfg(test)]
+fn latest_compaction(content: &str) -> Option<(u64, String)> {
     let mut offset = 0u64;
     let mut best = None;
     for line in content.split_inclusive('\n') {
@@ -111,7 +153,7 @@ pub fn latest_compaction(content: &str) -> Option<(u64, String)> {
 
 /// Last `n` user/assistant texts, oldest first, each truncated to `max_chars`.
 pub fn recent_texts(content: &str, n: usize, max_chars: usize) -> Vec<String> {
-    let mut out: Vec<String> = entries(content)
+    let mut out: Vec<String> = newest_entries(content)
         .filter_map(|e| {
             let who = match role(&e)? {
                 "user" => "用户",
@@ -122,15 +164,15 @@ pub fn recent_texts(content: &str, n: usize, max_chars: usize) -> Vec<String> {
             (!text.trim().is_empty())
                 .then(|| format!("[{who}] {}", truncate_chars(&text, max_chars)))
         })
+        .take(n)
         .collect();
-    let skip = out.len().saturating_sub(n);
-    out.drain(..skip);
+    out.reverse();
     out
 }
 
 /// Last `n` error records (tool errors, error stop reasons, abnormal exits), oldest first.
 pub fn recent_errors(content: &str, n: usize) -> Vec<String> {
-    let mut out: Vec<String> = entries(content)
+    let mut out: Vec<String> = newest_entries(content)
         .filter_map(|e| {
             let when = ts(&e);
             if e.get("type").and_then(Value::as_str) == Some("custom")
@@ -175,24 +217,23 @@ pub fn recent_errors(content: &str, n: usize) -> Vec<String> {
                 _ => None,
             }
         })
+        .take(n)
         .collect();
-    let skip = out.len().saturating_sub(n);
-    out.drain(..skip);
+    out.reverse();
     out
 }
 
 /// Text of the last assistant message that has any text.
 pub fn last_assistant_text(content: &str) -> Option<String> {
-    let mut last = None;
-    for e in entries(content) {
+    for e in newest_entries(content) {
         if role(&e) == Some("assistant") {
             let t = e.get("message").map(message_text).unwrap_or_default();
             if !t.trim().is_empty() {
-                last = Some(t.trim().to_string());
+                return Some(t.trim().to_string());
             }
         }
     }
-    last
+    None
 }
 
 /// Session header (`type:"session"`) and title slot from the head of a file.
@@ -262,6 +303,31 @@ mod tests {
     }
 
     #[test]
+    fn streamed_compaction_matches_lossy_whole_file_offsets() {
+        let path = std::env::temp_dir().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let long = format!(
+            "{}\r\n{{\"type\":\"compaction\",\"summary\":\"末行\"}}",
+            "文".repeat(8192)
+        );
+        for bytes in [
+            b"".as_slice(),
+            FIXTURE.as_bytes(),
+            long.as_bytes(),
+            b"\r\ninvalid\xff\n\xe2\x82",
+            b"{\"type\":\"compaction\",\"summary\":\"first\"}\n\xe2\x82\r\n\
+              {\"type\":\"compaction\",\"summary\":\"  last\xff  \"}\r\n\
+              {\"type\":\"compaction\",\"summary\":\"  \"}\n{\"type\":\"compaction\"\xf0\x9f",
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let text = String::from_utf8_lossy(bytes);
+            let scan = scan_compaction(&path).unwrap();
+            assert_eq!(scan.size, text.len() as u64);
+            assert_eq!(scan.compaction, latest_compaction(&text));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn collects_recent_texts() {
         let t = recent_texts(FIXTURE, 40, 100);
         assert_eq!(
@@ -271,7 +337,8 @@ mod tests {
                 "[助手] Fixed it. Tests pass."
             ]
         );
-        assert_eq!(recent_texts(FIXTURE, 1, 100).len(), 1);
+        assert_eq!(recent_texts(FIXTURE, 1, 100), &t[1..]);
+        assert!(recent_texts(FIXTURE, 0, 100).is_empty());
     }
 
     #[test]
@@ -281,7 +348,8 @@ mod tests {
         assert!(e[0].contains("工具 bash 报错：TypeError: boom"));
         assert!(e[1].contains("429 quota reached"));
         assert!(e[2].contains("signal sighup"));
-        assert_eq!(recent_errors(FIXTURE, 1).len(), 1);
+        assert_eq!(recent_errors(FIXTURE, 2), &e[1..]);
+        assert!(recent_errors(FIXTURE, 0).is_empty());
     }
 
     #[test]
@@ -296,6 +364,22 @@ mod tests {
     fn truncates_by_chars() {
         assert_eq!(truncate_chars("你好世界", 3), "你好…");
         assert_eq!(truncate_chars("abc", 3), "abc");
+    }
+
+    #[test]
+    fn read_tail_preserves_utf8_and_replaces_invalid_sequences() {
+        let path = std::env::temp_dir().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let valid = "第一行\r\nsecond line\n";
+        std::fs::write(&path, valid).unwrap();
+        assert_eq!(read_tail(&path, u64::MAX).unwrap(), valid);
+
+        std::fs::write(&path, b"before\xffafter\n\xe2\x82").unwrap();
+        assert_eq!(
+            read_tail(&path, u64::MAX).unwrap(),
+            "before\u{fffd}after\n\u{fffd}"
+        );
+        assert_eq!(read_tail(&path, 9).unwrap(), "\u{fffd}");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

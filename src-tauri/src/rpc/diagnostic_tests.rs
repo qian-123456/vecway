@@ -501,6 +501,78 @@ async fn diagnostic_ready_timeout_is_distinct_from_exit() {
     export_fixture("ready-timeout", &captured);
 }
 
+#[tokio::test]
+async fn diagnostic_disconnected_caller_finishes_once_and_unblocks_idle() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = diagnostic_handle(tx);
+    let (dispatch, captured) = capture();
+    async {
+        let send = send_command(&handle, json!({"type":"get_tree"}));
+        tokio::pin!(send);
+        tokio::select! {
+            line = rx.recv() => { line.unwrap(); },
+            result = &mut send => panic!("command ended early: {result:?}"),
+        }
+    }
+    .with_subscriber(dispatch)
+    .await;
+    assert!(handle.pending.is_empty());
+    let events = captured.events();
+    let started = &event(&events, "rpc.command_started", None)["fields"];
+    let finished = &event(&events, "rpc.command_finished", None)["fields"];
+    assert_eq!(events.len(), 2);
+    assert_eq!(started["command"], "get_entries");
+    assert_eq!(finished["requestId"], started["requestId"]);
+    assert_eq!(finished["phase"], "cancelled");
+    assert_eq!(finished["outcome"], "observed");
+    assert!(finished.get("code").is_none());
+}
+
+#[tokio::test]
+async fn diagnostic_bad_frames_are_classified_without_losing_other_replies() {
+    let (dispatch, captured) = capture();
+    let handle = diagnostic_handle(mpsc::unbounded_channel().0);
+    let answered = handle.pending.insert("req_1".into());
+    let missing = handle.pending.insert("req_2".into());
+    let receipt = handle.prompt_results.insert("req_3".into());
+    let chunk = json!({
+        "type":"rpc_chunk","chunkId":"rpc-1","index":0,"count":2,"byteLength":2,"data":"ew=="
+    });
+    let response = json!({"type":"response","id":"req_1","success":true});
+    let oversized = "x".repeat(257);
+    let mut stream = b"\xff\n".to_vec();
+    stream.extend_from_slice(
+        format!("{oversized}\n{chunk}\nDIAG_SECRET_SENTINEL\n{chunk}\n{response}\n").as_bytes(),
+    );
+    let (ready, _) = oneshot::channel();
+    read_loop_with_limit(
+        Arc::new(|_| {}),
+        handle.clone(),
+        std::io::Cursor::new(stream),
+        ready,
+        Some(256),
+    )
+    .with_subscriber(dispatch)
+    .await;
+    assert_eq!(answered.await.unwrap(), response);
+    assert_eq!(missing.await.unwrap()["error"], "session stdout closed");
+    assert!(receipt.await.is_err());
+    assert!(!handle.is_usable());
+    let events = captured.events();
+    let phases: Vec<_> = events
+        .iter()
+        .filter(|record| record["fields"]["event"] == "rpc.protocol_invalid")
+        .map(|record| record["fields"]["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(phases, ["parse", "oversized", "parse", "reassembly"]);
+    assert!(!events
+        .iter()
+        .any(|r| r["fields"]["event"] == "rpc.io_failed"));
+    assert!(!String::from_utf8(captured.bytes())
+        .unwrap()
+        .contains("DIAG_SECRET_SENTINEL"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn diagnostic_command_timeout_cleans_pending_and_keeps_identity() {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -765,24 +837,15 @@ async fn diagnostic_protocol_invalid_and_stdout_eof_are_not_io_errors() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn diagnostic_stdout_invalid_utf8_reports_read_failure_not_eof() {
+async fn diagnostic_stdout_read_error_is_not_eof() {
     let (dispatch, captured) = capture();
-    let mut child = tokio::process::Command::new("/bin/sh")
-        .args(["-c", r"printf '\377\n'"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    // Reading a directory as a file yields EISDIR on Unix.
+    let stdout = tokio::fs::File::open(".").await.unwrap();
     let handle = diagnostic_handle(mpsc::unbounded_channel().0);
     let (ready, _) = oneshot::channel();
-    read_loop(
-        Arc::new(|_| {}),
-        handle,
-        child.stdout.take().unwrap(),
-        ready,
-    )
-    .with_subscriber(dispatch)
-    .await;
-    assert!(child.wait().await.unwrap().success());
+    read_loop_with_limit(Arc::new(|_| {}), handle, stdout, ready, None)
+        .with_subscriber(dispatch)
+        .await;
     let events = captured.events();
     event(&events, "rpc.io_failed", Some("io_other"));
     let closed = event(&events, "rpc.stdout_closed", Some("io_other"));

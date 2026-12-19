@@ -23,6 +23,29 @@ const TARGET: &str = "ompws.diagnostics";
 const FILE_BYTES: u64 = 2 * 1024 * 1024;
 const LINE_BYTES: usize = 8 * 1024;
 const INVALID_BATCH: &str = "diagnostics_invalid_batch";
+const HEALTH_POLL_SECS: u64 = 30;
+const HEALTH_HEARTBEAT_TICKS: u8 = 10;
+const SLOW_COMMANDS: &[&str] = &[
+    "git_list_worktrees",
+    "list_models",
+    "omp_usage_report",
+    "activity_usage",
+];
+const SLOW_PHASES: &[&str] = &[
+    "queue",
+    "cache",
+    "scan",
+    "git",
+    "status",
+    "cli",
+    "parse",
+    "database",
+    "aggregate",
+    "network",
+    "read",
+    "wait",
+    "refresh",
+];
 #[cfg(test)]
 const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -46,6 +69,10 @@ pub struct DiagnosticEvent {
     pub source_line: Option<u32>,
     pub source_column: Option<u32>,
     pub frames: Option<String>,
+    pub error_kind: Option<String>,
+    pub before: Option<i32>,
+    pub after: Option<i32>,
+    pub following: Option<bool>,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub exit_intent: Option<String>,
@@ -86,6 +113,10 @@ impl Default for DiagnosticEvent {
             source_line: None,
             source_column: None,
             frames: None,
+            error_kind: None,
+            before: None,
+            after: None,
+            following: None,
             exit_code: None,
             exit_signal: None,
             exit_intent: None,
@@ -154,6 +185,8 @@ struct Admission {
     worker: Option<WorkerGuard>,
     queue_errors: Option<ErrorCounter>,
     retired_dropped: u64,
+    last_health: Option<DiagnosticAck>,
+    health_ticks: u8,
     #[cfg(unix)]
     output: Option<Arc<Mutex<Option<BoundedWriter>>>>,
 }
@@ -234,6 +267,8 @@ impl Runtime {
                 worker: None,
                 queue_errors: None,
                 retired_dropped: 0,
+                last_health: None,
+                health_ticks: 0,
                 #[cfg(unix)]
                 output: None,
             }),
@@ -268,6 +303,8 @@ impl Runtime {
         admission.worker = Some(guard);
         admission.output = Some(output);
         *self.writer.0.lock() = Some(writer);
+        admission.last_health = None;
+        admission.health_ticks = 0;
         admission.enabled = true;
         Ok(())
     }
@@ -343,8 +380,7 @@ impl Runtime {
         Ok(self.ack(&admission, result.accepted))
     }
 
-    fn health_event(&self, admission: &Admission) -> DiagnosticEvent {
-        let health = self.ack(admission, 0);
+    fn health_event(health: DiagnosticAck) -> DiagnosticEvent {
         let mut event = DiagnosticEvent::new("diagnostics.health", "startup");
         event.dropped_events = Some(health.dropped_events);
         event.write_failures = Some(health.write_failures);
@@ -353,10 +389,21 @@ impl Runtime {
     }
 
     fn record_health(&self) {
-        let admission = self.admission.lock();
-        if admission.enabled && !admission.stopped {
-            emit_with_metadata(self.health_event(&admission), &self.metadata);
+        let mut admission = self.admission.lock();
+        if !admission.enabled || admission.stopped {
+            return;
         }
+        // Observe queue and disk failures every poll, but do not fill the
+        // rotation window with identical snapshots when the app is idle.
+        let health = self.ack(&admission, 0);
+        admission.health_ticks += 1;
+        if admission.last_health == Some(health) && admission.health_ticks < HEALTH_HEARTBEAT_TICKS
+        {
+            return;
+        }
+        admission.health_ticks = 0;
+        admission.last_health = Some(health);
+        emit_with_metadata(Self::health_event(health), &self.metadata);
     }
 
     fn shutdown(&self) {
@@ -367,7 +414,7 @@ impl Runtime {
             }
             if admission.enabled {
                 // Final health must be admitted before closing the gate.
-                emit_with_metadata(self.health_event(&admission), &self.metadata);
+                emit_with_metadata(Self::health_event(self.ack(&admission, 0)), &self.metadata);
             }
             admission.stopped = true;
             self.close(&mut admission);
@@ -549,12 +596,19 @@ fn emit_with_metadata(event: DiagnosticEvent, metadata: &Metadata) {
                     appVersion = event.app_version.as_deref(), debugBuild = event.debug_build,
                     executableModifiedAt = event.executable_modified_at.as_deref()),
                 "diagnostics.health" => record!($level;
+                    heartbeatSeconds = HEALTH_POLL_SECS * u64::from(HEALTH_HEARTBEAT_TICKS),
                     droppedEvents = event.dropped_events, writeFailures = event.write_failures,
                     rejectedEvents = event.rejected_events),
                 "rpc.lifecycle" => record!($level;
                     settled = event.settled, asyncWork = event.async_work, subagents = event.subagents,
                     pendingUi = event.pending_ui, pendingCommands = event.pending_commands,
                     shutdownRequested = event.shutdown_requested),
+                "frontend.error" => record!($level;
+                    occurredAt = event.occurred_at.as_deref(), frames = event.frames.as_deref(),
+                    errorKind = event.error_kind.as_deref(), appVersion = env!("CARGO_PKG_VERSION")),
+                "frontend.reading_changed" => record!($level;
+                    occurredAt = event.occurred_at.as_deref(), before = event.before,
+                    after = event.after, following = event.following),
                 _ => record!($level;
                     occurredAt = event.occurred_at.as_deref(), frames = event.frames.as_deref(),
                     removedRows = event.removed_rows),
@@ -562,6 +616,7 @@ fn emit_with_metadata(event: DiagnosticEvent, metadata: &Metadata) {
         };
     }
     let warning = event.event == "rpc.protocol_invalid"
+        || event.event == "backend.slow_phase"
         || event.event == "frontend.state_reconciled"
         || matches!(event.code.as_deref(), Some("cwd_missing" | "session_held"));
     let failure = event.outcome.as_deref() == Some("error")
@@ -726,6 +781,10 @@ fn frontend_event(input: FrontendDiagnosticInput) -> (Option<String>, Diagnostic
     event.source_line = context.source_line;
     event.source_column = context.source_column;
     event.frames = input.frames;
+    event.error_kind = input.error_kind;
+    event.before = input.before;
+    event.after = input.after;
+    event.following = input.following;
     event.alive = context.alive;
     event.streaming = context.streaming;
     event.removed_rows = context.removed_rows;
@@ -746,6 +805,7 @@ fn frontend_event_name(value: FrontendDiagnosticEvent) -> &'static str {
         FrontendDiagnosticEvent::IpcStarted => "frontend.ipc_started",
         FrontendDiagnosticEvent::IpcFinished => "frontend.ipc_finished",
         FrontendDiagnosticEvent::Error => "frontend.error",
+        FrontendDiagnosticEvent::ReadingChanged => "frontend.reading_changed",
         FrontendDiagnosticEvent::StateReconciled => "frontend.state_reconciled",
         FrontendDiagnosticEvent::ProcessObserved => "frontend.process_observed",
         FrontendDiagnosticEvent::ReconnectStarted => "frontend.reconnect_started",
@@ -766,6 +826,13 @@ fn frontend_source_name(value: FrontendDiagnosticSource) -> &'static str {
         FrontendDiagnosticSource::StateReconcile => "state_reconcile",
         FrontendDiagnosticSource::ProcessObserved => "process_observed",
         FrontendDiagnosticSource::Reconnect => "reconnect",
+        FrontendDiagnosticSource::Restore => "restore",
+        FrontendDiagnosticSource::Layout => "layout",
+        FrontendDiagnosticSource::History => "history",
+        FrontendDiagnosticSource::Follow => "follow",
+        FrontendDiagnosticSource::Jump => "jump",
+        FrontendDiagnosticSource::Stream => "stream",
+        FrontendDiagnosticSource::Compaction => "compaction",
     }
 }
 
@@ -815,6 +882,11 @@ pub fn command_name(command: &str) -> &'static str {
         "handoff" => "handoff",
         "get_state" => "get_state",
         "get_subagents" => "get_subagents",
+        "get_entries" => "get_entries",
+        "get_tree" => "get_tree",
+        "get_available_commands" => "get_available_commands",
+        "get_messages" => "get_messages",
+        "set_session_name" => "set_session_name",
         "negotiate" | "negotiate_protocol" => "negotiate",
         "new_session" => "new_session",
         _ => "other",
@@ -873,8 +945,18 @@ fn valid_source_file(value: &str, backend: bool) -> bool {
     if backend {
         value.starts_with("src-tauri/") && value.len() > 10
     } else {
-        (value.starts_with("src/") && value.len() > 4)
-            || (value.starts_with("assets/") && value.len() > 7 && !value[7..].contains('/'))
+        value == "index.html"
+            || (value.starts_with("src/")
+                && matches!(
+                    value.rsplit_once('.').map(|(_, ext)| ext),
+                    Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts")
+                ))
+            || value.strip_prefix("assets/").is_some_and(|file| {
+                (file.ends_with(".js") || file.ends_with(".mjs"))
+                    && file
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            })
     }
 }
 
@@ -914,7 +996,45 @@ impl Write for ByteCounter {
     }
 }
 
+fn valid_error_kind(value: &str) -> bool {
+    matches!(
+        value,
+        "TypeError"
+            | "ReferenceError"
+            | "RangeError"
+            | "SyntaxError"
+            | "URIError"
+            | "EvalError"
+            | "AggregateError"
+            | "DOMException"
+            | "AbortError"
+            | "ResizeObserverLoop"
+            | "ScriptError"
+            | "Error"
+            | "other"
+    )
+}
+
+fn reading_source(source: &str) -> bool {
+    matches!(
+        source,
+        "restore" | "layout" | "history" | "follow" | "jump" | "stream" | "compaction"
+    )
+}
+
 fn valid_frontend(event: &FrontendDiagnosticInput) -> bool {
+    let reading = event.event == FrontendDiagnosticEvent::ReadingChanged;
+    if reading != reading_source(frontend_source_name(event.source))
+        || reading != event.before.is_some()
+        || reading != event.after.is_some()
+        || reading != event.following.is_some()
+        || (reading && event.session_id.is_none())
+        || event.error_kind.as_deref().is_some_and(|kind| {
+            event.event != FrontendDiagnosticEvent::Error || !valid_error_kind(kind)
+        })
+    {
+        return false;
+    }
     if !valid_timestamp(&event.occurred_at)
         || event
             .operation_id
@@ -957,6 +1077,7 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
         "app.startup_failed",
         "app.panic",
         "diagnostics.health",
+        "backend.slow_phase",
         "rpc.lifecycle",
         "rpc.command_started",
         "rpc.command_finished",
@@ -973,6 +1094,7 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
         "frontend.ipc_started",
         "frontend.ipc_finished",
         "frontend.error",
+        "frontend.reading_changed",
         "frontend.state_reconciled",
         "frontend.process_observed",
         "frontend.reconnect_started",
@@ -980,6 +1102,7 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
     ];
     const SOURCES: &[&str] = &[
         "startup",
+        "performance",
         "rpc",
         "stdin",
         "stdout",
@@ -1029,7 +1152,24 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
         "resource_load_error",
     ];
     EVENTS.contains(&event.event)
-        && SOURCES.contains(&event.source)
+        && (event.event != "backend.slow_phase"
+            || (event.source == "performance"
+                && event.duration_ms.is_some_and(|duration| duration >= 500.0)
+                && event.command.is_some()
+                && event.phase.is_some()))
+        && event
+            .error_kind
+            .as_deref()
+            .is_none_or(|kind| event.event == "frontend.error" && valid_error_kind(kind))
+        && (if event.event == "frontend.reading_changed" {
+            reading_source(event.source)
+                && event.session_id.is_some()
+                && event.before.is_some()
+                && event.after.is_some()
+                && event.following.is_some()
+        } else {
+            SOURCES.contains(&event.source)
+        })
         && matches!(event.origin, "frontend" | "backend")
         && (event.event.starts_with("frontend.") == (event.origin == "frontend"))
         && event.occurred_at.as_deref().is_none_or(valid_timestamp)
@@ -1042,7 +1182,9 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
             })
         })
         && event.command.as_deref().is_none_or(|value| {
-            if event.origin == "frontend" {
+            if event.event == "backend.slow_phase" {
+                SLOW_COMMANDS.contains(&value)
+            } else if event.origin == "frontend" {
                 valid_command(value)
             } else {
                 command_name(value) == value
@@ -1057,6 +1199,15 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
             }
         })
         && event.phase.as_deref().is_none_or(|value| {
+            if event.event == "backend.slow_phase" {
+                return SLOW_PHASES.contains(&value);
+            }
+            if event.event == "rpc.protocol_invalid" {
+                return matches!(value, "oversized" | "parse" | "reassembly");
+            }
+            if value == "cancelled" {
+                return event.event == "rpc.command_finished";
+            }
             [
                 "validate",
                 "dispatch",
@@ -1133,6 +1284,18 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
             .is_none_or(valid_timestamp)
 }
 
+/// Report only slow segments. Both labels are closed lists; never pass payloads or paths.
+pub fn record_slow_phase(command: &'static str, phase: &'static str, elapsed: Duration) {
+    if elapsed < Duration::from_millis(500) {
+        return;
+    }
+    let mut event = DiagnosticEvent::new("backend.slow_phase", "performance");
+    event.command = Some(command.into());
+    event.phase = Some(phase.into());
+    event.duration_ms = Some(elapsed.as_secs_f64() * 1000.0);
+    emit(event);
+}
+
 pub fn record_app_started() {
     let mut event = DiagnosticEvent::new("app.started", "startup");
     event.app_version = Some(env!("CARGO_PKG_VERSION").into());
@@ -1204,7 +1367,7 @@ pub fn start_health_task() {
     if health.is_some() || runtime.admission.lock().stopped {
         return;
     }
-    if let Ok(task) = spawn_health_task(Duration::from_secs(30), record_health) {
+    if let Ok(task) = spawn_health_task(Duration::from_secs(HEALTH_POLL_SECS), record_health) {
         *health = Some(task);
     }
 }
@@ -1632,6 +1795,120 @@ mod tests {
                 before_exit
             );
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_health_is_sparse_but_counter_changes_are_reported_at_the_next_poll() {
+        let root = TempRoot::new();
+        let runtime = Runtime::new(&root.0, true, Arc::default()).unwrap();
+        let dispatch = runtime_dispatch(&runtime);
+        tracing::dispatcher::with_default(&dispatch, || {
+            runtime.record_health();
+            for _ in 0..HEALTH_HEARTBEAT_TICKS {
+                runtime.record_health();
+            }
+            increment(&runtime.counters.frontend_dropped, 3);
+            runtime.record_health();
+            increment(&runtime.counters.write_failures, 2);
+            runtime.record_health();
+            increment(&runtime.counters.rejected_events, 1);
+            runtime.record_health();
+            runtime.record_health();
+            runtime.set_enabled(false);
+        });
+        let rows = runtime_rows(&root);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[1]["fields"]["heartbeatSeconds"], 300);
+        assert_eq!(rows[1]["fields"]["droppedEvents"], 0);
+        assert_eq!(rows[2]["fields"]["droppedEvents"], 3);
+        assert_eq!(rows[3]["fields"]["writeFailures"], 2);
+        assert_eq!(rows[4]["fields"]["rejectedEvents"], 1);
+    }
+
+    #[test]
+    fn frontend_error_and_reading_evidence_survives_ingestion_without_arbitrary_labels() {
+        let (dispatch, output) = test_support::capture();
+        let counters = Counters::default();
+        let error = serde_json::json!({
+            "event": "frontend.error", "source": "window_error", "errorKind": "TypeError",
+            "occurredAt": "2026-11-09T02:03:04Z", "frames": "assets/index-Qt7e6y9s.js:2:761",
+            "sourceFile": "assets/index-Qt7e6y9s.js", "sourceLine": 2, "sourceColumn": 761
+        });
+        let reading = serde_json::json!({
+            "event": "frontend.reading_changed", "source": "layout", "sessionId": RUN,
+            "occurredAt": "2026-11-09T02:03:04Z", "before": 738, "after": 200, "following": false
+        });
+        let submit = |events: serde_json::Value| {
+            let body = tauri::ipc::InvokeBody::Json(serde_json::json!({
+                "events": events, "droppedEvents": 0
+            }));
+            record_request_body(&body, true, &counters, emit)
+        };
+        tracing::dispatcher::with_default(&dispatch, || {
+            let batch = serde_json::json!([error, reading]);
+            assert_eq!(submit(batch.clone()).unwrap().accepted, 2);
+            for (index, field) in [
+                (0usize, "errorKind"),
+                (0, "sourceFile"),
+                (1, "source"),
+                (1, "before"),
+            ] {
+                let mut invalid = batch.clone();
+                invalid[index][field] = serde_json::json!("PAYLOAD_SECRET");
+                assert_eq!(submit(invalid).unwrap_err(), INVALID_BATCH);
+            }
+        });
+        let rows = output.events();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["fields"]["errorKind"], "TypeError");
+        assert_eq!(rows[0]["fields"]["appVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(rows[0]["fields"]["frames"], error["frames"]);
+        assert_eq!(rows[1]["fields"]["source"], "layout");
+        assert_eq!(rows[1]["fields"]["before"], 738);
+        assert_eq!(rows[1]["fields"]["after"], 200);
+        assert_eq!(rows[1]["fields"]["following"], false);
+        assert!(!String::from_utf8(output.bytes())
+            .unwrap()
+            .contains("PAYLOAD_SECRET"));
+    }
+
+    #[test]
+    fn phases_and_commands_remain_closed_and_fast_segments_are_not_recorded() {
+        let (dispatch, output) = test_support::capture();
+        tracing::dispatcher::with_default(&dispatch, || {
+            for phase in ["oversized", "parse", "reassembly"] {
+                let mut event = DiagnosticEvent::new("rpc.protocol_invalid", "stdout");
+                event.phase = Some(phase.into());
+                emit(event);
+            }
+            let mut cancelled = DiagnosticEvent::new("rpc.command_finished", "rpc");
+            cancelled.phase = Some("cancelled".into());
+            emit(cancelled);
+            record_slow_phase("list_models", "cli", Duration::from_millis(499));
+            record_slow_phase("list_models", "cli", Duration::from_millis(650));
+            record_slow_phase("list_models", "PAYLOAD_SECRET", Duration::from_secs(3));
+            record_slow_phase("secret_command", "cli", Duration::from_secs(3));
+        });
+        let rows = output.events();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0]["fields"]["phase"], "oversized");
+        assert_eq!(rows[1]["fields"]["phase"], "parse");
+        assert_eq!(rows[2]["fields"]["phase"], "reassembly");
+        assert_eq!(rows[3]["level"], "INFO");
+        assert_eq!(rows[3]["fields"]["phase"], "cancelled");
+        assert_eq!(rows[4]["fields"]["event"], "backend.slow_phase");
+        assert_eq!(rows[4]["fields"]["phase"], "cli");
+        assert_eq!(rows[4]["fields"]["durationMs"], 650.0);
+        for name in [
+            "get_entries",
+            "get_tree",
+            "get_available_commands",
+            "get_messages",
+            "set_session_name",
+        ] {
+            assert_eq!(command_name(name), name);
+        }
     }
 
     #[cfg(unix)]

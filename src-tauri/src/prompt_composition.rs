@@ -586,23 +586,29 @@ fn duplicate_hints(files: &[PromptItem]) -> Vec<PromptHint> {
         .collect()
 }
 
-/// Full composition from the raw `get_state` data.
-pub fn build_composition(
+/// The chat meter needs the same counts as settings, not the prompt bodies
+/// or the expensive optimization hints derived from them.
+fn build_composition(
     cwd: &str,
-    blocks: &[String],
-    tools: &[Value],
-    reported_tokens: Option<u64>,
-    context_window: Option<u64>,
+    raw: &RawState,
     probe_ms: u64,
+    summary_only: bool,
 ) -> PromptComposition {
-    let categories = compose(blocks, tools);
-    let hints = build_hints(&categories);
+    let mut categories = compose(&raw.blocks, &raw.tools);
+    let hints = if summary_only {
+        for category in &mut categories {
+            category.items = Vec::new();
+        }
+        Vec::new()
+    } else {
+        build_hints(&categories)
+    };
     PromptComposition {
         cwd: cwd.to_string(),
         total_tokens: categories.iter().map(|c| c.tokens).sum(),
         categories,
-        reported_tokens,
-        context_window,
+        reported_tokens: raw.reported_tokens,
+        context_window: raw.context_window,
         hints,
         probe_ms,
         estimate_note: ESTIMATE_NOTE.to_string(),
@@ -833,22 +839,23 @@ pub async fn prompt_composition_probe(
     state: tauri::State<'_, AppState>,
     cwd: String,
 ) -> Result<PromptComposition, String> {
+    let settings = state.settings.read().clone();
+    probe_composition(&settings, cwd, false).await
+}
+
+async fn probe_composition(
+    settings: &Settings,
+    cwd: String,
+    summary_only: bool,
+) -> Result<PromptComposition, String> {
     let cwd = cwd.trim().to_string();
     if cwd.is_empty() || !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("目录不存在：{cwd}"));
     }
-    let settings = state.settings.read().clone();
     let started = Instant::now();
-    let raw = probe_raw(&settings, &cwd, PROBE_TIMEOUT).await?;
+    let raw = probe_raw(settings, &cwd, PROBE_TIMEOUT).await?;
     let probe_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-    Ok(build_composition(
-        &cwd,
-        &raw.blocks,
-        &raw.tools,
-        raw.reported_tokens,
-        raw.context_window,
-        probe_ms,
-    ))
+    Ok(build_composition(&cwd, &raw, probe_ms, summary_only))
 }
 
 /// Cache key for [`fallback_cache`]: invalidates when cwd, default model, visualize
@@ -866,16 +873,33 @@ fn fallback_cache_key(cwd: &str, settings: &Settings) -> String {
     )
 }
 
-/// Fallback probe results per cwd+shape for [`session_prompt_composition`]: a session that
-/// is not live has no prompt of its own to read, and re-spawning omp on every popover open
-/// costs seconds.
-// `OnceLock` rather than `LazyLock`: the crate's MSRV (1.77) predates `LazyLock`.
-fn fallback_cache(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, PromptComposition>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, PromptComposition>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
+/// Cache only small meter summaries, never prompt text, tool schemas or hints.
+#[derive(Default)]
+struct ProbeCache(std::collections::VecDeque<(String, PromptComposition)>);
+
+impl ProbeCache {
+    const LIMIT: usize = 16;
+
+    fn get(&mut self, key: &str) -> Option<PromptComposition> {
+        let index = self.0.iter().position(|(k, _)| k == key)?;
+        let hit = self.0.remove(index)?;
+        self.0.push_back(hit);
+        Some(self.0.back()?.1.clone())
+    }
+
+    fn insert(&mut self, key: String, value: PromptComposition) {
+        self.0.retain(|(k, _)| k != &key);
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, value));
+    }
+}
+
+fn fallback_cache() -> &'static std::sync::Mutex<ProbeCache> {
+    static CACHE: std::sync::Mutex<ProbeCache> =
+        std::sync::Mutex::new(ProbeCache(std::collections::VecDeque::new()));
+    &CACHE
 }
 
 /// Composition of a session's own prompt. A live session answers `get_state` on its running RPC
@@ -886,35 +910,27 @@ pub async fn session_prompt_composition(
     state: tauri::State<'_, AppState>,
     session_id: String,
     cwd: String,
+    summary_only: Option<bool>,
 ) -> Result<PromptComposition, String> {
+    let summary_only = summary_only.unwrap_or(false);
     if let Some(handle) = crate::rpc::get_handle(&session_id) {
         let started = Instant::now();
         if let Ok(resp) = crate::rpc::send_command(&handle, json!({"type": "get_state"})).await {
             if let Ok(raw) = parse_state(&resp) {
                 let probe_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-                return Ok(build_composition(
-                    cwd.trim(),
-                    &raw.blocks,
-                    &raw.tools,
-                    raw.reported_tokens,
-                    raw.context_window,
-                    probe_ms,
-                ));
+                return Ok(build_composition(cwd.trim(), &raw, probe_ms, summary_only));
             }
         }
     }
-    let key = {
-        let settings = state.settings.read();
-        fallback_cache_key(cwd.trim(), &settings)
-    };
-    if let Some(hit) = fallback_cache()
-        .lock()
-        .ok()
-        .and_then(|c| c.get(&key).cloned())
-    {
+    if !summary_only {
+        return prompt_composition_probe(state, cwd).await;
+    }
+    let settings = state.settings.read().clone();
+    let key = fallback_cache_key(cwd.trim(), &settings);
+    if let Some(hit) = fallback_cache().lock().ok().and_then(|mut c| c.get(&key)) {
         return Ok(hit);
     }
-    let comp = prompt_composition_probe(state, cwd).await?;
+    let comp = probe_composition(&settings, cwd, true).await?;
     if let Ok(mut c) = fallback_cache().lock() {
         c.insert(key, comp.clone());
     }
@@ -940,6 +956,37 @@ mod tests {
 
     fn cat<'a>(cats: &'a [PromptCategory], id: &str) -> &'a PromptCategory {
         cats.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn meter_preserves_counts_without_retaining_rules_and_tool_schemas() {
+        let raw = RawState {
+            blocks: vec![
+                base_block(),
+                project_block(&[("rules.md", "Follow the rules")]),
+            ],
+            tools: vec![json!({"name":"read", "description":"Read files"})],
+            reported_tokens: Some(300),
+            context_window: Some(1024),
+        };
+        let full = build_composition("/repo", &raw, 1, false);
+        let meter = build_composition("/repo", &raw, 1, true);
+        assert!(full.categories.iter().any(|c| !c.items.is_empty()));
+        assert!(meter.hints.is_empty());
+        assert_eq!(meter.total_tokens, full.total_tokens);
+        assert_eq!(meter.reported_tokens, full.reported_tokens);
+        for c in &meter.categories {
+            assert_eq!(c.tokens, cat(&full.categories, &c.id).tokens);
+            assert!(c.items.is_empty());
+        }
+        let mut cache = ProbeCache::default();
+        for i in 0..ProbeCache::LIMIT {
+            cache.insert(i.to_string(), meter.clone());
+        }
+        assert_eq!(cache.get("0"), Some(meter.clone()));
+        cache.insert("next".into(), meter.clone());
+        assert!(cache.get("1").is_none());
+        assert_eq!(cache.get("0"), Some(meter));
     }
 
     #[test]
@@ -1159,14 +1206,7 @@ mod tests {
         let raw = probe_raw(&Settings::default(), &cwd, PROBE_TIMEOUT)
             .await
             .expect("probe");
-        let comp = build_composition(
-            &cwd,
-            &raw.blocks,
-            &raw.tools,
-            raw.reported_tokens,
-            raw.context_window,
-            started.elapsed().as_millis() as u64,
-        );
+        let comp = build_composition(&cwd, &raw, started.elapsed().as_millis() as u64, false);
         for c in &comp.categories {
             println!("{:8} {:>6} tokens, {} items", c.id, c.tokens, c.items.len());
         }

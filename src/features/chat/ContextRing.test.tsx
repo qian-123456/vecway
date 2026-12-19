@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as IpcModule from "../../lib/ipc";
 import type { TranscriptItem, TranscriptPage } from "../../lib/contracts";
-import { getTranscript } from "../../lib/ipc";
+import { getTranscript, sessionPromptComposition } from "../../lib/ipc";
 import { tNow, useLanguageStore } from "../../stores/language";
 import { useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
@@ -47,6 +47,7 @@ beforeEach(() => {
 	useSessions.setState({ sessions: {} } as never);
 	useUi.setState({ selectedSessionId: null } as never);
 	vi.mocked(getTranscript).mockReset();
+	vi.mocked(sessionPromptComposition).mockClear();
 });
 
 afterEach(() => {
@@ -96,6 +97,18 @@ describe("ContextRing", () => {
 		expect(document.body.textContent).not.toContain("internalDebugFlag");
 		expect(document.body.textContent).not.toContain("trailingTokens");
 		expect(document.body.textContent).not.toContain("xyz123");
+	});
+
+	it("does not keep probing unrelated sessions after hovering a closed meter", async () => {
+		useSessions.setState({ sessions: { a: { cwd: "/a" }, b: { cwd: "/b" } } as never });
+		useUi.setState({ selectedSessionId: "a" });
+		render(<ContextRing />);
+		await act(async () => { fireEvent.pointerEnter(screen.getByRole("button")); });
+		expect(sessionPromptComposition).toHaveBeenCalledExactlyOnceWith("a", "/a");
+		await act(async () => { useUi.setState({ selectedSessionId: "b" }); });
+		expect(sessionPromptComposition).toHaveBeenCalledTimes(1);
+		await act(async () => { fireEvent.click(screen.getByRole("button")); });
+		expect(sessionPromptComposition).toHaveBeenLastCalledWith("b", "/b");
 	});
 
 	it("loads the full transcript only when the paginated context details open", async () => {

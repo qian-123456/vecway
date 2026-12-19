@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -30,6 +30,9 @@ const MAX_SUMMARY_CACHE_ENTRIES: usize = 512;
 /// Maximum cached subagent detail states across sessions (bounded small footprint;
 /// `system_prompt` is never kept resident in cache).
 const MAX_DETAIL_CACHE_ENTRIES: usize = 24;
+/// Per cache, in addition to the entry cap. Large assignments and fallback
+/// answers must not make the retained state proportional to transcript size.
+const MAX_SCAN_STATE_BYTES: usize = 4 * 1024 * 1024;
 /// Idle TTL after which untouched detail cache entries are evicted.
 const DETAIL_CACHE_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -120,7 +123,7 @@ struct AgentMeta {
     has_system_prompt: bool,
     /// `session_init.agent`: the omp agent type.
     agent: Option<String>,
-    /// Full first user message (the spawned prompt / assignment).
+    /// First user message: normalized preview in list scans, full in detail scans.
     prompt: Option<String>,
     message_count: u32,
     tool_call_count: u32,
@@ -134,7 +137,13 @@ struct AgentMeta {
     has_assistant: bool,
 }
 
-fn accumulate(meta: &mut AgentMeta, v: &Value) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Summary,
+    Detail,
+}
+
+fn accumulate(meta: &mut AgentMeta, v: &Value, mode: ScanMode) {
     let ts = v.get("timestamp").and_then(Value::as_str);
     match v.get("type").and_then(Value::as_str) {
         Some("session") => {
@@ -165,7 +174,7 @@ fn accumulate(meta: &mut AgentMeta, v: &Value) {
             meta.last_stop_reason = None;
             if let Some(sp) = v.get("systemPrompt").and_then(Value::as_str) {
                 meta.has_system_prompt = true;
-                if meta.system_prompt.is_none() {
+                if mode == ScanMode::Detail && meta.system_prompt.is_none() {
                     meta.system_prompt = Some(sp.to_string());
                 }
             }
@@ -186,7 +195,17 @@ fn accumulate(meta: &mut AgentMeta, v: &Value) {
                         && msg.get("toolCallId").is_none()
                         && msg.get("toolName").is_none()
                     {
-                        meta.prompt = Some(cat_parse::content_text(msg.get("content")));
+                        let content = msg.get("content");
+                        meta.prompt = Some(match mode {
+                            ScanMode::Summary => match content.and_then(Value::as_str) {
+                                Some(text) => cat_parse::snippet(text, PROMPT_PREVIEW),
+                                None => cat_parse::snippet(
+                                    &cat_parse::content_text(content),
+                                    PROMPT_PREVIEW,
+                                ),
+                            },
+                            ScanMode::Detail => cat_parse::content_text(content),
+                        });
                     }
                 }
                 Some("assistant") => {
@@ -198,9 +217,11 @@ fn accumulate(meta: &mut AgentMeta, v: &Value) {
                             .filter(|b| b.get("type").and_then(Value::as_str) == Some("toolCall"))
                             .count() as u32;
                     }
-                    let text = cat_parse::content_text(msg.get("content"));
-                    if !text.trim().is_empty() {
-                        meta.last_assistant_text = Some(text);
+                    if mode == ScanMode::Detail {
+                        let text = cat_parse::content_text(msg.get("content"));
+                        if !text.trim().is_empty() {
+                            meta.last_assistant_text = Some(text);
+                        }
                     }
                     let usage = msg
                         .get("usage")
@@ -245,6 +266,38 @@ struct AgentState {
 }
 
 impl AgentState {
+    /// Cloning an owned string/vector copies its length, not its spare capacity.
+    fn snapshot_bytes(&self) -> usize {
+        let meta = &self.meta;
+        let strings = [
+            &meta.model,
+            &meta.fallback_from,
+            &meta.fallback_trigger,
+            &meta.thinking_level,
+            &meta.system_prompt,
+            &meta.agent,
+            &meta.prompt,
+            &meta.last_assistant_text,
+            &meta.last_stop_reason,
+        ];
+        std::mem::size_of::<Self>()
+            + strings
+                .iter()
+                .filter_map(|s| s.as_ref())
+                .map(String::len)
+                .sum::<usize>()
+            + self.closed_segments.len() * std::mem::size_of::<SubagentRunSegment>()
+            + self
+                .closed_segments
+                .iter()
+                .map(|s| s.started_at.len() + s.ended_at.len())
+                .sum::<usize>()
+            + self
+                .current_segment
+                .as_ref()
+                .map_or(0, |(s, e)| s.len() + e.len())
+    }
+
     fn all_segments(&self) -> Vec<SubagentRunSegment> {
         let mut out = self.closed_segments.clone();
         if let Some((s, e)) = &self.current_segment {
@@ -496,7 +549,29 @@ struct CachedAgent {
     identity: FileIdentity,
     size: u64,
     mtime: Option<SystemTime>,
-    state: AgentState,
+    // Keep the identity even when the snapshot is evicted: a rotated file
+    // still needs to invalidate the caller's byte cursor on a cold read.
+    state: Option<Arc<AgentState>>,
+    state_bytes: usize,
+}
+
+impl CachedAgent {
+    fn new(
+        identity: FileIdentity,
+        size: u64,
+        mtime: Option<SystemTime>,
+        state: &AgentState,
+    ) -> Self {
+        let bytes = state.snapshot_bytes();
+        let state = (bytes <= MAX_SCAN_STATE_BYTES).then(|| Arc::new(state.clone()));
+        Self {
+            identity,
+            size,
+            mtime,
+            state_bytes: if state.is_some() { bytes } else { 0 },
+            state,
+        }
+    }
 }
 
 struct CacheEntry {
@@ -512,6 +587,7 @@ struct CacheEntry {
 struct ScanCache {
     map: HashMap<PathBuf, CacheEntry>,
     max_entries: usize,
+    state_bytes: usize,
     ttl: Option<Duration>,
     tick: u64,
     /// Total transcript bytes read from disk (observability / tests).
@@ -533,6 +609,7 @@ impl ScanCache {
         Self {
             map: HashMap::new(),
             max_entries: max_entries.max(1),
+            state_bytes: 0,
             ttl,
             tick: 0,
             bytes_read: 0,
@@ -543,8 +620,17 @@ impl ScanCache {
         let Some(ttl) = self.ttl else {
             return;
         };
-        self.map
-            .retain(|_, entry| now.saturating_duration_since(entry.last_access_at) <= ttl);
+        self.retain(|_, entry| now.saturating_duration_since(entry.last_access_at) <= ttl);
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Path, &CacheEntry) -> bool) {
+        self.map.retain(|path, entry| {
+            if keep(path, entry) {
+                return true;
+            }
+            self.state_bytes -= entry.value.state_bytes;
+            false
+        });
     }
 
     fn get_cloned(&mut self, path: &Path) -> Option<CachedAgent> {
@@ -577,14 +663,17 @@ impl ScanCache {
         }
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        self.map.insert(
+        self.state_bytes += value.state_bytes;
+        if let Some(old) = self.map.insert(
             path,
             CacheEntry {
                 value,
                 last_access: tick,
                 last_access_at: now,
             },
-        );
+        ) {
+            self.state_bytes -= old.value.state_bytes;
+        }
         self.evict_if_needed();
     }
 
@@ -598,25 +687,31 @@ impl ScanCache {
             else {
                 break;
             };
-            self.map.remove(&oldest_key);
+            if let Some(old) = self.map.remove(&oldest_key) {
+                self.state_bytes -= old.value.state_bytes;
+            }
+        }
+        while self.state_bytes > MAX_SCAN_STATE_BYTES {
+            let oldest = self
+                .map
+                .values_mut()
+                .filter(|entry| entry.value.state.is_some())
+                .min_by_key(|entry| entry.last_access)
+                .expect("nonzero bytes require a cached state");
+            self.state_bytes -= std::mem::take(&mut oldest.value.state_bytes);
+            oldest.value.state = None;
         }
     }
 
     /// Drop entries under `dir` that were not seen in the latest listing.
     fn retain_seen(&mut self, dir: &Path, seen: &HashSet<PathBuf>) {
-        self.map
-            .retain(|p, _| !p.starts_with(dir) || seen.contains(p));
+        self.retain(|p, _| !p.starts_with(dir) || seen.contains(p));
     }
 }
 
 /// Parse the complete lines of `bytes` (which start at `state.next_byte`) into
 /// the running summary; a trailing partial line is left for the next pass.
-fn fold_lines(
-    state: &mut AgentState,
-    bytes: &[u8],
-    keep_system_prompt: bool,
-    keep_last_assistant: bool,
-) {
+fn fold_lines(state: &mut AgentState, bytes: &[u8], mode: ScanMode) {
     let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     for line in bytes[..complete].split(|b| *b == b'\n') {
         if line.is_empty() {
@@ -626,22 +721,9 @@ fn fold_lines(
             continue;
         };
         record_timing(state, &v);
-        accumulate(&mut state.meta, &v);
-    }
-    if !keep_system_prompt {
-        state.meta.system_prompt = None;
-    }
-    if !keep_last_assistant {
-        state.meta.last_assistant_text = None;
+        accumulate(&mut state.meta, &v, mode);
     }
     state.next_byte += complete as u64;
-}
-
-/// Clone `state` for `DETAIL_CACHE` without retaining bulky `system_prompt`.
-fn detail_cache_state(state: &AgentState) -> AgentState {
-    let mut cached = state.clone();
-    cached.meta.system_prompt = None;
-    cached
 }
 
 struct SummaryScanResult {
@@ -660,32 +742,27 @@ fn scan_summary_file(
     let modified = md.modified().ok();
     let identity = FileIdentity::from_metadata(&md);
 
-    if let Some(c) = cached {
-        if c.identity == identity {
+    if let Some(c) = cached.filter(|c| c.identity == identity) {
+        if let Some(snapshot) = c.state.as_deref() {
             if c.size == size && c.mtime == modified {
                 return Ok(SummaryScanResult {
-                    state: c.state.clone(),
+                    state: snapshot.clone(),
                     updated_cache: None,
                     bytes_read: 0,
                     mtime: modified,
                 });
             }
-            if size > c.size && c.state.next_byte <= size {
-                let start = c.state.next_byte;
+            if size > c.size && snapshot.next_byte <= size {
+                let start = snapshot.next_byte;
                 let mut f = fs::File::open(path)?;
                 f.seek(SeekFrom::Start(start))?;
                 let mut tail = Vec::new();
                 f.read_to_end(&mut tail)?;
                 let bytes_read = tail.len() as u64;
-                let mut state = c.state.clone();
-                fold_lines(&mut state, &tail, false, false);
+                let mut state = snapshot.clone();
+                fold_lines(&mut state, &tail, ScanMode::Summary);
                 let actual_size = start + bytes_read;
-                let updated = CachedAgent {
-                    identity,
-                    size: actual_size,
-                    mtime: modified,
-                    state: state.clone(),
-                };
+                let updated = CachedAgent::new(identity, actual_size, modified, &state);
                 return Ok(SummaryScanResult {
                     state,
                     updated_cache: Some((updated, false)),
@@ -701,13 +778,8 @@ fn scan_summary_file(
     f.read_to_end(&mut bytes)?;
     let bytes_read = bytes.len() as u64;
     let mut state = AgentState::default();
-    fold_lines(&mut state, &bytes, false, false);
-    let updated = CachedAgent {
-        identity,
-        size: bytes_read,
-        mtime: modified,
-        state: state.clone(),
-    };
+    fold_lines(&mut state, &bytes, ScanMode::Summary);
+    let updated = CachedAgent::new(identity, bytes_read, modified, &state);
     let force_replace = cached.is_some_and(|c| c.identity != identity || bytes_read < c.size);
     Ok(SummaryScanResult {
         state,
@@ -743,11 +815,11 @@ fn scan_detail_file(
     // fresh without parsing/materializing transcript items or advancing the
     // caller's process byte cursor.
     if !include_items {
-        if let Some(c) = cached {
-            if c.identity == identity {
+        if let Some(c) = cached.filter(|c| c.identity == identity) {
+            if let Some(snapshot) = c.state.as_deref() {
                 if size == c.size && modified == c.mtime {
                     return Ok(DetailScanResult {
-                        state: c.state.clone(),
+                        state: snapshot.clone(),
                         system_prompt: None,
                         items: Vec::new(),
                         reset: false,
@@ -756,23 +828,18 @@ fn scan_detail_file(
                         mtime: modified,
                     });
                 }
-                if size > c.size && c.state.next_byte <= size {
-                    let start = c.state.next_byte;
+                if size > c.size && snapshot.next_byte <= size {
+                    let start = snapshot.next_byte;
                     let mut f = fs::File::open(path)?;
                     f.seek(SeekFrom::Start(start))?;
                     let mut tail = Vec::new();
                     f.read_to_end(&mut tail)?;
                     let bytes_read = tail.len() as u64;
-                    let mut state = c.state.clone();
-                    fold_lines(&mut state, &tail, true, true);
+                    let mut state = snapshot.clone();
+                    fold_lines(&mut state, &tail, ScanMode::Detail);
                     let system_prompt = state.meta.system_prompt.take();
                     let actual_size = start + bytes_read;
-                    let updated = CachedAgent {
-                        identity,
-                        size: actual_size,
-                        mtime: modified,
-                        state: detail_cache_state(&state),
-                    };
+                    let updated = CachedAgent::new(identity, actual_size, modified, &state);
                     return Ok(DetailScanResult {
                         state,
                         system_prompt,
@@ -790,14 +857,9 @@ fn scan_detail_file(
         f.read_to_end(&mut bytes)?;
         let bytes_read = bytes.len() as u64;
         let mut state = AgentState::default();
-        fold_lines(&mut state, &bytes, true, true);
+        fold_lines(&mut state, &bytes, ScanMode::Detail);
         let system_prompt = state.meta.system_prompt.take();
-        let updated = CachedAgent {
-            identity,
-            size: bytes_read,
-            mtime: modified,
-            state: detail_cache_state(&state),
-        };
+        let updated = CachedAgent::new(identity, bytes_read, modified, &state);
         let force_replace = cached.is_some_and(|c| c.identity != identity || bytes_read < c.size);
         return Ok(DetailScanResult {
             state,
@@ -814,14 +876,14 @@ fn scan_detail_file(
     // and seek directly to the cached/requested byte offset when the same file
     // did not shrink or rewrite.
     if from_byte > 0 && from_byte <= size {
-        if let Some(c) = cached {
-            if c.identity == identity {
+        if let Some(c) = cached.filter(|c| c.identity == identity) {
+            if let Some(snapshot) = c.state.as_deref() {
                 let unchanged = size == c.size && modified == c.mtime;
-                let monotonic_growth = size > c.size && c.state.next_byte <= size;
+                let monotonic_growth = size > c.size && snapshot.next_byte <= size;
 
-                if unchanged && from_byte >= c.state.next_byte {
+                if unchanged && from_byte >= snapshot.next_byte {
                     return Ok(DetailScanResult {
-                        state: c.state.clone(),
+                        state: snapshot.clone(),
                         system_prompt: None,
                         items: Vec::new(),
                         reset: false,
@@ -831,10 +893,10 @@ fn scan_detail_file(
                     });
                 }
 
-                if unchanged && from_byte < c.state.next_byte {
+                if unchanged && from_byte < snapshot.next_byte {
                     let mut f = fs::File::open(path)?;
                     f.seek(SeekFrom::Start(from_byte - 1))?;
-                    let want = 1 + (c.state.next_byte - from_byte);
+                    let want = 1 + (snapshot.next_byte - from_byte);
                     let mut buf = Vec::with_capacity(want as usize);
                     f.take(want).read_to_end(&mut buf)?;
                     let bytes_read = buf.len() as u64;
@@ -859,7 +921,7 @@ fn scan_detail_file(
                             }
                         }
                         return Ok(DetailScanResult {
-                            state: c.state.clone(),
+                            state: snapshot.clone(),
                             system_prompt: None,
                             items,
                             reset: false,
@@ -870,15 +932,15 @@ fn scan_detail_file(
                     }
                 }
 
-                if monotonic_growth && from_byte >= c.state.next_byte {
-                    let base = c.state.next_byte;
+                if monotonic_growth && from_byte >= snapshot.next_byte {
+                    let base = snapshot.next_byte;
                     let mut f = fs::File::open(path)?;
                     f.seek(SeekFrom::Start(base))?;
                     let mut tail = Vec::new();
                     f.read_to_end(&mut tail)?;
                     let bytes_read = tail.len() as u64;
                     let complete = tail.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-                    let mut state = c.state.clone();
+                    let mut state = snapshot.clone();
                     let mut items = Vec::new();
                     let mut rel_offset = 0usize;
                     for line in tail[..complete].split(|&b| b == b'\n') {
@@ -891,7 +953,7 @@ fn scan_detail_file(
                             continue;
                         };
                         record_timing(&mut state, &v);
-                        accumulate(&mut state.meta, &v);
+                        accumulate(&mut state.meta, &v, ScanMode::Detail);
                         if abs_line_start >= from_byte {
                             if let Some(item) = cat_transcript::normalize_entry(&v) {
                                 items.push(item);
@@ -901,12 +963,7 @@ fn scan_detail_file(
                     state.next_byte = base + complete as u64;
                     let system_prompt = state.meta.system_prompt.take();
                     let actual_size = base + bytes_read;
-                    let updated = CachedAgent {
-                        identity,
-                        size: actual_size,
-                        mtime: modified,
-                        state: detail_cache_state(&state),
-                    };
+                    let updated = CachedAgent::new(identity, actual_size, modified, &state);
                     return Ok(DetailScanResult {
                         state,
                         system_prompt,
@@ -952,7 +1009,7 @@ fn scan_detail_file(
             continue;
         };
         record_timing(&mut state, &v);
-        accumulate(&mut state.meta, &v);
+        accumulate(&mut state.meta, &v, ScanMode::Detail);
         if reset || line_start >= start as usize {
             if let Some(item) = cat_transcript::normalize_entry(&v) {
                 items.push(item);
@@ -960,12 +1017,7 @@ fn scan_detail_file(
         }
     }
     let system_prompt = state.meta.system_prompt.take();
-    let updated = CachedAgent {
-        identity,
-        size: actual_size,
-        mtime: modified,
-        state: detail_cache_state(&state),
-    };
+    let updated = CachedAgent::new(identity, actual_size, modified, &state);
     let force_replace =
         reset || cached.is_some_and(|c| c.identity != identity || actual_size < c.size);
     Ok(DetailScanResult {
@@ -1249,7 +1301,7 @@ fn transcript_with_mutex_opts(
         output_path
             .as_deref()
             .and_then(read_output)
-            .or_else(|| res.state.meta.last_assistant_text.clone())
+            .or(res.state.meta.last_assistant_text)
     } else {
         None
     };
@@ -1432,11 +1484,11 @@ mod tests {
             "type": "model_change", "model": "other/backup",
             "fallback": {"from": "original/primary:high", "trigger": "usage-preflight"}
         });
-        accumulate(&mut meta, &switch);
+        accumulate(&mut meta, &switch, ScanMode::Detail);
         assert_eq!(meta.fallback_from.as_deref(), Some("original/primary:high"));
         assert_eq!(meta.fallback_trigger.as_deref(), Some("usage-preflight"));
         let revert = serde_json::json!({"type": "model_change", "model": "original/primary"});
-        accumulate(&mut meta, &revert);
+        accumulate(&mut meta, &revert, ScanMode::Detail);
         assert!(meta.fallback_from.is_none());
         assert!(meta.fallback_trigger.is_none());
     }
@@ -1615,6 +1667,76 @@ mod tests {
 
     fn json(list: &[SubagentSummary]) -> String {
         serde_json::to_string(list).unwrap()
+    }
+
+    #[test]
+    fn list_caches_only_the_normalized_preview_but_detail_returns_full_text() {
+        let (root, parent, subdir) = setup();
+        let p = parent.to_str().unwrap();
+        let prompt = format!("  第一段   {}  ", "β".repeat(64 * 1024));
+        let file = subdir.join("Large.jsonl");
+        fs::write(&file, AGENT.replace("do the thing", &prompt)).unwrap();
+        let mut cache = ScanCache::default();
+        let list = list_with(p, &root, &mut cache).unwrap();
+        let preview = cat_parse::snippet(&prompt, PROMPT_PREVIEW);
+        assert_eq!(list[0].prompt.as_deref(), Some(preview.as_str()));
+        let snapshot = cache
+            .map
+            .values()
+            .next()
+            .unwrap()
+            .value
+            .state
+            .as_ref()
+            .unwrap();
+        assert_eq!(snapshot.meta.prompt.as_deref(), Some(preview.as_str()));
+        assert!(snapshot.meta.last_assistant_text.is_none());
+        assert!(snapshot.meta.system_prompt.is_none());
+        let detail = transcript_in(p, "Large", 0, &root).unwrap();
+        assert_eq!(detail.prompt.as_deref(), Some(prompt.as_str()));
+        assert_eq!(detail.summary.prompt, list[0].prompt);
+        assert_eq!(detail.output.as_deref(), Some("final answer"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn byte_pressure_reclaims_cold_state_but_keeps_cursor_invalidation() {
+        let (root, parent, subdir) = setup();
+        let p = parent.to_str().unwrap();
+        let cache = Mutex::new(ScanCache::default());
+        let prompt = "x".repeat(MAX_SCAN_STATE_BYTES / 2);
+        let file = subdir.join("A.jsonl");
+        fs::write(&file, AGENT.replace("do the thing", &prompt)).unwrap();
+        fs::copy(&file, subdir.join("B.jsonl")).unwrap();
+        let first = transcript_with_mutex(p, "A", 0, &root, &cache).unwrap();
+        let second = transcript_with_mutex(p, "B", 0, &root, &cache).unwrap();
+        assert_eq!(second.prompt.as_deref(), Some(prompt.as_str()));
+        {
+            let guard = cache.lock().unwrap();
+            assert!(guard.state_bytes <= MAX_SCAN_STATE_BYTES);
+            let path = fs::canonicalize(&file).unwrap();
+            assert!(guard.map[&path].value.state.is_none());
+            assert!(guard.map[&path.with_file_name("B.jsonl")]
+                .value
+                .state
+                .is_some());
+        }
+        // A same-size replacement cannot be detected by comparing the cursor to EOF.
+        let replacement = subdir.join("replacement");
+        fs::write(
+            &replacement,
+            AGENT.replace("do the thing", &"y".repeat(prompt.len())),
+        )
+        .unwrap();
+        fs::rename(replacement, &file).unwrap();
+        let rotated = transcript_with_mutex(p, "A", first.next_byte, &root, &cache).unwrap();
+        assert!(rotated.reset);
+        assert_eq!(rotated.items.len(), first.items.len());
+        assert!(rotated.prompt.unwrap().starts_with('y'));
+        let mut guard = cache.lock().unwrap();
+        guard.retain_seen(&fs::canonicalize(&subdir).unwrap(), &HashSet::new());
+        assert_eq!(guard.state_bytes, 0);
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -2187,8 +2309,9 @@ mod tests {
         {
             let guard = cache.lock().unwrap();
             let entry = guard.map.get(&canon_file).unwrap();
-            assert!(entry.value.state.meta.system_prompt.is_none());
-            assert!(entry.value.state.meta.has_system_prompt);
+            let snapshot = entry.value.state.as_ref().unwrap();
+            assert!(snapshot.meta.system_prompt.is_none());
+            assert!(snapshot.meta.has_system_prompt);
         }
 
         // Verify TTL eviction drops entries idle past 5 minutes.
@@ -2199,6 +2322,7 @@ mod tests {
             let future_after = future_before + Duration::from_secs(301);
             assert!(guard.get_cloned_at(&canon_file, future_after).is_none());
             assert!(guard.map.is_empty());
+            assert_eq!(guard.state_bytes, 0);
         }
 
         fs::remove_dir_all(&root).ok();

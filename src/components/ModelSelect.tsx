@@ -193,10 +193,9 @@ export function ModelMenuContent({
 		}
 		return [...known.values()];
 	}, [catalogManaged, models, modelOptions, previousModels, staleCatalog]);
-	// Every open re-fetches the catalog so picks reflect `omp update`; the
-	// cached list renders immediately and updates in place.
+	// Reuse a recent read on open. The refresh button always asks OMP to go online.
 	useEffect(() => {
-		void refreshCatalog();
+		void refreshCatalog("if-stale");
 	}, [refreshCatalog]);
 
 	const recentModels = useMemo(

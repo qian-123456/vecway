@@ -108,6 +108,15 @@ describe("withModelNotices", () => {
 		expect(out[2]).toMatchObject({ kind: "model_change", model: "p/m2" });
 	});
 
+	it("finds a persisted model change even when its anchor is gone and a reply already arrived", () => {
+		const persisted = [
+			item("m", "model_change", { model: "p/m2", ts: "2026-10-29T10:00:04.000Z" }),
+			item("reply", "assistant", { ts: "2026-10-29T10:00:04.500Z" }),
+			item("later", "user", { ts: "2026-10-29T10:01:00.000Z" }),
+		];
+		expect(withModelNotices(persisted, [{ ...notice, anchorId: "gone" }])).toBe(persisted);
+	});
+
 	it("is replaced by the persisted model_change for the same model", () => {
 		const persisted = [...items, item("m", "model_change", { model: "p/m2" })];
 		expect(withModelNotices(persisted, [notice])).toBe(persisted);

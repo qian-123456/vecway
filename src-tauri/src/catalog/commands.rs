@@ -62,20 +62,13 @@ pub async fn get_transcript(
     let sid = session_id.clone();
     let want_full = full == Some(true);
     tokio::task::spawn_blocking(move || {
-        // Live sessions flush the transcript on the first message; before that the
-        // destined file doesn't exist. Mirror the zero-byte case: empty page.
-        if !file.exists() {
-            return Ok(TranscriptPage {
-                session_id: sid,
-                ..Default::default()
-            });
-        }
-        let res = if want_full {
-            transcript::read_page_full(&file, &sid, from_offset.unwrap_or(0), tail_id.as_deref())
+        let offset = from_offset.unwrap_or(0);
+        let read = if want_full {
+            transcript::read_page_full(&file, &sid, offset, tail_id.as_deref())
         } else {
-            transcript::read_page(&file, &sid, from_offset.unwrap_or(0), tail_id.as_deref())
+            transcript::read_page(&file, &sid, offset, tail_id.as_deref())
         };
-        res.map_err(|e| format!("read transcript {sid}: {e}"))
+        read.map_err(|e| format!("read transcript {sid}: {e}"))
     })
     .await
     .map_err(|e| format!("read transcript {session_id}: {e}"))?
@@ -765,15 +758,21 @@ pub async fn activity_usage() -> Result<crate::contracts::ActivityUsage, String>
         LazyLock::new(|| tokio::sync::Mutex::new(None));
     const MIN_RESCAN_INTERVAL: Duration = Duration::from_secs(3);
 
+    let requested = Instant::now();
     let mut guard = GATE.lock().await;
+    crate::diagnostics::record_slow_phase("activity_usage", "queue", requested.elapsed());
     if let Some((at, cached)) = guard.as_ref() {
         if at.elapsed() < MIN_RESCAN_INTERVAL {
             return Ok(cached.clone());
         }
     }
-    let usage = tokio::task::spawn_blocking(super::activity::load)
-        .await
-        .map_err(|e| format!("activity scan: {e}"))??;
+    let queued = Instant::now();
+    let usage = tokio::task::spawn_blocking(move || {
+        crate::diagnostics::record_slow_phase("activity_usage", "wait", queued.elapsed());
+        super::activity::load()
+    })
+    .await
+    .map_err(|e| format!("activity scan: {e}"))??;
     *guard = Some((Instant::now(), usage.clone()));
     Ok(usage)
 }
@@ -828,8 +827,8 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
         })
         .ok_or_else(|| "MODEL_CATALOG_INVALID_SHAPE".to_string())?;
 
-    let mut seen = std::collections::HashSet::new();
-    let mut models = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(list.len());
+    let mut models = Vec::with_capacity(list.len());
     for (index, item) in list.iter().enumerate() {
         let field = |key: &str| {
             item.get(key)
@@ -847,11 +846,9 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
             );
             continue;
         };
-        let key = format!("{provider}/{id}");
-        if !seen.insert(key.clone()) {
+        if !seen.insert((provider, id)) {
             continue;
         }
-        let name = field("name").unwrap_or(&key);
         // `thinking` is a flat array in `omp models --json`, but an object
         // {mode, efforts:[…], defaultLevel, …} in models.db model_cache and
         // get_state snapshots. Accept both.
@@ -892,7 +889,7 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
         models.push(Model {
             provider: provider.to_string(),
             id: id.to_string(),
-            name: name.to_string(),
+            name: field("name").map_or_else(|| format!("{provider}/{id}"), str::to_owned),
             thinking,
             context_window,
             reasoning,
@@ -925,10 +922,12 @@ fn decode_model_catalog(stdout: &[u8]) -> Result<crate::contracts::ModelCatalogS
 // Keep only known categories and provider IDs; raw diagnostics may include secrets.
 fn model_catalog_warnings(stderr: &[u8]) -> Vec<crate::contracts::ModelCatalogWarning> {
     use crate::contracts::ModelCatalogWarning;
-    let ansi_color = regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI color pattern");
+    static ANSI_COLOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI color pattern")
+    });
     let mut warnings = Vec::new();
     for line in String::from_utf8_lossy(stderr).lines() {
-        let line = ansi_color.replace_all(line, "");
+        let line = ANSI_COLOR.replace_all(line, "");
         let Some(message) = line.trim().strip_prefix("Warning: ") else {
             continue;
         };
@@ -975,36 +974,42 @@ fn model_catalog_warnings(stderr: &[u8]) -> Vec<crate::contracts::ModelCatalogWa
 }
 
 async fn read_model_catalog(
-    exe: &std::path::Path,
-    path_env: &str,
+    mut cmd: tokio::process::Command,
     online: bool,
 ) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
-    let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("models");
     if online {
         cmd.arg("refresh");
     }
     cmd.arg("--json");
-    cmd.env("PATH", path_env);
-    cmd.envs(crate::providers::vault::list_env_vars());
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
+    let started = std::time::Instant::now();
     let child = cmd
         .spawn()
         .map_err(|_| "MODEL_CATALOG_SPAWN_FAILED".to_string())?;
     let timeout = std::time::Duration::from_secs(if online { 60 } else { 8 });
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
+    let output = tokio::time::timeout(timeout, child.wait_with_output()).await;
+    crate::diagnostics::record_slow_phase(
+        "list_models",
+        if online { "refresh" } else { "cli" },
+        started.elapsed(),
+    );
+    let output = output
         .map_err(|_| "MODEL_CATALOG_TIMEOUT".to_string())?
         .map_err(|_| "MODEL_CATALOG_READ_FAILED".to_string())?;
     if !output.status.success() {
         return Err("MODEL_CATALOG_EXIT_FAILED".to_string());
     }
-    let mut snapshot = decode_model_catalog(&output.stdout)?;
-    snapshot.warnings = model_catalog_warnings(&output.stderr);
-    Ok(snapshot)
+    let started = std::time::Instant::now();
+    let result = decode_model_catalog(&output.stdout).map(|mut snapshot| {
+        snapshot.warnings = model_catalog_warnings(&output.stderr);
+        snapshot
+    });
+    crate::diagnostics::record_slow_phase("list_models", "parse", started.elapsed());
+    result
 }
 
 #[tauri::command]
@@ -1019,11 +1024,22 @@ pub(crate) async fn list_model_catalog(
     state: &AppState,
     online: bool,
 ) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
+    let started = std::time::Instant::now();
     let bin = state.settings.read().omp_binary.clone();
-    let path_env = crate::todos::omp::augmented_path();
-    let exe = crate::todos::omp::resolve_binary(&bin, &path_env);
+    // PATH discovery and credential storage can both block on the OS.
+    let cmd = tokio::task::spawn_blocking(move || {
+        let path_env = crate::todos::omp::augmented_path();
+        let exe = crate::todos::omp::resolve_binary(&bin, &path_env);
+        let mut cmd = tokio::process::Command::new(exe);
+        cmd.env("PATH", path_env);
+        cmd.envs(crate::providers::vault::list_env_vars());
+        cmd
+    })
+    .await;
+    crate::diagnostics::record_slow_phase("list_models", "read", started.elapsed());
+    let cmd = cmd.map_err(|_| "MODEL_CATALOG_READ_FAILED".to_string())?;
     // models.db omits static/keyless providers and cannot substitute for this read.
-    read_model_catalog(std::path::Path::new(&exe), &path_env, online).await
+    read_model_catalog(cmd, online).await
 }
 
 fn parse_export_output(stdout: &str, working_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1178,6 +1194,8 @@ pub async fn heatmap_diagnose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use tokio::process::Command;
 
     /// Group-assignment validation: chat space + global-workspace sessions only.
     #[test]
@@ -1343,18 +1361,24 @@ mod tests {
             std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(
-                read_model_catalog(&exe, "", false).await.unwrap_err(),
+                read_model_catalog(Command::new(&exe), false)
+                    .await
+                    .unwrap_err(),
                 expected
             );
         }
         assert_eq!(
-            read_model_catalog(&dir.join("missing"), "", false)
+            read_model_catalog(Command::new(dir.join("missing")), false)
                 .await
                 .unwrap_err(),
             "MODEL_CATALOG_SPAWN_FAILED"
         );
-        std::fs::write(&exe, "#!/bin/sh\nprintf '[]'\n").unwrap();
-        assert!(read_model_catalog(&exe, "", false)
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\n[ \"$*\" = 'models --json' ] || exit 1\nprintf '[]'\n",
+        )
+        .unwrap();
+        assert!(read_model_catalog(Command::new(&exe), false)
             .await
             .unwrap()
             .models
@@ -1387,7 +1411,7 @@ printf 'Warning: models.yml validation failed — custom providers disabled\nraw
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let snapshot = read_model_catalog(&exe, "", true).await.unwrap();
+        let snapshot = read_model_catalog(Command::new(&exe), true).await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             snapshot

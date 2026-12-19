@@ -179,14 +179,32 @@ function ConfirmDialogView({
  * afterwards. Later `resolve` calls are ignored.
  */
 export function mountPromptDialog<T>(render: (resolve: (value: T) => void) => ReactNode): Promise<T> {
+	return mountDialog(render);
+}
+
+function mountDialog<T>(
+	render: (resolve: (value: T) => void) => ReactNode,
+	cancel?: { signal: AbortSignal; value: T },
+): Promise<T> {
+	if (cancel?.signal.aborted) return Promise.resolve(cancel.value);
 	return new Promise<T>((resolve) => {
 		const host = document.createElement("div");
 		document.body.appendChild(host);
 		const root = createRoot(host);
 		let settled = false;
-		const done = (value: T) => {
+		const done = (value: T, immediate = false) => {
 			if (settled) return;
 			settled = true;
+			cancel?.signal.removeEventListener("abort", abort);
+			if (immediate) {
+				// Hide stale content now; the abort can come from another React root's cleanup.
+				host.remove();
+				queueMicrotask(() => {
+					root.unmount();
+					resolve(value);
+				});
+				return;
+			}
 			const backdrop = host.querySelector<HTMLElement>(".apple-modal-backdrop");
 			const panel = host.querySelector<HTMLElement>(".apple-modal-panel");
 			const dur = backdrop ? Number.parseFloat(getComputedStyle(backdrop).transitionDuration) : 0;
@@ -209,15 +227,17 @@ export function mountPromptDialog<T>(render: (resolve: (value: T) => void) => Re
 				host.remove();
 			}, MODAL_EXIT_MS);
 		};
+		const abort = () => done(cancel!.value, true);
+		cancel?.signal.addEventListener("abort", abort);
 		root.render(render(done));
 	});
 }
 
 function showConfirmDialog(
 	message: string,
-	opts: { title: string; danger: boolean; okLabel: string; cancelLabel: string },
+	opts: { title: string; danger: boolean; okLabel: string; cancelLabel: string; signal?: AbortSignal },
 ): Promise<boolean> {
-	return mountPromptDialog<boolean>((done) => (
+	return mountDialog<boolean>((done) => (
 		<ConfirmDialogView
 			title={opts.title}
 			message={message}
@@ -226,7 +246,7 @@ function showConfirmDialog(
 			danger={opts.danger}
 			onDone={done}
 		/>
-	));
+	), opts.signal ? { signal: opts.signal, value: false } : undefined);
 }
 
 let dialogQueue: Promise<unknown> = Promise.resolve();
@@ -234,7 +254,7 @@ let dialogQueue: Promise<unknown> = Promise.resolve();
 /** In-app yes/no dialog; falls back to window.confirm when there's no DOM. */
 export function confirmDialog(
 	message: string,
-	opts: { title?: string; danger?: boolean; okLabel?: string; cancelLabel?: string } = {},
+	opts: { title?: string; danger?: boolean; okLabel?: string; cancelLabel?: string; signal?: AbortSignal } = {},
 ): Promise<boolean> {
 	try {
 		const result = dialogQueue.then(() =>
@@ -243,6 +263,7 @@ export function confirmDialog(
 				danger: opts.danger ?? false,
 				okLabel: opts.okLabel ?? tNow("shell.confirmOk"),
 				cancelLabel: opts.cancelLabel ?? tNow("common.cancel"),
+				signal: opts.signal,
 			}),
 		);
 		dialogQueue = result.catch(() => {});

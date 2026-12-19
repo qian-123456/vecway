@@ -52,11 +52,11 @@ export function useAppSettings(): {
 
 const NO_MODELS: Model[] = [];
 
-/** Shared model catalog for settings sections; each mount refreshes it. */
+/** Shared model catalog for settings sections. */
 export function useCatalogModels(): { models: Model[]; catalogKeys: Set<string> } {
 	const models = useModelCatalog((s) => s.models) ?? NO_MODELS;
 	useEffect(() => {
-		void useModelCatalog.getState().refresh();
+		void useModelCatalog.getState().refresh("if-stale");
 	}, []);
 	const catalogKeys = useMemo(
 		() => new Set(models.map((m) => toModelKey(m.provider, m.id))),

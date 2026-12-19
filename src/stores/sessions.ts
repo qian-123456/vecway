@@ -93,6 +93,7 @@ export function isSessionMetaEqual(a: SessionMeta, b: SessionMeta): boolean {
 		a.id === b.id &&
 		a.tool === b.tool &&
 		a.file === b.file &&
+		(a.historyPending === true) === (b.historyPending === true) &&
 		a.cwd === b.cwd &&
 		a.title === b.title &&
 		a.label === b.label &&

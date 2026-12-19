@@ -1,5 +1,5 @@
-import type { ToolResultInfo, TranscriptItem } from "../../lib/contracts";
-import { stripImageMarkers } from "./userTextChips";
+import type { ToolResultInfo, TranscriptItem, TranscriptStatItem } from "../../lib/contracts";
+import { buildPreview, stripImageMarkers } from "../../lib/transcriptPreview";
 import type { ToolStatus } from "./ToolCard";
 import { tNow } from "../../stores/language";
 
@@ -73,9 +73,6 @@ export function resolveToolStatus(
 
 // ---- Chat trace (turn navigator, ported from ZCode desktop's TurnNavigator) ----
 
-export const TRACE_PREVIEW_MAX_CHARS = 220;
-export const TRACE_PREVIEW_MAX_PARAGRAPHS = 2;
-
 /** One dash in the chat trace gutter: a real user query worth jumping to.
  * `id` matches the transcript item id (or pending echo id) so the strip can
  * locate the rendered row via the `msg-<id>` DOM id. */
@@ -87,28 +84,46 @@ export interface ChatTraceEntry {
 	isRunning: boolean;
 }
 
-export function splitPreviewParagraphs(text: string, max: number): string[] {
-	return text
-		.trim()
-		.split(/\n\s*\n/u)
-		.map((p) => p.replace(/\s+/gu, " ").trim())
-		.filter(Boolean)
-		.slice(0, Math.max(1, max));
-}
-
-export function truncatePreview(text: string, maxChars: number): string {
-	const n = Math.max(8, maxChars);
-	return text.length <= n ? text : `${text.slice(0, n - 3).trimEnd()}...`;
-}
-
-export function buildPreview(
-	texts: string[],
-	fallback: string,
-	maxChars = TRACE_PREVIEW_MAX_CHARS,
-	maxParagraphs = TRACE_PREVIEW_MAX_PARAGRAPHS,
-): string {
-	const parts = splitPreviewParagraphs(texts.join("\n\n"), maxParagraphs);
-	return parts.length === 0 ? fallback : truncatePreview(parts.join("\n"), maxChars);
+/** Order resident and unloaded questions by the whole-session index. Only an
+ * indexed user row with a preview (including "") can supply an unloaded dash. */
+export function mergeChatTraceEntries(
+	current: ChatTraceEntry[],
+	stats: readonly TranscriptStatItem[] | undefined,
+	hiddenQuestions?: ReadonlySet<string>,
+): ChatTraceEntry[] {
+	if (!stats?.length) return current;
+	const resident = new Map<string, ChatTraceEntry>();
+	for (const entry of current) resident.set(entry.id, entry);
+	const ordered: ChatTraceEntry[] = [];
+	let unloaded: ChatTraceEntry | undefined;
+	for (const { id, kind, tracePreview } of stats) {
+		if (kind === "user") {
+			const entry = resident.get(id);
+			resident.delete(id);
+			if (!entry && tracePreview === undefined) continue;
+			unloaded = undefined;
+			if (hiddenQuestions?.has(id)) continue;
+			if (entry) {
+				ordered.push(entry);
+			} else {
+				unloaded = {
+					id,
+					userPreview: stripImageMarkers(tracePreview ?? "") || tNow("chat.trace.userQuery"),
+					assistantPreview: tNow("chat.trace.emptyAssistant"),
+					assistantPreviewKind: "empty",
+					isRunning: false,
+				};
+				ordered.push(unloaded);
+			}
+		} else if (kind === "assistant" && unloaded && tracePreview?.trim()) {
+			unloaded.assistantPreview = tracePreview;
+			unloaded.assistantPreviewKind = "text";
+			unloaded = undefined;
+		}
+	}
+	// Echoes and newly appended rows not in the index yet belong at the tail.
+	for (const entry of resident.values()) ordered.push(entry);
+	return ordered;
 }
 
 /**
@@ -127,7 +142,8 @@ export function collectChatTraceEntries(
 		assistantTexts: string[];
 	}
 	const units: Unit[] = [];
-	for (const it of filterVisibleItems(items, false)) {
+	for (const it of items) {
+		if (it.hidden) continue;
 		if (it.kind === "user") {
 			units.push({ queries: [it], assistantTexts: [] });
 		} else if (units.length > 0 && it.kind === "assistant" && it.text?.trim()) {
@@ -135,11 +151,12 @@ export function collectChatTraceEntries(
 		}
 	}
 	const streaming = streamingText !== null;
-	if (units.length > 0 && streaming && pendingEchoes.length > 0) {
+	const visibleEchoes = pendingEchoes.length === 0 ? pendingEchoes : pendingEchoes.filter((echo) => !echo.hidden);
+	if (units.length > 0 && streaming && visibleEchoes.length > 0) {
 		// Steers sent mid-turn belong to the running unit.
-		units[units.length - 1].queries.push(...pendingEchoes);
+		units[units.length - 1].queries.push(...visibleEchoes);
 	} else {
-		for (const echo of pendingEchoes) {
+		for (const echo of visibleEchoes) {
 			units.push({ queries: [echo], assistantTexts: [] });
 		}
 	}

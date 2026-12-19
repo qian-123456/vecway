@@ -23,24 +23,16 @@ const h = vi.hoisted(() => ({
 		global: { modelRoles: { default: "anthropic/claude-opus-4-5" } },
 		project: null,
 	})),
-	gitListWorktrees: vi.fn(async () => [
+	gitListWorktreeRefs: vi.fn(async () => [
 		{
 			path: "/tmp/proj-a",
 			branch: "main",
 			head: "1111111",
-			dirty: 0,
-			sessionIds: [],
-			ahead: 0,
-			behind: 0,
 		},
 		{
 			path: "/tmp/proj-a/.worktrees/feature-watch",
 			branch: "omp/feature-watch",
 			head: "2222222",
-			dirty: 0,
-			sessionIds: [],
-			ahead: 1,
-			behind: 0,
 		},
 	]),
 }));
@@ -68,7 +60,7 @@ vi.mock("../../lib/ipc", async (importOriginal) => {
 		listWorkspaceFiles: vi.fn(async () => []),
 		getSettings: vi.fn(async () => null),
 		gitBadge: vi.fn(async () => null),
-		gitListWorktrees: h.gitListWorktrees,
+		gitListWorktreeRefs: h.gitListWorktreeRefs,
 		privacyList: vi.fn(async () => ({ entries: [], nativeStatus: "missing", nativeError: null })),
 		privacySessionEntryIds: vi.fn(async () => []),
 	};
