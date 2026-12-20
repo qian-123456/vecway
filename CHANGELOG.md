@@ -4,6 +4,20 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.5] - 2026-12-20
+
+### 新特性 / Features
+- **供应商额度与重置券 / Provider Quotas & Saved Resets**：桌面端和移动端可查看受支持账号的重置券库存与可用情况，并在确认后使用一张券；若结果未确认，会提示核对库存和用量，不要重复使用。 / Desktop and mobile can check saved-reset inventory and availability for supported accounts and use one reset after confirmation. If the result is unconfirmed, the app warns you to check inventory and usage rather than retry.
+- **阅读书签与分支草稿 / Reading Bookmarks & Fork Drafts**：桌面对话在切换会话或重启后两天内可恢复未读完的位置，回到最新消息底部会清除书签。按原会话和所选回答分别保留分支草稿，离开后可以继续编辑。 / Desktop chat restores your reading position within two days when switching sessions or restarting, and clears the bookmark when you reach the bottom. Fork drafts are kept separately by source session and selected answer so you can come back and continue editing.
+- **模型角色变更预览 / Model Role Change Preview**：可在设置中预览自定义角色改名、删除或重定向引用的影响，查看受影响的配置，再处理引用，无需手动编辑 YAML。 / Settings can preview the impact of renaming or deleting a custom role or redirecting its references, showing affected configuration so you can update references without editing YAML by hand.
+
+### 修复与性能 / Fixes & Performance
+- **对话进度与改动 / Chat Progress & File Changes**：插话送达后，上一处理段停止计时；实时活动保持用户选择的折叠状态。文件改动摘要在整轮结束后显示，包括停止或出错的轮次。 / Earlier processing segments stop timing when a steering message is delivered, and live activity stays collapsed until reopened. File-change summaries appear only after the turn ends, including stopped or failed turns.
+- **公式与对话提示 / Display Math & Chat Notices**：块级公式居中且不加边框，长公式可横向滚动，悬停或键盘聚焦时可复制源码；压缩和模型切换提示留在发生的位置。 / Display math is centered and frameless, with horizontal scrolling for long formulas and source copying on hover or keyboard focus. Compaction and model-switch notices stay where they occurred.
+- **长对话与后台资源 / Long Chats & Background Resources**：重新打开会话时复用仍有效的历史窗口，减少流式回复期间的渲染与数据传输；合并会话目录的重复更新，释放已保存的隐藏会话数据，并暂停不可见的界面刷新而不停止后台任务。 / Reopening a session reuses a still-valid history window and streaming does less rendering and data transfer. Repeated catalog updates are coalesced, saved data from hidden sessions can be released from memory, and hidden display refreshes pause without stopping background jobs.
+- **模型选择与回退 / Model Selectors & Fallbacks**：回退规则和批量替换支持标识中含空格的供应商，移动端保留完整模型标识；桌面设置显示子代理实际使用的回退模型。 / Fallback rules and batch replacements support provider IDs containing spaces, mobile preserves full model IDs, and desktop settings show the effective subagent fallback model.
+- **桌面视图与开发工作树 / Desktop Views & Development Worktrees**：导航可恢复出错的视图；重新打开工作树会修复已有窗口缺失的开发服务。隔离验收包会在启动前核对会话数据目录，避免使用日常会话目录。 / Navigation can recover a failed view, and reopening a worktree restores a missing development server for its existing window. Isolated acceptance bundles verify their session data roots before startup to avoid using everyday sessions.
+
 ## [v0.4.4] - 2026-12-16
 
 ### 新特性 / Features
