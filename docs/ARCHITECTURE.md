@@ -1111,8 +1111,9 @@ and the OMP terminal. Mapping file: `$OMPWS_PRIVACY_FILE` (set by `privacy::spaw
   dispatch, so the managed `secrets.yml` entries use reversible `obfuscate` mode, not one-way `replace`. OMP resolves its own
   tokens before execution.
 - `tool_result`: a successful call that used a restored placeholder carries `details.vecwayPrivacyRestored: true`. Desktop and
-  mobile keep that boolean in live and historical tool results and use it for local status text on the corresponding tool row.
-  Failed or skipped calls do not produce a receipt. The receipt contains no private value and is not sent as model instructions.
+  mobile retain that boolean in live and historical results, show status on the corresponding tool row, and aggregate successful
+  receipts into one display-only status below that turn's final reply. Failed or skipped calls do not produce a receipt. The status
+  contains no private value, is excluded from copied replies, and is not sent to the model.
 - `context`: before every normal provider request, mask values of `track` entries (whole-word for risky entries), including tool
   arguments and results. A provider-only developer instruction is inserted once at the first known placeholder in the available
   message history, or after the complete tool-result batch if the first use is in a tool result. It keeps that position on replay

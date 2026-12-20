@@ -37,6 +37,7 @@ import { ensureLive, isResumeCancelled } from "../../lib/ensureLive";
 import { rpcSend } from "../../lib/ipc";
 import { isComposing } from "../../lib/hooks";
 import { scrollBehavior } from "../../lib/motion";
+import { hasToolPrivacyRestored } from "../../lib/privacy";
 import { toast } from "../../lib/toast";
 import { useT } from "../../stores/language";
 import { withModelNotices } from "./modelChangeRows";
@@ -61,6 +62,7 @@ import { LocatePill } from "./LocatePill";
 import { useUi } from "../../stores/ui";
 import { StartHero } from "../../components/StartHero";
 import { openContextWindowForModel } from "../settings/settingsTargets";
+import { ToolPrivacyRestored } from "./ActivityHeader";
 import { AnswerFooter, AnswerFooterPlaceholder } from "./AnswerFooter";
 import { ClampedProse } from "./ClampedProse";
 import { TurnDiffCard } from "./TurnDiffCard";
@@ -98,6 +100,7 @@ import { isContextOverflowError, splitModelRef } from "./contextOverflow";
 import {
 	buildToolResultsMap,
 	filterVisibleItems,
+	resolveToolStatus,
 } from "./messageTrace";
 import { abortTurn, sendPrompt } from "./send";
 import { UnfinishedAnswerRow } from "./UnfinishedAnswerRow";
@@ -206,6 +209,20 @@ function isExecutionStep(step: StepShape): boolean {
 		(step.kind !== "text" && step.kind !== "narration") ||
 		Boolean(step.item && step.item.kind !== "assistant")
 	);
+}
+
+function turnRestoredPrivacy(
+	steps: readonly StepShape[],
+	results?: ReadonlyMap<string, ToolResultInfo>,
+	liveTools?: Readonly<Record<string, LiveTool>>,
+): boolean {
+	return steps.some((step) => {
+		if (step.kind !== "tool") return false;
+		const result = step.result ?? results?.get(step.call.id);
+		const live = liveTools?.[step.call.id];
+		return resolveToolStatus(live?.status, result) === "done" &&
+			hasToolPrivacyRestored(result?.details ?? live?.details);
+	});
 }
 
 function steerTime(item: UserEcho | undefined, steerDeliveryTimes?: ReadonlyMap<number, number>): number | undefined {
@@ -1462,6 +1479,8 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 							)}
 						</div>
 					)}
+					{block.isLastTurnPart && (!answerIsError || hasPartialErrorProse) && answerText.trim() &&
+						turnRestoredPrivacy(block.turn.intermediateSteps, toolResultsByCallId) && <ToolPrivacyRestored standalone />}
 					{block.isLastTurnPart && block.answerItem.stopReason === "aborted" && (
 						<p className="py-1 text-[length:var(--chat-font-size)] text-[var(--text-30)]">
 							{block.durationMs ? t("chat.message.stoppedWithTime", { time: formatDurationCompact(block.durationMs) }) : t("chat.message.stopped")}
@@ -2117,20 +2136,17 @@ const StreamingRow = React.memo(function StreamingRow({
 		() => answer ? visibleSteps.slice(0, -1) : visibleSteps,
 		[visibleSteps, answer],
 	);
-	const showHeldDiff = holding && answer !== null;
 	const stepsPlan = useMemo<TurnStatsPlan | undefined>(
 		() =>
 			visiblePlan && candidateRequestId ? { ...visiblePlan, answerRequestId: candidateRequestId } : visiblePlan,
 		[visiblePlan, candidateRequestId],
 	);
-	const diffSteps = useMemo(
-		() => {
-			if (!showHeldDiff) return EMPTY_STEPS;
-			if (persistedSteps.length === 0) return activity;
-			return activity.length > 0 ? [...persistedSteps, ...activity] : persistedSteps;
-		},
-		[showHeldDiff, persistedSteps, activity],
-	);
+	// Until the run ends, its trailing prose can still become interim prose.
+	const heldAnswerSteps = useMemo(() => {
+		if (!holding || !answer) return EMPTY_STEPS;
+		if (persistedSteps.length === 0) return activity;
+		return activity.length > 0 ? [...persistedSteps, ...activity] : persistedSteps;
+	}, [holding, answer, persistedSteps, activity]);
 
 	useEffect(() => {
 		if (!holding) onScrollRequest?.();
@@ -2229,19 +2245,22 @@ const StreamingRow = React.memo(function StreamingRow({
 		}
 	}
 	if (answer?.kind === "text") {
+		const answerText = stripImageMarkers(answer.text);
 		nodes.push(
 			<div key="live-answer" id="msg-live-answer" data-annotation-turn-id={annotationTurnId} className={ANSWER_WRAP_CLASS}>
 				<div className={ANSWER_TEXT_CLASS}>
 					<Markdown
-						text={stripImageMarkers(answer.text)}
+						text={answerText}
 						sessionId={sessionId}
 						streaming={answerStreaming}
 					/>
 				</div>
-				{diffSteps.length > 0 && (
+				{heldAnswerSteps.length > 0 && answerText.trim() &&
+					turnRestoredPrivacy(heldAnswerSteps, toolResultsByCallId, effectiveLiveTools) && <ToolPrivacyRestored standalone />}
+				{heldAnswerSteps.length > 0 && (
 					<TurnDiffCard
 						sessionId={sessionId}
-						steps={diffSteps}
+						steps={heldAnswerSteps}
 						toolResultsByCallId={toolResultsByCallId}
 						liveTools={effectiveLiveTools}
 						sessionCwd={sessionCwd}

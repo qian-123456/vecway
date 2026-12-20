@@ -15,7 +15,7 @@ import { type Step, type Turn } from "../lib/turns";
 import { ImageThumb } from "./ImageThumb";
 import { StatLine, TurnSummaryRows } from "./StatLine";
 import { Thinking } from "./Thinking";
-import { toolState, ToolCard } from "./ToolCard";
+import { hasToolPrivacyReceipt, ToolCard, ToolPrivacyReceipt, toolState } from "./ToolCard";
 import { AutomationTurnCard, extractAutomationProposeCalls } from "../automation/AutomationTurnCard";
 import { TurnDiffCard } from "./TurnDiffCard";
 import { useLongPress } from "./useLongPress";
@@ -517,11 +517,14 @@ export const TurnView = memo(function TurnView({
 	isLast,
 	isPlanHost = isLast,
 	sessionId,
+	replyPrivacyRestored,
 }: {
 	turn: Turn;
 	isLast: boolean;
 	isPlanHost?: boolean;
 	sessionId: string;
+	/** Assigned by the list when a turn spans multiple rendered rows. */
+	replyPrivacyRestored?: boolean;
 }) {
 	const { openActions, openStat } = useChatUi();
 	const sessionCwd = useSession(sessionId)?.cwd ?? "";
@@ -559,6 +562,9 @@ export const TurnView = memo(function TurnView({
 		[steps, turn.src, live],
 	);
 	const answerText = parts.liveText || turn.answer?.text || "";
+	const showPrivacyReceipt =
+		!running && !!answerText.trim() && (!parts.liveText || live?.streaming === false) &&
+		(replyPrivacyRestored ?? parts.steps.some((step) => step.kind === "tool" && hasToolPrivacyReceipt(step.tool)));
 	const answerStat = parts.liveText ? null : turn.answerStat;
 	const answerClock = formatHourMinute(
 		answerStat?.stat.completedAt ?? answerStat?.stat.startedAt ?? (turn.end > 0 ? turn.end : null),
@@ -596,6 +602,11 @@ export const TurnView = memo(function TurnView({
 						<div className="m-selectable" {...lp}>
 							<Markdown text={answerText} className="m-msg" streaming={!!parts.liveText && running} />
 							{turn.answer && !parts.liveText && <Images sessionId={sessionId} images={turn.answer.images} />}
+						</div>
+					)}
+					{showPrivacyReceipt && (
+						<div className="mt-1.5 flex select-none">
+							<ToolPrivacyReceipt />
 						</div>
 					)}
 					{nothingYet && (

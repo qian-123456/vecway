@@ -5,7 +5,7 @@ import { StrictMode } from "react";
 import { installViewportTracking } from "../../app/viewport";
 import { nav } from "../../core/nav";
 import { applyLiveFrame } from "../../core/normalize";
-import type { PendingEntry } from "../../core/types";
+import type { Item, PendingEntry, RawToolResult, ToolItem } from "../../core/types";
 
 const apiMock = vi.fn();
 const uploadMock = vi.fn();
@@ -19,6 +19,7 @@ import { ChatCtx } from "./ChatContext";
 import { ChatPage } from "./ChatPage";
 import { ChatController } from "./chatStore";
 import { Composer } from "./components/Composer";
+import { MessageList } from "./components/MessageList";
 import { PendingCards } from "./components/PendingCards";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { ToolCard } from "./components/ToolCard";
@@ -773,6 +774,99 @@ describe("Image and composer parity", () => {
 			expect(screen.queryByText("restored tool output")).toBeNull();
 			fireEvent.click(marked);
 			expect(screen.getByText("restored tool output")).toBeTruthy();
+		} finally {
+			document.documentElement.lang = originalLang;
+			c.dispose();
+		}
+	});
+
+	it("shows one final reply privacy receipt for multiple successful tools without copying it or carrying it to the next turn", async () => {
+		const c = new ChatController("reply-privacy-persisted");
+		const copy = "Privacy placeholder restored locally";
+		const answer = "The first task is complete.";
+		const details = { vecwayPrivacyRestored: true };
+		const result = (id: string, toolResult: Partial<RawToolResult> = {}) => ({
+			id: `result-${id}`, kind: "tool_result", toolResult: { toolCallId: id, ...toolResult },
+		});
+		const persisted = mergePage(EMPTY_TRANSCRIPT, { items: [
+			{ id: "u1", kind: "user", text: "First task" },
+			{ id: "calls-1", kind: "assistant", toolCalls: ["first", "second"].map((id) => ({ id, name: "bash" })) },
+			result("first", { details }), result("second", { details }),
+			{ id: "a1", kind: "assistant", text: answer },
+			{ id: "u2", kind: "user", text: "Next task" },
+			{ id: "calls-2", kind: "assistant", toolCalls: ["failed", "unmarked", "text-only", "string-flag"].map((id) => ({ id, name: "bash" })) },
+			result("failed", { isError: true, details }),
+			result("unmarked"),
+			result("text-only", { text: '{"vecwayPrivacyRestored":true}' }),
+			result("string-flag", { details: { vecwayPrivacyRestored: "true" } }),
+			{ id: "a2", kind: "assistant", text: "The next task is complete." },
+		] }).state;
+		const blocks = buildBlocks(persisted.items, persisted.stats);
+		c.store.setState({ loaded: true, blocks });
+		const originalLang = document.documentElement.lang;
+		const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("isSecureContext", true);
+		Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+		document.documentElement.lang = "en-US";
+		try {
+			render(wrap(c, <MessageList sessionId={c.id} />));
+			const firstReply = screen.getByText(answer);
+			const nextReply = screen.getByText("The next task is complete.");
+			const firstTurn = firstReply.closest<HTMLElement>(".m-turn")!;
+			const nextTurn = nextReply.closest<HTMLElement>(".m-turn-live")!;
+			expect(within(firstTurn).getAllByText(copy)).toHaveLength(1);
+			expect(firstReply.closest(".m-selectable")?.nextElementSibling?.textContent).toBe(copy);
+			expect(within(nextTurn).queryByText(copy)).toBeNull();
+			await act(async () => fireEvent.click(within(firstTurn).getByRole("button", { name: "复制" })));
+			expect(writeText).toHaveBeenCalledExactlyOnceWith(answer);
+			const finalSegment = persisted.items.find((item) => item.id === "a2")!;
+			act(() => c.store.setState({
+				blocks: blocks.slice(0, 1),
+				optimistic: [{ id: "new-turn", text: "Next task", imageUrls: [] }],
+				segments: [finalSegment],
+			}));
+			expect(screen.getAllByText(copy)).toHaveLength(1);
+			expect(screen.getByText(answer).closest(".m-selectable")?.nextElementSibling?.textContent).toBe(copy);
+		} finally {
+			document.documentElement.lang = originalLang;
+			if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+			else Reflect.deleteProperty(navigator, "clipboard");
+			c.dispose();
+		}
+	});
+
+	it.each(["persisted", "retained", "live", "none"])("places a %s tool privacy receipt only on the final body of a split turn", (source) => {
+		const c = new ChatController(`reply-privacy-${source}`);
+		const copy = "隐私占位符已在本地还原";
+		const details = { vecwayPrivacyRestored: true } as const;
+		const tool = (id: string, marked: boolean, status: ToolItem["status"] = "done"): ToolItem => ({
+			id, name: "bash", args: { command: id }, status, result: "", details: marked ? details : undefined,
+		});
+		const assistant = (id: string, text: string, tools: ToolItem[]): Item => ({
+			id, role: "assistant", kind: "assistant", parentId: null, text, thinking: "", tools, images: [], ts: null, streaming: false,
+		});
+		const persisted = assistant("preamble", "Settled narration", [tool("settled", source === "persisted")]);
+		const retained = assistant("retained", "Intermediate narration", [tool("retained", source === "retained"), tool("failed", true, "error")]);
+		const final = assistant("final", "The final reply", [tool("live", source === "live"), tool("running", true, "running")]);
+		const interrupted = assistant("interrupted", "Disconnected reply", [tool("interrupted", true)]);
+		const originalLang = document.documentElement.lang;
+		document.documentElement.lang = "zh-CN";
+		c.store.setState({ blocks: buildBlocks([persisted], {}), segments: [retained], working: true, live: { ...final, streaming: true }, interrupted, loaded: true });
+		try {
+			render(wrap(c, <MessageList sessionId={c.id} />));
+			const replyReceipts = () => screen.queryAllByText(copy).filter((text) => !text.closest("button"));
+			expect(screen.getByText("未完成回答（中断前）")).toBeTruthy();
+			expect(within(screen.getByRole("button", { name: /interrupted/ })).getByText(copy)).toBeTruthy();
+			expect(replyReceipts()).toHaveLength(0);
+			if (source === "live") act(() => c.store.setState({ working: false, live: final }));
+			else act(() => c.store.setState({ working: false, live: null, segments: [retained, final] }));
+			expect(replyReceipts()).toHaveLength(source === "none" ? 0 : 1);
+			if (source !== "none") {
+				expect(screen.getByText(final.text).closest(".m-selectable")?.nextElementSibling?.textContent).toBe(copy);
+			}
+			act(() => c.store.setState({ blocks: buildBlocks([persisted, retained, final], {}), live: null, segments: [] }));
+			expect(replyReceipts()).toHaveLength(source === "none" ? 0 : 1);
 		} finally {
 			document.documentElement.lang = originalLang;
 			c.dispose();

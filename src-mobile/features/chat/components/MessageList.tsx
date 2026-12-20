@@ -12,7 +12,7 @@ import { EmptyChatCanvas } from "./EmptyChatCanvas";
 import { SubagentCapsule } from "../../subagents";
 import { SelectionToolbar } from "./SelectionToolbar";
 import { Thinking } from "./Thinking";
-import { toolState, ToolCard } from "./ToolCard";
+import { hasToolPrivacyReceipt, ToolCard, toolState } from "./ToolCard";
 import { PendingBubble, TurnView } from "./TurnView";
 
 /** Turns rendered initially / per 「更早」 press; the rest stay in memory only. */
@@ -37,11 +37,13 @@ const BlockView = memo(function BlockView({
 	block,
 	isLast,
 	isPlanHost,
+	hasContinuation,
 	sessionId,
 }: {
 	block: Block;
 	isLast: boolean;
 	isPlanHost: boolean;
+	hasContinuation: boolean;
 	sessionId: string;
 }) {
 	if (block.type === "notice") {
@@ -49,7 +51,13 @@ const BlockView = memo(function BlockView({
 	}
 	return (
 		<div className={isLast ? "m-turn-live" : "m-turn"}>
-			<TurnView turn={block} isLast={isLast} isPlanHost={isPlanHost} sessionId={sessionId} />
+			<TurnView
+				turn={block}
+				isLast={isLast}
+				isPlanHost={isPlanHost}
+				sessionId={sessionId}
+				replyPrivacyRestored={hasContinuation ? false : undefined}
+			/>
 		</div>
 	);
 });
@@ -106,12 +114,14 @@ const InterruptedView = memo(function InterruptedView({ sessionId }: { sessionId
 const MobileStreamingRow = memo(function MobileStreamingRow({
 	sessionId,
 	needsSyntheticHost,
+	continuedTurn,
 	loaded,
 	stickRef,
 	onUnread,
 }: {
 	sessionId: string;
 	needsSyntheticHost: boolean;
+	continuedTurn: Turn | undefined;
 	loaded: boolean;
 	stickRef: RefObject<boolean>;
 	onUnread: () => void;
@@ -121,6 +131,15 @@ const MobileStreamingRow = memo(function MobileStreamingRow({
 	const segments = useChat((s) => s.segments);
 	const segmentTurns = useMemo(() => segments.map(segmentTurn), [segments]);
 	const showSynthetic = needsSyntheticHost && (working || live !== null || segmentTurns.length > 0);
+	// Retained segments are parts of one response, not final answers of their own.
+	const finalSegment = !working && !(live?.text.trim() || live?.thinking.trim() || live?.tools.length)
+		? segmentTurns[segmentTurns.length - 1]
+		: undefined;
+	const finalLive = !working && live?.streaming === false && !!live.text.trim();
+	const carriedReceipt = !!(finalSegment?.answer || finalLive) && (
+		continuedTurn?.steps.some((step) => step.kind === "tool" && hasToolPrivacyReceipt(step.tool)) === true ||
+		segments.some((segment) => segment.tools.some(hasToolPrivacyReceipt))
+	);
 	const prevLive = useRef(live);
 	const prevSegments = useRef(segments);
 
@@ -138,12 +157,12 @@ const MobileStreamingRow = memo(function MobileStreamingRow({
 		<>
 			{segmentTurns.map((t) => (
 				<div key={t.id} className="m-turn">
-					<TurnView turn={t} isLast={false} sessionId={sessionId} />
+					<TurnView turn={t} isLast={false} sessionId={sessionId} replyPrivacyRestored={t === finalSegment && carriedReceipt} />
 				</div>
 			))}
 			{showSynthetic && (
 				<div className="m-turn-live">
-					<TurnView turn={SYNTHETIC_TURN} isLast sessionId={sessionId} />
+					<TurnView turn={SYNTHETIC_TURN} isLast sessionId={sessionId} replyPrivacyRestored={carriedReceipt || undefined} />
 				</div>
 			)}
 		</>
@@ -253,6 +272,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 	// Retained segments always render as their own rows after the persisted turns: the live row
 	// must not merge into the last turn while they hold content the transcript does not carry yet.
 	const needsSyntheticHost = optimistic.length > 0 || !lastBlock || lastBlock.type !== "turn" || hasSegments;
+	const continuedTurn = hasSegments && optimistic.length === 0 && lastBlock?.type === "turn" ? lastBlock : undefined;
 	const syntheticLive = (working || hasLive || hasSegments) && needsSyntheticHost;
 	const addedWhileReading = stick.current ? 0 : Math.max(0, blocks.length - previousBlockCount.current);
 	const visibleLimit = limit + addedWhileReading;
@@ -343,6 +363,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 							block={b}
 							isLast={!syntheticLive && i === shown.length - 1}
 							isPlanHost={b.type === "turn" && b.id === lastTurnId}
+							hasContinuation={b === continuedTurn}
 							sessionId={sessionId}
 						/>
 					))}
@@ -353,6 +374,7 @@ export function MessageList({ sessionId, onPickDirectory }: { sessionId: string;
 					<MobileStreamingRow
 						sessionId={sessionId}
 						needsSyntheticHost={needsSyntheticHost}
+						continuedTurn={continuedTurn}
 						loaded={loaded}
 						stickRef={stick}
 						onUnread={markUnread}

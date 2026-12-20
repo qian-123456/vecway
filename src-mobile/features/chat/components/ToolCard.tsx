@@ -39,6 +39,21 @@ export function toolState(t: ToolItem, turnRunning: boolean): ToolState {
 	return "ok";
 }
 
+export function hasToolPrivacyReceipt(tool: ToolItem): boolean {
+	return tool.status === "done" && tool.details?.vecwayPrivacyRestored === true;
+}
+
+export function ToolPrivacyReceipt() {
+	return (
+		<span className="inline-flex min-w-0 max-w-full items-start gap-1 text-[11px] leading-4 text-m-text-quiet">
+			<Lock size={11} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0" />
+			<span className="min-w-0 [overflow-wrap:anywhere]">
+				{toolsMessages[document.documentElement.lang === "en-US" ? "en-US" : "zh-CN"].privacyRestored}
+			</span>
+		</span>
+	);
+}
+
 const KIND_ICON: Record<ToolKind, LucideIcon> = {
 	shell: SquareTerminal,
 	read: FileText,
@@ -203,7 +218,7 @@ export const ToolCard = memo(function ToolCard({
 	const hasResult = hasTextResult || imageCount > 0;
 	const isError = state === "bad";
 	const isRunning = state === "run";
-	const privacyRestored = state === "ok" && tool.details?.vecwayPrivacyRestored === true;
+	const privacyRestored = hasToolPrivacyReceipt(tool);
 	const isCodeTarget = line.kind === "shell" || line.kind === "read" || line.kind === "edit";
 	return (
 		<div>
@@ -232,12 +247,7 @@ export const ToolCard = memo(function ToolCard({
 							</span>
 						)}
 					</span>
-					{privacyRestored && (
-						<span className="inline-flex min-w-0 max-w-full items-start gap-1 text-[11px] leading-4 text-m-text-quiet">
-							<Lock size={11} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0" />
-							<span>{toolsMessages[document.documentElement.lang === "en-US" ? "en-US" : "zh-CN"].privacyRestored}</span>
-						</span>
-					)}
+					{privacyRestored && <ToolPrivacyReceipt />}
 				</span>
 				{imageCount > 0 && <span className="shrink-0 whitespace-nowrap text-[11px] text-m-text-quiet">{imageCount} 张图片</span>}
 				<span className="flex shrink-0 items-center">

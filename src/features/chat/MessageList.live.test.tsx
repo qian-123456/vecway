@@ -4,6 +4,7 @@
  * 「正在处理」 header, and a session switch never paints the previous
  * session's held live frame.
  */
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,7 @@ import { emptySessionLive, holdTranscript, useLive } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { getTranscript, rpcUiRespond } from "../../lib/ipc";
 import { tNow } from "../../stores/language";
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn(async () => {}) }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../lib/ipc")>()),
 	rpcSend: vi.fn(async () => ({})),
@@ -199,6 +201,95 @@ describe("live turn request summaries", () => {
 		expect(summary.getByText("↘150")).toBeTruthy();
 		expect(summary.getByText("↗50")).toBeTruthy();
 		expect(summary.getByText("💾1.0K")).toBeTruthy();
+	});
+});
+
+describe("final reply privacy receipt", () => {
+	const receipt = () => tNow("tools.privacyRestored");
+	const marked = { vecwayPrivacyRestored: true };
+	const toolResult = (callId: string, details: unknown, isError = false) => item({
+		id: `result-${callId}`, kind: "tool_result",
+		toolResult: { toolCallId: callId, toolName: "bash", text: JSON.stringify(marked), details, isError },
+	});
+	const calls = (...ids: string[]) => ids.map((id) => ({ id, name: "bash", args: {}, intent: null }));
+
+	it("shows one receipt below the last slice even with two restorations, and only copies the prose", async () => {
+		const sid = "privacy-split-answer";
+		vi.mocked(writeText).mockClear();
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(1600);
+		const paragraphs = Array.from({ length: 36 }, (_, i) => `Summary paragraph ${i + 1}.`);
+		const prose = paragraphs.join("\n\n");
+		useLive.getState().setItems(sid, [
+			item({ id: "question", kind: "user", text: "Summarize the files" }),
+			item({ id: "tools", kind: "assistant", toolCalls: calls("one", "two"), stopReason: "toolUse" }),
+			toolResult("one", marked), toolResult("two", marked),
+			item({ id: "reply", kind: "assistant", text: prose, stopReason: "stop" }),
+		], 5);
+		const { container } = mount(sid);
+		expect(container.querySelectorAll('[data-message-item-id="reply"]').length).toBeGreaterThan(1);
+		const lastProse = screen.getByText(paragraphs[paragraphs.length - 1]);
+		const lastPart = lastProse.closest<HTMLElement>('[data-message-item-id="reply"]')!;
+		const confirmed = screen.getByText(receipt());
+		expect(confirmed.closest('[data-message-item-id="reply"]')).toBe(lastPart);
+		expect(lastProse.closest("[data-md-root]")?.parentElement?.nextElementSibling?.textContent).toBe(receipt());
+		const copy = within(lastPart).getByRole("button", { name: tNow("chat.undo.copyReply") });
+		await act(async () => fireEvent.click(copy));
+		expect(writeText).toHaveBeenCalledExactlyOnceWith(prose);
+	});
+
+	it("ignores a previous turn, failed results, string flags, and a model echo", () => {
+		const sid = "privacy-unconfirmed-answer";
+		useLive.getState().setItems(sid, [
+			...persisted().slice(0, 2),
+			toolResult("c1", marked),
+			item({ id: "confirmed", kind: "assistant", text: "First answer", stopReason: "stop" }),
+			item({ id: "follow-up", kind: "user", text: "What about the other files?" }),
+			item({ id: "more-tools", kind: "assistant", toolCalls: calls("failed", "unmarked"), stopReason: "toolUse" }),
+			toolResult("failed", marked, true), toolResult("unmarked", { vecwayPrivacyRestored: "true" }),
+			item({ id: "unconfirmed", kind: "assistant", text: receipt(), stopReason: "stop" }),
+		], 9);
+		const { container } = mount(sid);
+		const confirmed = container.querySelector<HTMLElement>('[data-message-item-id="confirmed"]')!;
+		const unconfirmed = container.querySelector<HTMLElement>('[data-message-item-id="unconfirmed"]')!;
+		expect(within(confirmed).getByText(receipt())).toBeTruthy();
+		const echo = within(unconfirmed).getByText(receipt());
+		expect(echo.tagName).toBe("P");
+	});
+
+	it.each(["live", "persisted call", "failed live", "failed persisted"] as const)("uses the held result through handoff (%s)", (source) => {
+		const sid = "privacy-live-handoff";
+		const store = useLive.getState();
+		const frame = (f: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame: f });
+		const steps = persisted().slice(0, 2);
+		const liveFailed = source === "failed live";
+		const recordedFailure = source === "failed persisted";
+		const isError = liveFailed || recordedFailure;
+		const result = toolResult("c1", marked, isError);
+		store.setItems(sid, recordedFailure ? [...steps, result] : source === "persisted call" ? steps : steps.slice(0, 1), 3);
+		frame({ type: "agent_start" });
+		frame({ type: "message_end", message: {
+			role: "assistant", id: "tool-request", completedAt: 1000, stopReason: "toolUse",
+			content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }],
+		} });
+		frame({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash" });
+		frame({ type: "tool_execution_end", toolCallId: "c1", result: { details: marked }, isError: liveFailed });
+		const { container } = mount(sid);
+		const prose = "The final answer is ready.";
+		act(() => frame({ type: "message_end", message: {
+			role: "assistant", id: "answer-request", completedAt: 2000, stopReason: "stop",
+			content: [{ type: "text", text: prose }],
+		} }));
+		const liveAnswer = container.querySelector<HTMLElement>("#msg-live-answer")!;
+		expect(within(liveAnswer).queryByText(receipt())).toBeNull();
+		act(() => frame({ type: "agent_end" }));
+		expect(within(liveAnswer).queryAllByText(receipt())).toHaveLength(isError ? 0 : 1);
+		act(() => store.setItems(sid, [
+			...steps, result,
+			item({ id: "reply", kind: "assistant", text: prose, completedAt: 2000, stopReason: "stop" }),
+		], 4));
+		expect(container.querySelector("#msg-live-answer")).toBeNull();
+		const committed = screen.getByText(prose).closest<HTMLElement>('[data-message-item-id="reply"]')!;
+		expect(within(committed).queryAllByText(receipt())).toHaveLength(isError ? 0 : 1);
 	});
 });
 

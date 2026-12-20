@@ -8,10 +8,13 @@ import { ChevronRight, Lock, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useT } from "../../stores/language";
 
-export function ToolPrivacyRestored() {
+export function ToolPrivacyRestored({ standalone = false }: { standalone?: boolean }) {
 	const { t } = useT();
 	return (
-		<span className="inline-flex min-w-0 max-w-[60%] shrink-0 items-start gap-1 whitespace-normal text-[11px] leading-4 text-[var(--text-50)]">
+		<span className={clsx(
+			"inline-flex min-w-0 shrink-0 items-start gap-1 whitespace-normal text-[11px] leading-4 text-[var(--text-50)]",
+			standalone ? "mt-1 max-w-full select-none" : "max-w-[60%]",
+		)}>
 			<Lock size={12} className="mt-0.5 shrink-0" aria-hidden />
 			<span className="min-w-0 wrap-anywhere">{t("tools.privacyRestored")}</span>
 		</span>
