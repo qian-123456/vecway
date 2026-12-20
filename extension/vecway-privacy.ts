@@ -28,6 +28,9 @@ const SKIP_KEYS: Record<string, true> = {
 	redacted: true,
 };
 const WORD = /[A-Za-z0-9_]/;
+const PRIVACY_NOTICE = "[Vecway privacy] Known privacy placeholders in this conversation stand for local private values. When the user authorizes using one, pass the exact placeholder unchanged in a supported tool's arguments; Vecway restores it locally before execution. Do not ask for or print the original value. Confirm local restoration to the user only when Vecway reports it; report the task outcome separately.";
+const RESTORATION_CONFIRMED = "[Vecway privacy] A privacy placeholder was restored locally for a successful tool call. Briefly acknowledge that in your reply without exposing the original value.";
+const PLACEHOLDER = /⟦[^⟦⟧]+⟧/gu;
 
 let cache: { mtimeMs: number; size: number; data: SecretsFile | null } | null = null;
 
@@ -175,47 +178,91 @@ function masker(entries: FileEntry[]): (s: string) => string {
 	};
 }
 
+function prependPrivacyNotice(message: Record<string, unknown>): Record<string, unknown> {
+	const content = message.content;
+	if (typeof content === "string") {
+		return content.startsWith(PRIVACY_NOTICE) ? message : { ...message, content: `${PRIVACY_NOTICE}\n\n${content}` };
+	}
+	if (!Array.isArray(content) || content[0]?.text === PRIVACY_NOTICE) return message;
+	return { ...message, content: [{ type: "text", text: PRIVACY_NOTICE }, ...content] };
+}
+
 export default function (pi: Pi) {
 	// Immutable startup coverage, not the latest requested secrets snapshot.
 	const spawnNativeHash = process.env.OMPWS_PRIVACY_NATIVE_HASH ?? "";
 	pi.on("tool_call", async (event) => {
 		const data = load();
-		if (!data || data.entries.length === 0) return undefined;
+		if (!data || data.entries.length === 0 || event.toolName === "computer") return undefined;
 		const input = walk(event.input, restorer(data.entries));
-		return input !== event.input ? { input } : undefined;
+		return input !== event.input ? { input, additionalContext: RESTORATION_CONFIRMED } : undefined;
 	});
 
 	pi.on("context", async (event, ctx) => {
 		const data = load();
-		if (!data || !data.entries.some((e) => e.track)) return undefined;
+		if (!data?.entries.length || !Array.isArray(event.messages)) return undefined;
+		const messages = event.messages;
 		const sid = sessionIdOf(ctx);
-		const cut = data.entries.filter((e) => e.track && sid !== "" && e.cutoffs[sid] !== undefined);
-		if (cut.length === 0 || !Array.isArray(event.messages)) {
-			const messages = walk(event.messages, masker(data.entries));
-			return messages !== event.messages ? { messages } : undefined;
-		}
-		// Entries with a cutoff in this session mask only messages at/after it. A message with an
-		// unknown timestamp is masked (fail closed: leaking is worse than a cache miss).
-		const maskers = new Map<string, (s: string) => string>();
-		let changed = false;
-		const out = (event.messages as unknown[]).map((m) => {
-			const t = messageTime(m);
-			let key = "";
-			const active: FileEntry[] = [];
-			for (const e of data.entries) {
-				const c = e.cutoffs[sid];
-				const on = c === undefined || t === null || t >= c;
-				key += on ? "1" : "0";
-				if (on) active.push(e);
+		let latestUser = messages.length - 1;
+		while (latestUser >= 0 && messages[latestUser]?.role !== "user") latestUser--;
+		const userTime = messageTime(messages[latestUser]);
+		const eligible = (e: FileEntry, time: number | null) => {
+			const cutoff = sid ? e.cutoffs[sid] : undefined;
+			return cutoff === undefined || time === null || time >= cutoff;
+		};
+		const known = new Set<string>();
+		if (latestUser !== -1) {
+			for (const e of data.entries) if (eligible(e, userTime)) {
+				for (const p of e.placeholders) known.add(p);
 			}
-			if (active.length === 0) return m;
-			let f = maskers.get(key);
-			if (!f) maskers.set(key, (f = masker(active)));
-			const y = walk(m, f);
-			if (y !== m) changed = true;
-			return y;
-		});
-		return changed ? { messages: out } : undefined;
+		}
+		let sawPlaceholder = false;
+		const maskAndDetect = (mask: (s: string) => string) => (s: string) => {
+			const text = mask(s);
+			if (!sawPlaceholder && known.size && text.includes("⟦")) {
+				for (const [token] of text.matchAll(PLACEHOLDER)) {
+					if (known.has(token)) {
+						sawPlaceholder = true;
+						break;
+					}
+				}
+			}
+			return text;
+		};
+		const tracked = data.entries.filter((e) => e.track);
+		const hasCutoff = sid !== "" && tracked.some((e) => e.cutoffs[sid] !== undefined);
+		let out: unknown[];
+		if (!hasCutoff) {
+			out = walk(messages, maskAndDetect(masker(tracked))) as unknown[];
+		} else {
+			// Missing timestamps are masked rather than risking disclosure.
+			const maskers = new Map<string, (s: string) => string>();
+			let changed = false;
+			out = messages.map((message) => {
+				const time = messageTime(message);
+				const active: FileEntry[] = [];
+				let key = "";
+				for (const e of tracked) {
+					const on = eligible(e, time);
+					key += on ? "1" : "0";
+					if (on) active.push(e);
+				}
+				let mask = maskers.get(key);
+				if (!mask) maskers.set(key, (mask = maskAndDetect(masker(active))));
+				const next = walk(message, mask);
+				if (next !== message) changed = true;
+				return next;
+			});
+			if (!changed) out = messages;
+		}
+		if (sawPlaceholder) {
+			const user = out[latestUser] as Record<string, unknown>;
+			const withNotice = prependPrivacyNotice(user);
+			if (withNotice !== user) {
+				if (out === messages) out = messages.slice();
+				out[latestUser] = withNotice;
+			}
+		}
+		return out !== messages ? { messages: out } : undefined;
 	});
 
 	// Compaction summaries bypass `context` and are covered only by OMP's native secrets layer,

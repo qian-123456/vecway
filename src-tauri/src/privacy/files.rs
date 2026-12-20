@@ -77,12 +77,11 @@ pub fn secrets_json(entries: &[SecretEntry], native_hash: &str) -> String {
 }
 
 #[derive(Serialize)]
-struct NativeItem<'a> {
+struct NativeItem {
     #[serde(rename = "type")]
     kind: &'static str,
     content: String,
     mode: &'static str,
-    replacement: &'a str,
 }
 
 /// Entries covered by OMP's global secrets layer: tracked and without any
@@ -95,18 +94,17 @@ pub fn native_tracked(e: &SecretEntry) -> bool {
 pub fn managed_block(entries: &[SecretEntry]) -> String {
     let mut out = format!("{BLOCK_BEGIN}\n");
     for e in entries.iter().filter(|e| native_tracked(e)) {
+        // OMP masks revised tool input before dispatch and can only restore its reversible tokens.
         let item = match e.risk {
             SecretRisk::Safe => NativeItem {
                 kind: "plain",
                 content: e.value.clone(),
-                mode: "replace",
-                replacement: &e.placeholder,
+                mode: "obfuscate",
             },
             SecretRisk::Risky => NativeItem {
                 kind: "regex",
                 content: whole_word_regex(&e.value),
-                mode: "replace",
-                replacement: &e.placeholder,
+                mode: "obfuscate",
             },
         };
         if let Ok(json) = serde_json::to_string(&item) {
@@ -298,7 +296,10 @@ mod tests {
             seq[1]["content"].as_str(),
             Some(r"(?<![A-Za-z0-9_])root\.1(?![A-Za-z0-9_])")
         );
-        assert_eq!(seq[1]["replacement"].as_str(), Some("⟦USER_bbbb⟧"));
+        for item in seq {
+            assert_eq!(item["mode"].as_str(), Some("obfuscate"));
+            assert!(item.get("replacement").is_none());
+        }
         assert_eq!(native_hash_of(&sample(), &block).len(), 64);
     }
 
@@ -397,15 +398,11 @@ mod tests {
         let mut entries = sample();
         entries[0] = with_cutoff(entries[0].clone());
         let block = managed_block(&entries);
-        assert!(!block.contains("quoted"));
-        assert!(!block.contains("⟦KEY_aaaa⟧"));
-        assert!(block.contains("⟦USER_bbbb⟧"));
+        let expected = managed_block(&entries[1..]);
+        assert_eq!(block, expected);
         let hash = native_hash_of(&entries, &block);
         assert_eq!(hash.len(), 64);
-        assert_eq!(
-            hash,
-            native_hash_of(&entries[1..], &managed_block(&entries[1..]))
-        );
+        assert_eq!(hash, native_hash_of(&entries[1..], &expected));
         // Only a cutoff entry tracked: empty block, empty hash.
         let only = vec![with_cutoff(entry(
             "only-value",

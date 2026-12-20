@@ -1107,12 +1107,15 @@ work tree and in subagent sessions; never throws; git via argv with timeouts.
 `extension/vecway-privacy.ts`, installed at startup to `~/.vecway/extension/` and ALWAYS passed via `-e` to app RPC spawns
 and the OMP terminal. Mapping file: `$OMPWS_PRIVACY_FILE` (set by `privacy::spawn_env()`, honors `OMPWS_DATA_DIR`), fallback
 `~/.vecway/privacy/secrets.json`; re-read on mtime change; missing/invalid ⇒ no-op.
-- `tool_call`: restore every placeholder (current + aliases) in the tool input to the real value. OMP persists the rewritten call,
-  so real values live in the local transcript.
-- `context`: before every normal provider request, replace values of `track` entries with their current placeholder (whole-word for
-  risky). This also covers persisted tool calls/outputs and raw values sent unmarked (e.g. from mobile).
-- LLM compaction summaries bypass extension hooks; OMP's native secrets layer covers them (managed `secrets.yml` block in `replace`
-  mode + overlay `secrets.enabled`), which OMP reads only at process start. `session_before_compact` therefore cancels compaction when
+- `tool_call`: restore placeholders (current + aliases) in supported tool inputs. OMP may mask revised arguments again before
+  dispatch, so the managed `secrets.yml` entries use reversible `obfuscate` mode, not one-way `replace`. OMP resolves its own
+  tokens before execution. A successful tool call carries a value-free confirmation for the assistant to relay; failed or skipped
+  calls do not carry that confirmation.
+- `context`: before every normal provider request, mask values of `track` entries (whole-word for risky entries), including tool
+  arguments and results. When the context contains a known Vecway placeholder, prepend a value-free usage notice to the latest
+  eligible user message in the provider copy only. The visible user message is unchanged. OMP may also use its own reversible
+  placeholders, for example in compaction, which bypasses the extension's `context` hook. OMP reads native secrets at startup.
+  `session_before_compact` therefore cancels compaction when
   the confirmed spawn token is `unprotected:` or differs from `secrets.json.nativeHash`; `rpc::refresh_privacy` restarts an idle session whose spawn hash is stale
   before writing a `prompt` frame.
   Privacy refresh and idle suspension serialize their authoritative state/subagent probes and shutdown against host dispatch. Unknown state, queued messages, pending commands/UI, streaming, async work or active subagents prevent maintenance shutdown; a busy session keeps its existing process and the extension's compaction guard remains in force. Explicit restart and app shutdown remain intentional operations.

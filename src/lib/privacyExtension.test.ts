@@ -56,6 +56,58 @@ const history = () => [
 	{ role: "tool", content: `new ${VALUE}`, timestamp: CUTOFF + 1 },
 ];
 
+describe("privacy placeholder tool use", () => {
+	it("guides the latest user message in the provider copy and confirms known substitutions", async () => {
+		const alias = "⟦OLD_0001⟧";
+		snapshot([{ ...entry(), placeholders: [PLACEHOLDER, alias] }], "covered-H");
+		const h = await hooks("covered-H");
+		const older = { role: "user", content: `Earlier ${alias}` };
+		const user = { role: "user", content: [{ type: "text", text: "Use the earlier value." }] };
+		const tool = { role: "toolResult", content: [{ type: "text", text: VALUE }] };
+		const outbound = await h.context({ messages: [older, user, tool] }, session) as { messages: [typeof older, typeof user, typeof tool] };
+		expect(outbound.messages[0]).toBe(older);
+		expect(outbound.messages[1].content[0].text).toMatch(/^\[Vecway privacy\].*exact placeholder unchanged/);
+		expect(outbound.messages[1].content[1]).toBe(user.content[0]);
+		expect(user.content).toHaveLength(1);
+		expect(outbound.messages[2].content[0].text).toBe(PLACEHOLDER);
+		expect(await h.tool_call({ toolName: "bash", input: { nested: [`${PLACEHOLDER} and ${alias}`] } }, session)).toEqual({
+			input: { nested: [`${VALUE} and ${VALUE}`] },
+			additionalContext: expect.stringContaining("restored locally for a successful tool call"),
+		});
+	});
+
+	it("does not mistake unknown placeholders or unsupported calls for restored values", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const unknown = "⟦UNKNOWN_ffff⟧";
+		expect(await h.context({ messages: [{ role: "user", content: unknown }] }, session)).toBeUndefined();
+		expect(await h.tool_call({ toolName: "bash", input: { command: unknown } }, session)).toBeUndefined();
+		expect(await h.tool_call({ toolName: "computer", input: { actions: [{ text: PLACEHOLDER }] } }, session)).toBeUndefined();
+	});
+
+	it("preserves the pre-cutoff prefix while explaining values masked on a new turn", async () => {
+		snapshot([entry(true, { s1: CUTOFF })], "");
+		const h = await hooks("");
+		const older = { role: "user", content: `Previous ${VALUE} and ${PLACEHOLDER}`, timestamp: CUTOFF - 1 };
+		expect(await h.context({ messages: [older] }, session)).toBeUndefined();
+		const user = { role: "user", content: `Use ${VALUE}`, timestamp: CUTOFF };
+		const result = await h.context({ messages: [older, user] }, session) as { messages: (typeof user)[] };
+		expect(result.messages[0]).toBe(older);
+		expect(result.messages[1].content).toMatch(/^\[Vecway privacy\]/);
+		expect(result.messages[1].content).toContain(`Use ${PLACEHOLDER}`);
+		expect(result.messages[1].content).not.toContain(VALUE);
+	});
+
+	it("explains already-marked one-off placeholders without auto-masking other occurrences", async () => {
+		snapshot([entry(false)], "");
+		const h = await hooks("");
+		const user = { role: "user", content: `Marked ${PLACEHOLDER} and unmarked ${VALUE}` };
+		const result = await h.context({ messages: [user] }, session) as { messages: (typeof user)[] };
+		expect(result.messages[0].content).toMatch(/^\[Vecway privacy\]/);
+		expect(result.messages[0].content).toContain(user.content);
+	});
+});
+
 describe("privacy extension remark contract (finding44)", () => {
 	it("masks prior history after all clears the selected session cutoff", async () => {
 		snapshot([entry(true, { s1: CUTOFF })], "");
