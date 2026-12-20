@@ -18,10 +18,27 @@ vi.mock("../../lib/events", async (importOriginal) => ({
 }));
 
 import { ToolCard, toolActivityLabel } from "./ToolCard";
-import { tNow } from "../../stores/language";
+import { tNow, useLanguageStore } from "../../stores/language";
 import { getToolDetail } from "../../lib/ipc";
 
 afterEach(cleanup);
+
+it("shows the full English acknowledgement beside a long tool title", () => {
+	const { locale } = useLanguageStore.getState();
+	const notice = "Privacy placeholder restored locally";
+	const command = `inspect ${"very-long-path/".repeat(20)}target.txt`;
+	useLanguageStore.setState({ locale: "en-US" });
+	try {
+		render(<ToolCard sessionId="privacy-en" name="bash" args={{ command }} status="done" details={{ vecwayPrivacyRestored: true }} />);
+		const header = screen.getByRole("button", { name: new RegExp(notice) });
+		expect(header.getAttribute("aria-expanded")).toBe("false");
+		expect(within(header).getByText(notice)).toBeTruthy();
+		expect(within(header).getByTitle(command)).toBeTruthy();
+	} finally {
+		cleanup();
+		useLanguageStore.setState({ locale });
+	}
+});
 
 describe("on-demand running detail", () => {
 	it("refreshes an expanded tool on a details-only revision", async () => {
@@ -123,6 +140,7 @@ describe("ask tool results", () => {
 			status="done"
 			args={{ html: '<form><input name="db"></form>' }}
 			details={{
+				vecwayPrivacyRestored: true,
 				answers: [
 					{ name: "db", question: "Database?", answer: "SQLite" },
 					{ name: "extra", question: "Anything else?", answer: "" },
@@ -136,6 +154,7 @@ describe("ask tool results", () => {
 		expect(screen.getByText("Database? → SQLite")).toBeTruthy();
 		expect(screen.getByText(`Anything else? → ${tNow("tools.ask.unanswered")}`)).toBeTruthy();
 		expect(screen.getByText("Language? → Rust — Rust: Backend only")).toBeTruthy();
+		expect(screen.getAllByText("隐私占位符已在本地还原")).toHaveLength(1);
 		expect(screen.queryByText(/<form>/)).toBeNull();
 	});
 

@@ -18,6 +18,7 @@ use crate::catalog::parse::{content_text, content_text_chars};
 use crate::catalog::transcript::{
     count_diff_lines, count_tool_output_images, guard_surface_details, is_surface_tool,
     json_exceeds_bytes, slim_details, slim_details_legacy, slim_tool_args, tool_output_images,
+    PRIVACY_RESTORED_DETAIL,
 };
 use crate::contracts::ToolDetail;
 use crate::rpc::process::{OutEvent, OutSink};
@@ -413,6 +414,14 @@ fn slim_details_legacy_in_place(container: &mut Value, tool_name: &str) {
     if matches!(tool_name, "task" | "agent" | "ask")
         || (tool_name.is_empty() && is_surface_shaped_details(details))
     {
+        if let Some(fields) = obj.get_mut("details").and_then(Value::as_object_mut) {
+            if fields
+                .get(PRIVACY_RESTORED_DETAIL)
+                .is_some_and(|value| value.as_bool() != Some(true))
+            {
+                fields.remove(PRIVACY_RESTORED_DETAIL);
+            }
+        }
         return;
     }
     match slim_details_legacy(tool_name, Some(details)) {
@@ -1743,6 +1752,44 @@ mod tests {
         assert_eq!(end["result"]["content"][0]["text"], "edited");
         assert_eq!(end["result"]["details"], json!({ "diff": "-a\n+b" }));
         assert!(end["result"].get("bodyOmitted").is_none());
+    }
+
+    #[test]
+    fn tool_execution_end_preserves_privacy_restored_metadata_in_both_projections() {
+        let end = slim_rpc_frame_legacy(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc1",
+            "toolName": "edit",
+            "isError": false,
+            "result": {
+                "content": [{"type": "text", "text": "edited"}],
+                "details": {
+                    "vecwayPrivacyRestored": true,
+                    "diff": "-a\n+b",
+                    "futureGiantPayload": "x".repeat(5000)
+                }
+            }
+        }));
+        assert_eq!(
+            end["result"]["details"],
+            json!({"vecwayPrivacyRestored": true, "diff": "-a\n+b"})
+        );
+        assert_eq!(
+            desktop(end)["result"]["details"],
+            json!({"vecwayPrivacyRestored": true})
+        );
+
+        let task = slim_rpc_frame_legacy(json!({
+            "type": "tool_execution_end",
+            "toolCallId": "tc2",
+            "result": {
+                "details": {"progress": [{"step": 1}], "vecwayPrivacyRestored": "true"}
+            }
+        }));
+        assert_eq!(
+            task["result"]["details"],
+            json!({"progress": [{"step": 1}]})
+        );
     }
 
     #[test]

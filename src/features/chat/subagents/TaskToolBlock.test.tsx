@@ -15,6 +15,20 @@ const args = {
 
 afterEach(cleanup);
 
+it("shows restoration at the dispatch header only when that dispatch succeeds", () => {
+	const notice = "隐私占位符已在本地还原";
+	const props = { sessionId: "s", toolCallId: "privacy-dispatch", args, details: { vecwayPrivacyRestored: true } };
+	const { rerender } = render(<TaskToolBlock {...props} status="called" />);
+	expect(screen.queryByText(notice)).toBeNull();
+	rerender(<TaskToolBlock {...props} status="done" />);
+	const header = screen.getByRole("button", { name: new RegExp(notice) });
+	expect(header.getAttribute("aria-expanded")).toBe("false");
+	fireEvent.click(header);
+	expect(screen.getAllByText(notice)).toHaveLength(1);
+	rerender(<TaskToolBlock {...props} status="error" resultText={ERR} />);
+	expect(screen.queryByText(notice)).toBeNull();
+});
+
 describe("TaskToolBlock failed dispatch", () => {
 	it("opens by default with the full error, and keeps a summary when collapsed", () => {
 		const { container } = render(

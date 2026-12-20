@@ -125,6 +125,7 @@ export interface ToolDetails {
 	draftId?: string;
 	action?: string;
 	scheduleId?: string;
+	vecwayPrivacyRestored?: true;
 }
 
 export interface ToolItem {

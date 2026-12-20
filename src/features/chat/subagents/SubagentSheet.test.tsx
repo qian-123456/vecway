@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const subagentTranscript = vi.fn();
@@ -562,7 +562,7 @@ describe("SubagentSheet", () => {
 								toolName: "edit",
 								text: "",
 								isError: false,
-								details: null,
+								details: { vecwayPrivacyRestored: true },
 								images: [],
 								bodyOmitted: true,
 								textChars: 120,
@@ -592,6 +592,8 @@ describe("SubagentSheet", () => {
 		fireEvent.click(screen.getByRole("button", { name: "过程" }));
 
 		const toolButton = await screen.findByRole("button", { name: /edit.*src\/app\.ts/ });
+		const notice = "隐私占位符已在本地还原";
+		expect(within(toolButton).getByText(notice)).toBeTruthy();
 		// Collapsed header still surfaces diff stats without hydrating.
 		expect(screen.getByText("+2")).toBeTruthy();
 		expect(subagentToolDetail).not.toHaveBeenCalled();
@@ -607,6 +609,7 @@ describe("SubagentSheet", () => {
 		await waitFor(() => {
 			expect(screen.getByText(/newLine/)).toBeTruthy();
 		});
+		expect(within(toolButton).getByText(notice)).toBeTruthy();
 		expect(subagentToolDetail).toHaveBeenCalledTimes(2);
 	});
 });

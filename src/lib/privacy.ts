@@ -5,6 +5,12 @@
 
 import type { SecretEntry } from "./contracts";
 
+/** Local restoration is acknowledged only by structured tool result metadata. */
+export function hasToolPrivacyRestored(details: unknown): boolean {
+	return typeof details === "object" && details !== null &&
+		(details as Record<string, unknown>).vecwayPrivacyRestored === true;
+}
+
 /** `⟦LABEL_xxxx⟧`; global + unicode — reset `lastIndex` or use `matchAll`. */
 export const PLACEHOLDER_RE =
 	/⟦([\p{Script=Han}A-Za-z0-9_]{1,24})_([0-9a-f]{4})⟧/gu;

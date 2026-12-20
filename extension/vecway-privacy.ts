@@ -16,7 +16,10 @@ type FileEntry = {
 };
 type SecretsFile = { nativeHash: string; entries: FileEntry[] };
 type HookEvent = Record<string, unknown>;
-type Ctx = { sessionManager?: { getSessionId?: () => string } };
+type Ctx = {
+	sessionManager?: { getSessionId?: () => string };
+	agent?: { kind: "main" | "sub"; id: string; parentId?: string };
+};
 type Pi = { on(event: string, handler: (event: HookEvent, ctx: Ctx) => Promise<unknown>): void };
 
 const SECRETS_PATH =
@@ -29,7 +32,8 @@ const SKIP_KEYS: Record<string, true> = {
 };
 const WORD = /[A-Za-z0-9_]/;
 const PRIVACY_NOTICE = "Pass ⟦…⟧ placeholders exactly as shown in tool arguments. They’re replaced with the original values locally before the tool runs. Don’t ask the user for the original values or include them in your replies.";
-const RESTORATION_CONFIRMED = "[Vecway privacy] A privacy placeholder was restored locally for a successful tool call. Briefly acknowledge that in your reply without exposing the original value.";
+const RESTORATION_MARKER = "vecwayPrivacyRestored";
+const MAX_PENDING_RESTORATIONS = 256;
 const PLACEHOLDER = /⟦[^⟦⟧]+⟧/gu;
 
 let cache: { mtimeMs: number; size: number; data: SecretsFile | null } | null = null;
@@ -178,14 +182,52 @@ function masker(entries: FileEntry[]): (s: string) => string {
 	};
 }
 
+function invocationKey(event: HookEvent, ctx: Ctx): string | undefined {
+	if (typeof event.toolName !== "string" || typeof event.toolCallId !== "string" || !event.toolCallId) return;
+	return JSON.stringify([
+		sessionIdOf(ctx), ctx.agent?.kind, ctx.agent?.id, ctx.agent?.parentId,
+		event.parentToolCallId, event.toolName, event.toolCallId,
+	]);
+}
+
 export default function (pi: Pi) {
 	// Immutable startup coverage, not the latest requested secrets snapshot.
 	const spawnNativeHash = process.env.OMPWS_PRIVACY_NATIVE_HASH ?? "";
-	pi.on("tool_call", async (event) => {
+	const pendingRestorations = new Set<string>();
+	pi.on("tool_call", async (event, ctx) => {
+		const key = invocationKey(event, ctx);
+		if (key !== undefined) pendingRestorations.delete(key);
 		const data = load();
-		if (!data || data.entries.length === 0 || event.toolName === "computer") return undefined;
+		if (!data?.entries.length || event.toolName === "computer") return;
 		const input = walk(event.input, restorer(data.entries));
-		return input !== event.input ? { input, additionalContext: RESTORATION_CONFIRMED } : undefined;
+		if (input === event.input) return;
+		if (key !== undefined) {
+			// Denied or skipped calls may have no tool_result event.
+			if (pendingRestorations.size === MAX_PENDING_RESTORATIONS) {
+				const oldest = pendingRestorations.values().next();
+				if (!oldest.done) pendingRestorations.delete(oldest.value);
+			}
+			pendingRestorations.add(key);
+		}
+		return { input };
+	});
+	pi.on("tool_result", async (event, ctx) => {
+		const key = invocationKey(event, ctx);
+		// OMP may re-mask the effective arguments before emitting the result. Match by invocation,
+		// not by comparing that observable input with the locally restored strings.
+		const restored = key !== undefined && pendingRestorations.delete(key) && event.isError === false;
+		const details = event.details;
+		const record = details && typeof details === "object" && !Array.isArray(details) ? details : undefined;
+		if (restored) {
+			// JSON arrays and scalars cannot carry a named field of their own.
+			const original = details == null ? undefined : record ?? { vecwayOriginalDetails: details };
+			return { details: { ...original, [RESTORATION_MARKER]: true } };
+		}
+		if (record && Object.prototype.hasOwnProperty.call(record, RESTORATION_MARKER)) {
+			const clean: Record<string, unknown> = { ...record };
+			delete clean[RESTORATION_MARKER];
+			return { details: clean };
+		}
 	});
 
 	pi.on("context", async (event, ctx) => {

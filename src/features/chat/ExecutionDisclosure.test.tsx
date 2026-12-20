@@ -3,19 +3,29 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (s: string) => s, isTauri: () => false, invoke: vi.fn(async () => []) }));
+vi.mock("@tauri-apps/api/core", () => ({
+	convertFileSrc: (s: string) => s,
+	isTauri: () => false,
+	invoke: vi.fn(async (cmd: string) => cmd === "privacy_list"
+		? { entries: [], nativeStatus: "ok", nativeError: null }
+		: []),
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 import type { ToolResultInfo, TranscriptItem } from "../../lib/contracts";
+import { emptySessionLive, useLive } from "../../stores/live";
 import { ExecutionDisclosure, TurnSteps } from "./ExecutionDisclosure";
 import type { TurnStep } from "./turnGrouping";
 import type { RequestStat } from "./requestStats";
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	useLive.setState({ sessions: {} });
+});
 
 const item = { id: "a1", kind: "assistant" } as TranscriptItem;
 
-function toolStep(id: string, name: string, args: unknown = {}): TurnStep {
+function toolStep(id: string, name: string, args: unknown = {}): Extract<TurnStep, { kind: "tool" }> {
 	return { id: `call-${id}`, kind: "tool", item, call: { id, name, args, intent: null } };
 }
 
@@ -33,6 +43,67 @@ describe("TurnSteps status", () => {
 		);
 		expect(screen.getByText("运行失败")).toBeTruthy();
 		expect(screen.queryByText("已运行")).toBeNull();
+	});
+});
+
+describe("TurnSteps privacy restoration", () => {
+	const notice = "隐私占位符已在本地还原";
+
+	it("keeps the successful historical tool visible in a folded exploration group", () => {
+		const path = `/workspace/${"very-long-directory/".repeat(20)}private.txt`;
+		const steps = [
+			toolStep("restored", "read", { path }),
+			toolStep("unmarked", "read", { path: "unmarked.txt" }),
+			toolStep("failed", "read", { path: "failed.txt" }),
+		];
+		const results = new Map<string, ToolResultInfo>([
+			["restored", { toolCallId: "restored", toolName: "read", text: "File contents", isError: false, details: { vecwayPrivacyRestored: true } }],
+			["unmarked", {
+				toolCallId: "unmarked", toolName: "read", isError: false,
+				text: '{"vecwayPrivacyRestored":true}', details: { vecwayPrivacyRestored: "true" },
+			}],
+			["failed", { toolCallId: "failed", toolName: "read", text: "Not found", isError: true, details: { vecwayPrivacyRestored: true } }],
+		]);
+		render(<TurnSteps sessionId="privacy-history" steps={steps} toolResultsByCallId={results} />);
+		const group = screen.getByRole("button", { name: /已浏览 3 个文件/ });
+		const restored = screen.getByRole("button", { name: new RegExp(notice) });
+		expect(group.getAttribute("aria-expanded")).toBe("false");
+		expect(restored.getAttribute("aria-expanded")).toBe("false");
+		expect(within(restored).getByText(notice)).toBeTruthy();
+		expect(within(restored).getByTitle(path)).toBeTruthy();
+		expect(screen.queryByText("File contents")).toBeNull();
+		expect(screen.queryByText("unmarked.txt")).toBeNull();
+		expect(screen.queryByText("failed.txt")).toBeNull();
+
+		fireEvent.click(restored);
+		expect(screen.getByText("File contents")).toBeTruthy();
+		expect(screen.getAllByText(notice)).toHaveLength(1);
+		fireEvent.click(group);
+		expect(screen.getByText("unmarked.txt")).toBeTruthy();
+		expect(screen.getByText("failed.txt")).toBeTruthy();
+		expect(screen.getAllByText(notice)).toHaveLength(1);
+	});
+
+	it("does not acknowledge a running or failed live call even when details are marked", () => {
+		const sessionId = "privacy-live";
+		const call = { ...toolStep("live-check", "read", { path: "live-check.txt" }), item: undefined };
+		const update = (status: "running" | "done" | "error") => {
+			act(() => useLive.setState({ sessions: {
+				[sessionId]: { ...emptySessionLive(), tools: {
+					[call.call.id]: {
+						toolCallId: call.call.id, toolName: "read", args: call.call.args, intent: null,
+						status, text: "", details: { vecwayPrivacyRestored: true },
+					},
+				} },
+			} }));
+		};
+		update("running");
+		render(<TurnSteps sessionId={sessionId} steps={[call]} />);
+		expect(screen.queryByText(notice)).toBeNull();
+		update("done");
+		expect(within(screen.getByRole("button", { name: /live-check\.txt/ })).getByText(notice)).toBeTruthy();
+		update("error");
+		expect(screen.queryByText(notice)).toBeNull();
 	});
 });
 

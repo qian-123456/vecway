@@ -740,6 +740,45 @@ describe("Image and composer parity", () => {
 		c.dispose();
 	});
 
+	it.each([
+		["zh-CN", "隐私占位符已在本地还原"],
+		["en-US", "Privacy placeholder restored locally"],
+	])("shows restoration on only the successful tool's collapsed row (%s)", (lang, copy) => {
+		const sessionId = `privacy-${lang}`;
+		const c = new ChatController(sessionId);
+		const history = mergePage(EMPTY_TRANSCRIPT, { items: [{
+			id: `calls-${lang}`, kind: "assistant", toolCalls: [
+				{ id: "marked", name: "bash", args: { command: "marked-command" } },
+				{ id: "failed", name: "bash", args: { command: "failed-command" } },
+			],
+		}] }).state;
+		const details = { vecwayPrivacyRestored: true };
+		const persisted = mergePage(history, { items: [
+			{ id: "r1", kind: "tool_result", toolResult: { toolCallId: "marked", text: "restored tool output", details } },
+			{ id: "r2", kind: "tool_result", toolResult: { toolCallId: "failed", isError: true, details } },
+		] }).state;
+		const [turn] = buildBlocks(persisted.items, persisted.stats);
+		if (turn.type !== "turn") throw new Error("Expected a turn containing both tool calls");
+		const originalLang = document.documentElement.lang;
+		document.documentElement.lang = lang;
+		try {
+			render(wrap(c, <TurnView turn={turn} isLast={false} sessionId={sessionId} />));
+			const fold = screen.getByRole("button", { name: /已处理/ });
+			if (fold.getAttribute("aria-expanded") === "false") fireEvent.click(fold);
+			const marked = screen.getByRole("button", { name: /marked-command/ });
+			const failed = screen.getByRole("button", { name: /failed-command/ });
+			expect(marked.getAttribute("aria-expanded")).toBe("false");
+			expect(within(marked).getByText(copy)).toBeTruthy();
+			expect(within(failed).queryByText(copy)).toBeNull();
+			expect(screen.queryByText("restored tool output")).toBeNull();
+			fireEvent.click(marked);
+			expect(screen.getByText("restored tool output")).toBeTruthy();
+		} finally {
+			document.documentElement.lang = originalLang;
+			c.dispose();
+		}
+	});
+
 	it("sends native images payload without [Image #N] markers and keeps optimistic text clean", async () => {
 		const c = new ChatController("s1");
 		c.store.setState({

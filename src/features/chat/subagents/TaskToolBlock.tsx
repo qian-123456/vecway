@@ -9,11 +9,12 @@ import { Bot, Check, Clock, Loader2, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SubagentSummary } from "../../../lib/contracts";
 import { getToolDetail } from "../../../lib/ipc";
+import { hasToolPrivacyRestored } from "../../../lib/privacy";
 import { type DiskSubscription, subscribeDiskSubagents } from "./diskPoller";
 import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
 import { useT } from "../../../stores/language";
-import { ActivityHeader } from "../ActivityHeader";
+import { ActivityHeader, ToolPrivacyRestored } from "../ActivityHeader";
 import { asTaskDetails, mergeAgents, type AgentRow } from "./merge";
 import { SubagentSheet } from "./SubagentSheet";
 import type { AgentProgress, SubagentStatus } from "./types";
@@ -328,27 +329,30 @@ export function TaskToolBlock({
 				open={open}
 				onToggle={() => setOpen(!open)}
 				accessory={
-					isActive && (running > 0 || queued > 0) ? (
-						<span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--text-40)]">
-							{[
-								running > 0 ? t("subagents.runningCount", { count: running }) : "",
-								queued > 0 ? t("subagents.queuedCount", { count: queued }) : "",
-							]
-								.filter(Boolean)
-								.join(" · ")}
-						</span>
-					) : errorText && !open ? (
-						<span
-							className="min-w-0 max-w-[60%] truncate text-[12px] text-[var(--status-error)]"
-							title={errorText}
-						>
-							{errorText.split("\n").find((l) => l.trim())}
-						</span>
-					) : !isActive && failed > 0 ? (
-						<span className="shrink-0 text-[12px] text-[var(--status-error)]">
-							{t("subagents.failedCount", { count: failed })}
-						</span>
-					) : null
+					<>
+						{isActive && (running > 0 || queued > 0) ? (
+							<span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--text-40)]">
+								{[
+									running > 0 ? t("subagents.runningCount", { count: running }) : "",
+									queued > 0 ? t("subagents.queuedCount", { count: queued }) : "",
+								]
+									.filter(Boolean)
+									.join(" · ")}
+							</span>
+						) : errorText && !open ? (
+							<span
+								className="min-w-0 max-w-[60%] truncate text-[12px] text-[var(--status-error)]"
+								title={errorText}
+							>
+								{errorText.split("\n").find((l) => l.trim())}
+							</span>
+						) : !isActive && failed > 0 ? (
+							<span className="shrink-0 text-[12px] text-[var(--status-error)]">
+								{t("subagents.failedCount", { count: failed })}
+							</span>
+						) : null}
+						{status === "done" && hasToolPrivacyRestored(details) && <ToolPrivacyRestored />}
+					</>
 				}
 			/>
 

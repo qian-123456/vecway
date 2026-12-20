@@ -7,6 +7,7 @@ import {
 	FileText,
 	Globe,
 	ListChecks,
+	Lock,
 	Search,
 	SquareTerminal,
 	Wrench,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 import type { ToolOutputImage } from "../../../../src/lib/contracts";
+import toolsMessages from "../../../../src/lib/i18n/messages/tools";
 import { inlineToolImageSrc } from "../../../../src/lib/toolOutputImages";
 import { apiUrl } from "../../../core/api";
 import { copyText } from "../../../core/lib/format";
@@ -201,6 +203,7 @@ export const ToolCard = memo(function ToolCard({
 	const hasResult = hasTextResult || imageCount > 0;
 	const isError = state === "bad";
 	const isRunning = state === "run";
+	const privacyRestored = state === "ok" && tool.details?.vecwayPrivacyRestored === true;
 	const isCodeTarget = line.kind === "shell" || line.kind === "read" || line.kind === "edit";
 	return (
 		<div>
@@ -216,15 +219,23 @@ export const ToolCard = memo(function ToolCard({
 					aria-hidden
 					className={`shrink-0 ${isError ? "text-m-danger" : "text-m-text-quiet"}`}
 				/>
-				<span className={`min-w-0 flex-1 truncate text-[13.5px] leading-6 ${isRunning ? "m-shimmer" : ""}`}>
-					<span className={isError ? "text-m-danger" : "text-m-text-2"}>{line.verb}</span>
-					{line.target && (
-						<span
-							className={`ml-1.5 text-m-text-quiet ${
-								isCodeTarget ? "font-m-mono text-[12px]" : ""
-							}`}
-						>
-							{line.target}
+				<span className={`min-w-0 flex-1 ${privacyRestored ? "flex flex-wrap items-center gap-x-2" : ""}`}>
+					<span className={`block min-w-0 truncate text-[13.5px] leading-6 ${isRunning ? "m-shimmer" : ""}`}>
+						<span className={isError ? "text-m-danger" : "text-m-text-2"}>{line.verb}</span>
+						{line.target && (
+							<span
+								className={`ml-1.5 text-m-text-quiet ${
+									isCodeTarget ? "font-m-mono text-[12px]" : ""
+								}`}
+							>
+								{line.target}
+							</span>
+						)}
+					</span>
+					{privacyRestored && (
+						<span className="inline-flex min-w-0 max-w-full items-start gap-1 text-[11px] leading-4 text-m-text-quiet">
+							<Lock size={11} strokeWidth={1.75} aria-hidden className="mt-0.5 shrink-0" />
+							<span>{toolsMessages[document.documentElement.lang === "en-US" ? "en-US" : "zh-CN"].privacyRestored}</span>
 						</span>
 					)}
 				</span>

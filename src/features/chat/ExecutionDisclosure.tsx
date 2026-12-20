@@ -15,6 +15,7 @@ import {
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/contracts";
 import { useVisibleSecond } from "../../lib/visibleClock";
+import { hasToolPrivacyRestored } from "../../lib/privacy";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { AttachmentThumb, FileChip } from "./ImageChips";
 import { parseInlineFiles } from "./fileAttach";
@@ -402,6 +403,7 @@ function ToolGroupRow({
 	group,
 	steps,
 	statusFor,
+	hasPrivacyRestoration,
 	forceExpanded,
 	renderTool,
 	statsRows,
@@ -410,6 +412,7 @@ function ToolGroupRow({
 	group: ActivityGroupKind;
 	steps: ToolStep[];
 	statusFor: (step: ToolStep) => ToolStatus;
+	hasPrivacyRestoration: (step: ToolStep) => boolean;
 	forceExpanded?: boolean | null;
 	renderTool: (step: ToolStep, mark?: ParallelRunMark) => ReactNode;
 	/** Stats lines to render under the group's own rows. */
@@ -433,9 +436,13 @@ function ToolGroupRow({
 		}
 		wasRunning.current = running;
 	}, [running, forceExpanded, setOpen]);
+	// Preserve the actual tool row when folding the rest of a group.
+	const visibleSteps = open
+		? steps
+		: steps.filter((step, i) => statuses[i] === "done" && hasPrivacyRestoration(step));
 
 	return (
-		<div id={`msg-${steps[0]?.id ?? group}`}>
+		<div id={visibleSteps[0] === steps[0] ? undefined : `msg-${steps[0]?.id ?? group}`}>
 			<ActivityHeader
 				icon={GROUP_ICON[group]}
 				label={activityGroupSummary(group, steps, running)}
@@ -454,12 +461,12 @@ function ToolGroupRow({
 					)
 				}
 			/>
-			{open && (
+			{visibleSteps.length > 0 && (
 				<div className="flex flex-col gap-0.5 ps-5 pb-1">
-					{steps.map((step) => (
+					{visibleSteps.map((step) => (
 						<Fragment key={step.id}>
-							{renderTool(step, parallel.get(step.id))}
-							{statsRows.get(step.id)?.map((stat, i) => (
+							{renderTool(step, open ? parallel.get(step.id) : undefined)}
+							{open && statsRows.get(step.id)?.map((stat, i) => (
 								<RequestStatsLine
 									key={`${step.id}-${i}`}
 									stat={stat}
@@ -514,12 +521,13 @@ export function TurnSteps({
 		(s) => s.sessions[sessionId]?.thinkingDurations,
 	);
 	const liveTools = useLive((s) => s.sessions[sessionId]?.tools);
+	const resultFor = (step: ToolStep) => step.result ?? toolResultsByCallId?.get(step.call.id);
 
 	// The transcript filter absorbs matched tool_results, so a committed turn's
 	// failure only lives in the by-call-id map.
 	const statusFor = (step: ToolStep): ToolStatus => {
 		const live = liveTools?.[step.call.id];
-		const result = step.result ?? toolResultsByCallId?.get(step.call.id);
+		const result = resultFor(step);
 		if (live?.status === "running") return "running";
 		if (live?.status === "error" || result?.isError) return "error";
 		if (live?.status === "done" || result) return "done";
@@ -532,7 +540,7 @@ export function TurnSteps({
 		if (!highlightedStepId) return false;
 		if (step.id === highlightedStepId) return true;
 		if (step.kind !== "tool") return false;
-		const res = step.result ?? toolResultsByCallId?.get(step.call.id);
+		const res = resultFor(step);
 		return step.call.id === highlightedStepId || res?.toolCallId === highlightedStepId;
 	};
 	// A locate/jump forces open only the path to the target step, not every row.
@@ -542,7 +550,7 @@ export function TurnSteps({
 
 	const renderTool = (step: ToolStep, mark?: ParallelRunMark) => {
 		const call = step.call;
-		const res = step.result ?? toolResultsByCallId?.get(call.id);
+		const res = resultFor(step);
 		const live = liveTools?.[call.id];
 		const status = statusFor(step);
 		const isStepHighlighted = Boolean(
@@ -700,6 +708,9 @@ export function TurnSteps({
 							group={unit.group}
 							steps={unit.steps}
 							statusFor={statusFor}
+							hasPrivacyRestoration={(step) =>
+								hasToolPrivacyRestored(resultFor(step)?.details ?? liveTools?.[step.call.id]?.details)
+							}
 							forceExpanded={
 								onlyHighlighted
 									? unit.steps.some(isHighlightTarget)

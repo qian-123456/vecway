@@ -74,7 +74,7 @@ export function normalizeTranscript(raw: readonly (TranscriptItem | null | undef
 		} else if (kind === "tool_result") {
 			const r = it.toolResult;
 			if (!r) continue;
-			const details = resultDetails(r.details);
+			const details = resultDetails(r.details, !r.isError);
 			const diff = details?.diff;
 			const owner = findTool(out, r.toolCallId);
 			if (owner) {
@@ -82,7 +82,7 @@ export function normalizeTranscript(raw: readonly (TranscriptItem | null | undef
 				owner.result = r.text || "";
 				if (r.images?.length) owner.images = r.images;
 				if (diff) owner.diff = diff;
-				if (details) owner.details = { ...owner.details, ...details };
+				owner.details = mergeFinalToolDetails(owner.details, details);
 				continue;
 			}
 			const host = lastAssistant(out);
@@ -204,8 +204,8 @@ export function resultDiff(details: unknown): string | undefined {
 	return typeof diff === "string" && diff.length > 0 ? diff : undefined;
 }
 
-/** Extract preserved structured tool result details (`diff`, `draftId`, `action`, `scheduleId`). */
-export function resultDetails(details: unknown): ToolItem["details"] | undefined {
+/** Extract structured result details; restoration requires a successful final result. */
+export function resultDetails(details: unknown, successfulFinal: boolean): ToolItem["details"] {
 	if (!details || typeof details !== "object") return undefined;
 	const rec = details as Record<string, unknown>;
 	const out: NonNullable<ToolItem["details"]> = {};
@@ -213,7 +213,20 @@ export function resultDetails(details: unknown): ToolItem["details"] | undefined
 	if (typeof rec.draftId === "string" && rec.draftId.length > 0) out.draftId = rec.draftId;
 	if (typeof rec.action === "string" && rec.action.length > 0) out.action = rec.action;
 	if (typeof rec.scheduleId === "string" && rec.scheduleId.length > 0) out.scheduleId = rec.scheduleId;
+	if (successfulFinal && rec.vecwayPrivacyRestored === true) out.vecwayPrivacyRestored = true;
 	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function withoutRestoration(details: ToolItem["details"]): ToolItem["details"] {
+	if (details?.vecwayPrivacyRestored !== true) return details;
+	const { vecwayPrivacyRestored: _restored, ...rest } = details;
+	return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+/** Other metadata can accumulate, but only the latest final receipt owns the restoration status. */
+export function mergeFinalToolDetails(previous: ToolItem["details"], next: ToolItem["details"]): ToolItem["details"] {
+	const base = next?.vecwayPrivacyRestored === true ? previous : withoutRestoration(previous);
+	return base && next ? { ...base, ...next } : next ?? base;
 }
 
 /**
@@ -260,7 +273,7 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 				? base.tools.map((t) => {
 						if (t.id !== tool.id) return t;
 						const { diff: _diff, images: _images, ...rest } = t;
-						return { ...rest, status: "running" as const, result: "" };
+						return { ...rest, status: "running" as const, result: "", details: withoutRestoration(rest.details) };
 					})
 				: [...base.tools, tool];
 			return { live: { ...base, tools }, streaming: null, refetch: false, handled: true };
@@ -268,7 +281,7 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 		case "tool_execution_update": {
 			if (!live) return keep(null);
 			const result = resultText(frame.partialResult);
-			const details = resultDetails(frame.partialResult?.details);
+			const details = resultDetails(frame.partialResult?.details, false);
 			const diff = details?.diff;
 			const images = toolOutputImages(frame.partialResult?.content);
 			let changed = false;
@@ -296,20 +309,19 @@ export function applyLiveFrame(live: Item | null, frame: RpcFrame, now?: string)
 		case "tool_execution_end": {
 			if (!live) return keep(null, true);
 			const result = resultText(frame.result);
-			const details = resultDetails(frame.result?.details);
+			const details = resultDetails(frame.result?.details, frame.isError !== true);
 			const diff = details?.diff;
 			const images = toolOutputImages(frame.result?.content);
 			const status = frame.isError === true ? ("error" as const) : ("done" as const);
 			const tools = live.tools.map((t) => {
 				if (t.id !== frame.toolCallId) return t;
 				const nextDiff = diff ?? t.diff;
-				const nextDetails = details ? { ...t.details, ...details } : t.details;
 				return {
 					...t,
 					status,
 					result,
 					...(nextDiff ? { diff: nextDiff } : {}),
-					...(nextDetails ? { details: nextDetails } : {}),
+					details: mergeFinalToolDetails(t.details, details),
 					...(images ? { images } : {}),
 				};
 			});

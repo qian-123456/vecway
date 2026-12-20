@@ -38,9 +38,11 @@ import { useEscapeKey } from "../../../lib/hooks";
 import { subagentToolDetail, subagentTranscript } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { prefersReducedMotion, usePresence } from "../../../lib/motion";
+import { hasToolPrivacyRestored } from "../../../lib/privacy";
 import { tNow, useT } from "../../../stores/language";
 import { useUi } from "../../../stores/ui";
 import { Markdown } from "../../../components/Markdown";
+import { ToolPrivacyRestored } from "../ActivityHeader";
 import { DiffView } from "../DiffView";
 import { formatTokens } from "../sessionStats";
 import { RequestStatsLine } from "../RequestStatsLine";
@@ -222,6 +224,7 @@ function ToolRow({
 						{t("tools.images.count", { count: imageCount })}
 					</span>
 				)}
+				{isErr === false && hasToolPrivacyRestored(output?.toolResult?.details) && <ToolPrivacyRestored />}
 			</button>
 			{open && loading && !detail && (
 				<div className="mx-1 mb-1 flex items-center gap-1.5 px-2 py-1 text-[11px] text-[var(--text-40)]">

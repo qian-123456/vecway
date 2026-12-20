@@ -2,6 +2,7 @@ import { defineMessages } from "../define";
 
 export default defineMessages({
 	"zh-CN": {
+		privacyRestored: "隐私占位符已在本地还原",
 		verbs: {
 			failed: "运行失败",
 			readDoing: "正在读取",
@@ -66,6 +67,7 @@ export default defineMessages({
 		},
 	},
 	"en-US": {
+		privacyRestored: "Privacy placeholder restored locally",
 		verbs: {
 			failed: "Failed",
 			readDoing: "Reading",

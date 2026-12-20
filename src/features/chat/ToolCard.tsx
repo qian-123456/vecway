@@ -22,6 +22,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { ToolOutputImage } from "../../lib/contracts";
 import { useHomeDir } from "../../lib/hooks";
+import { hasToolPrivacyRestored } from "../../lib/privacy";
 import { openFileLink } from "../../stores/filePreview";
 import { useSessions } from "../../stores/sessions";
 import { diffCounts, DiffView, parseDiff } from "./DiffView";
@@ -31,7 +32,7 @@ import { errMsg } from "../../lib/dialogs";
 import { toast } from "../../lib/toast";
 import { PrivacyText } from "../privacy/SecretChip";
 import { askResultSummary } from "./ask/askDriver";
-import { ActivityHeader } from "./ActivityHeader";
+import { ActivityHeader, ToolPrivacyRestored } from "./ActivityHeader";
 import { isToolCardOpen, setToolCardOpen } from "./toolCardState";
 import { ToolOutputGallery } from "./ToolOutputGallery";
 import { useT, tNow } from "../../stores/language";
@@ -382,6 +383,7 @@ export const ToolCard = memo(function ToolCard(
 ) {
 	const qa = props.name === "ask" ? askResultSummary(props.details) : null;
 	if (!qa) return <ToolCardBody {...props} />;
+	const privacyRestored = props.status === "done" && hasToolPrivacyRestored(props.details);
 	return (
 		<div className="my-px flex flex-col">
 			{qa.map((p, i) => (
@@ -390,6 +392,7 @@ export const ToolCard = memo(function ToolCard(
 					icon={MessageCircleQuestion}
 					label={tNow("tools.ask.asked")}
 					object={`${p.question} → ${p.answer || tNow("tools.ask.unanswered")}`}
+					accessory={i === 0 && privacyRestored ? <ToolPrivacyRestored /> : undefined}
 				/>
 			))}
 		</div>
@@ -598,6 +601,7 @@ function ToolCardBodyImpl({
 								<span className="text-[var(--status-error)]">−{stat.dels}</span>
 							</span>
 						)}
+						{status === "done" && hasToolPrivacyRestored(initialDetails) && <ToolPrivacyRestored />}
 					</>
 				}
 			/>

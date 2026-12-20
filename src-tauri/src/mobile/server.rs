@@ -1068,6 +1068,7 @@ fn trim_mobile_tool_result(r: &mut crate::contracts::ToolResultInfo) {
     cap_chars(&mut r.text, MOBILE_TOOL_TEXT_CAP);
     let mut next_details = serde_json::Map::new();
     if let Some(details) = r.details.as_ref() {
+        crate::catalog::transcript::extract_privacy_restored_detail(details, &mut next_details);
         if let Some(diff) = details
             .get("diff")
             .and_then(|v| v.as_str())
@@ -1623,5 +1624,26 @@ mod sse_limit_tests {
                 "scheduleId": "sched-nested-1"
             }))
         );
+    }
+
+    #[test]
+    fn trim_mobile_tool_result_preserves_only_strict_privacy_restored_metadata() {
+        for (marker, expected) in [
+            (json!(true), Some(json!({"vecwayPrivacyRestored": true}))),
+            (json!(false), None),
+            (json!("true"), None),
+        ] {
+            let mut info = crate::contracts::ToolResultInfo {
+                tool_name: "task".into(),
+                details: Some(json!({
+                    "vecwayPrivacyRestored": marker,
+                    "progress": [{"step": 1}],
+                    "other": "drop-me"
+                })),
+                ..Default::default()
+            };
+            trim_mobile_tool_result(&mut info);
+            assert_eq!(info.details, expected);
+        }
     }
 }

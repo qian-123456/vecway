@@ -2768,30 +2768,62 @@ pub(crate) fn count_diff_lines(diff: &str) -> (Option<u32>, Option<u32>) {
     }
 }
 
+/// Application-owned metadata emitted after a tool restores a privacy placeholder.
+pub(crate) const PRIVACY_RESTORED_DETAIL: &str = "vecwayPrivacyRestored";
+
+pub(crate) fn extract_privacy_restored_detail(
+    details: &Value,
+    out: &mut serde_json::Map<String, Value>,
+) {
+    if details
+        .get(PRIVACY_RESTORED_DETAIL)
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        out.insert(PRIVACY_RESTORED_DETAIL.into(), Value::Bool(true));
+    }
+}
+
 /// Apply Layer 2 guardrail to surface tool `details` (`ask`, `task`, `agent`):
 /// retain known fields and small extras, but drop any unknown field > 4 KiB
 /// with a once-per-key warning. Returns `(guarded_details, omitted_any)`.
 pub(crate) fn guard_surface_details(tool_name: &str, details: &Value) -> (Option<Value>, bool) {
+    surface_details_with_mode(tool_name, details, true)
+}
+
+fn surface_details_with_mode(
+    tool_name: &str,
+    details: &Value,
+    compact: bool,
+) -> (Option<Value>, bool) {
     let Some(map) = details.as_object() else {
-        if let Some(bytes) = json_exceeds_bytes(details, UNKNOWN_FIELD_MAX_BYTES) {
-            warn_oversized_unknown_field(tool_name, "<details>", bytes);
-            return (None, true);
+        if compact {
+            if let Some(bytes) = json_exceeds_bytes(details, UNKNOWN_FIELD_MAX_BYTES) {
+                warn_oversized_unknown_field(tool_name, "<details>", bytes);
+                return (None, true);
+            }
         }
         return (Some(details.clone()), false);
     };
     let mut out = serde_json::Map::with_capacity(map.len());
     let mut omitted = false;
     for (k, v) in map {
-        if !is_known_surface_detail_key(tool_name, k) {
+        if compact && !is_known_surface_detail_key(tool_name, k) {
             if let Some(bytes) = json_exceeds_bytes(v, UNKNOWN_FIELD_MAX_BYTES) {
                 warn_oversized_unknown_field(tool_name, k, bytes);
                 omitted = true;
                 continue;
             }
         }
+        if k == PRIVACY_RESTORED_DETAIL && v.as_bool() != Some(true) {
+            continue;
+        }
         out.insert(k.clone(), v.clone());
     }
-    ((!out.is_empty()).then_some(Value::Object(out)), omitted)
+    (
+        (!compact || !out.is_empty()).then_some(Value::Object(out)),
+        omitted,
+    )
 }
 
 /// Scan ordinary tool `details` for unknown oversized fields (> 4 KiB) so
@@ -2837,11 +2869,7 @@ fn slim_details_with_mode(
         return (None, false);
     };
     if matches!(tool_name, "task" | "agent" | "ask") {
-        return if compact {
-            guard_surface_details(tool_name, details)
-        } else {
-            (Some(details.clone()), false)
-        };
+        return surface_details_with_mode(tool_name, details, compact);
     }
     let unknown_oversized = if compact {
         warn_unknown_oversized_details(tool_name, details)
@@ -2849,6 +2877,7 @@ fn slim_details_with_mode(
         false
     };
     let mut out = serde_json::Map::new();
+    extract_privacy_restored_detail(details, &mut out);
     if !compact {
         if let Some(diff) = details.get("diff").filter(|d| d.is_string()) {
             out.insert("diff".into(), diff.clone());
@@ -5694,6 +5723,74 @@ mod tests {
             .unwrap();
         assert!(unk.details.is_none());
         assert!(unk.body_omitted);
+    }
+
+    #[test]
+    fn transcript_pages_preserve_only_valid_privacy_restored_metadata() {
+        use serde_json::json;
+
+        let entry = |index, tool_name, details| {
+            let mut item = window_entry(index, "done");
+            item["message"]["role"] = json!("toolResult");
+            item["message"]["toolCallId"] = json!(format!("call-{index}"));
+            item["message"]["toolName"] = json!(tool_name);
+            item["message"]["details"] = details;
+            item
+        };
+        let huge = "x".repeat(UNKNOWN_FIELD_MAX_BYTES + 100);
+        let fixture = WindowFixture::new(&[
+            entry(
+                0,
+                "edit",
+                json!({
+                    "vecwayPrivacyRestored": true,
+                    "diff": "-a\n+b",
+                    "futureGiantPayload": huge,
+                    "other": "not retained"
+                }),
+            ),
+            entry(
+                1,
+                "task",
+                json!({
+                    "vecwayPrivacyRestored": true,
+                    "progress": [{"step": 1}],
+                    "futureGiantPayload": huge
+                }),
+            ),
+            entry(
+                2,
+                "ask",
+                json!({"vecwayPrivacyRestored": "true", "answers": {"q": "yes"}}),
+            ),
+            entry(3, "edit", json!({"vecwayPrivacyRestored": false})),
+        ]);
+
+        let window = fixture.window(None, None);
+        let legacy = read_page_full(&fixture.0, "s", 0, None).unwrap();
+        for (items, compact) in [(&window.items, true), (&legacy.items, false)] {
+            let result = |index: usize| items[index].tool_result.as_ref().unwrap();
+            let expected = if compact {
+                json!({"vecwayPrivacyRestored": true})
+            } else {
+                json!({"vecwayPrivacyRestored": true, "diff": "-a\n+b"})
+            };
+            assert_eq!(result(0).details.as_ref(), Some(&expected));
+            let task_details = result(1).details.as_ref().unwrap();
+            assert_eq!(task_details["vecwayPrivacyRestored"], true);
+            if compact {
+                assert_eq!(
+                    task_details,
+                    &json!({"vecwayPrivacyRestored": true, "progress": [{"step": 1}]})
+                );
+                assert!(result(1).body_omitted);
+            }
+            assert_eq!(
+                result(2).details.as_ref(),
+                Some(&json!({"answers": {"q": "yes"}}))
+            );
+            assert!(result(3).details.is_none());
+        }
     }
 
     #[test]

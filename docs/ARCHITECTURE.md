@@ -1109,8 +1109,10 @@ and the OMP terminal. Mapping file: `$OMPWS_PRIVACY_FILE` (set by `privacy::spaw
 `~/.vecway/privacy/secrets.json`; re-read on mtime change; missing/invalid ⇒ no-op.
 - `tool_call`: restore placeholders (current + aliases) in supported tool inputs. OMP may mask revised arguments again before
   dispatch, so the managed `secrets.yml` entries use reversible `obfuscate` mode, not one-way `replace`. OMP resolves its own
-  tokens before execution. A successful tool call carries a value-free confirmation for the assistant to relay; failed or skipped
-  calls do not carry that confirmation.
+  tokens before execution.
+- `tool_result`: a successful call that used a restored placeholder carries `details.vecwayPrivacyRestored: true`. Desktop and
+  mobile keep that boolean in live and historical tool results and use it for local status text on the corresponding tool row.
+  Failed or skipped calls do not produce a receipt. The receipt contains no private value and is not sent as model instructions.
 - `context`: before every normal provider request, mask values of `track` entries (whole-word for risky entries), including tool
   arguments and results. A provider-only developer instruction is inserted once at the first known placeholder in the available
   message history, or after the complete tool-result batch if the first use is in a tool result. It keeps that position on replay

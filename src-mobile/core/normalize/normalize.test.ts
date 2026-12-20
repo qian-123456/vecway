@@ -33,6 +33,17 @@ describe("normalizeTranscript", () => {
 		]);
 	});
 
+	it("trusts only boolean restoration metadata from successful history results", () => {
+		const [item] = normalizeTranscript([
+			t({ id: "a", kind: "assistant", toolCalls: [{ id: "restored", name: "bash" }, { id: "string", name: "bash" }, { id: "error", name: "bash" }, { id: "text", name: "bash" }] }),
+			t({ id: "r1", kind: "tool_result", toolResult: { toolCallId: "restored", details: { vecwayPrivacyRestored: true } } }),
+			t({ id: "r2", kind: "tool_result", toolResult: { toolCallId: "string", details: { vecwayPrivacyRestored: "true" } } }),
+			t({ id: "r3", kind: "tool_result", toolResult: { toolCallId: "error", isError: true, details: { vecwayPrivacyRestored: true } } }),
+			t({ id: "r4", kind: "tool_result", toolResult: { toolCallId: "text", text: '{"vecwayPrivacyRestored": true}' } }),
+		]);
+		expect(item.tools.map(({ details }) => details?.vecwayPrivacyRestored)).toEqual([true, undefined, undefined, undefined]);
+	});
+
 	it("hosts an orphan tool result on the last assistant row, or on a system row when none exists", () => {
 		const hosted = normalizeTranscript([
 			t({ id: "a", kind: "assistant", text: "x" }),
@@ -124,6 +135,26 @@ describe("applyLiveFrame", () => {
 		const e = applyLiveFrame(u2.live, frame({ type: "tool_execution_end", toolCallId: "c1", isError: false, result: { content: [{ type: "text", text: "part one\ntwo\nfinal" }] } }));
 		expect(e.live?.tools[0]).toMatchObject({ status: "done", result: "part one\ntwo\nfinal" });
 		expect(e.refetch).toBe(true);
+	});
+	it("accepts restoration only on a successful live final result and clears it on same-id restart", () => {
+		const start = frame({ type: "tool_execution_start", toolCallId: "c1", toolName: "bash" });
+		const result = { details: { vecwayPrivacyRestored: true, action: "propose" } };
+		const update = frame({ type: "tool_execution_update", toolCallId: "c1", partialResult: result });
+		const end = frame({ type: "tool_execution_end", toolCallId: "c1", result });
+		const partial = applyLiveFrame(applyLiveFrame(null, start).live, update);
+		expect(partial.live?.tools[0]).toMatchObject({ status: "running", details: { action: "propose" } });
+		expect(partial.live?.tools[0].details?.vecwayPrivacyRestored).toBeUndefined();
+		const failed = applyLiveFrame(partial.live, { ...end, isError: true });
+		expect(failed.live?.tools[0]).toMatchObject({ status: "error", details: { action: "propose" } });
+		expect(failed.live?.tools[0].details?.vecwayPrivacyRestored).toBeUndefined();
+		const completed = applyLiveFrame(partial.live, end);
+		expect(completed.live?.tools[0]).toMatchObject({ status: "done", details: { vecwayPrivacyRestored: true } });
+		const restarted = applyLiveFrame(completed.live, start);
+		expect(restarted.live?.tools[0]).toMatchObject({ status: "running", details: { action: "propose" } });
+		expect(restarted.live?.tools[0].details?.vecwayPrivacyRestored).toBeUndefined();
+		const next = applyLiveFrame(restarted.live, { ...end, result: { details: { vecwayPrivacyRestored: "true" } } });
+		expect(next.live?.tools[0]).toMatchObject({ status: "done", details: { action: "propose" } });
+		expect(next.live?.tools[0].details?.vecwayPrivacyRestored).toBeUndefined();
 	});
 	it("keeps partial image slots through a text-only end and clears them when the call restarts", () => {
 		const start = { type: "tool_execution_start", toolCallId: "c1", toolName: "bash" };

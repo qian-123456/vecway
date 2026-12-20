@@ -18,7 +18,11 @@ const entry = (track = true, cutoffs: Record<string, number> = {}): SnapshotEntr
 	placeholders: [PLACEHOLDER], current: PLACEHOLDER, value: VALUE,
 	track, wholeWord: false, cutoffs,
 });
-type Handler = (event: Record<string, unknown>, ctx: { sessionManager?: { getSessionId?: () => string } }) => Promise<unknown>;
+type Context = {
+	sessionManager?: { getSessionId?: () => string };
+	agent?: { kind: "main" | "sub"; id: string; parentId?: string };
+};
+type Handler = (event: Record<string, unknown>, ctx: Context) => Promise<unknown>;
 let dir: string;
 let file: string;
 let revision: number;
@@ -83,9 +87,8 @@ describe("privacy placeholder tool use", () => {
 		expect(next).toEqual({ messages: [...first.messages, reply, b, c] });
 		expect(await h.context({ messages: [...first.messages, reply, b] }, session)).toBeUndefined();
 
-		expect(await h.tool_call({ toolName: "bash", input: { nested: [`${PLACEHOLDER} and ${alias}`] } }, session)).toEqual({
+		expect(await h.tool_call({ toolName: "bash", toolCallId: "a", input: { nested: [`${PLACEHOLDER} and ${alias}`] } }, session)).toEqual({
 			input: { nested: [`${VALUE} and ${VALUE}`] },
-			additionalContext: expect.stringContaining("restored locally for a successful tool call"),
 		});
 	});
 
@@ -94,8 +97,88 @@ describe("privacy placeholder tool use", () => {
 		const h = await hooks("covered-H");
 		const unknown = "⟦UNKNOWN_ffff⟧";
 		expect(await h.context({ messages: [{ role: "user", content: unknown }] }, session)).toBeUndefined();
-		expect(await h.tool_call({ toolName: "bash", input: { command: unknown } }, session)).toBeUndefined();
-		expect(await h.tool_call({ toolName: "computer", input: { actions: [{ text: PLACEHOLDER }] } }, session)).toBeUndefined();
+		for (const call of [
+			{ toolName: "bash", toolCallId: "a", input: { command: unknown } },
+			{ toolName: "bash", toolCallId: "b", input: { command: VALUE } },
+			{ toolName: "computer", toolCallId: "c", input: { actions: [{ text: PLACEHOLDER }] } },
+		]) {
+			expect(await h.tool_call(call, session)).toBeUndefined();
+			expect(await h.tool_result({ ...call, isError: false }, session)).toBeUndefined();
+		}
+	});
+
+	it("marks the matching successful result without changing content or structured details", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const call = { toolName: "bash", toolCallId: "a" };
+		await h.tool_call({ ...call, input: { command: PLACEHOLDER } }, session);
+		await h.tool_call({ ...call, toolCallId: "b", input: { command: "ordinary input" } }, session);
+		const event = {
+			...call, input: { command: "$$AAAAAA:L$$" }, isError: false,
+			content: [{ type: "text", text: "completed" }], details: { timing: { wallTimeMs: 10 } },
+		};
+		for (const unrelated of [{ toolCallId: "b" }, { toolName: "read" }, { parentToolCallId: "outer" }]) {
+			expect(await h.tool_result({ ...event, ...unrelated }, session)).toBeUndefined();
+		}
+		expect(await h.tool_result(event, { ...session, agent: { kind: "sub", id: "advisor" } })).toBeUndefined();
+		expect(await h.tool_result(event, { sessionManager: { getSessionId: () => "s2" } })).toBeUndefined();
+		expect(await h.tool_result(event, session)).toEqual({
+			details: { timing: event.details.timing, vecwayPrivacyRestored: true },
+		});
+		expect(await h.tool_result(event, session)).toBeUndefined();
+	});
+
+	it("strips a reserved marker supplied by a failed or unassociated tool result", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const call = { toolName: "bash", toolCallId: "a", input: { command: PLACEHOLDER } };
+		await h.tool_call(call, session);
+		const output = { details: { note: "tool data", vecwayPrivacyRestored: true } };
+		expect(await h.tool_result({ ...call, ...output, isError: true }, session)).toEqual({
+			details: { note: "tool data" },
+		});
+		expect(await h.tool_result({ ...call, ...output, isError: false }, session)).toEqual({
+			details: { note: "tool data" },
+		});
+		expect(await h.tool_result({ ...call, isError: true }, session)).toBeUndefined();
+	});
+
+	it("does not carry a skipped restoration into a later unmodified invocation", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const call = { toolName: "bash", toolCallId: "a" };
+		await h.tool_call({ ...call, input: { command: PLACEHOLDER } }, session);
+		const later = { ...call, input: { command: "unchanged" } };
+		expect(await h.tool_call(later, session)).toBeUndefined();
+		expect(await h.tool_result({ ...later, isError: false }, session)).toBeUndefined();
+	});
+
+	it("discards old unmatched invocations without evicting the most recent restoration", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const args = { toolName: "bash", input: { command: PLACEHOLDER } };
+		for (let i = 0; i < 300; i++) {
+			await h.tool_call({ ...args, toolCallId: String(i) }, session);
+		}
+		expect(await h.tool_result({ ...args, toolCallId: "0", isError: false }, session)).toBeUndefined();
+		expect(await h.tool_result({ ...args, toolCallId: "299", isError: false }, session)).toEqual({
+			details: { vecwayPrivacyRestored: true },
+		});
+	});
+
+	it.each([
+		[undefined, {}],
+		[null, {}],
+		["custom detail", { vecwayOriginalDetails: "custom detail" }],
+		[["custom detail"], { vecwayOriginalDetails: ["custom detail"] }],
+	])("adds the marker while retaining result details %j", async (details, expected) => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const call = { toolName: "write", toolCallId: "a", input: { content: PLACEHOLDER } };
+		await h.tool_call(call, session);
+		expect(await h.tool_result({ ...call, isError: false, details }, session)).toEqual({
+			details: { ...expected, vecwayPrivacyRestored: true },
+		});
 	});
 
 	it("waits for the full tool-result batch when it first introduces a placeholder", async () => {
