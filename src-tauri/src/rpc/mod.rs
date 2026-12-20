@@ -1028,12 +1028,22 @@ pub async fn refresh_privacy(
         return Ok(handle);
     }
     omp_terminal_guard(session_id)?;
-    let version = handle.activity_version.load(Ordering::SeqCst);
-    if !maintenance_shutdown(&handle, version, false, "privacy_refresh").await {
+    if !stop_for_privacy_refresh(&handle).await {
         return Ok(handle);
     }
     let info = restart_locked(state, session_id, "privacy_refresh").await?;
     get_handle(&info.session_id).ok_or_else(|| "session not live after restart".to_string())
+}
+
+async fn stop_for_privacy_refresh(handle: &Arc<SessionHandle>) -> bool {
+    // OMP has no file to resume before the first assistant message is persisted.
+    // Normal context masking already reloads changes; the extension blocks
+    // compaction until the native snapshot is current.
+    if !std::path::Path::new(handle.session_file.read().as_str()).is_file() {
+        return false;
+    }
+    let version = handle.activity_version.load(Ordering::SeqCst);
+    maintenance_shutdown(handle, version, false, "privacy_refresh").await
 }
 
 /// Write an `extension_ui_response`, emit `UiResponded`.
@@ -1573,6 +1583,42 @@ mod tests {
         reply(&handle, &subagents, json!({"subagents":[]}));
         assert!(!maintenance.await.unwrap());
         assert!(!*shutdown.borrow());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn privacy_refresh_preserves_draft_until_transcript_is_written() {
+        let (handle, mut rx, shutdown) = maintenance_test_handle();
+        let name = format!("rpc-draft-{}.jsonl", uuid::Uuid::new_v4());
+        let file = TempFile(std::env::temp_dir().join(name));
+        *handle.session_file.write() = file.0.to_str().unwrap().to_owned();
+
+        assert!(!stop_for_privacy_refresh(&handle).await);
+        assert!(rx.try_recv().is_err(), "no restart probes for an unwritten draft");
+        assert!(!*shutdown.borrow());
+
+        let h = handle.clone();
+        let send = tokio::spawn(async move {
+            process::send_command(&h, json!({"type":"prompt","message":"first message"})).await
+        });
+        let prompt = rx.recv().await.unwrap();
+        let command: Value = serde_json::from_str(&prompt.line).unwrap();
+        assert_eq!(command["message"], "first message");
+        reply(&handle, &prompt, Value::Null);
+        send.await.unwrap().unwrap();
+
+        std::fs::write(&file.0, "{}\n").unwrap();
+        let h = handle.clone();
+        let maintenance = tokio::spawn(async move { stop_for_privacy_refresh(&h).await });
+        let state = rx.recv().await.unwrap();
+        reply(
+            &handle,
+            &state,
+            json!({"isSettled":true,"isStreaming":false,"hasPendingAsyncWork":false,"queuedMessageCount":0}),
+        );
+        let subagents = rx.recv().await.unwrap();
+        reply(&handle, &subagents, json!({"subagents":[]}));
+        assert!(maintenance.await.unwrap());
+        assert!(*shutdown.borrow());
     }
 
     #[test]
