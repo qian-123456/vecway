@@ -52,24 +52,37 @@ async function hooks(spawnHash: string) {
 
 const session = { sessionManager: { getSessionId: () => "s1" } };
 const history = () => [
-	{ role: "tool", content: `old ${VALUE}`, timestamp: CUTOFF - 1 },
-	{ role: "tool", content: `new ${VALUE}`, timestamp: CUTOFF + 1 },
+	{ role: "user", content: `old ${VALUE}`, timestamp: CUTOFF - 1 },
+	{ role: "user", content: `new ${VALUE}`, timestamp: CUTOFF + 1 },
 ];
 
 describe("privacy placeholder tool use", () => {
-	it("guides the latest user message in the provider copy and confirms known substitutions", async () => {
+	it("keeps one independent instruction at first use across replies, later turns, and resumed sessions", async () => {
 		const alias = "⟦OLD_0001⟧";
 		snapshot([{ ...entry(), placeholders: [PLACEHOLDER, alias] }], "covered-H");
 		const h = await hooks("covered-H");
-		const older = { role: "user", content: `Earlier ${alias}` };
-		const user = { role: "user", content: [{ type: "text", text: "Use the earlier value." }] };
-		const tool = { role: "toolResult", content: [{ type: "text", text: VALUE }] };
-		const outbound = await h.context({ messages: [older, user, tool] }, session) as { messages: [typeof older, typeof user, typeof tool] };
-		expect(outbound.messages[0]).toBe(older);
-		expect(outbound.messages[1].content[0].text).toMatch(/^\[Vecway privacy\].*exact placeholder unchanged/);
-		expect(outbound.messages[1].content[1]).toBe(user.content[0]);
-		expect(user.content).toHaveLength(1);
-		expect(outbound.messages[2].content[0].text).toBe(PLACEHOLDER);
+		const earlier = { role: "user", content: "An ordinary turn" };
+		expect(await h.context({ messages: [earlier] }, session)).toBeUndefined();
+		const a = { role: "user", content: [{ type: "text", text: `Use ${alias}` }], timestamp: CUTOFF };
+		const first = await h.context({ messages: [earlier, a] }, session) as { messages: unknown[] };
+		const notice = first.messages[1];
+		expect(notice).toMatchObject({
+			role: "developer", attribution: "agent", timestamp: CUTOFF,
+			content: expect.stringContaining("Pass ⟦…⟧ placeholders exactly as shown"),
+		});
+		expect(first.messages).toEqual([earlier, notice, a]);
+		expect(first.messages[2]).toBe(a);
+		const reply = { role: "assistant", content: [{ type: "text", text: "Done" }] };
+		const b = { role: "user", content: "Next question" };
+		expect(await h.context({ messages: [earlier, a, reply, b] }, session)).toEqual({
+			messages: [...first.messages, reply, b],
+		});
+		const c = { role: "user", content: `Reuse ${PLACEHOLDER}` };
+		const resumed = await hooks("covered-H");
+		const next = await resumed.context({ messages: [earlier, a, reply, b, c] }, session);
+		expect(next).toEqual({ messages: [...first.messages, reply, b, c] });
+		expect(await h.context({ messages: [...first.messages, reply, b] }, session)).toBeUndefined();
+
 		expect(await h.tool_call({ toolName: "bash", input: { nested: [`${PLACEHOLDER} and ${alias}`] } }, session)).toEqual({
 			input: { nested: [`${VALUE} and ${VALUE}`] },
 			additionalContext: expect.stringContaining("restored locally for a successful tool call"),
@@ -85,26 +98,37 @@ describe("privacy placeholder tool use", () => {
 		expect(await h.tool_call({ toolName: "computer", input: { actions: [{ text: PLACEHOLDER }] } }, session)).toBeUndefined();
 	});
 
+	it("waits for the full tool-result batch when it first introduces a placeholder", async () => {
+		snapshot([entry()], "covered-H");
+		const h = await hooks("covered-H");
+		const user = { role: "user", content: "Run both tools" };
+		const first = { role: "toolResult", toolCallId: "a", content: [{ type: "text", text: VALUE }] };
+		const second = { role: "toolResult", toolCallId: "b", content: [{ type: "text", text: "No private output" }] };
+		const next = { role: "user", content: "Continue" };
+		expect(await h.context({ messages: [user, first, second, next] }, session)).toEqual({
+			messages: [user, { ...first, content: [{ type: "text", text: PLACEHOLDER }] }, second,
+				expect.objectContaining({ role: "developer", attribution: "agent" }), next],
+		});
+	});
+
 	it("preserves the pre-cutoff prefix while explaining values masked on a new turn", async () => {
 		snapshot([entry(true, { s1: CUTOFF })], "");
 		const h = await hooks("");
 		const older = { role: "user", content: `Previous ${VALUE} and ${PLACEHOLDER}`, timestamp: CUTOFF - 1 };
 		expect(await h.context({ messages: [older] }, session)).toBeUndefined();
 		const user = { role: "user", content: `Use ${VALUE}`, timestamp: CUTOFF };
-		const result = await h.context({ messages: [older, user] }, session) as { messages: (typeof user)[] };
-		expect(result.messages[0]).toBe(older);
-		expect(result.messages[1].content).toMatch(/^\[Vecway privacy\]/);
-		expect(result.messages[1].content).toContain(`Use ${PLACEHOLDER}`);
-		expect(result.messages[1].content).not.toContain(VALUE);
+		expect(await h.context({ messages: [older, user] }, session)).toEqual({
+			messages: [older, expect.objectContaining({ role: "developer" }), { ...user, content: `Use ${PLACEHOLDER}` }],
+		});
 	});
 
 	it("explains already-marked one-off placeholders without auto-masking other occurrences", async () => {
 		snapshot([entry(false)], "");
 		const h = await hooks("");
 		const user = { role: "user", content: `Marked ${PLACEHOLDER} and unmarked ${VALUE}` };
-		const result = await h.context({ messages: [user] }, session) as { messages: (typeof user)[] };
-		expect(result.messages[0].content).toMatch(/^\[Vecway privacy\]/);
-		expect(result.messages[0].content).toContain(user.content);
+		expect(await h.context({ messages: [user] }, session)).toEqual({
+			messages: [expect.objectContaining({ role: "developer" }), user],
+		});
 	});
 });
 
@@ -112,13 +136,17 @@ describe("privacy extension remark contract (finding44)", () => {
 	it("masks prior history after all clears the selected session cutoff", async () => {
 		snapshot([entry(true, { s1: CUTOFF })], "");
 		const h = await hooks("");
-		const before = await h.context({ messages: history() }, session) as { messages: { content: string }[] };
-		expect(before.messages.map((m) => m.content)).toEqual([`old ${VALUE}`, `new ${PLACEHOLDER}`]);
+		const [older, newer] = history();
+		expect(await h.context({ messages: [older, newer] }, session)).toEqual({
+			messages: [older, expect.objectContaining({ role: "developer" }), { ...newer, content: `new ${PLACEHOLDER}` }],
+		});
 		expect(await h.session_before_compact({}, session)).toEqual({ cancel: true });
 		// Rust mark(scope=all) publishes the same entry without this cutoff.
 		snapshot([entry()], "covered-H");
-		const after = await h.context({ messages: history() }, session) as { messages: { content: string }[] };
-		expect(after.messages.map((m) => m.content)).toEqual([`old ${PLACEHOLDER}`, `new ${PLACEHOLDER}`]);
+		expect(await h.context({ messages: [older, newer] }, session)).toEqual({
+			messages: [expect.objectContaining({ role: "developer" }), { ...older, content: `old ${PLACEHOLDER}` },
+				{ ...newer, content: `new ${PLACEHOLDER}` }],
+		});
 		// The live process still needs restart to load the newly native entry.
 		expect(await h.session_before_compact({}, session)).toEqual({ cancel: true });
 		const restarted = await hooks("covered-H");
@@ -130,8 +158,11 @@ describe("privacy extension remark contract (finding44)", () => {
 		const h = await hooks("");
 		expect(await h.context({ messages: history() }, session)).toBeUndefined();
 		snapshot([entry(true)], "covered-H");
-		const result = await h.context({ messages: history() }, session) as { messages: { content: string }[] };
-		expect(result.messages.map((m) => m.content)).toEqual([`old ${PLACEHOLDER}`, `new ${PLACEHOLDER}`]);
+		const [older, newer] = history();
+		expect(await h.context({ messages: [older, newer] }, session)).toEqual({
+			messages: [expect.objectContaining({ role: "developer" }), { ...older, content: `old ${PLACEHOLDER}` },
+				{ ...newer, content: `new ${PLACEHOLDER}` }],
+		});
 	});
 });
 

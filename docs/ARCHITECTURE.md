@@ -1112,9 +1112,10 @@ and the OMP terminal. Mapping file: `$OMPWS_PRIVACY_FILE` (set by `privacy::spaw
   tokens before execution. A successful tool call carries a value-free confirmation for the assistant to relay; failed or skipped
   calls do not carry that confirmation.
 - `context`: before every normal provider request, mask values of `track` entries (whole-word for risky entries), including tool
-  arguments and results. When the context contains a known Vecway placeholder, prepend a value-free usage notice to the latest
-  eligible user message in the provider copy only. The visible user message is unchanged. OMP may also use its own reversible
-  placeholders, for example in compaction, which bypasses the extension's `context` hook. OMP reads native secrets at startup.
+  arguments and results. A provider-only developer instruction is inserted once at the first known placeholder in the available
+  message history, or after the complete tool-result batch if the first use is in a tool result. It keeps that position on replay
+  and does not modify user messages or their earlier conversation prefix. OMP adapts the developer role to each provider.
+  OMP may also use its own reversible placeholders, for example in compaction, which bypasses `context`. It reads native secrets at startup.
   `session_before_compact` therefore cancels compaction when
   the confirmed spawn token is `unprotected:` or differs from `secrets.json.nativeHash`; `rpc::refresh_privacy` restarts an idle session whose spawn hash is stale
   before writing a `prompt` frame.

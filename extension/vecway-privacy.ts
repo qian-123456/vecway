@@ -28,7 +28,7 @@ const SKIP_KEYS: Record<string, true> = {
 	redacted: true,
 };
 const WORD = /[A-Za-z0-9_]/;
-const PRIVACY_NOTICE = "[Vecway privacy] Known privacy placeholders in this conversation stand for local private values. When the user authorizes using one, pass the exact placeholder unchanged in a supported tool's arguments; Vecway restores it locally before execution. Do not ask for or print the original value. Confirm local restoration to the user only when Vecway reports it; report the task outcome separately.";
+const PRIVACY_NOTICE = "Pass ⟦…⟧ placeholders exactly as shown in tool arguments. They’re replaced with the original values locally before the tool runs. Don’t ask the user for the original values or include them in your replies.";
 const RESTORATION_CONFIRMED = "[Vecway privacy] A privacy placeholder was restored locally for a successful tool call. Briefly acknowledge that in your reply without exposing the original value.";
 const PLACEHOLDER = /⟦[^⟦⟧]+⟧/gu;
 
@@ -178,15 +178,6 @@ function masker(entries: FileEntry[]): (s: string) => string {
 	};
 }
 
-function prependPrivacyNotice(message: Record<string, unknown>): Record<string, unknown> {
-	const content = message.content;
-	if (typeof content === "string") {
-		return content.startsWith(PRIVACY_NOTICE) ? message : { ...message, content: `${PRIVACY_NOTICE}\n\n${content}` };
-	}
-	if (!Array.isArray(content) || content[0]?.text === PRIVACY_NOTICE) return message;
-	return { ...message, content: [{ type: "text", text: PRIVACY_NOTICE }, ...content] };
-}
-
 export default function (pi: Pi) {
 	// Immutable startup coverage, not the latest requested secrets snapshot.
 	const spawnNativeHash = process.env.OMPWS_PRIVACY_NATIVE_HASH ?? "";
@@ -202,67 +193,68 @@ export default function (pi: Pi) {
 		if (!data?.entries.length || !Array.isArray(event.messages)) return undefined;
 		const messages = event.messages;
 		const sid = sessionIdOf(ctx);
-		let latestUser = messages.length - 1;
-		while (latestUser >= 0 && messages[latestUser]?.role !== "user") latestUser--;
-		const userTime = messageTime(messages[latestUser]);
-		const eligible = (e: FileEntry, time: number | null) => {
-			const cutoff = sid ? e.cutoffs[sid] : undefined;
-			return cutoff === undefined || time === null || time >= cutoff;
-		};
-		const known = new Set<string>();
-		if (latestUser !== -1) {
-			for (const e of data.entries) if (eligible(e, userTime)) {
-				for (const p of e.placeholders) known.add(p);
-			}
+		const known = new Map<string, number>();
+		for (const e of data.entries) {
+			const cutoff = (sid ? e.cutoffs[sid] : undefined) ?? -Infinity;
+			for (const p of e.placeholders) known.set(p, cutoff);
 		}
-		let sawPlaceholder = false;
-		const maskAndDetect = (mask: (s: string) => string) => (s: string) => {
-			const text = mask(s);
-			if (!sawPlaceholder && known.size && text.includes("⟦")) {
-				for (const [token] of text.matchAll(PLACEHOLDER)) {
-					if (known.has(token)) {
-						sawPlaceholder = true;
-						break;
-					}
-				}
-			}
-			return text;
-		};
 		const tracked = data.entries.filter((e) => e.track);
 		const hasCutoff = sid !== "" && tracked.some((e) => e.cutoffs[sid] !== undefined);
-		let out: unknown[];
-		if (!hasCutoff) {
-			out = walk(messages, maskAndDetect(masker(tracked))) as unknown[];
-		} else {
-			// Missing timestamps are masked rather than risking disclosure.
-			const maskers = new Map<string, (s: string) => string>();
-			let changed = false;
-			out = messages.map((message) => {
-				const time = messageTime(message);
-				const active: FileEntry[] = [];
+		const maskAll = hasCutoff ? undefined : masker(tracked);
+		const maskers = new Map<string, (s: string) => string>();
+		let firstUse = -1;
+		let alreadyNotified = false;
+		let changed = false;
+		const out = messages.map((message, index) => {
+			if (message?.role === "developer" && message.attribution === "agent" && message.content === PRIVACY_NOTICE) {
+				alreadyNotified = true;
+				return message;
+			}
+			// Unknown timestamps remain eligible so privacy masking does not fail open.
+			const time = messageTime(message) ?? Infinity;
+			let mask = maskAll;
+			if (!mask) {
 				let key = "";
+				const active: FileEntry[] = [];
 				for (const e of tracked) {
-					const on = eligible(e, time);
+					const on = time >= (e.cutoffs[sid] ?? -Infinity);
 					key += on ? "1" : "0";
 					if (on) active.push(e);
 				}
-				let mask = maskers.get(key);
-				if (!mask) maskers.set(key, (mask = maskAndDetect(masker(active))));
-				const next = walk(message, mask);
-				if (next !== message) changed = true;
-				return next;
-			});
-			if (!changed) out = messages;
-		}
-		if (sawPlaceholder) {
-			const user = out[latestUser] as Record<string, unknown>;
-			const withNotice = prependPrivacyNotice(user);
-			if (withNotice !== user) {
-				if (out === messages) out = messages.slice();
-				out[latestUser] = withNotice;
+				const cached = maskers.get(key);
+				if (cached) mask = cached;
+				else maskers.set(key, (mask = masker(active)));
 			}
+			const next = walk(message, (s) => {
+				const text = mask(s);
+				if (firstUse === -1 && !alreadyNotified && text.includes("⟦")) {
+					for (const [token] of text.matchAll(PLACEHOLDER)) {
+						const cutoff = known.get(token);
+						if (cutoff !== undefined && time >= cutoff) {
+							firstUse = index;
+							break;
+						}
+					}
+				}
+				return text;
+			});
+			if (next !== message) changed = true;
+			return next;
+		});
+		if (firstUse !== -1 && !alreadyNotified) {
+			// Keep the first use as the anchor on every replay, never the latest user message.
+			// If a tool result introduced it, do not split the provider's tool-result batch.
+			let at = firstUse;
+			while (messages[at]?.role === "toolResult") at++;
+			out.splice(at, 0, {
+				role: "developer",
+				attribution: "agent",
+				content: PRIVACY_NOTICE,
+				timestamp: messageTime(messages[firstUse]) ?? 0,
+			});
+			changed = true;
 		}
-		return out !== messages ? { messages: out } : undefined;
+		return changed ? { messages: out } : undefined;
 	});
 
 	// Compaction summaries bypass `context` and are covered only by OMP's native secrets layer,
