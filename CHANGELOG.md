@@ -4,6 +4,15 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.6] - 2026-12-21
+
+### 新特性 / Features
+- **隐私还原回执 / Privacy Restoration Receipts**：本地成功还原占位符的工具会在工具行显示回执，并在该轮 AI 回复下方汇总一次；状态不含原值、不随回复复制，也不发给模型。桌面和移动端在实时执行与历史记录中均可查看。 / Tools that successfully restore placeholders locally show a receipt on the tool row and once beneath that turn's AI reply. The status contains no private values, is excluded from copied replies, and is never sent to the model; desktop and mobile show it live and in history.
+
+### 修复与性能 / Fixes & Performance
+- **隐私上下文与压缩 / Privacy Context & Compaction**：工具参数中的占位符改为可逆还原，避免调用时被二次遮蔽；首次出现已知占位符时插入一条仅随请求发送的开发者说明，不改写用户消息，并在后续回放中保持位置。 / Placeholders in tool arguments now use reversible restoration to avoid second-pass masking, and a provider-only developer instruction is inserted once at the first known placeholder without rewriting user messages or shifting on replay.
+- **隐私刷新与会话保持 / Privacy Refresh & Session Continuity**：隐私配置刷新时，仅在尚未写入的会话能够继续时再重启进程，避免刷新期间丢失会话。 / Privacy refresh restarts a session only when its unwritten transcript can be resumed, preventing session loss during refresh.
+
 ## [v0.4.5] - 2026-12-20
 
 ### 新特性 / Features
