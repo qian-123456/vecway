@@ -721,7 +721,6 @@ function MarkdownBody({ text, remote }: { text: string; remote: boolean }) {
 const HEAD_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const HEAD_CONTINUABLE_BLOCK_RE = /^(?:\s|[-+*>|<]|\d+[.)]|\[|:)/;
 const HEAD_REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
-const EMPTY_HEAD_BLOCKS: readonly string[] = [];
 
 /**
  * Split a stable streaming `head` into discrete top-level markdown blocks so
@@ -756,7 +755,7 @@ export function splitHeadBlocks(head: string): string[] {
 			}
 			continue;
 		}
-		const masked = maskMathAmbiguousSpans(line);
+		const masked = line.includes("$$") ? maskMathAmbiguousSpans(line) : "";
 		if (math) {
 			if (masked.includes("$$")) math = false;
 			continue;
@@ -840,7 +839,7 @@ export const Markdown = React.memo(function Markdown({
 		setLinkMenu({ anchor: anchor ?? trigger, trigger, raw, label, kind, keyboard: !anchor });
 	};
 	const revealed = useRevealText(rawText, streaming);
-	const { headBlocks, tail } = useMemo(() => {
+	const { head, tail } = useMemo(() => {
 		// A visualize block must never move between segments (that would remount
 		// its iframe), so everything before the first one is the head and the
 		// block plus whatever follows stays in one tree, streaming or not.
@@ -848,14 +847,14 @@ export const Markdown = React.memo(function Markdown({
 		if (vizAt >= 0) {
 			const rest = revealed.slice(vizAt);
 			return {
-				headBlocks: splitHeadBlocks(revealed.slice(0, vizAt)),
+				head: revealed.slice(0, vizAt),
 				tail: streaming ? healStreamingMarkdown(rest) : rest,
 			};
 		}
-		if (!streaming) return { headBlocks: EMPTY_HEAD_BLOCKS, tail: revealed };
+		if (!streaming) return { head: "", tail: revealed };
 		const split = splitStableBlocks(revealed);
 		return {
-			headBlocks: splitHeadBlocks(split.head),
+			head: split.head,
 			tail: healStreamingMarkdown(split.tail),
 		};
 	}, [remote, streaming, revealed]);
@@ -866,6 +865,21 @@ export const Markdown = React.memo(function Markdown({
 			(s.settings as unknown as Record<string, unknown>).visualizeEnabled !==
 				false,
 	);
+	// Revealing the next few characters usually changes only the tail. Keep
+	// both the parsed boundaries and the React elements of the stable prefix.
+	const stableBlocks = useMemo(() => head ? splitHeadBlocks(head).map((block, index) => (
+		<MarkdownSegment
+			key={`head-${index}`}
+			text={block}
+			sessionId={sessionId}
+			cwd={cwd}
+			visualizeEnabled={visualizeEnabled}
+			streaming={false}
+			exportMode={exportMode}
+			remote={remote}
+			chatLinks={linkMenuEnabled}
+		/>
+	)) : null, [head, sessionId, cwd, visualizeEnabled, exportMode, remote, linkMenuEnabled]);
 	return (
 		<div
 			data-md-root
@@ -918,19 +932,7 @@ export const Markdown = React.memo(function Markdown({
 				"[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:rounded-none",
 			)}
 		>
-			{headBlocks.map((block, index) => (
-				<MarkdownSegment
-					key={`head-${index}`}
-					text={block}
-					sessionId={sessionId}
-					cwd={cwd}
-					visualizeEnabled={visualizeEnabled}
-					streaming={false}
-					exportMode={exportMode}
-					remote={remote}
-					chatLinks={linkMenuEnabled}
-				/>
-			))}
+			{stableBlocks}
 			<MarkdownSegment
 				key="tail"
 				text={tail}

@@ -114,9 +114,11 @@ export function healStreamingMarkdown(text: string): string {
 	let body = text;
 	// An unfinished `$$ … ` display formula renders as raw source: hold it back
 	// until its closer arrives.
-	const masked = maskMathAmbiguousSpans(body);
-	const dollars = masked.match(/\$\$/g)?.length ?? 0;
-	if (dollars % 2 === 1) body = body.slice(0, masked.lastIndexOf("$$"));
+	if (body.includes("$$")) {
+		const masked = maskMathAmbiguousSpans(body);
+		const dollars = masked.match(/\$\$/g)?.length ?? 0;
+		if (dollars % 2 === 1) body = body.slice(0, masked.lastIndexOf("$$"));
+	}
 
 	let split = 0;
 	const blank = /\n[ \t]*\n/g;
@@ -161,11 +163,12 @@ export function splitStableBlocks(text: string): { head: string; tail: string } 
 	let math = false;
 	let blockFirstLine = "";
 	let inBlank = false;
-	let pos = 0;
-	for (const raw of text.split("\n")) {
-		const lineStart = pos;
-		pos += raw.length + 1;
-		const line = raw.replace(/\r$/, "");
+	// Avoid allocating a full line array for each reveal frame.
+	for (let lineStart = 0, next = 0; lineStart < text.length; lineStart = next) {
+		const newline = text.indexOf("\n", lineStart);
+		const end = newline === -1 ? text.length : newline;
+		next = end + 1;
+		const line = text.slice(lineStart, end > lineStart && text[end - 1] === "\r" ? end - 1 : end);
 		const fenceMatch = FENCE_RE.exec(line);
 		if (fence) {
 			if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = "";
@@ -173,7 +176,7 @@ export function splitStableBlocks(text: string): { head: string; tail: string } 
 		}
 		// `$$` inside a code span (shell PID) must not open or close math:
 		// judge it on a same-length masked copy so every index stays valid.
-		const masked = maskMathAmbiguousSpans(line);
+		const masked = line.includes("$$") ? maskMathAmbiguousSpans(line) : "";
 		if (math) {
 			if (masked.includes("$$")) math = false;
 			continue;

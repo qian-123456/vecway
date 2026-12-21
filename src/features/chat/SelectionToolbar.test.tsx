@@ -626,6 +626,41 @@ describe("annotation typing & drag performance regressions", () => {
 	});
 });
 
+it.each(["before", "after", "both messages"])("anchors only selected content across a row boundary: %s", (edge) => {
+	const ref = createRef<HTMLDivElement>();
+	const { container } = render(
+		<div ref={ref}>
+			<div id="msg-first">Previous row</div>
+			<div id="msg-a-answer-part-1" data-message-item-id="a" data-answer-part="1">
+				<p><strong>Rendering, not the Rust process.</strong></p>
+			</div>
+			<div id="msg-next">Next row</div>
+			<SelectionToolbar sessionId="sess-1" containerRef={ref} />
+		</div>,
+	);
+	const previous = container.querySelector("#msg-first")!.firstChild as Text;
+	const bold = container.querySelector("strong")!.firstChild as Text;
+	const next = container.querySelector("#msg-next")!.firstChild!;
+	fireEvent.mouseDown(bold.parentElement!);
+	const range = document.createRange();
+	if (edge === "after") range.setStart(bold, 0);
+	else range.setStart(previous, edge === "before" ? previous.length : 0);
+	if (edge === "after") range.setEnd(next, 0);
+	else range.setEnd(bold, bold.length);
+	const selection = window.getSelection()!;
+	selection.removeAllRanges();
+	selection.addRange(range);
+	const copied = selection.toString();
+	fireEvent.mouseUp(bold.parentElement!);
+	expect(selection.toString()).toBe(copied);
+	fireEvent.click(screen.getByRole("button", { name: "批注" }));
+	fireEvent.click(screen.getByRole("button", { name: "确认批注" }));
+	const note = annsOf("sess-1")[0];
+	expect(note.text).toBe(copied);
+	if (edge === "both messages") expect(note.itemId).toBeUndefined();
+	else expect(note).toMatchObject({ itemId: "a", answerPart: 1, text: bold.data });
+});
+
 it("keeps the platform quote but anchors a streaming selection across inline code and paragraphs", () => {
 	const ref = createRef<HTMLDivElement>();
 	const { container } = render(

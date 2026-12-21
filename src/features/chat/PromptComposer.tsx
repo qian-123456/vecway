@@ -69,6 +69,7 @@ import {
 	type HighlightImageOpen,
 } from "./composerTextTokens";
 import { pickToolbarTier, TIER_TIGHT } from "./composerToolbar";
+import { fitComposerTextarea } from "../../components/fitComposerTextarea";
 import {
 	ContextPillBar,
 	WorkspacePickerPopover,
@@ -228,34 +229,7 @@ export function PromptComposer({
 	useEffect(() => {
 		const ta = taRef.current;
 		if (!ta) return;
-		const fit = () => {
-			const savedScrollTop = ta.scrollTop;
-			ta.style.height = "auto";
-			const minH = 26;
-			const maxH = 220;
-			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
-			const scrollable = ta.scrollHeight > maxH;
-			ta.style.height = `${nextH}px`;
-			ta.style.overflowX = "hidden";
-			ta.style.overflowY = scrollable ? "auto" : "hidden";
-			ta.scrollLeft = 0;
-			ta.scrollTop = scrollable ? savedScrollTop : 0;
-			if (backdropRef.current) {
-				backdropRef.current.style.height = `${nextH}px`;
-				const gutter = ta.offsetWidth - ta.clientWidth;
-				backdropRef.current.style.paddingRight = `calc(1rem + ${Math.max(gutter, 0)}px)`;
-				backdropRef.current.scrollTop = ta.scrollTop;
-			}
-		};
-		fit();
-		let lastWidth = ta.clientWidth;
-		const ro = new ResizeObserver(() => {
-			if (ta.clientWidth === lastWidth) return;
-			lastWidth = ta.clientWidth;
-			fit();
-		});
-		ro.observe(ta);
-		return () => ro.disconnect();
+		return fitComposerTextarea(ta, backdropRef, 220);
 	}, [text]);
 
 	// React 19 registers JSX `onWheel` as passive, so attach a native non-passive

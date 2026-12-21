@@ -815,31 +815,98 @@ pub async fn delete_session(
     crate::catalog::delete(&state, &session_id).await
 }
 
-fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
-    let list = val
-        .as_array()
-        .or_else(|| val.get("models").and_then(|v| v.as_array()))
-        .or_else(|| {
-            val.get("data").and_then(|v| {
-                v.as_array()
-                    .or_else(|| v.get("models").and_then(|m| m.as_array()))
-            })
+// Project the CLI's {models: [...]} directly: prices, selectors and other unused
+// fields can be larger than the catalog we actually send to the webview. Keep
+// individual fields lenient so a malformed capability never drops a good ID.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CatalogRow {
+    id: serde_json::Value,
+    model_id: serde_json::Value,
+    model: serde_json::Value,
+    provider: serde_json::Value,
+    provider_id: serde_json::Value,
+    name: serde_json::Value,
+    thinking: serde_json::Value,
+    context_window: serde_json::Value,
+    reasoning: serde_json::Value,
+    input: serde_json::Value,
+    compat: serde_json::Value,
+    request_model_id: serde_json::Value,
+}
+
+fn catalog_rows(stdout: &[u8]) -> Result<Vec<CatalogRow>, String> {
+    // Serde also accepts positional arrays for derived structs. Require maps
+    // here so a malformed row cannot become a selector by position alone.
+    struct Row(CatalogRow);
+    impl<'de> serde::Deserialize<'de> for Row {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct RowVisitor;
+            impl<'de> serde::de::Visitor<'de> for RowVisitor {
+                type Value = Row;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a model object")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Row, A::Error> {
+                    let fields = serde::de::value::MapAccessDeserializer::new(map);
+                    serde::Deserialize::deserialize(fields).map(Row)
+                }
+            }
+            d.deserialize_map(RowVisitor)
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        models: Vec<Row>,
+    }
+    if stdout.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        if let Ok(Catalog { models }) = serde_json::from_slice(stdout) {
+            return Ok(models.into_iter().map(|row| row.0).collect());
+        }
+    }
+    // Also accept legacy envelopes and lists containing non-object rows.
+    let mut val: serde_json::Value =
+        serde_json::from_slice(stdout).map_err(|_| "MODEL_CATALOG_INVALID_JSON".to_string())?;
+    let list = if val.is_array() {
+        val.as_array_mut()
+    } else if val.get("models").is_some_and(serde_json::Value::is_array) {
+        val["models"].as_array_mut()
+    } else {
+        val.get_mut("data").and_then(|data| {
+            if data.is_array() {
+                data.as_array_mut()
+            } else {
+                data.get_mut("models")?.as_array_mut()
+            }
         })
-        .ok_or_else(|| "MODEL_CATALOG_INVALID_SHAPE".to_string())?;
+    }
+    .ok_or_else(|| "MODEL_CATALOG_INVALID_SHAPE".to_string())?;
+    Ok(list
+        .drain(..)
+        .map(|row| {
+            serde_json::from_value::<Row>(row)
+                .map(|r| r.0)
+                .unwrap_or_default()
+        })
+        .collect())
+}
+
+fn catalog_field(value: &serde_json::Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn decode_model_catalog(stdout: &[u8]) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
+    let mut list = catalog_rows(stdout)?;
 
     let mut seen = std::collections::HashSet::with_capacity(list.len());
     let mut models = Vec::with_capacity(list.len());
-    for (index, item) in list.iter().enumerate() {
-        let field = |key: &str| {
-            item.get(key)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        };
-        let id = field("id")
-            .or_else(|| field("modelId"))
-            .or_else(|| field("model"));
-        let provider = field("provider").or_else(|| field("providerId"));
+    for (index, item) in list.iter_mut().enumerate() {
+        let id = catalog_field(&item.id)
+            .or_else(|| catalog_field(&item.model_id))
+            .or_else(|| catalog_field(&item.model));
+        let provider = catalog_field(&item.provider).or_else(|| catalog_field(&item.provider_id));
         let (Some(id), Some(provider)) = (id, provider) else {
             eprintln!(
                 "Warning: skipping OMP model catalog row {index}: missing or invalid id/provider"
@@ -852,66 +919,62 @@ fn parse_models_value(val: &serde_json::Value) -> Result<Vec<Model>, String> {
         // `thinking` is a flat array in `omp models --json`, but an object
         // {mode, efforts:[…], defaultLevel, …} in models.db model_cache and
         // get_state snapshots. Accept both.
-        let thinking = item
-            .get("thinking")
-            .and_then(|v| {
-                v.as_array()
-                    .or_else(|| v.get("efforts").and_then(|e| e.as_array()))
-            })
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| e.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let context_window = item
-            .get("contextWindow")
-            .and_then(|v| v.as_u64())
-            .filter(|w| *w > 0);
-        let reasoning = item.get("reasoning").and_then(|v| v.as_bool());
+        let routed = item
+            .thinking
+            .get("effortRouting")
+            .is_some_and(serde_json::Value::is_object);
+        let efforts = match item.thinking.take() {
+            serde_json::Value::Object(mut thinking) => thinking.remove("efforts"),
+            value => Some(value),
+        };
+        let thinking = match efforts {
+            Some(serde_json::Value::Array(levels)) => levels
+                .into_iter()
+                .filter_map(|level| match level {
+                    serde_json::Value::String(level) => Some(level),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let context_window = item.context_window.as_u64().filter(|w| *w > 0);
+        let reasoning = item.reasoning.as_bool();
         // OMP JSON lists declared modalities, but a compatibility override can strip images.
-        let strips_images = item
-            .get("compat")
-            .and_then(|compat| compat.get("stripImageInput"))
-            .and_then(|v| v.as_bool())
-            == Some(true);
+        let strips_images =
+            item.compat.get("stripImageInput").and_then(|v| v.as_bool()) == Some(true);
         let image_input = if strips_images {
             Some(false)
         } else {
-            item.get("input")
-                .and_then(|v| v.as_array())
-                .and_then(|input| {
-                    input.iter().try_fold(false, |image, kind| {
-                        kind.as_str().map(|kind| image || kind == "image")
-                    })
+            item.input.as_array().and_then(|input| {
+                input.iter().try_fold(false, |image, kind| {
+                    kind.as_str().map(|kind| image || kind == "image")
                 })
+            })
         };
         models.push(Model {
             provider: provider.to_string(),
             id: id.to_string(),
-            name: field("name").map_or_else(|| format!("{provider}/{id}"), str::to_owned),
+            name: match item.name.take() {
+                serde_json::Value::String(name) if !name.trim().is_empty() => {
+                    if name.trim() == name {
+                        name
+                    } else {
+                        name.trim().to_owned()
+                    }
+                }
+                _ => format!("{provider}/{id}"),
+            },
             thinking,
             context_window,
             reasoning,
             image_input,
             image_review_blocked: strips_images
-                || item
-                    .pointer("/thinking/effortRouting")
-                    .is_some_and(|v| v.is_object())
-                || item
-                    .get("requestModelId")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| v != id),
+                || routed
+                || item.request_model_id.as_str().is_some_and(|v| v != id),
         });
     }
-    Ok(models)
-}
-
-fn decode_model_catalog(stdout: &[u8]) -> Result<crate::contracts::ModelCatalogSnapshot, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(stdout).map_err(|_| "MODEL_CATALOG_INVALID_JSON".to_string())?;
     Ok(crate::contracts::ModelCatalogSnapshot {
-        models: parse_models_value(&value)?,
+        models,
         source: "cli",
         completeness: "unverified",
         warnings: Vec::new(),
@@ -1248,7 +1311,9 @@ mod tests {
                 { "provider": "openai", "id": "gpt-4o" }
             ]
         });
-        let out = parse_models_value(&val).unwrap();
+        let out = decode_model_catalog(val.to_string().as_bytes())
+            .unwrap()
+            .models;
 
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].provider, "anthropic");
@@ -1265,7 +1330,9 @@ mod tests {
             { "provider": "anthropic", "id": "claude-3-7-sonnet", "name": "Claude 3.7 Sonnet" },
             { "provider": "anthropic", "id": "claude-3-7-sonnet", "name": "Duplicate" }
         ]);
-        let out = parse_models_value(&val).unwrap();
+        let out = decode_model_catalog(val.to_string().as_bytes())
+            .unwrap()
+            .models;
 
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "Claude 3.7 Sonnet");
@@ -1287,7 +1354,9 @@ mod tests {
             { "provider": "anthropic", "id": "claude", "thinking": ["low", "high"] },
             { "provider": "x", "id": "no-thinking" }
         ]);
-        let out = parse_models_value(&val).unwrap();
+        let out = decode_model_catalog(val.to_string().as_bytes())
+            .unwrap()
+            .models;
 
         assert_eq!(out[0].thinking, vec!["medium", "high", "max"]);
         assert_eq!(out[1].thinking, vec!["low", "high"]);
@@ -1320,6 +1389,39 @@ mod tests {
             .collect();
         assert_eq!(models, [("p", "first"), ("q", "last")]);
         assert_eq!(partial.completeness, "unverified");
+    }
+
+    #[test]
+    fn model_catalog_preserves_aliases_and_capabilities_across_envelopes() {
+        let rows = r#"[{"providerId":" q ","id":" ","model":" m ","name":" M ",
+            "thinking":{"efforts":[null,"high"],"effortRouting":{}},"cost":{"ignored":42},
+            "reasoning":true,"contextWindow":1024},{"provider":"q","id":"m"}]"#;
+        for payload in [
+            format!(r#"{{"models":{rows}}}"#),
+            format!(r#"{{"data":{rows}}}"#),
+            format!(r#"{{"data":{{"models":{rows}}}}}"#),
+        ] {
+            let models = decode_model_catalog(payload.as_bytes()).unwrap().models;
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].name, "M");
+            assert_eq!(models[0].thinking, ["high"]);
+            assert_eq!(models[0].reasoning, Some(true));
+            assert_eq!(models[0].context_window, Some(1024));
+            assert!(models[0].image_review_blocked);
+        }
+    }
+
+    #[test]
+    fn model_catalog_does_not_accept_positional_arrays_as_objects() {
+        for payload in [
+            r#"{"models":[["id",null,null,"provider"]]}"#,
+            r#"[[{"id":"id","provider":"provider"}]]"#,
+        ] {
+            assert!(decode_model_catalog(payload.as_bytes())
+                .unwrap()
+                .models
+                .is_empty());
+        }
     }
 
     #[test]

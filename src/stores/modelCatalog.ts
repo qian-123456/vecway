@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { create } from "zustand";
 import type { Model, ModelCatalogWarning } from "../lib/contracts";
 import { listModels, ompModelsContextWindowOverrides, ompModelsSetContextWindows } from "../lib/ipc";
@@ -58,6 +57,14 @@ function writeCachedModels(models: Model[], key = CACHE_KEY): void {
 
 const modelKey = (model: Model) => `${model.provider}\0${model.id}`;
 
+function sameModel(a: Model, b: Model): boolean {
+	return a.provider === b.provider && a.id === b.id && a.name === b.name
+		&& a.contextWindow === b.contextWindow && a.reasoning === b.reasoning
+		&& a.imageInput === b.imageInput && a.imageReviewBlocked === b.imageReviewBlocked
+		&& (a.thinking === b.thinking || (a.thinking?.length === b.thinking?.length
+			&& a.thinking?.every((level, i) => level === b.thinking?.[i]) === true));
+}
+
 interface ModelCatalogState {
 	/** Most recent successful CLI result; stale results are retained for context only. */
 	models: Model[] | null;
@@ -99,16 +106,26 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 		set({ loading: true });
 		const publish = async (list: Model[], warnings: ModelCatalogWarning[]): Promise<boolean> => {
 			if (current !== generation) return false;
-			const keys = new Set(list.map(modelKey));
+			// The CLI returns a new object graph on every read. Keep the existing
+			// snapshot and derived picker options when even the metadata is identical.
 			const baseline = get().models;
-			const previous = new Map((baseline ?? []).map((model) => [modelKey(model), model]));
-			const unavailable = new Map(get().unavailable.map((model) => [modelKey(model), model]));
-			for (const [key, model] of previous) {
-				if (!keys.has(key)) unavailable.set(key, model);
+			if (baseline && get().status === "unverified" && baseline.length === list.length
+				&& list.every((model, i) => sameModel(model, baseline[i]!))) {
+				set({ warnings });
+				return true;
 			}
-			for (const key of keys) unavailable.delete(key);
+			const previous = new Map<string, Model>();
+			if (baseline) for (const model of baseline) previous.set(modelKey(model), model);
+			const unavailable = new Map<string, Model>();
+			for (const model of get().unavailable) unavailable.set(modelKey(model), model);
+			let added = false;
+			for (const model of list) {
+				const key = modelKey(model);
+				if (!previous.delete(key)) added = true;
+				unavailable.delete(key);
+			}
+			for (const [key, model] of previous) unavailable.set(key, model);
 			const missing = [...unavailable.values()];
-			const added = [...keys].some((key) => !previous.has(key));
 			// A manual refresh or a normal reread can discover an external provider
 			// change. Sync existing processes before exposing the new selectors.
 			if (added && invalidateProviders === undefined && (baseline !== null || online)) {
@@ -149,8 +166,10 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 							if (current !== generation) return;
 							// This read is for metadata only. A second discovery pass
 							// must not override the membership or diagnostics just published.
-							const resolved = new Map((await listModels()).models.map((m) => [modelKey(m), m]));
+							const result = await listModels();
 							if (current !== generation) return;
+							const resolved = new Map<string, Model>();
+							for (const model of result.models) resolved.set(modelKey(model), model);
 							const models = list.map((m) => resolved.get(modelKey(m)) ?? m);
 							set({ models });
 							writeCachedModels(models);
@@ -190,8 +209,17 @@ export const useModelCatalog = create<ModelCatalogState>((set, get) => {
 	};
 });
 
+// A single immutable catalog can feed many mounted composers and settings rows.
+const optionsByCatalog = new WeakMap<Model[], ModelOption[]>();
+
 /** Catalog as picker options; null until the first load. */
 export function useModelOptions(): ModelOption[] | null {
 	const models = useModelCatalog((s) => s.models);
-	return useMemo(() => (models ? parseModels(models) : null), [models]);
+	if (!models) return null;
+	let options = optionsByCatalog.get(models);
+	if (!options) {
+		options = parseModels(models);
+		optionsByCatalog.set(models, options);
+	}
+	return options;
 }

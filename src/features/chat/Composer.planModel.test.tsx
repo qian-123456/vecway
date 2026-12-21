@@ -45,6 +45,8 @@ const h = vi.hoisted(() => ({
 	materialize: vi.fn(async (_id: string) => "never"),
 	sessionSnapshot: vi.fn(async () => ({}) as Record<string, unknown>),
 	catalogOverride: null as ModelOption[] | null,
+	catalogStatus: "unverified",
+	refresh: vi.fn(async () => {}),
 }));
 
 vi.mock("../../lib/ipc", async (importOriginal) => {
@@ -84,7 +86,7 @@ vi.mock("../../lib/events", async (importOriginal) => {
 vi.mock("../../stores/modelCatalog", () => ({
 	useModelOptions: () => h.catalogOverride ?? MODELS,
 	useModelCatalog: Object.assign(vi.fn(() => h.catalogOverride ?? MODELS), {
-		getState: () => ({ models: h.catalogOverride ?? MODELS, refresh: () => Promise.resolve() }),
+		getState: () => ({ models: h.catalogOverride ?? MODELS, status: h.catalogStatus, refresh: h.refresh }),
 	}),
 }));
 vi.mock("../../components/ModelSelect", () => ({
@@ -162,6 +164,8 @@ beforeEach(() => {
 	h.sessionSnapshot.mockReset();
 	h.sessionSnapshot.mockImplementation(async () => ({}));
 	h.catalogOverride = null;
+	h.catalogStatus = "unverified";
+	h.refresh.mockClear();
 	useComposer.setState({ drafts: {}, annotations: {}, images: {}, files: {}, history: [] });
 	useLive.setState({ sessions: {} });
 	useSessions.setState({ sessions: {} } as never);
@@ -171,6 +175,17 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	document.body.innerHTML = "";
+});
+
+it("bootstraps stale model metadata but does not rediscover the catalog on each session switch", () => {
+	h.catalogStatus = "stale";
+	setSessions({ [S1]: live("model-a"), [S2]: live("model-b") });
+	const { rerender } = render(<Composer sessionId={S1} />);
+	expect(h.refresh).toHaveBeenCalledWith("if-stale");
+	h.catalogStatus = "unverified";
+	rerender(<Composer sessionId={S2} />);
+	setSessions({ [S2]: { ...emptySessionLive(), alive: false } });
+	expect(h.refresh).toHaveBeenCalledOnce();
 });
 
 it("opens and closes the speed picker on successive clicks of the toolbar indicator", async () => {

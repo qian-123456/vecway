@@ -129,6 +129,7 @@ import {
 import { resolveModelCapabilities } from "../../components/modelSelectLogic";
 import { scrollBehavior } from "../../lib/motion";
 import { pickToolbarTier, TIER_FULL, TIER_TIGHT } from "./composerToolbar";
+import { fitComposerTextarea } from "../../components/fitComposerTextarea";
 import {
 	buildSlashSections,
 	buildSubcommandItems,
@@ -1320,9 +1321,10 @@ export function Composer({
 		}
 	};
 
-	// Preload models regardless of session alive state
+	// Bootstrap once, even before a session is live. Opening the picker checks
+	// freshness; switching sessions or restarting a process isn't a catalog change.
 	useEffect(() => {
-		void loadModels();
+		if (useModelCatalog.getState().status !== "unverified") void loadModels();
 	}, [sessionId, live?.alive]);
 
 	// Reset aborting state once streaming stops
@@ -1337,38 +1339,8 @@ export function Composer({
 	useLayoutEffect(() => {
 		const ta = taRef.current;
 		if (!ta) return;
-		const fit = () => {
-			const savedScrollTop = ta.scrollTop;
-			ta.style.height = "auto";
-			const minH = 26;
-			const maxH = isCollapsed ? (compact ? 48 : 56) : (compact ? 140 : 220);
-			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
-			const scrollable = ta.scrollHeight > maxH;
-			ta.style.height = `${nextH}px`;
-			ta.style.overflowX = "hidden";
-			ta.style.overflowY = scrollable ? "auto" : "hidden";
-			// Only preserve scroll position when the textarea actually overflows maxH;
-			// otherwise lock scrollTop/scrollLeft to 0 so placeholder/short drafts never slide.
-			ta.scrollLeft = 0;
-			ta.scrollTop = scrollable ? savedScrollTop : 0;
-			if (backdropRef.current) {
-				backdropRef.current.style.height = `${nextH}px`;
-				// Mirror the textarea's scrollbar gutter so both wrap at the same width.
-				const gutter = ta.offsetWidth - ta.clientWidth;
-				backdropRef.current.style.paddingRight = `calc(1rem + ${Math.max(gutter, 0)}px)`;
-				backdropRef.current.scrollTop = ta.scrollTop;
-			}
-		};
-		fit();
-		// Width changes (window resize, side panel) re-wrap the text without touching it.
-		let lastWidth = ta.clientWidth;
-		const ro = new ResizeObserver(() => {
-			if (ta.clientWidth === lastWidth) return;
-			lastWidth = ta.clientWidth;
-			fit();
-		});
-		ro.observe(ta);
-		return () => ro.disconnect();
+		const maxHeight = isCollapsed ? (compact ? 48 : 56) : (compact ? 140 : 220);
+		return fitComposerTextarea(ta, backdropRef, maxHeight);
 	}, [text, compact, chipIndent, hasInlineTokens, isCollapsed]);
 
 	// React 19 registers JSX `onWheel` as passive, so attach a native non-passive

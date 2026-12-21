@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { listModels } from "../../lib/ipc";
+import { useModelCatalog } from "../../stores/modelCatalog";
 import { applyContextWindowsOnSave, planContextWindows } from "./contextWindowOnSave";
 import { isExplicitServiceModel, SERVICE_PURPOSES, serviceApiSupportsKind } from "./presets";
 
@@ -16,6 +17,12 @@ it("only reads the catalog when a chat model still needs a context window", asyn
   source: "cli", completeness: "unverified",
  });
  expect(await applyContextWindowsOnSave(null, { models: [image, "chat"] })).toEqual({ config: fixed, count: 1 });
+ expect(await applyContextWindowsOnSave(null, { models: ["chat"] })).toEqual({ config: { models: [chat] }, count: 1 });
+ expect(listModels).toHaveBeenCalledOnce();
+ vi.mocked(listModels).mockRejectedValueOnce(new Error("offline"));
+ await useModelCatalog.getState().refresh();
+ vi.mocked(listModels).mockRejectedValueOnce(new Error("still offline"));
+ expect(await applyContextWindowsOnSave(null, { models: ["chat"] })).toEqual({ config: { models: ["chat"] }, count: 0 });
 });
 it("never auto-fills non-chat rows in a mixed provider", () => {
  const result = planContextWindows(null, { models: [

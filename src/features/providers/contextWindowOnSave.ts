@@ -1,6 +1,6 @@
 import type { Model, ModelEntry, ModelSpec } from "../../lib/contracts";
 import { confirmDialog } from "../../lib/dialogs";
-import { listModels } from "../../lib/ipc";
+import { useModelCatalog } from "../../stores/modelCatalog";
 import { tNow } from "../../stores/language";
 import {
 	catalogWindowFor,
@@ -96,8 +96,14 @@ export async function applyContextWindowsOnSave<T extends ProviderModels>(
 		const spec = modelEntrySpec(entry);
 		return spec.contextWindow == null && !isExplicitServiceModel(spec) && !pickRule(rules, spec.id);
 	});
-	// Catalog lookup is optional and only fills gaps left by explicit windows and rules.
-	const catalog = needsCatalog ? (await listModels().catch(() => null))?.models ?? [] : [];
+	// Reuse a recent CLI result or join discovery already started by settings.
+	// A failed refresh leaves reference-only rows, never defaults for new models.
+	let catalog: Model[] = [];
+	if (needsCatalog) {
+		await useModelCatalog.getState().refresh("if-stale");
+		const { models, status, loading } = useModelCatalog.getState();
+		if (status === "unverified" && !loading && models) catalog = models;
+	}
 	const plan = planContextWindows(before, after, rules, catalog);
 	const windows = new Map(plan.fills);
 	if (plan.conflicts.length > 0) {

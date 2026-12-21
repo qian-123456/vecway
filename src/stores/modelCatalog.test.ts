@@ -171,6 +171,26 @@ describe("useModelCatalog", () => {
 		}
 	});
 
+	it("reuses unchanged snapshots but publishes metadata changes and rechecks context rules", async () => {
+		const store = await loadStore();
+		const revised = { ...OPUS, thinking: ["low"], imageInput: false, imageReviewBlocked: true };
+		listModels.mockResolvedValueOnce([OPUS]).mockResolvedValueOnce([{ ...OPUS, thinking: ["high"] }])
+			.mockResolvedValueOnce([revised]);
+		await store.getState().refresh();
+		const original = store.getState().models;
+		const writes = vi.spyOn(localStorage, "setItem");
+		storage["ompws.providerContextWindows.v1"] = JSON.stringify({ anthropic: 64000 });
+		readOverrides.mockResolvedValue([{ providerId: "anthropic", modelId: "opus", contextWindow: 200000 }]);
+		await store.getState().refresh();
+		expect(store.getState().models).toBe(original);
+		expect(writes).not.toHaveBeenCalled();
+		expect(readOverrides).toHaveBeenCalledOnce();
+		await store.getState().refreshOnline();
+		expect(store.getState().models).toEqual([revised]);
+		expect(JSON.parse(storage[KEY])).toEqual([revised]);
+		expect(markLiveSessionsStale).not.toHaveBeenCalled();
+	});
+
 	it("bypasses a fresh result for provider changes and retries a failed read on the next open", async () => {
 		const store = await loadStore();
 		listModels.mockResolvedValueOnce([OPUS]).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([HAIKU]);

@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { ArrowUp, ChevronDown, ChevronUp, Loader2, MoreHorizontal, Plus } from "lucide-react";
 import { FloatingLayer } from "../../components/FloatingLayer";
+import { fitComposerTextarea } from "../../components/fitComposerTextarea";
 import { ModelMenuContent } from "../../components/ModelSelect";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { PhoneCameraDialog } from "../../components/PhoneCameraDialog";
@@ -220,31 +221,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 	useEffect(() => {
 		const ta = textareaRef.current;
 		if (!ta) return;
-		const fit = () => {
-			const savedScrollTop = ta.scrollTop;
-			ta.style.height = "auto";
-			const minH = 26;
-			const maxH = collapsed ? 48 : 140;
-			const nextH = Math.min(Math.max(ta.scrollHeight, minH), maxH);
-			ta.style.height = `${nextH}px`;
-			ta.style.overflowY = ta.scrollHeight > maxH ? "auto" : "hidden";
-			ta.scrollTop = savedScrollTop;
-			if (backdropRef.current) {
-				backdropRef.current.style.height = `${nextH}px`;
-				const gutter = ta.offsetWidth - ta.clientWidth;
-				backdropRef.current.style.paddingRight = `calc(1rem + ${Math.max(gutter, 0)}px)`;
-				backdropRef.current.scrollTop = ta.scrollTop;
-			}
-		};
-		fit();
-		let lastWidth = ta.clientWidth;
-		const ro = new ResizeObserver(() => {
-			if (ta.clientWidth === lastWidth) return;
-			lastWidth = ta.clientWidth;
-			fit();
-		});
-		ro.observe(ta);
-		return () => ro.disconnect();
+		return fitComposerTextarea(ta, backdropRef, collapsed ? 48 : 140);
 	}, [question, collapsed]);
 
 	const selectionRef = useRef({ start: 0, end: 0 });

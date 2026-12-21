@@ -52,6 +52,38 @@ function isSelectionInsideContainer(s: Selection | null, container: HTMLElement 
 	return true;
 }
 
+const MESSAGE_SELECTOR = '[data-message-item-id], [id^="msg-"]';
+
+// A paragraph selection can include the empty end of the previous virtual
+// row or the start of the next. Narrow only our copy, never the native range.
+function selectedMessage(range: Range): HTMLElement | null {
+	const common = range.commonAncestorContainer;
+	const root = (common instanceof Element ? common : common.parentElement)?.closest<HTMLElement>(MESSAGE_SELECTOR);
+	if (root && root.id !== "msg-live") return root;
+	const walker = document.createTreeWalker(common, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+		acceptNode(node) {
+			if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+			return node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+		},
+	});
+	let message: HTMLElement | null = null;
+	let first: Text | undefined;
+	let last: Text | undefined;
+	for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+		const start = node === range.startContainer ? range.startOffset : 0;
+		const end = node === range.endContainer ? range.endOffset : node.length;
+		if (!node.data.slice(start, end).trim()) continue;
+		const owner = node.parentElement?.closest<HTMLElement>(MESSAGE_SELECTOR);
+		if (!owner || (message && message !== owner)) return null;
+		message = owner;
+		first ??= node;
+		last = node;
+	}
+	if (first && first !== range.startContainer) range.setStart(first, 0);
+	if (last && last !== range.endContainer) range.setEnd(last, last.length);
+	return message;
+}
+
 interface Sel {
 	text: string;
 	anchorText?: string;
@@ -387,11 +419,12 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 				if (selRef.current) dismiss("stage");
 				return;
 			}
-			const range = s.getRangeAt(0);
+			const range = s.getRangeAt(0).cloneRange();
 			if (!container.contains(range.commonAncestorContainer)) {
 				if (selRef.current) dismiss("stage");
 				return;
 			}
+			const msgEl = docFile ? null : selectedMessage(range);
 			const rect = range.getBoundingClientRect();
 			const node = range.commonAncestorContainer;
 			const anchorEl = node instanceof Element ? node : node.parentElement;
@@ -399,7 +432,6 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 				if (selRef.current) dismiss("stage");
 				return;
 			}
-			const msgEl = anchorEl?.closest<HTMLElement>('[data-message-item-id], [id^="msg-"]');
 			const rawItemId = msgEl?.dataset.messageItemId ?? (msgEl?.id.startsWith("msg-") ? msgEl.id.slice(4) : undefined);
 			const itemId = rawItemId && rawItemId !== "live" && rawItemId !== "live-answer" ? rawItemId : undefined;
 			const answerPart = msgEl?.dataset.answerPart === undefined ? undefined : Number(msgEl.dataset.answerPart);
@@ -421,7 +453,7 @@ export const SelectionToolbar = memo(function SelectionToolbar({
 					occurrence = quoteOccurrence(full, anchorText ?? text, start);
 				}
 			}
-			setSel({ text, anchorText, itemId, answerPart, annotationTurnId, label, occurrence, rect, range: range.cloneRange() });
+			setSel({ text, anchorText, itemId, answerPart, annotationTurnId, label, occurrence, rect, range });
 		};
 		const onDown = (e: MouseEvent) => {
 			if (e.target instanceof Element && e.target.closest(LIGHTBOX_SELECTOR)) return;
