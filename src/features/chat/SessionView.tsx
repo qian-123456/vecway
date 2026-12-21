@@ -415,10 +415,10 @@ export function SessionView({
 							ask.route && !canUseAside
 								? centered
 									? "mx-auto w-full max-w-[780px] shrink-0 px-6"
-									: "mx-auto w-full shrink-0 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
+									: "mx-auto w-full max-w-3xl shrink-0"
 								: centered
 									? "mx-auto max-h-[min(56vh,520px)] w-full max-w-[780px] shrink-0 overflow-y-auto px-6"
-									: "mx-auto max-h-[min(56vh,520px)] w-full shrink-0 overflow-y-auto @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
+									: "mx-auto max-h-[min(56vh,520px)] w-full max-w-3xl shrink-0 overflow-y-auto"
 						}
 					>
 						{otherPendingUi.length > 0 && (
@@ -467,7 +467,7 @@ export function SessionView({
 
 					<div className={centered
 						? "mx-auto w-full max-w-[780px] shrink-0 px-6"
-						: "mx-auto w-full shrink-0 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"}
+						: "mx-auto w-full max-w-3xl shrink-0"}
 					>
 						{/* Queued messages are grey "排队中" bubbles in the thread (QueuedBubbles).
 						    Post-turn manual bar: edit/merge/reorder; with auto-send on the queue is

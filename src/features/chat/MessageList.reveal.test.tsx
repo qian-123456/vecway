@@ -4,7 +4,7 @@
  * exactly once, only after the session's transcript has loaded, and flashes
  * the matched message's turn.
  */
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptItem } from "../../lib/contracts";
@@ -132,12 +132,13 @@ describe("trace target outside persisted rows", () => {
 		expect(useLive.getState().sessions.s1.scrollRequest).toBeNull();
 	});
 
-	it("keeps a missing target pending and retries when its optimistic message mounts", () => {
+	it("keeps a pending jump through sideways scrolling until its optimistic message mounts", () => {
 		useLive.setState({ sessions: { s1: {
 			...emptySessionLive(), items: transcript(),
 			scrollRequest: { itemId: "later-target", timestamp: 2 },
 		} } });
 		const { container } = render(ui(false));
+		fireEvent.wheel(container.querySelector("[data-reading-session]")!, { deltaX: 90, deltaY: -2 });
 		expect(useLive.getState().sessions.s1.scrollRequest?.itemId).toBe("later-target");
 		act(() => {
 			useLive.setState((state) => ({ sessions: { ...state.sessions, s1: {

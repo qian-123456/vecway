@@ -669,6 +669,33 @@ describe("MessageList streaming scroll stability", () => {
 		}
 	});
 
+	it("restores a live first reply before history arrives without a late jump to the beginning", () => {
+		vi.useFakeTimers();
+		const sid = "live-first-reopen";
+		const el = document.createElement("div");
+		document.body.append(el);
+		attachScrollMetrics(el, { scrollHeight: 2989, clientHeight: 600, initialScrollTop: 2389 });
+		el.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+		let answerTop = 8;
+		const rect = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			return this.id === "msg-live-answer" ? new DOMRect(0, answerTop - el.scrollTop, 800, 2900) : rect.call(this);
+		});
+		useLive.setState({ sessions: { [sid]: {
+			...emptySessionLive(), alive: true, streaming: true,
+			streamingMessage: { role: "assistant", content: [{ type: "text", text: "Active reply" }] },
+			tailScrollAnchor: { atBottom: false, distanceFromBottom: 2332,
+				point: { messageId: "msg-live-answer", rowKey: null, top: -49, dy: 0 } },
+		} } });
+		render(<MessageList sessionId={sid} scrollRef={{ current: el }} isLoadingTranscript />, { container: el });
+		expect(el.querySelector("#msg-live-answer")!.getBoundingClientRect().top).toBe(-49);
+		act(() => {
+			answerTop += 80;
+			useLive.getState().setItems(sid, [makeItem({ id: "q", kind: "user", text: "Question" })], 1);
+		});
+		expect(el.querySelector("#msg-live-answer")!.getBoundingClientRect().top).toBe(-49);
+	});
+
 	it("clears the previous bookmark at the actual bottom even before follow mode resumes", () => {
 		vi.useFakeTimers();
 		const sid = "back-at-bottom";

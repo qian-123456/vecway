@@ -576,7 +576,7 @@ function NewSideChat({ parentId, tabId }: { parentId: string; tabId: string }) {
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{pendingQuestion ? (
-					<div className="relative mx-auto w-full px-3 py-1 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl">
+					<div className="relative mx-auto w-full max-w-3xl px-3 py-1">
 						<div className="py-1">
 							<UserRow
 								sessionId={tabId}

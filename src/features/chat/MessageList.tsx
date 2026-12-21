@@ -263,13 +263,9 @@ function persistedSegmentClocks(
 const asObj = (v: unknown): Record<string, unknown> =>
 	typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
 
-/**
- * Row padding that clears the ChatTrace gutter. The dash strip sits at the
- * pane's left edge (≈28px), so the narrow layout uses an equal 2rem inset on
- * both sides; once the column is centered with side margins the padding is
- * the regular symmetric one.
- */
-const TRACE_GUTTER_PAD = "px-8 @min-[864px]:px-3";
+// Keep the trace rail clear at every width. The column adds back the extra
+// 1.25rem per side so wide answers still align with the composer's px-3.
+const TRACE_GUTTER_PAD = "px-8";
 
 /** 20px-square ghost icon button, matching the AnswerFooter actions. */
 const USER_ACTION_BTN =
@@ -3352,13 +3348,11 @@ export function MessageList({
 			const curItems = rawItemsRef.current;
 			const cache = v.measurementsCache;
 			if (curRows.length < 3 || cache.length < curRows.length) return;
-			const rowSpans = curRows.map((_, i) => ({
-				start: cache[i].start,
-				end: cache[i].end,
-			}));
+			// The virtualizer already owns the spans. Only a stale trailing
+			// range needs slicing; never clone every row on an idle scroll.
 			const plan = planWindowTrim({
 				rows: curRows,
-				rowSpans,
+				rowSpans: cache.length === curRows.length ? cache : cache.slice(0, curRows.length),
 				totalHeightPx: v.getTotalSize(),
 				scrollTop: el.scrollTop,
 				clientHeight: el.clientHeight || DEFAULT_VIEWPORT_PX,
@@ -3658,6 +3652,8 @@ export function MessageList({
 			followRef.current = detach(followRef.current);
 		};
 		const onWheel = (e: WheelEvent) => {
+			// Sideways scrolling inside a table/code block isn't navigation.
+			if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
 			markInput();
 			if (e.deltaY < 0 && canDetachByGesture(el, e.deltaX, e.deltaY)) gestureDetach();
 		};
@@ -3854,7 +3850,6 @@ export function MessageList({
 		if (!el || !target) return;
 		observedViewportHeightRef.current = el.clientHeight;
 		let prevWidth = Math.round(target.clientWidth);
-		let prevWide = el.clientWidth >= 864;
 		let blankVerifyTimer = 0;
 		const ro = new ResizeObserver(() => {
 			const el2 = scrollRef.current;
@@ -3866,7 +3861,6 @@ export function MessageList({
 			if (height > 0) observedViewportHeightRef.current = height;
 			if (el2 && v && paneReadingRef.current) {
 				prevWidth = Math.round(target.clientWidth);
-				prevWide = el2.clientWidth >= 864;
 				clearTimeout(blankVerifyTimer);
 				settlePaneReading();
 				captureLiveViewport();
@@ -3874,10 +3868,8 @@ export function MessageList({
 			}
 			if (el2 && v) {
 				const nextWidth = Math.round(target.clientWidth);
-				const nextWide = el2.clientWidth >= 864;
-				if (hasWidthLayoutChanged(prevWidth, nextWidth, prevWide, nextWide)) {
+				if (hasWidthLayoutChanged(prevWidth, nextWidth)) {
 					prevWidth = nextWidth;
-					prevWide = nextWide;
 					blankHealCountRef.current = 0;
 					syncVirtualizerRect(v, el2);
 					if (shouldFollow(followRef.current)) {
@@ -4312,7 +4304,9 @@ export function MessageList({
 			tailChanged ||
 			now < recentTailFollowUntilRef.current;
 
-		const restoreSnap = !shouldFollow(followRef.current) && rows.length > 0
+		// A reopened first turn can already fill the viewport before its first
+		// history row arrives. Restore mounted live text before the first paint.
+		const restoreSnap = !shouldFollow(followRef.current) && (rows.length > 0 || liveVisible)
 			? pendingRestoreAnchorRef.current ?? (isPreviewSwap ? previewViewportRef.current : null)
 			: null;
 
@@ -4340,6 +4334,8 @@ export function MessageList({
 			const { position } = restoreSnap;
 			const target = restoreSnap === restoring ? restoreTarget : resolveBookmark(restoreSnap, rows, rowIndexByKey);
 			const exactTop = target && bookmarkTop(el, target.point, restoreSnap.context, restoreSnap.inset);
+			// A live-only viewport has no reliable fallback for a missing history target.
+			if (!rows.length && exactTop === undefined) return;
 			const row = target?.index !== undefined ? virtualizer.measurementsCache[target.index] : undefined;
 			if (row && !usingTailPreview && exactTop === undefined && restoreIndex !== target?.index) {
 				// The returning session was selected after this render chose its
@@ -4683,7 +4679,7 @@ export function MessageList({
 	const [locateHost, setLocateHost] = useState<HTMLElement | null>(null);
 	useEffect(() => setLocateHost(scrollRef.current), [scrollRef]);
 	return (
-		<div className="relative flex h-full flex-col">
+		<div className="relative flex h-full flex-col overflow-x-clip">
 			<LocatePill sessionId={sessionId} host={locateHost} />
 
 			{/* Loading transcript affordance */}
@@ -4725,7 +4721,7 @@ export function MessageList({
 				<div
 					ref={containerRef}
 					data-reading-session={sessionId}
-					className="relative mx-auto w-full pb-8 @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl"
+					className={clsx("relative mx-auto w-full pb-8", traceGutter ? "max-w-[calc(var(--container-3xl)+2.5rem)]" : "max-w-3xl")}
 				>
 					{/* The selected range is contiguous. Position mounted rows with
 					    paddingTop/paddingBottom in normal flow so actual DOM heights

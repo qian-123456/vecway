@@ -194,15 +194,15 @@ describe("canDetachByGesture", () => {
 
 describe("width layout invalidation", () => {
 	it.each([
-		[420, 880, false, true, true],
-		[880, 420, true, false, true],
-		[420, 422, false, false, true],
-		[420, 421, false, false, false],
-		[864, 864, false, true, true],
-		[420, 0, false, true, false],
-		[420, -1, false, true, false],
-	] as const)("compares widths %s → %s and breakpoint %s → %s", (prev, next, prevWide, nextWide, changed) => {
-		expect(hasWidthLayoutChanged(prev, next, prevWide, nextWide)).toBe(changed);
+		[420, 808, true],
+		[808, 420, true],
+		[420, 422, true],
+		[420, 421, false],
+		[808, 808, false],
+		[420, 0, false],
+		[420, -1, false],
+	] as const)("compares column widths %s → %s", (prev, next, changed) => {
+		expect(hasWidthLayoutChanged(prev, next)).toBe(changed);
 	});
 });
 

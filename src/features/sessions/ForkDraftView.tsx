@@ -69,7 +69,7 @@ export function ForkDraftView() {
 					/>
 				</div>
 			</div>
-			<div className="mx-auto w-full @min-[864px]:w-[calc(100%-6rem)] @min-[864px]:max-w-3xl">
+			<div className="mx-auto w-full max-w-3xl">
 				<div className="flex items-center justify-between gap-3 px-5 pb-1 text-[12px] text-[var(--text-40)]">
 					<span>
 						{draft.sending
