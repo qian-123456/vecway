@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, QrCode, RefreshCw, ShieldCheck, Unlink, Wifi } from "lucide-react";
+import { Check, ChevronDown, Copy, Laptop, QrCode, RefreshCw, ShieldCheck, Unlink, Wifi } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../../../core/api";
 import { copyText } from "../../../core/lib/format";
@@ -6,7 +6,6 @@ import {
 	EMPTY_NATIVE_STATUS,
 	NATIVE_CHANNEL_LABEL,
 	getNativeBridge,
-	isNativeApp,
 	nativeHaptic,
 	normalizeHttpsEndpointInput,
 	notifyNativeConnectionStatus,
@@ -84,7 +83,8 @@ export function ConnectionSheet({
 	mobile?: MobileInfo;
 	appVersion?: string | null;
 }) {
-	const native = isNativeApp();
+	const bridge = getNativeBridge();
+	const native = bridge != null;
 	const [name, setName] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [nameError, setNameError] = useState<string | null>(null);
@@ -124,9 +124,7 @@ export function ConnectionSheet({
 	}, [open]);
 
 	useEffect(() => {
-		if (!open || !native) return;
-		const bridge = getNativeBridge();
-		if (!bridge) return;
+		if (!open || !bridge) return;
 		let active = true;
 		void bridge
 			.getConnectionStatus()
@@ -144,7 +142,7 @@ export function ConnectionSheet({
 			active = false;
 			unsubscribe();
 		};
-	}, [open, native, syncCandidateInputs]);
+	}, [open, bridge, syncCandidateInputs]);
 
 	// When domain-paired without a pinned LAN cert, auto-discover desktop LAN TLS info over the authenticated tunnel.
 	useEffect(() => {
@@ -253,6 +251,14 @@ export function ConnectionSheet({
 			toast(msg, { kind: "error" });
 		} finally {
 			setAdoptingLan(false);
+		}
+	};
+
+	const handleOpenMacConnection = async () => {
+		try {
+			await bridge?.openMacConnection?.();
+		} catch (e) {
+			toast(errorMessage(e, "无法打开 Mac 连接"), { kind: "error" });
 		}
 	};
 
@@ -387,6 +393,7 @@ export function ConnectionSheet({
 	const here = typeof location === "undefined" ? "" : location.origin;
 	const channelLabel = nativeStatus?.activeChannel ? NATIVE_CHANNEL_LABEL[nativeStatus.activeChannel] : "未连接";
 	const preferredMode: ChannelChoice = nativeStatus?.preferredChannel ?? "auto";
+	const canOpenMacConnection = nativeStatus?.paired && !nativeStatus.pinMismatch && typeof bridge?.openMacConnection === "function";
 	const hasLanCandidate = Boolean(nativeStatus?.candidates.lanTls && nativeStatus?.certSha256);
 	const hasTunnelCandidate = Boolean(nativeStatus?.candidates.tunnel);
 	const showIpv6Choice = Boolean(
@@ -440,6 +447,14 @@ export function ConnectionSheet({
 								</span>
 							}
 						/>
+						{canOpenMacConnection && (
+							<ListRow
+								icon={<Laptop size={20} aria-hidden />}
+								title="Mac 连接"
+								subtitle="合盖连接测试与蓝牙救援"
+								onClick={() => void handleOpenMacConnection()}
+							/>
+						)}
 						{nativeStatus?.paired && (
 							<>
 								<SelectRow

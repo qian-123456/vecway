@@ -21,12 +21,17 @@ final class AppController: ObservableObject {
     private(set) var bridgeRouter: BridgeRouter!
 
     @Published private(set) var status: NativeEndpointStatus
+    @Published var macConnectionDevice: StoredCredentials?
     @Published var isScannerPresented: Bool = false
     @Published var scannerInitialMode: PairScannerMode = .scan
     @Published var pendingDeepLinkPayload: PairingPayload?
     @Published var deepLinkError: String?
     @Published var preferredColorScheme: ColorScheme? = nil
     @Published var appearanceBackgroundColor: UIColor = .systemBackground
+
+    var showsOfflineMacConnection: Bool {
+        hasResolvedInitialConnection && status.paired && status.pinMismatch == nil && status.activeChannel == nil
+    }
 
     var preferredUIUserInterfaceStyle: UIUserInterfaceStyle {
         switch preferredColorScheme {
@@ -44,6 +49,7 @@ final class AppController: ObservableObject {
     private var scannerContinuation: CheckedContinuation<ScannerOutcome, Never>?
     private var scannerCompletedOutcome: ScannerOutcome?
     private var statusListenerId: UUID?
+    private var hasResolvedInitialConnection = false
     private var wasInBackground = false
 
     init() {
@@ -74,6 +80,9 @@ final class AppController: ObservableObject {
                     return ScannerOutcome(ok: false, error: "应用已释放", status: nil)
                 }
                 return await self.openScannerFromBridge(mode: mode)
+            },
+            openMacConnectionHandler: { [weak self] in
+                self?.openMacConnection() ?? false
             },
             setAppearanceHandler: { [weak self] mode, backgroundHex in
                 self?.updateAppearance(mode: mode, backgroundHex: backgroundHex)
@@ -119,6 +128,20 @@ final class AppController: ObservableObject {
         }
         endpointManager.stopNetworkMonitoring()
         sseBridge.closeAll()
+    }
+
+    // MARK: - Mac Connection
+
+    func openMacConnection() -> Bool {
+        guard !isScannerPresented, let device = currentMacConnectionCredentials() else { return false }
+        macConnectionDevice = device
+        return true
+    }
+
+    func currentMacConnectionCredentials() -> StoredCredentials? {
+        let current = endpointManager.currentStatus()
+        guard current.paired, current.pinMismatch == nil else { return nil }
+        return endpointManager.currentCredentials()
     }
 
     // MARK: - Pairing & Scanner
@@ -256,7 +279,12 @@ final class AppController: ObservableObject {
     // MARK: - Private
 
     private func applyStatusUpdate(_ newStatus: NativeEndpointStatus) {
+        // The first endpoint update reports a probe result or an explicit pairing change, not the saved startup state.
+        hasResolvedInitialConnection = true
         status = newStatus
+        if (!newStatus.paired || newStatus.pinMismatch != nil) && macConnectionDevice != nil {
+            macConnectionDevice = nil
+        }
         if newStatus.pinMismatch != nil {
             sseBridge.closeAll()
         }

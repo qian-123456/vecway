@@ -39,11 +39,13 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
     private let voiceRecorder: NativeVoiceRecorder
     private let pushManager: NativePushManager
     private let openScannerHandler: @MainActor (AppController.PairScannerMode) async -> ScannerOutcome
+    private let openMacConnectionHandler: @MainActor () -> Bool
     private let setAppearanceHandler: @MainActor (String, String?) -> Void
 
     private var activeHttpTasks: [String: Task<Void, Never>] = [:]
     private var pendingSseOpenTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
     private var activeShareCallIds = Set<String>()
+    private var isReprobingAfterSessionFailure = false
 
     init(
         endpointManager: EndpointManager,
@@ -51,6 +53,7 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
         voiceRecorder: NativeVoiceRecorder,
         pushManager: NativePushManager,
         openScannerHandler: @escaping @MainActor (AppController.PairScannerMode) async -> ScannerOutcome,
+        openMacConnectionHandler: @escaping @MainActor () -> Bool,
         setAppearanceHandler: @escaping @MainActor (String, String?) -> Void = { _, _ in }
     ) {
         self.endpointManager = endpointManager
@@ -58,6 +61,7 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
         self.voiceRecorder = voiceRecorder
         self.pushManager = pushManager
         self.openScannerHandler = openScannerHandler
+        self.openMacConnectionHandler = openMacConnectionHandler
         self.setAppearanceHandler = setAppearanceHandler
         super.init()
     }
@@ -153,6 +157,14 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
                     dict["status"] = encoded
                 }
                 replyOK(callId: callId, value: dict)
+            }
+
+        case "openMacConnection":
+            guard let callId else { return }
+            if openMacConnectionHandler() {
+                replyOK(callId: callId, value: NSNull())
+            } else {
+                replyError(callId: callId, message: "当前无法打开 Mac 连接")
             }
 
         case "updateEndpoints":
@@ -321,12 +333,26 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
                     self.replyError(callId: callId, message: "Aborted", name: "AbortError")
                 } else {
                     self.replyError(callId: callId, message: error.localizedDescription)
+                    if case .unreachable = error, method == "GET", path == "/api/sessions", !Task.isCancelled {
+                        self.reprobeAfterSessionFailure()
+                    }
                 }
             } catch {
                 self.replyError(callId: callId, message: error.localizedDescription)
             }
         }
         activeHttpTasks[reqId] = task
+    }
+
+    private func reprobeAfterSessionFailure() {
+        // The event stream retries through GET /api/sessions. A transport failure there can leave
+        // a cached route selected even though the Mac has gone away; verify it without replaying the request.
+        guard !isReprobingAfterSessionFailure, endpointManager.currentStatus().activeChannel != nil else { return }
+        isReprobingAfterSessionFailure = true
+        Task { [weak self, endpointManager] in
+            _ = await endpointManager.reprobeConnection()
+            self?.isReprobingAfterSessionFailure = false
+        }
     }
 
     private func handleSseOpen(streamId: String, path: String) {
@@ -832,6 +858,9 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
             },
             openPairScanner: function (opts) {
               return callNative("openPairScanner", opts && typeof opts === "object" ? { mode: opts.mode } : {});
+            },
+            openMacConnection: function () {
+              return callNative("openMacConnection");
             },
             updateEndpoints: function (endpoints) {
               return callNative("updateEndpoints", { endpoints: endpoints || {} });

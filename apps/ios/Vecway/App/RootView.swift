@@ -3,31 +3,26 @@ import SwiftUI
 /// Root container rendering the full-bleed bundled `AppWebView`,
 /// overlaid with the full-screen `PinMismatchView` hard blocker whenever a certificate mismatch occurs,
 /// and presenting the native `QRScannerView` pairing sheet on demand or via `vecway://pair` deep links.
+@MainActor
 struct RootView: View {
     @ObservedObject var controller: AppController
-    @State private var lidDevice: StoredCredentials?
 
     var body: some View {
         ZStack {
             AppWebView(controller: controller)
-                .ignoresSafeArea(.container, edges: controller.status.paired && controller.status.pinMismatch == nil ? .bottom : .all)
+                .ignoresSafeArea(.container, edges: controller.showsOfflineMacConnection ? .bottom : .all)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if controller.status.paired && controller.status.pinMismatch == nil {
+                    if controller.showsOfflineMacConnection {
                         Button {
-                            Task { @MainActor in
-                                lidDevice = await controller.endpointManager.currentCredentials()
-                                if !controller.status.paired || controller.status.pinMismatch != nil {
-                                    lidDevice = nil
-                                }
-                            }
+                            _ = controller.openMacConnection()
                         } label: {
                             HStack(spacing: 8) {
-                                Label("Mac 连接", systemImage: "laptopcomputer")
+                                Label("蓝牙救援", systemImage: "laptopcomputer")
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
-                                Label(connectionSummary, systemImage: "circle.fill")
+                                Text("Mac 已断联")
                                     .font(.footnote)
-                                    .foregroundStyle(controller.status.activeChannel == nil ? Color.orange : Color.secondary)
+                                    .foregroundStyle(.secondary)
                                 Image(systemName: "chevron.right")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(.secondary)
@@ -61,23 +56,17 @@ struct RootView: View {
         .preferredColorScheme(controller.preferredColorScheme)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: Binding(
-            get: { lidDevice != nil },
-            set: { if !$0 { lidDevice = nil } }
+            get: { controller.macConnectionDevice != nil },
+            set: { if !$0 { controller.macConnectionDevice = nil } }
         )) {
-            if let lidDevice {
-                LidConnectionView(device: lidDevice, currentCredentials: controller.endpointManager.currentCredentials) {
+            if let device = controller.macConnectionDevice {
+                LidConnectionView(device: device, currentCredentials: controller.currentMacConnectionCredentials) {
                     let status = await controller.endpointManager.reprobeConnection()
                     guard status.activeChannel != nil, status.pinMismatch == nil else { return false }
                     controller.bridgeRouter.notifyForegroundResync()
                     return true
                 }
             }
-        }
-        .onChange(of: controller.status.paired) { paired in
-            if !paired { lidDevice = nil }
-        }
-        .onChange(of: controller.status.pinMismatch != nil) { blocked in
-            if blocked { lidDevice = nil }
         }
         .sheet(
             isPresented: $controller.isScannerPresented,
@@ -107,15 +96,6 @@ struct RootView: View {
             }
         } message: {
             Text(controller.deepLinkError ?? "")
-        }
-    }
-
-    private var connectionSummary: String {
-        switch controller.status.activeChannel {
-        case .lanTls: return "局域网已通"
-        case .ipv6Tls: return "IPv6 已通"
-        case .tunnel: return "公网已通"
-        case nil: return "已断联 · 蓝牙救援"
         }
     }
 }

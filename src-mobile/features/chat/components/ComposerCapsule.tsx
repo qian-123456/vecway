@@ -21,7 +21,7 @@ const LINE_PX = 42;
 const MAX_INPUT = "calc(var(--m-vh, 100dvh) * 0.4 - 64px)";
 
 // The composer container is the rounded surface; model, thinking, context, and voice stay shell-free.
-// The keyboard collapses the Model/Thinking row without moving + out of reach.
+// Keep one add button anchored to the bottom-left as the options row collapses.
 export function ComposerCapsule({
 	apiRef,
 	initialText = "",
@@ -225,6 +225,7 @@ export function ComposerCapsule({
 	const thinkName = desktopThinkingLabel(effectiveThinking);
 	const hasModel = onModel != null || model != null;
 	const hasThinking = onThinking != null || thinking != null || thinkingSupported === false;
+	const hasOptions = hasModel || hasThinking || !!contextText || extraLeft != null;
 	const applyExpand = (nextText: string) => {
 		const el = ta.current;
 		if (!el) return;
@@ -255,7 +256,7 @@ export function ComposerCapsule({
 			)}
 			<div className="relative flex flex-col rounded-(--m-composer-radius) border border-m-composer-border bg-m-composer-bg shadow-m-composer backdrop-blur-xl transition-[border-color,background-color] duration-(--m-dur-fast) focus-within:border-m-border-strong">
 				{top != null && <div className="max-h-[26vh] overflow-y-auto overscroll-contain p-2.5 pb-0">{top}</div>}
-				<div className="flex min-h-12 items-end px-1 py-0.5">
+				<div className={`flex min-h-12 items-end pr-1 py-0.5 ${keyboardOpen || !hasOptions ? "pl-12" : "pl-2"}`}>
 					<button
 						type="button"
 						aria-label="添加"
@@ -263,7 +264,7 @@ export function ComposerCapsule({
 							if (keyboardOpen && document.activeElement === ta.current) e.preventDefault();
 						}}
 						onClick={onPlus}
-						className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
+						className="absolute bottom-1 left-1 flex h-11 w-11 items-center justify-center rounded-full"
 					>
 						<span className="flex h-8 w-8 items-center justify-center rounded-full text-m-text-2 transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2">
 							<Plus size={18} strokeWidth={2} />
@@ -369,14 +370,14 @@ export function ComposerCapsule({
 						</button>
 					)}
 				</div>
-				{(hasModel || hasThinking || contextText || extraLeft != null) && (
+				{hasOptions && (
 					<div
 						className="m-composer-options"
 						data-collapsed={keyboardOpen ? "true" : "false"}
 						aria-hidden={keyboardOpen || undefined}
 						inert={keyboardOpen}
 					>
-						<div className="flex min-w-0 items-center gap-0.5 px-2 pb-1 text-xs">
+						<div className="flex min-w-0 items-center gap-0.5 pl-12 pr-2 pb-1 text-xs">
 							{hasModel && (
 								<button
 									type="button"

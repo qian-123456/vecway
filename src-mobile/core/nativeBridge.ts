@@ -66,6 +66,7 @@ export interface NativeBridge {
 	openSse(url: string, handlers: NativeSseHandlers): () => void;
 	getConnectionStatus(): Promise<NativeEndpointStatus>;
 	openPairScanner(options?: { mode?: "scan" | "domain" }): Promise<{ ok: boolean; error?: string; status?: NativeEndpointStatus }>;
+	openMacConnection?(): Promise<void>;
 	updateEndpoints(
 		endpoints: Partial<NativeEndpointStatus["candidates"]> & { certSha256?: string },
 	): Promise<NativeEndpointStatus>;
