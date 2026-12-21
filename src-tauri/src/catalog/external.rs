@@ -31,7 +31,7 @@ pub fn parse_lsof(out: &str, sessions_dir: &str) -> HashMap<String, Holder> {
             "R" => ppid = rest.parse().ok(),
             "n" => {
                 if let Some(pid) = pid {
-                    if rest.ends_with(".jsonl") && rest.starts_with(sessions_dir) {
+                    if rest.ends_with(".jsonl") && Path::new(rest).starts_with(sessions_dir) {
                         map.insert(rest.to_string(), Holder { pid, ppid });
                     }
                 }
@@ -60,7 +60,10 @@ pub fn parse_lsof_writers(out: &str, sessions_dir: &str) -> HashMap<String, Hold
             "R" => ppid = rest.parse().ok(),
             "f" => writable = false,
             "a" => writable = matches!(rest, "w" | "u"),
-            "n" if writable && rest.ends_with(".jsonl") && rest.starts_with(sessions_dir) => {
+            "n" if writable
+                && rest.ends_with(".jsonl")
+                && Path::new(rest).starts_with(sessions_dir) =>
+            {
                 if let Some(pid) = pid {
                     let holder = Holder { pid, ppid };
                     if (holder.pid != own_pid && holder.ppid != Some(own_pid))
@@ -318,6 +321,22 @@ mod tests {
                 .get(&status.session_file),
             Some(&status.pid)
         );
+    }
+
+    #[test]
+    fn process_cwd_and_similarly_named_roots_are_not_session_holders() {
+        let output = concat!(
+            "p100\nR1\nfcwd\nn/project\n",
+            "p101\nR1\nfcwd\nn/project\nf8\naw\nn/sessions-backup/b/copy.jsonl\n",
+            "p102\nR1\nf9\nau\nn/sessions/b/active.jsonl\n",
+        );
+        for holders in [
+            parse_lsof(output, "/sessions"),
+            parse_lsof_writers(output, "/sessions"),
+        ] {
+            assert_eq!(holders.len(), 1);
+            assert_eq!(holders["/sessions/b/active.jsonl"].pid, 102);
+        }
     }
 
     #[test]

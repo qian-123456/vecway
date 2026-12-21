@@ -118,7 +118,7 @@ struct WindowMessage {
     #[serde(default, deserialize_with = "present_nullable")]
     tool_call_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_nullable")]
-    tool_name: Option<Option<IgnoredAny>>,
+    tool_name: Option<Option<String>>,
     stop_reason: Option<String>,
     #[serde(default, deserialize_with = "present_nullable")]
     usage: Option<Option<Value>>,
@@ -260,6 +260,96 @@ impl<'de> Deserialize<'de> for TraceContent {
     }
 }
 
+// OMP persists both `todo` results and out-of-band edits. Project only the
+// labels/statuses used by the capsule: notes and tool bodies can be large.
+#[derive(Deserialize)]
+struct TodoDetails {
+    op: Option<String>,
+    uncommitted: Option<IgnoredAny>,
+    phases: Vec<TodoPhase>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct TodoPhase {
+    name: String,
+    tasks: Vec<TodoTask>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct TodoTask {
+    content: String,
+    status: String,
+}
+
+impl TodoDetails {
+    fn committed(self) -> Option<Value> {
+        if self.op.as_deref() == Some("view") || self.uncommitted.is_some() {
+            return None;
+        }
+        if self.phases.iter().flat_map(|p| &p.tasks).any(|task| {
+            !matches!(
+                task.status.as_str(),
+                "pending" | "in_progress" | "completed" | "abandoned" | "blocked" | "cancelled"
+            )
+        }) {
+            return None;
+        }
+        serde_json::to_value(self.phases).ok()
+    }
+}
+
+fn todo_phases(details: &Value) -> Option<Value> {
+    TodoDetails::deserialize(details).ok()?.committed()
+}
+
+// Only revisit known todo records in the index pass. Other tools' opaque
+// `details` and custom metadata stay on the streaming skip path.
+fn indexed_todo_phases(
+    reader: &mut BufReader<&mut File>,
+    start: u64,
+    end: u64,
+    line: &[u8],
+    custom: bool,
+) -> std::io::Result<Option<Value>> {
+    #[derive(Deserialize)]
+    struct Record {
+        message: Option<ResultMessage>,
+        data: Option<TodoDetails>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ResultMessage {
+        is_error: Option<bool>,
+        details: TodoDetails,
+    }
+    let parsed: serde_json::Result<Record> = if end - start == line.len() as u64 {
+        serde_json::from_slice(line)
+    } else {
+        reader.seek(SeekFrom::Start(start))?;
+        serde_json::from_reader(reader.take(end - start))
+    };
+    match parsed {
+        Ok(record) => {
+            let details = if custom {
+                record.data
+            } else {
+                record
+                    .message
+                    .filter(|m| m.is_error != Some(true))
+                    .map(|m| m.details)
+            };
+            Ok(details.and_then(TodoDetails::committed))
+        }
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => {
+            if end - start != line.len() as u64 {
+                reader.seek(SeekFrom::Start(end))?;
+            }
+            Ok(None)
+        }
+    }
+}
+
 impl WindowLine {
     fn kind(&self) -> &str {
         self.kind.as_deref().unwrap_or_default()
@@ -272,6 +362,52 @@ impl WindowLine {
                 "message" | "custom_message" | "compaction" | "branch_summary" | "model_change"
             ) || (self.parent_id.is_some()
                 && self.id.as_ref().is_some_and(|id| !id.is_empty())))
+    }
+
+    fn append_stats(
+        self,
+        stats: &mut Vec<TranscriptStatsItem>,
+        awaiting_answer: &mut bool,
+        reader: &mut BufReader<&mut File>,
+        start: u64,
+        end: u64,
+        line: &[u8],
+    ) -> std::io::Result<()> {
+        let custom =
+            self.kind() == "custom" && self.custom_type.as_deref() == Some("user_todo_edit");
+        let todo = self.kind() == "message"
+            && self.message.as_ref().is_some_and(|m| {
+                m.role.as_deref() == Some("toolResult")
+                    && m.tool_name.as_ref().and_then(|n| n.as_deref()) == Some("todo")
+            });
+        let phases = if custom || todo {
+            indexed_todo_phases(reader, start, end, line, custom)?
+        } else {
+            None
+        };
+        let mut item = if custom && phases.is_some() {
+            TranscriptStatsItem {
+                id: self.id.unwrap_or_default(),
+                ts: self.timestamp.unwrap_or_default(),
+                kind: TranscriptKind::Custom,
+                ..Default::default()
+            }
+        } else if let Some(item) =
+            self.into_stats(awaiting_answer, || trace_content(reader, start, end, line))?
+        {
+            item
+        } else {
+            return Ok(());
+        };
+        if let Some(phases) = phases {
+            // Keep a single snapshot, not a copy of the entire list for every update.
+            if let Some(previous) = stats.iter_mut().rev().find(|s| s.todo_phases.is_some()) {
+                previous.todo_phases = None;
+            }
+            item.todo_phases = Some(Box::new(phases));
+        }
+        stats.push(item);
+        Ok(())
     }
 
     fn into_stats(
@@ -660,6 +796,11 @@ impl WindowIndex {
                         + s.trace_preview.as_ref().map_or(0, String::capacity)
                         + s.stop_reason.as_ref().map_or(0, String::capacity)
                         + s.error_message.as_ref().map_or(0, String::capacity)
+                        + s.todo_phases.as_ref().map_or(0, |phases| {
+                            let mut count = CountBytes::default();
+                            let _ = serde_json::to_writer(&mut count, phases);
+                            count.0
+                        })
                         + s.tool_calls.capacity() * std::mem::size_of::<TranscriptStatsToolCall>()
                         + s.tool_calls.iter().map(|c| c.id.capacity()).sum::<usize>()
                         + s.tool_result
@@ -1215,11 +1356,14 @@ fn scan_index_range(
                 end: offset,
                 id,
             });
-            index
-                .stats
-                .extend(entry.into_stats(&mut index.awaiting_answer, || {
-                    trace_content(&mut reader, start, offset, &line)
-                })?);
+            entry.append_stats(
+                &mut index.stats,
+                &mut index.awaiting_answer,
+                &mut reader,
+                start,
+                offset,
+                &line,
+            )?;
         }
     }
     bound_trace_previews(&mut index.stats);
@@ -2155,9 +2299,14 @@ pub fn read_window_delta(
                     end,
                     id: entry.id.clone().unwrap_or_default(),
                 });
-                stats.extend(entry.into_stats(&mut awaiting_answer, || {
-                    trace_content(&mut reader, offset, end, &scratch)
-                })?);
+                entry.append_stats(
+                    &mut stats,
+                    &mut awaiting_answer,
+                    &mut reader,
+                    offset,
+                    end,
+                    &scratch,
+                )?;
             }
             offset = end;
         }
@@ -2838,7 +2987,7 @@ pub(crate) fn warn_unknown_oversized_details(tool_name: &str, details: &Value) -
     };
     let mut found = false;
     for (k, v) in map {
-        if !is_known_ordinary_detail_key(k) {
+        if !is_known_ordinary_detail_key(k) && !(tool_name == "todo" && k == "phases") {
             if let Some(bytes) = json_exceeds_bytes(v, UNKNOWN_FIELD_MAX_BYTES) {
                 warn_oversized_unknown_field(tool_name, k, bytes);
                 found = true;
@@ -2887,7 +3036,11 @@ fn slim_details_with_mode(
         .get("draftId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    if tool_name == "vecway_space" {
+    if tool_name == "todo" {
+        if let Some(phases) = todo_phases(details) {
+            out.insert("phases".into(), phases);
+        }
+    } else if tool_name == "vecway_space" {
         extract_space_details(details, &mut out);
     } else if tool_name == "vecway_automation" || has_draft_id {
         extract_automation_details(details, &mut out);
@@ -2925,6 +3078,11 @@ fn normalize_entry_with_mode(v: &Value, compact: bool) -> Option<TranscriptItem>
     };
     match v.get("type").and_then(Value::as_str)? {
         "message" => normalize_message(v.get("message")?, &mut item, compact),
+        "custom" if v.get("customType").and_then(Value::as_str) == Some("user_todo_edit") => {
+            item.kind = TranscriptKind::Custom;
+            item.hidden = true;
+            item.todo_phases = v.get("data").and_then(todo_phases).map(Box::new);
+        }
         "custom_message" => {
             // A user-invoked skill (`/skill:x args`) starts its own turn. Kept as
             // a generic custom item it would be folded into the previous turn as
@@ -3640,6 +3798,66 @@ mod tests {
             "timestamp": "2026-01-01T00:01:00.000Z",
             "message": {"role": "user", "content": [{"type":"text", "text":body}]},
         })
+    }
+
+    #[test]
+    fn todo_snapshot_survives_pagination_edits_and_clearing_without_tool_bodies() {
+        let phases = serde_json::json!([{"name":"Ship","tasks":[
+            {"content":"Release","status":"in_progress"}
+        ]}]);
+        let mut result = window_entry(0, "");
+        result["message"] = serde_json::json!({
+            "role":"toolResult", "toolCallId":"c", "toolName":"todo",
+            "content":[{"type":"text", "text":"full summary"}],
+            "details":{"phases":phases, "op":"init"}
+        });
+        result["message"]["details"]["phases"][0]["tasks"][0]["notes"] =
+            serde_json::json!(["a".repeat(WINDOW_PROJECTION_BUFFER + 1)]);
+        let details = &result["message"]["details"];
+        let expected = serde_json::json!({"phases":phases});
+        assert_eq!(
+            slim_details("todo", Some(details)),
+            (Some(expected.clone()), false)
+        );
+        let tool = normalize_entry(&result).unwrap().tool_result.unwrap();
+        assert_eq!(tool.details, Some(expected));
+        assert!(tool.text.is_empty());
+
+        let mut failed = window_entry(1, "");
+        failed["message"] = serde_json::json!({"role":"toolResult", "toolName":"todo",
+            "isError":true, "details":{"phases":[]}});
+        let mut view = window_entry(2, "");
+        view["message"] = serde_json::json!({"role":"toolResult", "toolName":"todo",
+            "details":{"op":"view", "phases":[]}});
+        let fixture = WindowFixture::new(&[result, failed, view, window_entry(3, "latest")]);
+        let latest = || {
+            read_window_with_options(&fixture.0, "s", None, None, None, Some(1), Regular).unwrap()
+        };
+        let page = latest();
+        assert_eq!(page.items[0].id, "entry-3");
+        assert!(page.older_cursor.is_some());
+        let snapshots = |page: TranscriptWindowPage| {
+            page.stats_items
+                .unwrap()
+                .into_iter()
+                .filter_map(|s| s.todo_phases.map(|phases| (s.id, *phases)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(snapshots(page), vec![("entry-0".to_string(), phases)]);
+
+        let edit = serde_json::json!({"type":"custom", "customType":"user_todo_edit",
+            "id":"edit", "parentId":"entry-3", "data":{"phases":[]}});
+        fixture.append(format!("{edit}\n").as_bytes());
+        let page = latest();
+        assert!(page.items[0].hidden);
+        assert_eq!(
+            page.items[0].todo_phases.as_deref(),
+            Some(&serde_json::json!([]))
+        );
+        assert_eq!(
+            snapshots(page),
+            vec![("edit".to_string(), serde_json::json!([]))]
+        );
     }
 
     #[test]

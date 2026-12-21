@@ -109,6 +109,7 @@ import {
 	DEFAULT_REORDER_THRESHOLD_MS,
 	groupSessions,
 	inferWorktreeName,
+	isExternalSession,
 	needsAttention,
 	type PreviousSidebarOrder,
 	snapshotSidebarOrder,
@@ -543,6 +544,7 @@ export function SessionSidebar() {
 	const projectSort = useSidebarStore((s) => s.projectSort);
 	const archivedOnly = useSidebarStore((s) => s.archivedOnly);
 	const showUnassigned = useSidebarStore((s) => s.showUnassigned);
+	const showExternalSessions = useSidebarStore((s) => s.showExternalSessions);
 	const filterQuery = useSidebarStore((s) => s.filterQuery);
 	const statusFilter = useSidebarStore((s) => s.statusFilter);
 	const timeFilter = useSidebarStore((s) => s.timeFilter);
@@ -787,17 +789,16 @@ export function SessionSidebar() {
 	const groupByWorktree = effectiveGroupBy === "worktree";
 	const hasSessionFilterCriteria =
 		filterQuery.trim() !== "" || statusFilter !== "all" || timeFilter !== "all" || archivedOnly;
-	// Hydrate the full session catalog on demand only when the user enables
-	// filters, archive views, or ungrouped flat view that require older rows.
+	// Catalog totals include all origins. With external sessions hidden, derive
+	// counts from the full filtered list, not the bounded bootstrap page.
+	const needsFullCatalog =
+		!showExternalSessions || showArchived || hasSessionFilterCriteria || effectiveGroupBy === "none";
 	useEffect(() => {
-		if (!hasMoreSessions) return;
-		if (showArchived || archivedOnly || hasSessionFilterCriteria || effectiveGroupBy === "none") {
-			void useSessions.getState().loadAll();
-		}
-	}, [hasMoreSessions, showArchived, archivedOnly, hasSessionFilterCriteria, effectiveGroupBy]);
+		if (hasMoreSessions && needsFullCatalog) void useSessions.getState().loadAll();
+	}, [hasMoreSessions, needsFullCatalog]);
 	const unassignedOpen = showUnassigned && isGroupOpen("__unassigned", false);
 	useEffect(() => {
-		if (!hasMoreSessions || !unassignedOpen) return;
+		if (!hasMoreSessions || needsFullCatalog || !unassignedOpen) return;
 		void useSessions.getState().loadMoreForScope(`${activeMode}|__unassigned`, {
 			mode: activeMode,
 			workspaceId: "__unassigned",
@@ -805,13 +806,8 @@ export function SessionSidebar() {
 			offset: 0,
 			limit: 200,
 		});
-	}, [hasMoreSessions, unassignedOpen, activeMode]);
-	const useSummaryCounts =
-		hasMoreSessions &&
-		summary !== null &&
-		!hasSessionFilterCriteria &&
-		!showArchived &&
-		!archivedOnly;
+	}, [hasMoreSessions, needsFullCatalog, unassignedOpen, activeMode]);
+	const useSummaryCounts = hasMoreSessions && summary !== null && !needsFullCatalog;
 	const visibleSessionsList = useMemo(() => {
 		if (!hasSessionFilterCriteria) return sessionsList;
 		return filterSidebarSessions(sessionsList, workspaces, {
@@ -863,6 +859,7 @@ export function SessionSidebar() {
 		return groupSessions(visibleSessionsList, workspaces, {
 			showArchived,
 			archivedOnly,
+			showExternalSessions,
 			mode: activeMode,
 			worktrees,
 			groupByWorktree,
@@ -880,6 +877,7 @@ export function SessionSidebar() {
 		workspaces,
 		showArchived,
 		archivedOnly,
+		showExternalSessions,
 		activeMode,
 		worktrees,
 		groupByWorktree,
@@ -903,6 +901,7 @@ export function SessionSidebar() {
 		showArchived,
 		archivedOnly,
 		hideEmptyProjects,
+		showExternalSessions,
 	});
 	const flatSessions = useMemo(() => {
 		if (effectiveGroupBy !== "none") return [];
@@ -1103,7 +1102,8 @@ export function SessionSidebar() {
 		if (selectedSessionId === prevRevealedIdRef.current) return;
 		prevRevealedIdRef.current = selectedSessionId;
 
-		// 1. Filter checks: do nothing if filtered out by archived / mode
+		// 1. Don't expand groups for a selection hidden from this sidebar.
+		if (!showExternalSessions && isExternalSession(target)) return;
 		if (target.archived && !showArchived) return;
 		if (target.mode !== activeMode) return;
 
@@ -1210,6 +1210,7 @@ export function SessionSidebar() {
 		groupOpen,
 		expandedSections,
 		showArchived,
+		showExternalSessions,
 		activeMode,
 		globalWs,
 		setGroupOpen,
@@ -2618,7 +2619,7 @@ export function SessionSidebar() {
 																	const key = `${wg.workspace.id}|__deleted`;
 																	const opening = !isGroupOpen(key, false);
 																	toggleGroup(key, false);
-																	if (opening && hasMoreSessions) {
+																	if (opening && hasMoreSessions && !needsFullCatalog) {
 																		void useSessions.getState().loadMoreForScope(key, {
 																			mode: activeMode,
 																			workspaceId: wg.workspace.id,

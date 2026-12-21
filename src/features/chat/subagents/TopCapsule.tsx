@@ -1,5 +1,9 @@
 import clsx from "clsx";
-import { Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, Clock, X } from "lucide-react";
+import { Z_LOCAL } from "../../../components/FloatingLayer";
+import { JobList, PlanList, planProgress } from "./ActivityLists";
+import { useSessionPlan } from "./useSessionPlan";
+import { useSessionJobs } from "./useSessionJobs";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { claimEscape, isEscapeClaimed } from "../../../lib/escapeClaim";
 import { useVisibleSecond } from "../../../lib/visibleClock";
@@ -34,10 +38,10 @@ import {
 import { useSessionSubagents } from "./useSessionSubagents";
 
 const TINT = {
-	running: "bg-[color-mix(in_oklab,var(--status-info)_16%,transparent)] text-[var(--status-info)]",
-	done: "bg-[color-mix(in_oklab,var(--status-success)_16%,transparent)] text-[var(--status-success)]",
-	failed: "bg-[color-mix(in_oklab,var(--status-error)_16%,transparent)] text-[var(--status-error)]",
-	queued: "bg-[var(--ghost-hover)] text-[var(--text-60)]",
+	running: "text-[var(--status-info)]",
+	done: "text-[var(--status-success)]",
+	failed: "text-[var(--status-error)]",
+	queued: "text-[var(--text-60)]",
 } as const;
 
 function Spinner() {
@@ -56,17 +60,14 @@ const ROLE_TINT = {
 // Collapsed summary intentionally shows active running/queued segments while live and total count once finished.
 function SummaryBadge({
 	counts,
-	small,
+	showProgress = true,
 }: {
 	counts: { running: number; done: number; failed: number; queued?: number };
-	small?: boolean;
+	showProgress?: boolean;
 }) {
 	const { t } = useT();
 	const s = statusSummary(counts);
-	const seg = clsx(
-		"inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]",
-		small ? "h-[18px] px-1.5 text-[11px]" : "h-5 px-[7px] text-[12px]",
-	);
+	const seg = "inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium tabular-nums";
 	if (s.mode === "running" || s.mode === "queued") {
 		const queued = s.queued;
 		return (
@@ -83,7 +84,7 @@ function SummaryBadge({
 						{t("subagents.topQueuedCount", { count: queued })}
 					</span>
 				)}
-				<span className="text-[11px] tabular-nums text-[var(--text-40)]">{s.progress}</span>
+				{showProgress && <span className="text-[11px] tabular-nums text-[var(--text-40)]">{s.progress}</span>}
 			</>
 		);
 	}
@@ -172,10 +173,10 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 							}}
 							onMouseEnter={(e) => ctx.onHover(n.id, e.currentTarget)}
 							onMouseLeave={() => ctx.onHover(null)}
-							className="glass-row flex min-h-7 cursor-pointer items-center gap-[7px] rounded-[10px] px-2 py-[3px] text-[12px] outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
+							className="glass-row flex min-h-7 cursor-pointer flex-wrap items-center gap-x-[7px] gap-y-1 rounded-[10px] px-2 py-[3px] text-[12px] outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
 						>
 							<StatusGlyph state={n.state} />
-							<div className="min-w-0 flex-1">
+							<div className="min-w-[min(6rem,75%)] flex-1">
 								<div
 									className={clsx(
 										"break-words",
@@ -190,7 +191,7 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 							{role && (
 								<span
 									className={clsx(
-										"shrink-0 whitespace-nowrap rounded-md px-1.5 text-[10.5px] font-medium",
+										"max-w-full rounded-md px-1.5 text-[10.5px] font-medium [overflow-wrap:anywhere]",
 										ROLE_TINT[roleTone(role)],
 									)}
 								>
@@ -219,13 +220,13 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 								</button>
 							)}
 							{ctx.perRowModel && model && (
-								<span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-40)]">{model}</span>
+								<span className="max-w-full text-[11px] text-[var(--text-40)] [overflow-wrap:anywhere]">{model}</span>
 							)}
 						</div>
 						{sub && (
 							<div
 								className={clsx(
-									"ml-[28px] truncate pb-1 text-[11px]",
+									"ml-[28px] whitespace-pre-wrap pb-1 text-[11px] [overflow-wrap:anywhere]",
 									act.error ? "text-[var(--status-error)]" : "text-[var(--text-40)]",
 								)}
 								title={sub}
@@ -245,6 +246,8 @@ function TreeRows({ nodes, ctx }: { nodes: TreeNode[]; ctx: RowCtx }) {
 	);
 }
 
+type Section = "plan" | "subagents" | "jobs";
+
 export function TopCapsule() {
 	const { t } = useT();
 	const settings = useSettings((s) => s.settings);
@@ -252,6 +255,10 @@ export function TopCapsule() {
 	const selectedSessionId = useUi((s) => s.selectedSessionId);
 
 	const { parentFile, subagents, rows } = useSessionSubagents(selectedSessionId);
+	const phases = useSessionPlan();
+	const { jobs, stop } = useSessionJobs();
+	const plan = useMemo(() => planProgress(phases), [phases]);
+	const [section, setSection] = useState<Section | null>(null);
 	const [sheetId, setSheetId] = useState<string | null>(null);
 	const [open, setOpen] = useState(false);
 	const [showAll, setShowAll] = useState(false);
@@ -270,6 +277,7 @@ export function TopCapsule() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the session id on purpose
 	useEffect(() => {
 		setOpen(false);
+		setSection(null);
 		setSheetId(null);
 		setShowAll(false);
 		setHover(null);
@@ -286,6 +294,15 @@ export function TopCapsule() {
 
 	const counts = subagentCounts(subagents);
 	const total = counts.running + counts.queued + counts.done + counts.failed;
+	const tabs: Section[] = [];
+	if (plan.total) tabs.push("plan");
+	if (total) tabs.push("subagents");
+	if (jobs.length) tabs.push("jobs");
+	const active = section && tabs.includes(section) ? section : tabs[0];
+	// Keep the visible section when another data source arrives later.
+	useEffect(() => {
+		if (open && active) setSection(active);
+	}, [open, active]);
 
 	const now = useVisibleSecond(open && counts.running > 0);
 
@@ -367,9 +384,20 @@ export function TopCapsule() {
 	if (settings && !settings.capsuleVisible) {
 		return null;
 	}
-	if (total === 0) {
+	if (!active) {
 		return null;
 	}
+	const summary = { ...counts };
+	let observing = 0;
+	for (const job of jobs) {
+		if (job.observeOnly && job.status === "running") observing++;
+		else if (job.status === "running") summary.running++;
+		else if (job.status === "failed") summary.failed++;
+		else summary.done++;
+	}
+	const labels = { plan: t("subagents.plan"), subagents: t("subagents.subagents"), jobs: t("subagents.jobs") };
+	const values = { plan: `${plan.done}/${plan.total}`, subagents: total, jobs: jobs.length };
+	const busy = summary.running + summary.queued > 0;
 
 	const modelOf = (id: string) =>
 		formatShortModel(rows[id]?.model ?? subagents[id]?.progress?.resolvedModel);
@@ -394,19 +422,28 @@ export function TopCapsule() {
 	if (activeSheetRow) lastSheetRowRef.current = activeSheetRow;
 	const sheetRow = activeSheetRow ?? lastSheetRowRef.current;
 	return (
-		<div ref={anchorRef} className="pointer-events-none absolute right-4 top-3 z-30 flex max-w-[calc(100%-2rem)] justify-end">
+		<div ref={anchorRef} style={{ zIndex: Z_LOCAL.chrome }} className="pointer-events-none absolute right-4 top-3 flex max-w-[calc(100%-2rem)] justify-end">
 			{!open && (
 				<button
 					type="button"
 					onClick={() => setOpen(true)}
 					aria-expanded={false}
 					style={{ "--glass-radius": "999px" } as CSSProperties}
-					className="liquid-glass press-scale pointer-events-auto relative inline-flex h-8 items-center gap-1.5 py-0 pl-2.5 pr-2 text-[12px] text-[var(--text)]"
+					className="liquid-glass press-scale pointer-events-auto relative inline-flex min-h-8 max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 py-1 pl-2.5 pr-2 text-[12px] text-[var(--text)]"
 					title={t("subagents.expandPanelTitle")}
 				>
-					<Bot className="h-[15px] w-[15px] shrink-0 text-[var(--accent)]" />
-					<span className="text-[12.5px] font-semibold">{t("subagents.subagents")}</span>
-					<SummaryBadge counts={counts} />
+					{plan.total > 0 && <span className="inline-flex items-center gap-1 whitespace-nowrap tabular-nums">
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" strokeWidth="2" aria-hidden="true">
+							<circle cx="8" cy="8" r="6" stroke="var(--border)" />
+							<circle cx="8" cy="8" r="6" pathLength="1" strokeDasharray={`${plan.done / plan.total} 1`} transform="rotate(-90 8 8)" stroke="var(--accent)" />
+						</svg>
+						{labels.plan} {values.plan}
+					</span>}
+					{tabs.length === 1 && !plan.total && <span className="whitespace-nowrap font-medium">{labels[active]}</span>}
+					{(busy || summary.failed > 0 || (!plan.total && summary.done > 0)) && (
+						<SummaryBadge counts={summary} showProgress={!plan.total} />
+					)}
+					{observing > 0 && !busy && <span className="whitespace-nowrap">{t("subagents.observing", { count: observing })}</span>}
 					<ChevronDown className="-ml-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-60)]" />
 				</button>
 			)}
@@ -414,15 +451,23 @@ export function TopCapsule() {
 				<div
 					role="region"
 					aria-label={t("subagents.panelAria")}
-					className="liquid-glass pointer-events-auto w-[400px] max-w-full p-2 text-[12.5px] text-[var(--text)]"
+					className="liquid-glass pointer-events-auto w-[326px] max-w-full p-2 text-[12px] text-[var(--text)]"
 				>
 					<div ref={panelRef} className="outline-none">
-					<div className="flex items-center gap-1.5 py-1 pl-1.5 pr-0.5">
-						<Bot className="h-[15px] w-[15px] shrink-0 text-[var(--accent)]" />
-						<span className="shrink-0 whitespace-nowrap text-[12.5px] font-semibold">{t("subagents.subagents")}</span>
-						<span className="flex min-w-0 flex-1 items-center gap-1.5">
-							<SummaryBadge counts={counts} small />
-						</span>
+					<div className="flex items-center gap-1 border-b border-[var(--border-divider)] pb-1">
+						<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1">
+							{tabs.length === 1 ? <>
+								<span className="px-1 font-semibold">{labels[active]}</span>
+								{active === "subagents" ? <SummaryBadge counts={counts} /> : <span className="tabular-nums">{values[active]}</span>}
+							</> : tabs.map((tab) => (
+								<button key={tab} type="button" aria-pressed={tab === active}
+									onClick={() => { setSection(tab); setHover(null); }}
+									className={clsx("whitespace-nowrap border-b-2 px-1 py-1 hover:text-[var(--text)]", tab === active
+										? "border-[var(--accent)] font-semibold" : "border-transparent text-[var(--text-60)]")}>
+									{labels[tab]} <span className="text-[11px] font-normal tabular-nums">{values[tab]}</span>
+								</button>
+							))}
+						</div>
 						<button
 							type="button"
 							onClick={() => setOpen(false)}
@@ -433,17 +478,19 @@ export function TopCapsule() {
 							<ChevronUp className="h-3.5 w-3.5" />
 						</button>
 					</div>
+					<div key={active} className="max-h-[min(35vh,208px)] overflow-y-auto overscroll-contain pt-1" data-subagent-scroll>
+					{active === "plan" ? <PlanList phases={phases} /> : active === "jobs" ? (
+						<JobList jobs={jobs} stop={stop} />
+					) : <>
 					{sharedModel && (
 						<div className="pb-1 pl-[27px] text-[11px] text-[var(--text-40)]" title={t("subagents.sharedModelTitle")}>
 							{t("subagents.allUseModel", { model: sharedModel })}
 						</div>
 					)}
 
-					<div className="max-h-[min(60vh,420px)] overflow-y-auto overscroll-contain" data-subagent-scroll>
 						<ul className="sa-tree sa-tree-root">
 							<TreeRows nodes={capped.roots} ctx={ctx} />
 						</ul>
-					</div>
 					{(capped.hidden > 0 || (showAll && flattenTree(visibleTree).length > MAX_VISIBLE_ROWS)) && (
 						<button
 							type="button"
@@ -454,11 +501,13 @@ export function TopCapsule() {
 							<ChevronDown className={clsx("h-3 w-3 transition-transform duration-150 ease-[var(--ease-out)]", showAll && "rotate-180")} />
 						</button>
 					)}
+					</>}
+					</div>
 					</div>
 				</div>
 			)}
 
-			{hover && hoverInfo && hoverState && open && (
+			{hover && hoverInfo && hoverState && open && active === "subagents" && (
 				<SubagentHoverCard
 					id={hover.id}
 					info={hoverInfo}

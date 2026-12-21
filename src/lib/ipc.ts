@@ -334,6 +334,27 @@ export const rpcEnsureLive = (sessionId: string, cwd?: string, model?: string) =
 export const rpcSend = (sessionId: string, command: unknown, ideaIds?: readonly string[]) =>
 	invoke<unknown>("rpc_send", { sessionId, command, ...(ideaIds?.length ? { ideaIds } : {}) });
 
+export interface SessionJob {
+	id: string;
+	title: string;
+	status: "running" | "done" | "failed" | "cancelled";
+	startedAt?: number;
+	endedAt?: number;
+	command?: string;
+	output?: string;
+	owner?: string;
+	observeOnly?: boolean;
+}
+
+/** null: unchanged revision; false: this OMP process has no jobs channel. */
+export const rpcSessionJobs = (
+	sessionId: string,
+	revision?: string,
+	stop?: { id: string; startedAt: number },
+) => invoke<{ revision: string; jobs: readonly SessionJob[] } | null | false>("rpc_session_jobs", {
+	sessionId, revision: revision ?? null, stop: stop ?? null,
+});
+
 export const rpcTouch = (sessionId: string) =>
 	invoke<void>("rpc_touch", { sessionId });
 

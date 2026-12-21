@@ -429,6 +429,7 @@ pub struct SessionHandle {
     /// Last `ompws-automation` status published by the bundled automation extension
     /// (parsed `statusText` JSON, or idle snapshot when cleared); `None` until reported.
     pub automation_status: parking_lot::Mutex<Option<Value>>,
+    pub(crate) jobs: Option<super::jobs::JobBridge>,
     pub pending_frames: parking_lot::Mutex<PendingFrameBuffer>,
     /// Flips to `true` when the stdout reader reached EOF. Pending requests are
     /// only failed after this, so a response printed just before exit still
@@ -482,6 +483,7 @@ impl SessionHandle {
             pending_ui: parking_lot::Mutex::new(Vec::new()),
             plan_status: parking_lot::Mutex::new(None),
             automation_status: parking_lot::Mutex::new(None),
+            jobs: None,
             pending_frames: parking_lot::Mutex::new(PendingFrameBuffer::default()),
             stdout_closed,
             exited,
@@ -1796,6 +1798,7 @@ pub async fn spawn_with_sink(
             }
             cmd.env(key, value);
         }
+        let jobs = super::jobs::JobBridge::prepare(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
             failure_code = Some(io_code(&e));
@@ -1864,6 +1867,7 @@ pub async fn spawn_with_sink(
             pending_ui: parking_lot::Mutex::new(Vec::new()),
             plan_status: parking_lot::Mutex::new(None),
             automation_status: parking_lot::Mutex::new(None),
+            jobs,
             pending_frames: parking_lot::Mutex::new(PendingFrameBuffer::default()),
             stdout_closed: stdout_closed_tx,
             exited: exited_tx,

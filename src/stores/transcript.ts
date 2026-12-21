@@ -8,6 +8,7 @@ import type {
 import { getTranscript, getTranscriptWindow } from "../lib/ipc";
 import { buildPreview, stripImageMarkers } from "../lib/transcriptPreview";
 import type { TrimPlan } from "../features/chat/historyWindowPolicy";
+import { transcriptTodoPhases } from "../features/chat/subagents/sessionPlan";
 import { isPartialHistoryWindow, isTreeNavigatedSession, reconcileIndexedEchoes, reconcilePagedEchoes, useLive } from "./live";
 import { useTree } from "./tree";
 import { readingPosition } from "./readingPosition";
@@ -76,6 +77,9 @@ function projectStatItem(item: TranscriptItem, needsAnswer: boolean): Transcript
 			toolCalls: item.toolCalls.map((c) => ({ id: c.id })),
 		};
 	}
+	if (item.kind === "custom" && item.todoPhases !== undefined) {
+		return { id: item.id, kind: "custom", ts: item.ts };
+	}
 	if (item.kind === "tool_result") {
 		return {
 			id: item.id,
@@ -90,9 +94,16 @@ function projectStatItem(item: TranscriptItem, needsAnswer: boolean): Transcript
 function projectStatsFromItems(items: readonly TranscriptItem[]): TranscriptStatItem[] {
 	const out: TranscriptStatItem[] = [];
 	let needsAnswer = false;
+	let previousPlan: TranscriptStatItem | undefined;
 	for (const item of items) {
 		const stat = projectStatItem(item, needsAnswer);
 		if (!stat) continue;
+		const phases = transcriptTodoPhases(item);
+		if (phases) {
+			if (previousPlan) delete previousPlan.todoPhases;
+			stat.todoPhases = phases;
+			previousPlan = stat;
+		}
 		if (stat.tracePreview !== undefined) needsAnswer = stat.kind === "user";
 		out.push(stat);
 	}
@@ -104,11 +115,22 @@ function mergeStatsById(
 	extra: readonly TranscriptStatItem[],
 ): TranscriptStatItem[] {
 	if (extra.length === 0) return [...base];
-	const seen = new Set(base.map((s) => s.id));
+	const seen = new Set<string>();
+	let planIndex = -1;
+	for (let i = 0; i < base.length; i++) {
+		seen.add(base[i].id);
+		if (base[i].todoPhases !== undefined) planIndex = i;
+	}
 	const merged = [...base];
 	for (const item of extra) {
 		if (!seen.has(item.id)) {
 			seen.add(item.id);
+			// Deltas carry their own latest snapshot. Release the previous one
+			// without mutating the old window's shared rows.
+			if (item.todoPhases !== undefined) {
+				if (planIndex >= 0) merged[planIndex] = { ...merged[planIndex], todoPhases: undefined };
+				planIndex = merged.length;
+			}
 			merged.push(item);
 		}
 	}

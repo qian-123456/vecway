@@ -100,6 +100,8 @@ export interface GroupingOptions {
 	groupByWorktree?: boolean;
 	/** When true, show ONLY archived sessions regardless of showArchived. */
 	archivedOnly?: boolean;
+	/** Default true. Hide external sessions without losing their children's archive ancestry. */
+	showExternalSessions?: boolean;
 	/** Conversation sort order within groups. Default "updated". */
 	sessionSort?: "updated" | "created" | "title";
 	/** Project workspace sort order. Default "custom". */
@@ -322,6 +324,10 @@ export function nestSideChats(sorted: SessionMeta[]): SessionMeta[] {
 	return out;
 }
 
+export function isExternalSession(session: SessionMeta): boolean {
+	return session.createdExternally ?? (session.createdByApp === false);
+}
+
 /** Filters a session list by archive status, empty side chats, and archive cascade. */
 export function filterSessions(
 	sessions: SessionMeta[],
@@ -364,6 +370,7 @@ export function filterSessions(
 	};
 
 	return sessions.filter((session) => {
+		if (options.showExternalSessions === false && isExternalSession(session)) return false;
 		// Zero-message side chats are never listed (see isEmptySideChat).
 		if (isEmptySideChat(session)) {
 			return false;
@@ -747,16 +754,17 @@ export function groupSessions(
 	const mode = options.mode ?? "code";
 	const modeSessions = sessionList.filter((s) => s.mode === mode);
 	const modeWorkspaces = workspaces.filter((w) => w.mode === mode);
+	const visibleSessions = filterSessions(modeSessions, options);
 
 	const sessionSort = options.sessionSort ?? "updated";
 	const projectSort = options.projectSort ?? "custom";
 	const thresholdMs =
 		options.reorderThresholdMs ??
 		(options.previousOrder ? DEFAULT_REORDER_THRESHOLD_MS : 0);
-	const actualTimeMap = buildSessionTimeMap(modeSessions, sessionSort);
+	const actualTimeMap = buildSessionTimeMap(visibleSessions, sessionSort);
 	const timeMap =
 		sessionSort === "updated" && options.runStartedAt
-			? buildSessionTimeMap(modeSessions, sessionSort, options.runStartedAt)
+			? buildSessionTimeMap(visibleSessions, sessionSort, options.runStartedAt)
 			: actualTimeMap;
 	const compare = createSessionComparator(timeMap, options.frozenOrder, sessionSort);
 	const sortSessionList = (items: SessionMeta[]): SessionMeta[] => {
@@ -787,7 +795,6 @@ export function groupSessions(
 			canOvertake,
 		);
 	};
-	const visibleSessions = filterSessions(modeSessions, options);
 
 	const globalWs = modeWorkspaces.find((w) => w.kind === "global") ?? null;
 	const unsortedProjectWorkspaces = modeWorkspaces.filter((w) => w.kind !== "global");

@@ -41,6 +41,15 @@ pub struct MetaRow {
     pub kind: Option<String>,
     /// App created or took over the session (`session_meta.created_by_app`).
     pub created_by_app: bool,
+    /// Set once, on the first app spawn. Legacy app-owned rows stay unknown.
+    pub created_externally: Option<bool>,
+}
+
+impl MetaRow {
+    pub fn external_origin(&self) -> Option<bool> {
+        self.created_externally
+            .or((!self.created_by_app).then_some(true))
+    }
 }
 
 pub fn pending_to_str(p: PendingKind) -> &'static str {
@@ -92,7 +101,7 @@ fn query_rows(conn: &Connection, id: Option<&str>) -> rusqlite::Result<HashMap<S
                 workspace_id, unread, pending_kind, pending_since, accepted_at, suspended, seq,
                 cwd_override, last_seen_at, mode, group_id,
                 COALESCE(kind, CASE WHEN fork_depth > 0 AND created_by_app = 1 THEN 'side' END),
-                created_by_app
+                created_by_app, created_externally
          FROM session_meta {filter}"
     ))?;
     let rows = if let Some(id) = id {
@@ -127,6 +136,7 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, MetaRow)> {
             group_id: r.get(17)?,
             kind: r.get(18)?,
             created_by_app: r.get::<_, i64>(19)? != 0,
+            created_externally: r.get(20)?,
         },
     ))
 }
@@ -322,13 +332,15 @@ pub fn delete_row(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Mark a session app-owned (created, opened or continued by this app).
-/// Idempotent; never touches other columns of an existing row.
-pub fn mark_created_by_app(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+/// Only the first app spawn establishes origin. A file may be indexed before
+/// registration, so row existence alone cannot distinguish new from resumed.
+pub fn mark_created_by_app(conn: &Connection, id: &str, resuming: bool) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO session_meta(session_id, created_by_app) VALUES(?1, 1)
-         ON CONFLICT(session_id) DO UPDATE SET created_by_app = 1",
-        params![id],
+        "INSERT INTO session_meta(session_id, created_by_app, created_externally) VALUES(?1, 1, ?2)
+         ON CONFLICT(session_id) DO UPDATE SET
+           created_by_app = 1, created_externally = excluded.created_externally
+         WHERE session_meta.created_by_app = 0",
+        params![id, resuming],
     )?;
     Ok(())
 }
@@ -1295,8 +1307,7 @@ pub fn set_session_group(
 pub mod tests {
     use super::*;
 
-    /// The §6 tables catalog uses (db.rs keeps its migration private).
-    /// Mirrors the post-v10 schema.
+    /// The subset of the app schema used by the catalog.
     pub fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -1308,7 +1319,8 @@ pub mod tests {
                parent_session_id TEXT, fork_depth INTEGER NOT NULL DEFAULT 0,
                workspace_id TEXT, unread INTEGER NOT NULL DEFAULT 0, pending_kind TEXT, pending_since TEXT,
                accepted_at TEXT, last_seen_at TEXT, suspended INTEGER NOT NULL DEFAULT 0, created_by_app INTEGER NOT NULL DEFAULT 0,
-               seq INTEGER, cwd_override TEXT, mode TEXT NOT NULL DEFAULT 'code', group_id TEXT, kind TEXT);
+               seq INTEGER, cwd_override TEXT, mode TEXT NOT NULL DEFAULT 'code', group_id TEXT, kind TEXT,
+               created_externally INTEGER);
              CREATE TABLE session_groups(
                id TEXT PRIMARY KEY, mode TEXT NOT NULL, name TEXT NOT NULL,
                sort INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
@@ -1317,6 +1329,25 @@ pub mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn first_app_spawn_preserves_origin_across_resumes() {
+        let c = test_conn();
+        for indexed in [false, true] {
+            for resuming in [false, true] {
+                let id = format!("indexed-{indexed}-resuming-{resuming}");
+                if indexed {
+                    ensure_row(&c, &id, "/session.jsonl").unwrap();
+                    assert_eq!(load_meta_row(&c, &id).external_origin(), Some(true));
+                }
+                mark_created_by_app(&c, &id, resuming).unwrap();
+                mark_created_by_app(&c, &id, true).unwrap();
+                let row = load_meta_row(&c, &id);
+                assert!(row.created_by_app);
+                assert_eq!(row.external_origin(), Some(resuming));
+            }
+        }
     }
 
     #[test]

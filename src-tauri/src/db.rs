@@ -700,6 +700,23 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             Ok(())
         })?;
     }
+    // v35: past ownership conflated creation with takeover. Leave origin
+    // unknown rather than backfilling it from app use or process state.
+    if version < 35 {
+        step_with(conn, 35, |tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_meta') WHERE name = 'created_externally')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute_batch(
+                    "ALTER TABLE session_meta ADD COLUMN created_externally INTEGER;",
+                )?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -798,6 +815,34 @@ pub fn ensure_global_workspace(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrate_v35_does_not_infer_origin_of_already_owned_sessions() {
+        use crate::catalog::store::{load_meta_row, mark_created_by_app};
+
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE session_meta DROP COLUMN created_externally;
+             INSERT INTO session_meta(session_id, created_by_app) VALUES ('owned', 1), ('cli', 0);
+             PRAGMA user_version = 34;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert!(version >= 35);
+        for id in ["owned", "cli"] {
+            mark_created_by_app(&conn, id, true).unwrap();
+        }
+        let owned = load_meta_row(&conn, "owned");
+        assert!(owned.created_by_app);
+        assert_eq!(owned.external_origin(), None);
+        let cli = load_meta_row(&conn, "cli");
+        assert!(cli.created_by_app);
+        assert_eq!(cli.external_origin(), Some(true));
+    }
 
     #[test]
     fn migrate_v25_to_v27_defaults_settings_and_preserves_runs() {
@@ -955,6 +1000,7 @@ mod tests {
         create_v9_schedule_fixture(&conn);
         conn.execute_batch(
             "ALTER TABLE schedules ADD COLUMN mode TEXT NOT NULL DEFAULT 'code';
+             CREATE TABLE session_meta(session_id TEXT PRIMARY KEY);
              CREATE TABLE backlog(
                 id TEXT PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,
                 refs TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
@@ -1055,7 +1101,6 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(session_meta)")
             .unwrap()
@@ -1072,23 +1117,19 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v, None);
-        // Fresh DB reaches v2 in one pass.
+        // A fresh install and an upgrade must land on the same schema version.
         let fresh = Connection::open_in_memory().unwrap();
         migrate(&fresh).unwrap();
-        let v3: u32 = fresh
+        let fresh_version: u32 = fresh
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v3, 34);
+        assert_eq!(fresh_version, version);
     }
 
     #[test]
     fn migrate_v3_adds_schedules_tables() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         let count: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('schedules', 'schedule_runs')",
@@ -1112,10 +1153,6 @@ mod tests {
     fn migrate_v7_adds_schedules_end_at() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(schedules)")
             .unwrap()
@@ -1187,10 +1224,6 @@ mod tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         // Pre-existing row inherits the documented defaults.
         let (notify, new_chat): (String, i64) = conn
             .query_row(
@@ -1288,10 +1321,6 @@ mod tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         // Pre-existing row: NULL cap, zero runs.
         let (max_runs, runs_done): (Option<i64>, i64) = conn
             .query_row(
@@ -1349,10 +1378,6 @@ mod tests {
         .unwrap();
 
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         let schedule_mode: String = conn
             .query_row("SELECT mode FROM schedules WHERE id='scheduled'", [], |r| {
                 r.get(0)
@@ -1500,10 +1525,6 @@ mod tests {
     fn migrate_v13_creates_model_replace_log() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        let v: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, 34);
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(model_replace_log)")
             .unwrap()
@@ -1874,11 +1895,6 @@ mod backlog_v19_tests {
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
 
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 34);
-
         for idx in [
             "idx_session_meta_seq",
             "idx_schedule_runs_status",
@@ -1935,10 +1951,6 @@ mod backlog_v19_tests {
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
 
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 34);
         for col in ["worktree_repo_root", "worktree_path", "worktree_branch"] {
             let exists: bool = conn
                 .query_row(
@@ -1984,10 +1996,6 @@ mod backlog_v19_tests {
         migrate(&conn).unwrap();
         migrate(&conn).unwrap();
 
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 34);
         let exists: bool = conn
             .query_row(
                 "SELECT COUNT(*) > 0 FROM pragma_table_info('schedules') WHERE name = 'ideas_dispatch_preset_id'",

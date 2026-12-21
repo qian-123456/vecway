@@ -688,6 +688,7 @@ pub fn run() {
             rpc::commands::rpc_start,
             rpc::commands::rpc_ensure_live,
             rpc::commands::rpc_send,
+            rpc::jobs::rpc_session_jobs,
             rpc::commands::rpc_touch,
             rpc::commands::rpc_retain,
             rpc::commands::rpc_release,

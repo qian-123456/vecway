@@ -106,6 +106,8 @@ export function isSessionMetaEqual(a: SessionMeta, b: SessionMeta): boolean {
 		a.pending === b.pending &&
 		a.live === b.live &&
 		a.externalPid === b.externalPid &&
+		a.createdByApp === b.createdByApp &&
+		a.createdExternally === b.createdExternally &&
 		a.pinned === b.pinned &&
 		a.archived === b.archived &&
 		a.workspaceId === b.workspaceId &&

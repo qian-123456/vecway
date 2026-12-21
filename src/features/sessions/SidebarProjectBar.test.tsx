@@ -9,7 +9,7 @@ import { useUi } from "../../stores/ui";
 import { useWorktrees } from "../../stores/worktrees";
 import { useSettings } from "../settings/store";
 import { SessionSidebar } from "./SessionSidebar";
-import { DISPLAY_PREFS_KEY, useSidebarStore } from "./sidebarStore";
+import { DISPLAY_PREFS_KEY, readDisplayPrefs, useSidebarStore } from "./sidebarStore";
 
 const mockOpenDialog = vi.fn();
 
@@ -116,6 +116,7 @@ describe("Fixed project bar, Display Options menu, and slim AddProjectPopover", 
 			autoPin: false,
 			archivedOnly: false,
 			showUnassigned: true,
+			showExternalSessions: true,
 			filterQuery: "",
 			statusFilter: "all",
 			timeFilter: "all",
@@ -133,6 +134,8 @@ describe("Fixed project bar, Display Options menu, and slim AddProjectPopover", 
 		useSessions.setState({
 			hasLoaded: true,
 			loadError: null,
+			hasMore: false,
+			summary: null,
 			load: vi.fn().mockResolvedValue(undefined),
 			workspaces: [WS_ALPHA, WS_EMPTY],
 			sessions: {
@@ -198,6 +201,52 @@ describe("Fixed project bar, Display Options menu, and slim AddProjectPopover", 
 			useSidebarStore.getState().setActiveMode("chat");
 		});
 		expect(screen.queryByTestId("fixed-project-bar")).toBeNull();
+	});
+
+	it.each(["worktree", "project", "none"] as const)("remembers external visibility in %s view", (groupBy) => {
+		localStorage.setItem(DISPLAY_PREFS_KEY, JSON.stringify({ groupBy }));
+		useSidebarStore.setState(readDisplayPrefs());
+		useSessions.getState().upsert([
+			{ ...useSessions.getState().sessions["s-alpha"], createdByApp: true, createdExternally: true },
+		]);
+		render(<SessionSidebar />);
+		fireEvent.click(screen.getByRole("button", { name: "显示选项" }));
+		fireEvent.click(screen.getByRole("menuitem", { name: "显示" }));
+		const external = screen.getByRole("menuitemcheckbox", { name: "显示外部会话" });
+		expect(external.getAttribute("aria-checked")).toBe("true");
+		expect(screen.getByText("Fix auth race")).toBeTruthy();
+		fireEvent.click(external);
+		expect(screen.queryByText("Fix auth race")).toBeNull();
+		expect(screen.getByText("Idle cleanup")).toBeTruthy();
+		expect(readDisplayPrefs()).toMatchObject({ groupBy, showExternalSessions: false });
+		fireEvent.click(external);
+		expect(screen.getByText("Fix auth race")).toBeTruthy();
+		expect(readDisplayPrefs().showExternalSessions).toBe(true);
+	});
+
+	it("loads older matching rows without showing unfiltered catalog counts", async () => {
+		useSessions.setState({
+			hasMore: true,
+			summary: {
+				totalSessions: 12,
+				byWorkspace: { "code|ws-alpha": 10 },
+				byCwd: {},
+				byGroup: {},
+				modeActivity: {},
+				inboxSessionBadge: 0,
+			},
+		});
+		vi.spyOn(ipc, "listSessions").mockResolvedValue([
+			...Object.values(useSessions.getState().sessions),
+			makeSession({ id: "older", title: "Earlier app session", createdByApp: true }),
+			makeSession({ id: "outside", title: "Earlier CLI session", createdByApp: false }),
+		]);
+		render(<SessionSidebar />);
+		expect(screen.getByText(/展开 \d+ 条/)).toBeTruthy();
+		act(() => useSidebarStore.getState().setShowExternalSessions(false));
+		expect(screen.queryByText(/展开 \d+ 条/)).toBeNull();
+		expect(await screen.findByText("Earlier app session")).toBeTruthy();
+		expect(screen.queryByText("Earlier CLI session")).toBeNull();
 	});
 
 	it("renders Antigravity Display Options menu with submenus, sort, archived-only, auto-pin, and mark-all-read", async () => {

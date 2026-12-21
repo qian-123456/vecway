@@ -30,6 +30,7 @@ import { useSessions } from "./sessions";
 import { pauseHeldAutoSend, useHeldQueue } from "../features/chat/heldQueue";
 import { restoreQueuedMessageToComposer } from "../features/chat/restoreQueuedMessage";
 import { PLAN_STATUS_KEY, type PlanStatus, parsePlanStatus } from "../features/chat/plan/planStatus";
+import { asTodoPhases, todoResultPhases, type TodoPhases } from "../features/chat/subagents/sessionPlan";
 import {
 	AUTOMATION_STATUS_KEY,
 	type AutomationDraftStatus,
@@ -1228,6 +1229,12 @@ export function normalizedStreamingContent(msg: AgentMessage | null): unknown[] 
 	return normalized;
 }
 
+// Keep committed snapshots on the same per-session state as get_state. The
+// tool map is turn-scoped and gets cleared at settlement and on reattach.
+function withTodoPhases(live: SessionLive, todoPhases: TodoPhases | undefined): SessionLive {
+	return todoPhases ? { ...live, state: { ...live.state, todoPhases } } : live;
+}
+
 function reduce(
 	live: SessionLive,
 	frame: Frame,
@@ -1388,8 +1395,13 @@ function reduce(
 		case "tool_execution_end": {
 			const id = str(frame.toolCallId);
 			const tool = live.tools[id];
-			if (!tool) return live;
 			const result = asFrame(frame.result);
+			if ((tool?.toolName ?? frame.toolName) === "todo" && !turnSettled(live) &&
+				frame.isError !== true && result.isError !== true) {
+				// Reattach may miss the corresponding tool_execution_start.
+				live = withTodoPhases(live, todoResultPhases(result.details));
+			}
+			if (!tool) return live;
 			const endTs =
 				typeof frame.timestamp === "number" ? frame.timestamp : Date.now();
 			const completed: LiveTool = {
@@ -1647,6 +1659,10 @@ function reduce(
 			if (!sessionName || !live.state) return live;
 			return { ...live, state: { ...live.state, sessionName } };
 		}
+		case "todo_auto_clear":
+			return withTodoPhases(live, []);
+		case "todo_updated":
+			return withTodoPhases(live, asTodoPhases(frame.phases));
 		case "goal_updated": {
 			// `{goal, state}` — `state` is the same GoalModeState get_state.goal
 			// carries (it is null after a drop); refresh the cached snapshot.
@@ -1825,6 +1841,8 @@ function reduce(
 			const data = asFrame(frame.data);
 			if (frame.success !== true) return live;
 			switch (frame.command) {
+				case "set_todos":
+					return withTodoPhases(live, asTodoPhases(data.todoPhases));
 				case "get_state": {
 					// The confirmed new model: compare the snapshot omp just returned
 					// against the previous one (a payload-less `model_changed` only
@@ -2280,6 +2298,8 @@ export const useLive = create<LiveState>((set) => ({
 						...live,
 						alive: false,
 						processExited: true,
+						// An external writer can subsequently change the persisted plan.
+						state: live.state?.todoPhases === undefined ? live.state : { ...live.state, todoPhases: undefined },
 						streaming: false,
 						turnStartedAt: null,
 						continuingTurnClock: undefined,

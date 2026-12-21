@@ -51,6 +51,8 @@ export function SidebarFilterPopover({
 	const setHideEmptyProjects = useSidebarStore((s) => s.setHideEmptyProjects);
 	const showUnassigned = useSidebarStore((s) => s.showUnassigned);
 	const setShowUnassigned = useSidebarStore((s) => s.setShowUnassigned);
+	const showExternalSessions = useSidebarStore((s) => s.showExternalSessions);
+	const setShowExternalSessions = useSidebarStore((s) => s.setShowExternalSessions);
 	const autoPin = useSidebarStore((s) => s.autoPin);
 	const setAutoPin = useSidebarStore((s) => s.setAutoPin);
 	const archivedOnly = useSidebarStore((s) => s.archivedOnly);
@@ -379,7 +381,7 @@ export function SidebarFilterPopover({
 										onSelect={() => setTimeFilter(opt.value)}
 									/>
 								))}
-								{(statusFilter !== "all" || timeFilter !== "all") && (
+								{(statusFilter !== "all" || timeFilter !== "all" || !showExternalSessions) && (
 									<>
 										<div className="my-1 h-px bg-[var(--border-divider)]" />
 										<button
@@ -411,6 +413,11 @@ export function SidebarFilterPopover({
 									label={t("sidebar.displayShowUnassigned")}
 									checked={showUnassigned}
 									onToggle={() => setShowUnassigned(!showUnassigned)}
+								/>
+								<CheckboxMenuRow
+									label={t("sidebar.displayShowExternalSessions")}
+									checked={showExternalSessions}
+									onToggle={() => setShowExternalSessions(!showExternalSessions)}
 								/>
 							</>
 						)}

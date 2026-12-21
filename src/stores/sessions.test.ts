@@ -364,6 +364,16 @@ describe("useSessions store", () => {
 		expect(useSessions.getState().sessions).toEqual({ s2 });
 	});
 
+	it("applies origin-only changes and retains external origin across takeover", () => {
+		const session = { ...createSession("terminal"), createdByApp: false };
+		const { upsert } = useSessions.getState();
+		upsert([session]);
+		upsert([{ ...session, createdExternally: true }]);
+		expect(useSessions.getState().sessions.terminal.createdExternally).toBe(true);
+		upsert([{ ...session, createdExternally: true, createdByApp: true }]);
+		expect(useSessions.getState().sessions.terminal).toMatchObject({ createdExternally: true, createdByApp: true });
+	});
+
 	it("preserves structural sharing: unchanged sessions keep identity and identical upsert does not mutate map", () => {
 		const s1 = createSession("s1");
 		const s2 = createSession("s2");

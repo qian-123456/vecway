@@ -77,6 +77,7 @@ pub(super) struct CachedMeta {
     pub(super) mode: SpaceMode,
     pub(super) group_id: Option<Arc<str>>,
     pub(super) created_by_app: bool,
+    pub(super) created_externally: Option<bool>,
 }
 
 impl CachedMeta {
@@ -136,6 +137,7 @@ impl CachedMeta {
             mode: self.mode.clone(),
             group_id: self.group_id.as_deref().map(str::to_string),
             created_by_app: self.created_by_app,
+            created_externally: self.created_externally,
         }
     }
 
@@ -152,6 +154,7 @@ impl CachedMeta {
             && self.fork_depth == other.fork_depth
             && self.attention == other.attention
             && self.created_by_app == other.created_by_app
+            && self.created_externally == other.created_externally
             && self.mode == other.mode
             && self.updated_at == other.updated_at
             && self.label == other.label
@@ -224,7 +227,9 @@ pub fn list_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
 /// True if `path` is a listable session file (`<dir>/<bucket>/<name>.jsonl`).
 pub fn is_session_file(dir: &Path, path: &Path) -> bool {
     path.extension().and_then(|x| x.to_str()) == Some("jsonl")
-        && path.parent().and_then(Path::parent) == Some(dir)
+        && path
+            .parent()
+            .is_some_and(|bucket| bucket.parent() == Some(dir) && bucket.file_name().is_some())
 }
 
 /// Parse new/changed files (in parallel), reusing cached entries otherwise.
@@ -653,6 +658,7 @@ pub(super) fn build_cached_meta_with_aliases(
         mode,
         group_id,
         created_by_app: row.created_by_app,
+        created_externally: row.external_origin(),
     }
 }
 
@@ -1179,6 +1185,7 @@ mod tests {
         assert!(is_session_file(dir, Path::new("/s/b/x.jsonl")));
         assert!(!is_session_file(dir, Path::new("/s/b/x/sub.jsonl")));
         assert!(!is_session_file(dir, Path::new("/s/b/x.txt")));
+        assert!(!is_session_file(dir, Path::new("/s/../x.jsonl")));
     }
 
     #[test]
@@ -1416,6 +1423,11 @@ mod tests {
         assert!(a.custom_title.is_none());
         assert!(a.same_meta(&b));
         assert_eq!(a.to_session_meta(), b.to_session_meta());
+        assert_eq!(a.to_session_meta().created_externally, Some(true));
+        let mut app_created = b.clone();
+        app_created.created_externally = Some(false);
+        assert!(!a.same_meta(&app_created));
+        assert_ne!(a.to_session_meta(), app_created.to_session_meta());
 
         // Changing a scanned-backed field on a fresh Arc must break equality.
         let mut s2 = (*arc_s).clone();

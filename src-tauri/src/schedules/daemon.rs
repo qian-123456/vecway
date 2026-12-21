@@ -327,12 +327,13 @@ fn record_headless_session_meta(
     conn: &Connection,
     session_id: &str,
     session_file: Option<&str>,
+    resuming: bool,
     schedule: &Schedule,
     pending_kind: Option<PendingKind>,
     unread: bool,
 ) {
     let label = format!("⏰ {}", schedule.name);
-    let _ = crate::catalog::store::mark_created_by_app(conn, session_id);
+    let _ = crate::catalog::store::mark_created_by_app(conn, session_id, resuming);
     let _ =
         crate::catalog::store::set_mode_group(conn, session_id, Some(schedule.mode.clone()), None);
     let _ = conn.execute(
@@ -653,7 +654,15 @@ async fn execute_claimed_schedule(
         } else {
             None
         };
-        record_headless_session_meta(conn, sid, session_file.as_deref(), &schedule, pending, true);
+        record_headless_session_meta(
+            conn,
+            sid,
+            session_file.as_deref(),
+            resume_file.is_some(),
+            &schedule,
+            pending,
+            true,
+        );
     }
 
     let now = store::now_rfc3339();

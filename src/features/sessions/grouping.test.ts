@@ -223,6 +223,35 @@ describe("groupSessions", () => {
 		mode: "code",
 	};
 
+	it("filters by creation origin before counting pinned, global, project and unassigned sessions", () => {
+		const external = { createdByApp: false };
+		const rows = [
+			{ ...makeSession({ id: "pinned", workspaceId: projectWs.id, pinned: true }), ...external },
+			{ ...makeSession({ id: "global", workspaceId: globalWs.id }), ...external },
+			{ ...makeSession({ id: "loose" }), ...external },
+			{ ...makeSession({ id: "resumed", workspaceId: projectWs.id }), createdByApp: true, createdExternally: true },
+			{ ...makeSession({ id: "native", workspaceId: projectWs.id }), createdByApp: false, createdExternally: false },
+			makeSession({ id: "unknown", externalPid: 123 }),
+		];
+		const workspaces = [projectWs, globalWs];
+		expect(groupSessions(rows, workspaces).totalVisible).toBe(6);
+		const result = groupSessions(rows, workspaces, { showExternalSessions: false });
+		expect(result.pinnedSessions).toEqual([]);
+		expect(result.globalGroup?.totalCount).toBe(0);
+		expect(result.workspaceGroups[0]).toMatchObject({ totalCount: 1, pinnedCount: 0 });
+		expect(result.workspaceGroups[0].subgroups[0].sessions.map((s) => s.id)).toEqual(["native"]);
+		expect(result.unassigned.map((s) => s.id)).toEqual(["unknown"]);
+		expect(result.totalVisible).toBe(2);
+	});
+
+	it("keeps archive inheritance from a hidden external parent", () => {
+		const parent = { ...makeSession({ id: "parent", archived: true }), createdByApp: false };
+		const child = makeSession({ id: "side", parentId: parent.id, kind: "side" });
+		const options = { showExternalSessions: false };
+		expect(filterSessions([parent, child], options)).toEqual([]);
+		expect(filterSessions([parent, child], { ...options, archivedOnly: true })).toEqual([child]);
+	});
+
 	it("pins the global workspace group on top and splits unassigned sessions", () => {
 		const sGlobal = makeSession({
 			id: "sg",

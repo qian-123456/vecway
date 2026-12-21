@@ -247,6 +247,10 @@ pub struct SessionMeta {
     /// sessions are excluded from the inbox and its unread badges.
     #[serde(default)]
     pub created_by_app: bool,
+    /// Creation origin, independent of current ownership. Absent for legacy
+    /// app-owned sessions whose original creator is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_externally: Option<bool>,
 }
 
 /// Per-session inbox attention kind (sidebar status marker hub).
@@ -514,6 +518,9 @@ pub struct TranscriptItem {
     pub assistant_parts: Vec<AssistantContentPart>,
     pub tool_calls: Vec<ToolCall>,
     pub tool_result: Option<ToolResultInfo>,
+    /// User-authored OMP todo edits are hidden rows, not tool executions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_phases: Option<Box<serde_json::Value>>,
     pub usage: Option<Usage>,
     pub model: Option<String>,
     pub stop_reason: Option<String>,
@@ -624,6 +631,9 @@ pub struct TranscriptStatsItem {
     pub tool_calls: Vec<TranscriptStatsToolCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_result: Option<TranscriptStatsToolResult>,
+    /// Latest committed OMP task labels/statuses, even outside the loaded window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_phases: Option<Box<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Serialize)]

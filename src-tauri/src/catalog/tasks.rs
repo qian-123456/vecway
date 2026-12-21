@@ -2,13 +2,15 @@
 //! and AppState event bus subscription.
 
 use notify_debouncer_full::{
-    new_debouncer, notify::RecursiveMode, DebounceEventResult, DebouncedEvent,
+    new_debouncer,
+    notify::{event::ModifyKind, EventKind, RecursiveMode},
+    DebounceEventResult, DebouncedEvent,
 };
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -181,7 +183,22 @@ impl WatchBatch {
                 self.full = true;
                 break;
             }
+            if event.kind.is_access() {
+                continue;
+            }
+            let structural = matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(ModifyKind::Name(_))
+            );
             for path in event.event.paths {
+                // OMP migrates and moves whole project buckets by rename. The
+                // OS need not emit an event for each transcript inside one.
+                if structural && path.parent() == Some(sessions_dir) {
+                    self.full = true;
+                    break 'events;
+                }
                 match path.extension().and_then(|ext| ext.to_str()) {
                     Some("json") if path.starts_with(status_dir) => self.status_changed = true,
                     Some("jsonl") if super::scan::is_session_file(sessions_dir, &path) => {
@@ -212,6 +229,46 @@ impl WatchBatch {
     }
 }
 
+/// A live owner can be the first evidence of a missed transcript event. Only
+/// reconcile materialized, managed files; a fresh TUI can report a path long
+/// before its first prompt creates a journal.
+fn stale_external_paths(
+    dir: &Path,
+    owners: &std::collections::HashMap<String, u32>,
+    cached: impl Fn(&Path) -> Option<(u64, SystemTime)>,
+) -> Vec<PathBuf> {
+    let mut stale = Vec::new();
+    for file in owners.keys() {
+        let path = Path::new(file);
+        if !super::scan::is_session_file(dir, path) {
+            continue;
+        }
+        let Ok(md) = path.symlink_metadata() else {
+            continue;
+        };
+        if !md.is_file() || md.len() == 0 {
+            continue;
+        }
+        let stamp = (md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH));
+        let previous = cached(path);
+        if previous == Some(stamp) {
+            continue;
+        }
+        // Unknown paths force a full catalog rebuild. Don't repeatedly
+        // request one for a partial header or an ignored bucket symlink.
+        if previous.is_none() {
+            let bucket = path.parent().expect("managed session has a bucket");
+            if !bucket.symlink_metadata().is_ok_and(|m| m.is_dir())
+                || !matches!(super::parse::read_head(path), Ok(Some(_)))
+            {
+                continue;
+            }
+        }
+        stale.push(path.to_owned());
+    }
+    stale
+}
+
 async fn run_external_loop(state: AppState) {
     let notify = EXTERNAL_NOTIFY.get_or_init(tokio::sync::Notify::new);
     let sessions_dir = paths::omp_sessions_dir();
@@ -237,7 +294,7 @@ async fn run_external_loop(state: AppState) {
             .collect();
         let s_dir = sessions_dir.clone();
         let st_dir = status_dir.clone();
-        let new_ext = tokio::task::spawn_blocking(move || {
+        let (new_ext, stale) = tokio::task::spawn_blocking(move || {
             let holders = external::lsof_holders(&s_dir);
             let status_files = external::read_status_files(&st_dir);
             let status_alive = external::status_validator(external::process_birth);
@@ -245,7 +302,11 @@ async fn run_external_loop(state: AppState) {
                 .into_iter()
                 .filter(|status| !owned_pids.contains(&status.pid))
                 .collect();
-            external::external_map(holders, &external_status, &status_alive, own_pid)
+            let owners = external::external_map(holders, &external_status, &status_alive, own_pid);
+            let stale = stale_external_paths(&s_dir, &owners, |path| {
+                cat().lock().files.get(path).map(|s| (s.size, s.mtime))
+            });
+            (owners, stale)
         })
         .await
         .unwrap_or_default();
@@ -274,16 +335,22 @@ async fn run_external_loop(state: AppState) {
 
         // Forks and side chats write independent files. A parent link is not
         // evidence of a second writer and must never stop the parent's RPC.
+        let has_external = !new_ext.is_empty();
         let changed = {
             let mut c = cat().lock();
             if c.external != new_ext {
-                c.external = new_ext.clone();
+                c.external = new_ext;
                 true
             } else {
                 false
             }
         };
 
+        if !stale.is_empty() {
+            super::activity::invalidate();
+            super::search::request_paths(stale.clone());
+            super::refresh_paths(&state, stale).await;
+        }
         if changed {
             super::recompute_async(&state, None).await;
         }
@@ -293,7 +360,7 @@ async fn run_external_loop(state: AppState) {
         // Adaptive backoff:
         // If external sessions exist or state changed, stay at 5s to promptly detect exit/takeover.
         // If idle (no external sessions and no change), progressively back off to 60s.
-        if !new_ext.is_empty() || changed {
+        if has_external || changed {
             current_delay = MIN_DELAY;
         } else {
             current_delay = (current_delay + STEP).min(MAX_DELAY);
@@ -471,6 +538,73 @@ mod watch_tests {
         let stray_json = PathBuf::from("/other/x.json");
         assert!(classify(vec![elsewhere]).full);
         assert!(classify(vec![stray_json]).full);
+    }
+
+    #[test]
+    fn bucket_moves_reconcile_transcripts_without_leaf_events() {
+        use notify_debouncer_full::notify::event::{AccessKind, ModifyKind, RenameMode};
+        use notify_debouncer_full::notify::EventKind;
+
+        let (wake, mut rx) = mpsc::channel(1);
+        let mut batch = WatchBatch::default();
+        let rename = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        for (kind, from, to) in [
+            (
+                EventKind::Access(AccessKind::Read),
+                "/s/a/one.jsonl",
+                "/status/a.json",
+            ),
+            (rename, "/s/a/one", "/s/a/two"),
+            (rename, "/s/a", "/s/b"),
+        ] {
+            let event = Event::new(kind).add_path(from.into()).add_path(to.into());
+            batch.enqueue(
+                &wake,
+                Path::new("/s"),
+                Path::new("/status"),
+                vec![DebouncedEvent::new(event, Instant::now())],
+            );
+            if from != "/s/a" {
+                assert!(batch.is_empty());
+            }
+        }
+        assert!(batch.full);
+        rx.try_recv().expect("bucket migration wakes the catalog");
+    }
+
+    #[test]
+    fn live_sweep_recovers_missed_creation_and_appends_but_not_lazy_or_child_sessions() {
+        use super::stale_external_paths;
+        use std::collections::HashMap;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("ompws-sweep-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("bucket/root")).unwrap();
+        let file = dir.join("bucket/root.jsonl");
+        let child = dir.join("bucket/root/child.jsonl");
+        let header = "{\"type\":\"session\",\"id\":\"a\",\"cwd\":\"/work\",\"timestamp\":\"T\"}\n";
+        fs::write(&child, header).unwrap();
+        let owners: HashMap<_, _> = [&file, &child]
+            .into_iter()
+            .map(|p| (p.to_string_lossy().into_owned(), 17))
+            .collect();
+        assert!(stale_external_paths(&dir, &owners, |_| None).is_empty());
+        fs::write(&file, "{\"type\":").unwrap();
+        assert!(stale_external_paths(&dir, &owners, |_| None).is_empty());
+        fs::write(&file, header).unwrap();
+        assert_eq!(
+            stale_external_paths(&dir, &owners, |_| None),
+            [file.clone()]
+        );
+        let md = fs::metadata(&file).unwrap();
+        let cached = (md.len(), md.modified().unwrap());
+        assert!(stale_external_paths(&dir, &owners, |_| Some(cached)).is_empty());
+        fs::write(&file, format!("{header}{{\"type\":\"message\"}}\n")).unwrap();
+        assert_eq!(
+            stale_external_paths(&dir, &owners, |_| Some(cached)),
+            [file]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

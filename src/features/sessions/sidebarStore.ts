@@ -25,6 +25,7 @@ interface PersistedDisplayPrefs {
 	autoPin: boolean;
 	hideEmptyProjects: boolean;
 	showUnassigned: boolean;
+	showExternalSessions: boolean;
 }
 
 const DEFAULT_DISPLAY_PREFS: PersistedDisplayPrefs = {
@@ -34,6 +35,7 @@ const DEFAULT_DISPLAY_PREFS: PersistedDisplayPrefs = {
 	autoPin: false,
 	hideEmptyProjects: false,
 	showUnassigned: true,
+	showExternalSessions: true,
 };
 
 function isGroupBy(v: unknown): v is SidebarGroupBy {
@@ -73,6 +75,10 @@ export function readDisplayPrefs(): PersistedDisplayPrefs {
 						typeof rec.showUnassigned === "boolean"
 							? rec.showUnassigned
 							: DEFAULT_DISPLAY_PREFS.showUnassigned,
+					showExternalSessions:
+						typeof rec.showExternalSessions === "boolean"
+							? rec.showExternalSessions
+							: DEFAULT_DISPLAY_PREFS.showExternalSessions,
 				};
 			}
 		}
@@ -166,6 +172,8 @@ export interface SidebarState {
 	setArchivedOnly: (archivedOnly: boolean) => void;
 	showUnassigned: boolean;
 	setShowUnassigned: (showUnassigned: boolean) => void;
+	showExternalSessions: boolean;
+	setShowExternalSessions: (show: boolean) => void;
 
 	/** Project-bar filter controls */
 	filterQuery: string;
@@ -207,6 +215,7 @@ export function countActiveSidebarFilters(
 		| "showArchived"
 		| "archivedOnly"
 		| "hideEmptyProjects"
+		| "showExternalSessions"
 	>,
 ): number {
 	let count = 0;
@@ -216,6 +225,7 @@ export function countActiveSidebarFilters(
 	if (s.showArchived) count += 1;
 	if (s.archivedOnly) count += 1;
 	if (s.hideEmptyProjects) count += 1;
+	if (!s.showExternalSessions) count += 1;
 	return count;
 }
 
@@ -299,6 +309,7 @@ function persistPrefsFromState(state: SidebarState): void {
 		autoPin: state.autoPin,
 		hideEmptyProjects: state.hideEmptyProjects,
 		showUnassigned: state.showUnassigned,
+		showExternalSessions: state.showExternalSessions,
 	});
 }
 
@@ -378,6 +389,13 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
 			return { showUnassigned };
 		});
 	},
+	showExternalSessions: initialPrefs.showExternalSessions,
+	setShowExternalSessions: (showExternalSessions) => {
+		set((state) => {
+			persistPrefsFromState({ ...state, showExternalSessions });
+			return { showExternalSessions };
+		});
+	},
 
 	filterQuery: "",
 	setFilterQuery: (filterQuery: string) => set({ filterQuery }),
@@ -395,13 +413,14 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
 	},
 	resetSidebarFilters: () => {
 		set((state) => {
-			const next = { ...state, hideEmptyProjects: false };
+			const next = { ...state, hideEmptyProjects: false, showExternalSessions: true };
 			persistPrefsFromState(next);
 			return {
 				filterQuery: "",
 				statusFilter: "all",
 				timeFilter: "all",
 				hideEmptyProjects: false,
+				showExternalSessions: true,
 				showArchived: false,
 				archivedOnly: false,
 			};

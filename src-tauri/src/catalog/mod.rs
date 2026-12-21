@@ -634,6 +634,7 @@ async fn live_handle_meta(state: &AppState, session_id: &str) -> Option<SessionM
         tool: "omp".into(),
         file: info.session_file,
         history_pending,
+        created_externally: row.external_origin(),
         cwd: row.cwd_override.unwrap_or(info.cwd),
         title,
         label,

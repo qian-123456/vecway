@@ -9,6 +9,7 @@ pub(crate) mod fork;
 mod forkcut;
 pub(crate) mod frame;
 pub(crate) mod frame_batch;
+pub(crate) mod jobs;
 mod lifecycle;
 #[cfg(test)]
 mod live_test;
@@ -730,7 +731,11 @@ pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo
             // app-owned: CLI sessions the user continues here join the inbox.
             {
                 let db = state.db.lock();
-                if let Err(e) = catalog::store::mark_created_by_app(&db, &session_id) {
+                if let Err(e) = catalog::store::mark_created_by_app(
+                    &db,
+                    &session_id,
+                    opts.resume_file.is_some(),
+                ) {
                     tracing::warn!("mark session app-owned {session_id}: {e}");
                 }
                 if let Err(e) = catalog::store::set_mode_group(

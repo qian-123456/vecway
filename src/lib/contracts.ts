@@ -131,6 +131,8 @@ export interface SessionMeta {
 	 * kept optional in TS for test fixtures and partial payloads.
 	 */
 	createdByApp?: boolean;
+	/** Creation origin, unchanged by takeover. If absent, use `createdByApp === false`. */
+	createdExternally?: boolean;
 }
 
 /** One piece of a search snippet; `hit` parts are the matched tokens. */
@@ -378,6 +380,8 @@ export interface TranscriptItem {
 	assistantParts?: AssistantContentPart[];
 	toolCalls: ToolCall[];
 	toolResult: ToolResultInfo | null;
+	/** Hidden user_todo_edit snapshot. Tool snapshots live in toolResult.details. */
+	todoPhases?: unknown;
 	usage: Usage | null;
 	model: string | null;
 	stopReason: string | null;
@@ -447,6 +451,8 @@ export interface TranscriptStatItem {
 	errorMessage?: string | null;
 	toolCalls?: { id: string }[];
 	toolResult?: { toolCallId: string } | null;
+	/** Latest committed task snapshot across the whole window index. */
+	todoPhases?: unknown;
 }
 
 export interface TranscriptWindowPage extends TranscriptPage {

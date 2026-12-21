@@ -304,6 +304,8 @@ pub struct SessionMeta {                // #[derive(Debug, Clone, Default, Parti
   pub pending: Option<PendingKind>, // cleared ONLY by an action
   pub live: bool,                 // app-owned RPC process running
   pub external_pid: Option<u32>,
+  pub created_by_app: bool,       // Vecway created or took over the session (inbox ownership)
+  pub created_externally: Option<bool>, // immutable origin; when unknown the sidebar falls back to !created_by_app
   pub pinned: bool,
   pub archived: bool,
   pub workspace_id: Option<String>, // resolved membership (explicit override or path match); None = 未归档
@@ -352,6 +354,7 @@ pub struct TranscriptItem {
   pub text: Option<String>, pub thinking: Option<String>,
   pub assistant_parts: Vec<AssistantContentPart>, // assistantParts on the wire; default empty/omitted; preserves narration/text/thinking/tool order
   pub tool_calls: Vec<ToolCall>, pub tool_result: Option<ToolResultInfo>,
+  pub todo_phases: Option<Box<serde_json::Value>>, // todoPhases: OMP user_todo_edit snapshot, [] explicitly clears
   pub usage: Option<Usage>, pub model: Option<String>, pub stop_reason: Option<String>,
   pub error_message: Option<String>, // errorMessage on the wire; assistant stopReason=="error" reason preserved even when partial prose streamed
   pub hidden: bool,               // custom_message display:false, system reminders
@@ -367,7 +370,8 @@ pub struct TranscriptWindowCursor { pub before_offset: u64, pub before_id: Optio
 pub struct TranscriptWindowAfterCursor { pub after_offset: u64, pub after_id: Option<String>, pub snapshot_offset: u64, pub stamp: String } // exclusive newer-page boundary after bottom trim
 pub struct TranscriptWindowDelta { pub offset: u64, pub tail_id: Option<String> } // last complete physical row already observed by a live reader
 pub struct TranscriptStatsItem {
-  pub id: String, pub kind: TranscriptKind, pub ts: String, // user, assistant, or tool_result only
+  pub id: String, pub kind: TranscriptKind, pub ts: String, // user, assistant, tool_result or a plan edit
+  pub todo_phases: Option<Box<serde_json::Value>>, // OMP phase/task snapshot across trimmed pages, no tool body
   pub user_submitted_at: Option<i64>, // OMP input time (ms), distinct from journal append time. Only a unique delivered input and unique visible match retire an off-page echo; hidden rows count as collisions.
   pub trace_preview: Option<String>, // bounded desktop question / answer preview, omitted when unavailable; empty for an image-only question
   pub stop_reason: Option<String>, pub usage: Option<Usage>, pub duration: Option<u64>,
@@ -697,7 +701,7 @@ Frontend events (`app.emit`), names are exact:
 
 An unexpected `rpc:process` exit during an active turn preserves unfinished output, records a system-disconnection warning without inventing a cause, enables manual Continue, and pauses queued auto-send; it never automatically retries. Deliberate stop/restart intent is not presented as an unknown disconnection.
 
-## 6. SQLite schema (`db.rs`, migrations v1 → … → v34)
+## 6. SQLite schema (`db.rs`, migrations v1 → … → v35)
 
 ```sql
 CREATE TABLE workspaces(id TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'code', dir_dev INTEGER, dir_ino INTEGER, created_at TEXT NOT NULL, UNIQUE(path, mode));  -- v10 rebuilt: uniqueness moved from path to (path, mode); v29 adds dir_dev/dir_ino for Layer 2 relocation tracking
@@ -708,6 +712,7 @@ CREATE TABLE session_meta(
   parent_session_id TEXT, fork_depth INTEGER NOT NULL DEFAULT 0,
   workspace_id TEXT, unread INTEGER NOT NULL DEFAULT 0, pending_kind TEXT, pending_since TEXT,
   accepted_at TEXT, last_seen_at TEXT, suspended INTEGER NOT NULL DEFAULT 0, created_by_app INTEGER NOT NULL DEFAULT 0,
+  created_externally INTEGER,                    -- v35: immutable creation origin, NULL if unknown
   seq INTEGER,                                   -- local number when title has no "#<n>"
   kind TEXT);                                    -- v14: 'side' | 'fork' | NULL (ALTER-added, listed here for reading)
   -- v2 adds: session_meta.cwd_override TEXT    -- resume dir override picked after the original worktree dir was deleted
@@ -850,6 +855,8 @@ must not echo malformed diagnostic values before the fixed rejection is applied.
 
 
 **B — rpc:**
+- The desktop work capsule reads the selected session's `get_state.todoPhases` and committed `todo` results. A persisted `user_todo_edit` or successful plan mutation restores the checklist on reopen. These steps do not change inbox todos, plan mode or sub-agent counts.
+- `rpc_session_jobs(session_id, revision?, stop?: {id, startedAt}) -> {revision, jobs} | null | false` — desktop only, for a live Vecway RPC session. An unchanged revision returns null; an unsupported endpoint returns false and disables polling. Rows contain `id`, `title`, `status` (`running|done|failed|cancelled`) and available `startedAt`, `endedAt` (epoch ms), `owner`, `command`, `output`, `observeOnly`. The bundled status extension uses OMP's owned job snapshots over a private per-process channel, excluding sub-agents; output is bounded and only shown when attributable to the job. Stop checks the session and running job identity before cancellation. Neither operation sends a model message or takes over an external session.
 - `rpc_start(opts: StartOpts, diagnostic_operation_id: Option<String>) -> LiveSessionInfo` — `opts.mode`/`opts.group_id` (new sessions) are persisted to `session_meta` after the child reports its sessionId; the group must exist in the same mode (else `会话分组不存在或与空间不匹配`), and the mode's global workspace row/dir is created lazily before spawn
 - `rpc_ensure_live(session_id, cwd: Option<String>, model: Option<String>, diagnostic_operation_id: Option<String>) -> LiveSessionInfo` — start with `--resume <file>` if not live (used for suspended/interrupted/idle sessions). `cwd` overrides the transcript dir: it must exist, is persisted as `session_meta.cwd_override`, and the catalog meta is recomputed. When `cwd` is None and the located dir no longer exists, returns `Err("CWD_MISSING:<dir>")` so the frontend can offer 主目录 / 重建工作树 (`resume-missing-cwd` modal, `src/lib/ensureLive.ts`). Any `--resume` spawn (`rpc_start` with `resumeFile`, `rpc_ensure_live`, restart) first checks lsof holders + status files (§8, excluding this app's children) and returns `Err("SESSION_HELD:<pid>")` without spawning when another process holds the file (two writers corrupt the JSONL); `errMsg` (`src/lib/dialogs.tsx`) renders it in Chinese. ensure_live/restart also refuse while this session's `omp` terminal (`term_open_session`) is open. An explicit `model` is passed to `--model` during resume; absent means restore the saved model, never the new-session default. `SESSION_MODEL_UNAVAILABLE:<startup diagnostic>` opens the grouped model recovery picker; cancellation leaves the draft and transcript unchanged. Missing-directory and missing-model recovery retain each other’s explicit choices.
 - `rpc_send(session_id, command: Value, diagnostic_operation_id: Option<String>, idea_ids: Option<Vec<String>>) -> Value` — writes the command with a generated `id`, awaits the matching `response`, returns it (`success:false` → Err(error)). Optional idea IDs are host-only metadata for a prompt, not part of the OMP wire command.
@@ -1367,6 +1374,8 @@ containment, and sessions in deleted worktree dirs group under a default-collaps
   `paths::global_dir_for(mode)` > None (未归入工作区). Each mode's global workspace row is created lazily (§6, §9).
 - External detection: `lsof -c omp -F pRfan` plus process-identity-validated status files (§8), on watcher activity
   or a 5–60 s idle-backoff timer. Files held by this app's direct children are not External.
+  Reconcile changed and newly materialized session files on live sweeps even when a filesystem event was missed.
+  External visibility is a persisted desktop sidebar preference, on by default, independent of live state and workspace assignment.
   Only an external writer or validated session status for the EXACT live transcript file can suspend its app-owned writer.
   A `parentSession` link to a DIFFERENT file is not a takeover: side chats and deliberate forks run independently,
   including during the spawn/handshake window before RPC registration and across app instances.
