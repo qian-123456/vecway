@@ -411,42 +411,16 @@ mod macos_mem {
             flavor: libc::c_int,
             buffer: *mut libc::c_void,
         ) -> libc::c_int;
-        fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
         // Private but long-stable: the pid Activity Monitor charges `pid` to.
         fn responsibility_get_pid_responsible_for_pid(pid: libc::c_int) -> libc::c_int;
     }
 
-    /// pid → responsible pid for every live process. Empty when enumeration
-    /// fails. Responsibility is inherited by launch chains (a dev instance
-    /// started from another app shares that app's responsible pid), so callers
-    /// must treat it as a candidate filter, never as proof of ownership.
-    pub fn responsible_map() -> std::collections::HashMap<u32, u32> {
-        let needed = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
-        let capacity = if needed > 0 {
-            needed as usize + 64
-        } else {
-            1024
-        };
-        let mut pids = vec![0i32; capacity];
-        let n = unsafe {
-            proc_listallpids(
-                pids.as_mut_ptr() as *mut libc::c_void,
-                (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int,
-            )
-        };
-        let mut map = std::collections::HashMap::new();
-        if n > 0 {
-            for &pid in &pids[..(n as usize).min(pids.len())] {
-                if pid <= 0 {
-                    continue;
-                }
-                let resp = unsafe { responsibility_get_pid_responsible_for_pid(pid) };
-                if resp > 0 {
-                    map.insert(pid as u32, resp as u32);
-                }
-            }
-        }
-        map
+    /// Only query candidates from the same `ps` snapshot as the parent graph.
+    /// Responsibility can be shared by an entire launch chain, or unavailable.
+    pub fn responsible_pid(pid: u32) -> Option<u32> {
+        // SAFETY: read-only libSystem query; no pointer arguments.
+        let owner = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+        (owner > 0).then_some(owner as u32)
     }
 
     /// Cached snapshot of this process's physical footprint.
@@ -570,16 +544,8 @@ pub(crate) fn app_memory_snapshot() -> MemSnapshot {
     macos_mem::get_primary_snapshot()
 }
 
-/// pid → macOS responsible pid (empty off macOS).
 #[cfg(target_os = "macos")]
-pub(crate) fn responsible_map() -> std::collections::HashMap<u32, u32> {
-    macos_mem::responsible_map()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn responsible_map() -> std::collections::HashMap<u32, u32> {
-    std::collections::HashMap::new()
-}
+pub(crate) use macos_mem::responsible_pid;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn system_memory() -> (Option<u64>, Option<u64>) {
@@ -652,16 +618,20 @@ pub(crate) fn system_memory() -> (Option<u64>, Option<u64>) {
 }
 
 #[tauri::command]
-pub async fn app_memory_usage() -> Result<ProcessMemoryInfo, String> {
+pub async fn app_memory_usage(webview: tauri::Webview) -> Result<ProcessMemoryInfo, String> {
     // Same instance-isolated physical-footprint bucket as `perf_breakdown.app`,
     // so the bottom bar and the popover can never disagree.
-    let bucket = super::perf::app_bucket().await;
+    Ok(memory_info(super::perf::app_bucket(Some(webview)).await))
+}
+
+fn memory_info(bucket: crate::contracts::PerfBucket) -> ProcessMemoryInfo {
     let Some(bytes) = bucket.bytes else {
-        return Ok(ProcessMemoryInfo {
+        return ProcessMemoryInfo {
             resident_mb: 0.0,
             formatted: "—".to_string(),
             processes: 0,
-        });
+            partial: bucket.partial,
+        };
     };
     let mb = (bytes as f64) / (1024.0 * 1024.0);
     let formatted = if mb >= 1024.0 {
@@ -669,19 +639,20 @@ pub async fn app_memory_usage() -> Result<ProcessMemoryInfo, String> {
     } else {
         format!("{:.0} MB", mb)
     };
-    Ok(ProcessMemoryInfo {
+    ProcessMemoryInfo {
         resident_mb: mb,
         formatted,
         processes: bucket.processes,
-    })
+        partial: bucket.partial,
+    }
 }
 
 /// `perf_breakdown` — system memory split (this app tree / omp spawned by app /
 /// external omp / other / free) + running omp-workspace instances. Shells out
 /// to `ps`/`lsof`/`git`; runs off the async runtime and is cached ~3 s.
 #[tauri::command]
-pub async fn perf_breakdown() -> Result<PerfBreakdown, String> {
-    Ok(super::perf::breakdown().await)
+pub async fn perf_breakdown(webview: tauri::Webview) -> Result<PerfBreakdown, String> {
+    Ok(super::perf::breakdown(webview).await)
 }
 
 #[cfg(test)]
@@ -914,10 +885,26 @@ mod tests {
 
     #[tokio::test]
     async fn test_app_memory_usage() {
-        let mem = app_memory_usage().await.unwrap();
+        let mem = memory_info(crate::services::perf::app_bucket(None).await);
         assert!(mem.formatted.contains("MB") || mem.formatted.contains("GB"));
         assert!(mem.processes >= 1);
         #[cfg(target_os = "macos")]
         assert!(mem.resident_mb > 0.0);
+    }
+
+    #[test]
+    fn partial_memory_keeps_numeric_format_and_unknown_stays_unavailable() {
+        let mem = memory_info(crate::contracts::PerfBucket {
+            bytes: Some(1152 * 1024 * 1024),
+            processes: 4,
+            partial: true,
+        });
+        assert_eq!((mem.resident_mb, mem.processes), (1152.0, 4));
+        assert_eq!(mem.formatted, "1.1 GB");
+        assert!(mem.partial);
+
+        let unknown = memory_info(crate::contracts::PerfBucket::default());
+        assert_eq!(unknown.formatted, "—");
+        assert_eq!(unknown.processes, 0);
     }
 }

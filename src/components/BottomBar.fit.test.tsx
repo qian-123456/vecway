@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, isInaccessible, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PerfBreakdown } from "../lib/contracts";
 import type * as IpcModule from "../lib/ipc";
 import type * as StatsModule from "../features/chat/sessionStats";
 import { getAppMemoryUsage, perfBreakdown } from "../lib/ipc";
@@ -123,6 +124,9 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
+	vi.mocked(getAppMemoryUsage).mockReset();
+	vi.mocked(perfBreakdown).mockReset();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	observers.clear();
@@ -238,6 +242,97 @@ describe("BottomBar content fitting", () => {
 		await act(async () => { fireEvent.click(button); });
 		expect(button.getAttribute("aria-label")).toBe("性能 1.5 GB");
 		expect(getAppMemoryUsage).toHaveBeenCalledTimes(1);
+	});
+
+	it("updates partial coverage even when the size and process count do not change", async () => {
+		vi.useFakeTimers();
+		useLanguageStore.getState().setLocale("en-US");
+		const mem = { residentMb: 512, formatted: "512 MB", processes: 4 };
+		vi.mocked(getAppMemoryUsage)
+			.mockResolvedValueOnce({ ...mem, partial: true })
+			.mockResolvedValueOnce(mem)
+			.mockResolvedValueOnce({ ...mem, formatted: "—", partial: true });
+		await act(async () => { render(<BottomBar />); });
+		const button = screen.getByRole("button", { name: "Perf 512 MB (partial)" });
+		expect(button.title).toContain("exclude processes");
+		expect(button.title).toContain("4 processes");
+		expectVisible("Perf 512 MB (partial)");
+		barWidth = 150;
+		resize();
+		expectVisible("Perf 512 MB (partial)", false);
+		expect(screen.getByRole("button", { name: "Perf 512 MB (partial)" })).toBe(button);
+		await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+		expect(button.getAttribute("aria-label")).toBe("Perf 512 MB");
+		expect(button.title).not.toContain("Partial");
+		await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+		expect(button.getAttribute("aria-label")).toBe("Perf —");
+		expect(button.title).toContain("unavailable");
+	});
+
+	it("keeps partial groups, unknown probes, failures and recovery in sync with the current panel sample", async () => {
+		vi.useFakeTimers();
+		const mb = 1024 * 1024;
+		const healthy: PerfBreakdown = {
+			app: { bytes: 256 * mb, processes: 3 },
+			ompSpawned: { bytes: 32 * mb, processes: 2 }, ompExternal: { bytes: 16 * mb, processes: 1 },
+			totalBytes: 1024 * mb, usedBytes: 768 * mb, freeBytes: 256 * mb, otherBytes: 464 * mb,
+			barOmpBytes: 48 * mb, instances: [], generatedAt: 1,
+		};
+		vi.mocked(perfBreakdown)
+			.mockResolvedValueOnce({
+				...healthy, app: { ...healthy.app, partial: true }, ompExternal: { ...healthy.ompExternal, partial: true },
+			})
+			.mockResolvedValueOnce({ ...healthy, app: { bytes: null, processes: 0 }, otherBytes: null })
+			.mockRejectedValueOnce(new Error("unavailable"))
+			.mockResolvedValueOnce(healthy);
+		await act(async () => { render(<BottomBar />); });
+		const button = screen.getByRole("button", { name: "性能 512 MB" });
+		await act(async () => { fireEvent.click(button); });
+		expect(button.getAttribute("aria-label")).toBe("性能 256 MB（部分）");
+		expect(button.title).toContain("不计入");
+		expect(screen.getAllByText("256 MB（部分）")).toHaveLength(2);
+		expect(screen.getByText("48 MB（部分）")).toBeTruthy();
+		expect(screen.getByText("16 MB（部分）")).toBeTruthy();
+		expect(screen.getByText("32 MB")).toBeTruthy();
+		expect(screen.getByText("其他（含未归类）")).toBeTruthy();
+		await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+		expect(button.getAttribute("aria-label")).toBe("性能 —");
+		expect(button.title).toContain("无法采集");
+		expect(screen.queryByText(/部分|不计入|256 MB|3 个进程/)).toBeNull();
+		expect(screen.getByText("16 MB")).toBeTruthy();
+		await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+		expect(screen.queryByText("16 MB")).toBeNull();
+		expect(screen.getByText("不可用")).toBeTruthy();
+		await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+		expect(button.getAttribute("aria-label")).toBe("性能 256 MB");
+		expect(button.title).toContain("3 个进程");
+		expect(screen.queryByText(/部分|不计入|不可用/)).toBeNull();
+		expect(screen.getByText("其他程序")).toBeTruthy();
+	});
+
+	it("discards previous and late samples when closing and reopening the panel", async () => {
+		let finish!: (value: PerfBreakdown) => void;
+		vi.mocked(perfBreakdown).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+			.mockRejectedValueOnce(new Error("unavailable"));
+		vi.mocked(getAppMemoryUsage).mockResolvedValueOnce({ residentMb: 64, formatted: "64 MB", processes: 2, partial: true });
+		await act(async () => { render(<BottomBar />); });
+		const button = screen.getByRole("button", { name: "性能 64 MB（部分）" });
+		fireEvent.click(button);
+		expect(button.getAttribute("aria-label")).toBe("性能 采样中");
+		expect(screen.getByText("采集数据…")).toBeTruthy();
+		expect(screen.queryByText(/64 MB|2 个进程/)).toBeNull();
+		await act(async () => { fireEvent.click(button); });
+		expect(button.getAttribute("aria-label")).toBe("性能 512 MB");
+		await act(async () => { fireEvent.click(button); });
+		await act(async () => { finish({
+			app: { bytes: 64 * 1024 * 1024, processes: 2, partial: true },
+			ompSpawned: { bytes: 0, processes: 0 }, ompExternal: { bytes: 0, processes: 0 },
+			totalBytes: null, usedBytes: null, freeBytes: null, otherBytes: null,
+			barOmpBytes: 0, instances: [], generatedAt: 1,
+		}); });
+		expect(button.getAttribute("aria-label")).toBe("性能 —");
+		expect(screen.queryByText(/64 MB|512 MB|部分|采集数据/)).toBeNull();
+		expect(screen.getByText("不可用")).toBeTruthy();
 	});
 
 	it("shows every metric below the old 640px breakpoint when the actual content fits", () => {

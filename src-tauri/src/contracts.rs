@@ -1153,6 +1153,9 @@ pub struct ProcessMemoryInfo {
     pub resident_mb: f64,
     pub formatted: String,
     pub processes: u32,
+    /// Only confirmed members were counted; the formatted value is not a full total.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// One memory bucket in `perf_breakdown`: byte total + process count.
@@ -1162,6 +1165,9 @@ pub struct ProcessMemoryInfo {
 pub struct PerfBucket {
     pub bytes: Option<u64>,
     pub processes: u32,
+    /// A known subtotal excludes processes we could not attribute or measure.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// One running omp-workspace app instance (one window per git worktree).

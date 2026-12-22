@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 use crate::contracts::{AppInstance, PerfBreakdown, PerfBucket};
 
+#[cfg(target_os = "macos")]
+mod webkit;
+
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_TTL: Duration = Duration::from_secs(3);
 
@@ -40,6 +43,33 @@ struct InstanceTrees {
     current: HashSet<u32>,
     external_omp: Vec<u32>,
     other_instances: Vec<u32>,
+    app_partial: bool,
+}
+
+/// PIDs are valid only for the current scan. No process-wide or cross-poll
+/// cache: navigation and WebKit process restarts can change them at any time.
+#[derive(Clone, Copy, Default)]
+struct WebKitPids {
+    web: Option<i32>,
+    gpu: Option<i32>,
+    network: Option<i32>,
+}
+
+impl WebKitPids {
+    fn confirms(&self, row: &PsRow) -> bool {
+        let expected = match exe_base(row.comm) {
+            "com.apple.WebKit.WebContent" => self.web,
+            "com.apple.WebKit.GPU" => self.gpu,
+            "com.apple.WebKit.Networking" => self.network,
+            _ => return false,
+        };
+        row.ppid == 1 && expected.is_some_and(|pid| pid > 1 && pid as u32 == row.pid)
+    }
+}
+
+struct MacAttribution<'a> {
+    responsible: &'a dyn Fn(u32) -> Option<u32>,
+    webkit: &'a dyn Fn() -> WebKitPids,
 }
 
 /// macOS launches framework XPC services (Metal, AppKit, audio, etc.) for
@@ -72,17 +102,16 @@ fn is_ui_helper(comm: &str, exe: &str) -> bool {
 /// formal app is excluded from the formal app, and vice versa. macOS
 /// responsibility only adds launchd-parented UI helpers and `omp` agents.
 /// Children of detached project services must not become independent seeds
-/// even when they inherit responsibility. Use this evidence only
-/// when this process is its own responsible pid and no other instance is
-/// charged to it; otherwise the reparented helpers are ambiguous and left out
-/// (an honest undercount beats charging another instance's memory to us).
+/// even when they inherit responsibility. Shared or unknown responsibility
+/// cannot separate XPC services; only adopt the requesting webview's exact
+/// WebKit PIDs then, not their descendants or any detached agents.
 fn prune_instance_trees(
     rows: &[PsRow],
-    responsible: &HashMap<u32, u32>,
     self_pid: u32,
     own_exe: &str,
-    omp_exe: &str,
+    macos: Option<MacAttribution<'_>>,
 ) -> InstanceTrees {
+    let omp_exe = "omp";
     let mut children: HashMap<u32, Vec<&PsRow>> = HashMap::new();
     let mut other_instances = Vec::new();
     let mut external_omp = Vec::new();
@@ -92,6 +121,11 @@ fn prune_instance_trees(
             continue;
         }
         let exe = exe_base(row.comm);
+        // The `/bin/ps` collecting this graph is our direct child and has
+        // already exited by the time footprints are read.
+        if row.ppid == self_pid && exe == "ps" {
+            continue;
+        }
         if exe == own_exe {
             // Omitting this edge cuts off the whole nested instance.
             other_instances.push(row.pid);
@@ -102,26 +136,69 @@ fn prune_instance_trees(
         }
         if row.ppid > 1 {
             children.entry(row.ppid).or_default().push(row);
-        } else if row.ppid == 1
-            && responsible.get(&row.pid) == Some(&self_pid)
-            && (exe == omp_exe || is_ui_helper(row.comm, exe))
-        {
-            stack.push((row.pid, exe == omp_exe));
         }
     }
-    if responsible
-        .get(&self_pid)
-        .is_some_and(|&pid| pid != self_pid)
-        || other_instances
-            .iter()
-            .any(|pid| responsible.get(pid) == Some(&self_pid))
-    {
-        stack.truncate(1); // Only the real parent chain is unambiguous.
+
+    let mut current = HashSet::new();
+    let mut app = HashSet::new();
+    let mut app_partial = false;
+    if let Some(mac) = macos {
+        let owner = (mac.responsible)(self_pid);
+        let shared = owner != Some(self_pid)
+            || other_instances
+                .iter()
+                .any(|&pid| match (mac.responsible)(pid) {
+                    Some(other) => other == self_pid,
+                    None => true,
+                });
+        // Even successful SPI reads cannot place every shared XPC service
+        // (AppKit, Safari, extra renderers, etc.) in the correct window.
+        let mut has_web_content = false;
+        app_partial = shared;
+        let mut webkit = None;
+        for row in rows.iter().filter(|r| r.ppid == 1 && r.pid != self_pid) {
+            let exe = exe_base(row.comm);
+            if exe == omp_exe {
+                if !shared && (mac.responsible)(row.pid) == Some(self_pid) {
+                    stack.push((row.pid, true));
+                }
+                continue;
+            }
+            if !is_ui_helper(row.comm, exe) {
+                continue;
+            }
+            if !shared {
+                // Unreadable unrelated XPC services (e.g. root's authd) do
+                // not affect our coverage. Check unknown WebKit PIDs below.
+                if let Some(pid) = (mac.responsible)(row.pid) {
+                    if pid == self_pid {
+                        has_web_content |= exe == "com.apple.WebKit.WebContent";
+                        stack.push((row.pid, false));
+                    }
+                    continue;
+                }
+            }
+            if exe.starts_with("com.apple.WebKit.")
+                && webkit.get_or_insert_with(mac.webkit).confirms(row)
+            {
+                // A different known owner contradicts the sampled PID (e.g.
+                // process churn). Never use a stale hint to cross instances.
+                if shared
+                    && matches!((owner, (mac.responsible)(row.pid)), (Some(a), Some(b)) if a != b)
+                {
+                    continue;
+                }
+                app_partial = true;
+                current.insert(row.pid);
+                app.insert(row.pid);
+            }
+        }
+        // A live requesting WKWebView has a renderer. If even the normal
+        // unshared scan misses it, don't present a main-only sample as full.
+        app_partial |= !has_web_content;
     }
 
     // Carry agent ownership down the same walk, including every tool child.
-    let mut current = HashSet::new();
-    let mut app = HashSet::new();
     while let Some((pid, in_omp)) = stack.pop() {
         if !current.insert(pid) {
             continue;
@@ -141,6 +218,7 @@ fn prune_instance_trees(
         current,
         external_omp,
         other_instances,
+        app_partial,
     }
 }
 
@@ -165,17 +243,19 @@ fn aggregate_bucket(
     pids: impl IntoIterator<Item = u32>,
     mut footprint: impl FnMut(u32) -> Option<u64>,
 ) -> PerfBucket {
-    let (mut total, mut known, mut any) = (0u64, 0u32, false);
+    let (mut total, mut known, mut missing) = (0u64, 0u32, false);
     for pid in pids {
-        any = true;
         if let Some(bytes) = footprint(pid) {
             total = total.saturating_add(bytes);
             known += 1;
+        } else {
+            missing = true;
         }
     }
     PerfBucket {
-        bytes: if any && known == 0 { None } else { Some(total) },
+        bytes: (!missing || known > 0).then_some(total),
         processes: known,
+        partial: missing && known > 0,
     }
 }
 
@@ -219,21 +299,35 @@ pub fn exe_base(comm: &str) -> &str {
 // collectors (platform)
 
 /// Borrow executable names from the `ps` buffer for the duration of the scan.
-fn collect_instance_trees(self_pid: u32) -> Option<InstanceTrees> {
+fn collect_instance_trees(
+    self_pid: u32,
+    _webview: Option<&tauri::Webview>,
+) -> Option<InstanceTrees> {
     let mut cmd = Command::new("/bin/ps");
     cmd.args(["-axo", "pid=,ppid=,rss=,comm="]);
     let out = crate::git::cmd::run(cmd, COLLECT_TIMEOUT).ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let rows = parse_ps_rows(&text);
-    if rows.is_empty() {
+    if !out.ok() {
         return None;
     }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows = parse_ps_rows(&text);
+    if !rows.iter().any(|row| row.pid == self_pid) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let lookup = || _webview.map(webkit::lookup).unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let macos = Some(MacAttribution {
+        responsible: &super::commands::responsible_pid,
+        webkit: &lookup,
+    });
+    #[cfg(not(target_os = "macos"))]
+    let macos = None;
     Some(prune_instance_trees(
         &rows,
-        &super::commands::responsible_map(),
         self_pid,
         &own_exe_name(),
-        "omp",
+        macos,
     ))
 }
 
@@ -366,49 +460,63 @@ fn self_footprint(self_pid: u32) -> Option<u64> {
 /// App bucket over this instance's own pids. Unknown when this process's own
 /// footprint cannot be read, since the total would silently omit the main
 /// process.
-fn app_bucket_from(app: &HashSet<u32>, self_pid: u32, self_footprint: Option<u64>) -> PerfBucket {
-    let mut bucket = aggregate_bucket(app.iter().copied(), |pid| {
+fn app_bucket_from(
+    trees: Option<&InstanceTrees>,
+    self_pid: u32,
+    self_footprint: Option<u64>,
+    mut footprint: impl FnMut(u32) -> Option<u64>,
+) -> PerfBucket {
+    let Some(main_bytes) = self_footprint else {
+        return PerfBucket::default();
+    };
+    let Some(trees) = trees else {
+        return PerfBucket {
+            bytes: Some(main_bytes),
+            processes: 1,
+            partial: true,
+        };
+    };
+    let mut bucket = aggregate_bucket(trees.app.iter().copied(), |pid| {
         if pid == self_pid {
-            self_footprint
+            Some(main_bytes)
         } else {
-            super::commands::process_footprint(pid)
+            footprint(pid)
         }
     });
-    if self_footprint.is_none() {
-        bucket.bytes = None;
-    }
+    bucket.partial |= trees.app_partial;
     bucket
 }
 
-fn compute_app_bucket() -> PerfBucket {
+fn sample_app(webview: Option<&tauri::Webview>) -> (PerfBucket, Option<InstanceTrees>) {
     let self_pid = std::process::id();
-    let self_footprint = self_footprint(self_pid);
-    let Some(trees) = collect_instance_trees(self_pid) else {
-        return PerfBucket {
-            bytes: self_footprint,
-            processes: u32::from(self_footprint.is_some()),
-        };
-    };
-    app_bucket_from(&trees.app, self_pid, self_footprint)
+    let trees = collect_instance_trees(self_pid, webview);
+    let bucket = app_bucket_from(
+        trees.as_ref(),
+        self_pid,
+        self_footprint(self_pid),
+        super::commands::process_footprint,
+    );
+    (bucket, trees)
 }
 
 /// This instance's app bucket (physical footprint, other instances excluded).
 /// Backs the bottom-bar number so it always matches `perf_breakdown().app`.
-pub async fn app_bucket() -> PerfBucket {
+pub async fn app_bucket(webview: Option<tauri::Webview>) -> PerfBucket {
     if let Some(app) = cached(|snap| snap.app.clone()) {
         return app;
     }
-    tokio::task::spawn_blocking(compute_app_bucket)
+    tokio::task::spawn_blocking(move || sample_app(webview.as_ref()).0)
         .await
         .unwrap_or_default()
 }
 
-fn collect() -> PerfBreakdown {
+fn collect(webview: Option<&tauri::Webview>) -> PerfBreakdown {
     let self_pid = std::process::id();
-    let self_footprint = self_footprint(self_pid);
+    let (app, trees) = sample_app(webview);
     let (total_bytes, used_bytes) = super::commands::system_memory();
 
     let mut bd = PerfBreakdown {
+        app,
         generated_at: now_ms(),
         ..PerfBreakdown::default()
     };
@@ -419,12 +527,8 @@ fn collect() -> PerfBreakdown {
         _ => None,
     };
 
-    let Some(trees) = collect_instance_trees(self_pid) else {
+    let Some(trees) = trees else {
         // ps failed: only this process is known; omp buckets stay unknown.
-        bd.app = PerfBucket {
-            bytes: self_footprint,
-            processes: u32::from(self_footprint.is_some()),
-        };
         bd.instances = vec![AppInstance {
             pid: self_pid,
             label: "本窗口".to_string(),
@@ -436,7 +540,6 @@ fn collect() -> PerfBreakdown {
         return bd;
     };
 
-    bd.app = app_bucket_from(&trees.app, self_pid, self_footprint);
     let (spawned, external) = aggregate_omp(&trees, super::commands::process_footprint);
     bd.omp_spawned = spawned;
     bd.omp_external = external;
@@ -477,11 +580,11 @@ fn cached<T>(read: impl FnOnce(&PerfBreakdown) -> T) -> Option<T> {
 }
 
 /// Cached memory breakdown; the expensive scan runs on a blocking thread.
-pub async fn breakdown() -> PerfBreakdown {
+pub async fn breakdown(webview: tauri::Webview) -> PerfBreakdown {
     if let Some(snap) = cached(Clone::clone) {
         return snap;
     }
-    let snap = tokio::task::spawn_blocking(collect)
+    let snap = tokio::task::spawn_blocking(move || collect(Some(&webview)))
         .await
         .unwrap_or_default();
     if let Ok(mut guard) = cache().lock() {
@@ -510,6 +613,24 @@ mod tests {
             rss_kb: None,
             comm,
         }
+    }
+
+    fn classify(
+        rows: &[PsRow],
+        responsible: &HashMap<u32, u32>,
+        self_pid: u32,
+        own_exe: &str,
+        webkit: impl Fn() -> WebKitPids,
+    ) -> InstanceTrees {
+        prune_instance_trees(
+            rows,
+            self_pid,
+            own_exe,
+            Some(MacAttribution {
+                responsible: &|pid| responsible.get(&pid).copied(),
+                webkit: &webkit,
+            }),
+        )
     }
 
     #[test]
@@ -559,8 +680,11 @@ mod tests {
             rown(102, 100, "git"),
             row(201, 1, "5000", "zsh"),
         ];
-        let responsible = HashMap::from([(101, 100)]);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let responsible = HashMap::from([(100, 100), (101, 100)]);
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", || {
+            panic!("independent owner should not dispatch to WebKit")
+        });
+        assert!(!trees.app_partial);
         assert_eq!(trees.app, HashSet::from([100, 101, 102]));
         assert_eq!(trees.current, trees.app);
     }
@@ -577,7 +701,7 @@ mod tests {
             row(302, 900, "40000", "omp"),
             rown(900, 1, "SomeOtherApp"),
         ];
-        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        let trees = prune_instance_trees(&rows, 100, "omp-workspace", None);
         assert_eq!(trees.current, HashSet::from([100, 300, 301, 400]));
         assert_eq!(trees.app, HashSet::from([100, 400]));
         assert_eq!(trees.external_omp, [302]);
@@ -592,13 +716,13 @@ mod tests {
             rown(301, 300, "node"),
         ];
         let mut responsible = HashMap::from([(100, 100), (300, 100)]);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
         assert_eq!(trees.current, HashSet::from([100, 300, 301]));
         assert_eq!(trees.app, HashSet::from([100]));
         assert!(trees.external_omp.is_empty());
 
         responsible.insert(100, 900);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
         assert_eq!(trees.current, HashSet::from([100]));
         assert_eq!(trees.external_omp, [300]);
     }
@@ -612,7 +736,7 @@ mod tests {
             row(556, 1, "60000", "omp-workspace.exe"),
             row(557, 555, "10000", "omp"),
         ];
-        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        let trees = prune_instance_trees(&rows, 100, "omp-workspace", None);
         assert_eq!(trees.other_instances, [555, 556]);
         assert_eq!(trees.current, HashSet::from([100]));
         assert_eq!(trees.external_omp, [557]);
@@ -638,7 +762,7 @@ mod tests {
             rown(502, 1, "/System/Library/Frameworks/test.framework/bin/tool"),
         ];
         let responsible = rows.iter().map(|r| (r.pid, 100)).collect();
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
         assert_eq!(trees.current, HashSet::from([100, 101, 102]));
         assert_eq!(trees.app, trees.current);
         assert_eq!(trees.external_omp, [203]);
@@ -661,7 +785,7 @@ mod tests {
         ];
         let mut responsible: HashMap<_, _> = (100..=104).map(|pid| (pid, 100)).collect();
         responsible.extend([(200, 200), (201, 200)]);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "vecway", "omp");
+        let trees = classify(&rows, &responsible, 100, "vecway", WebKitPids::default);
         assert_eq!(trees.app, (100..=104).collect());
     }
 
@@ -682,12 +806,12 @@ mod tests {
         ];
         let mut responsible: HashMap<_, _> = (100..=106).map(|pid| (pid, 100)).collect();
         responsible.extend([(108, 200), (200, 200), (201, 100)]);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
         assert_eq!(trees.app, (100..=107).collect());
         assert!(trees.external_omp.is_empty());
 
         responsible.insert(200, 100);
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
         assert_eq!(trees.current, HashSet::from([100]));
         assert_eq!(trees.external_omp, [201]);
     }
@@ -725,7 +849,8 @@ mod tests {
     #[test]
     fn formal_instance_excludes_nested_dev_instance() {
         let (rows, responsible) = nested_fixture();
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", Default::default);
+        assert!(trees.app_partial);
         // Dev instance 300, its omp/node and its reparented helper 301 are not
         // ours. Our own reparented helper 101 is ambiguous (the dev instance
         // shares our responsibility) and stays out rather than risk 301.
@@ -737,10 +862,143 @@ mod tests {
     #[test]
     fn dev_instance_excludes_parent_and_uses_own_tree() {
         let (rows, responsible) = nested_fixture();
-        let trees = prune_instance_trees(&rows, &responsible, 300, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 300, "omp-workspace", Default::default);
+        assert!(trees.app_partial);
         // Responsibility points at the formal app, so it is not evidence.
         assert_eq!(trees.current, [300, 302, 303].into_iter().collect());
         assert_eq!(trees.app, [300].into_iter().collect());
+    }
+
+    #[test]
+    fn shared_instances_only_add_their_live_webkit_helpers() {
+        let (mut rows, mut responsible) = nested_fixture();
+        rows.extend([
+            rown(102, 1, "com.apple.WebKit.GPU"),
+            rown(103, 1, "com.apple.WebKit.Networking"),
+            rown(104, 1, "com.apple.SafariPlatformSupport.Helper"),
+            rown(105, 1, "com.apple.appkit.xpc.openAndSavePanelService"),
+            rown(106, 101, "tool"),
+            rown(304, 1, "/System/Library/Frameworks/com.apple.WebKit.GPU"),
+            rown(305, 1, "com.apple.WebKit.Networking"),
+            rown(306, 1, "omp"),
+        ]);
+        responsible.extend([102, 103, 104, 105, 304, 305, 306].map(|pid| (pid, 100)));
+        let formal = classify(&rows, &responsible, 100, "omp-workspace", || WebKitPids {
+            web: Some(101),
+            gpu: Some(102),
+            network: Some(103),
+        });
+        let dev = classify(&rows, &responsible, 300, "omp-workspace", || WebKitPids {
+            web: Some(301),
+            gpu: Some(304),
+            network: Some(305),
+        });
+        assert_eq!(formal.app, HashSet::from([100, 101, 102, 103]));
+        assert_eq!(dev.app, HashSet::from([300, 301, 304, 305]));
+        assert!(formal.current.is_disjoint(&dev.current));
+        assert_eq!(formal.external_omp, [302, 306]);
+        assert_eq!(dev.external_omp, [200, 306]);
+        let mut probed = HashSet::new();
+        let mut footprint = |pid| {
+            assert!(probed.insert(pid), "duplicate probe for {pid}");
+            Some(u64::from(pid))
+        };
+        let a = app_bucket_from(Some(&formal), 100, Some(100), &mut footprint);
+        let b = app_bucket_from(Some(&dev), 300, Some(300), &mut footprint);
+        assert_eq!((a.bytes, a.processes), (Some(406), 4));
+        assert_eq!((b.bytes, b.processes), (Some(1210), 4));
+        assert!(a.partial && b.partial);
+        let (agents, external) = aggregate_omp(&formal, footprint);
+        assert_eq!((agents.bytes, external.bytes), (Some(401), Some(608)));
+    }
+
+    #[test]
+    fn stale_wrong_kind_foreign_and_non_launchd_hints_are_not_evidence() {
+        let (mut rows, mut responsible) = nested_fixture();
+        rows.extend([
+            rown(401, 1, "com.apple.WebKit.Networking"),
+            rown(402, 200, "com.apple.WebKit.GPU"),
+            rown(403, 300, "com.apple.WebKit.WebContent"),
+        ]);
+        responsible.insert(401, 900);
+        for hints in [
+            WebKitPids {
+                web: Some(403),
+                gpu: Some(402),
+                network: Some(401),
+            },
+            WebKitPids {
+                web: Some(999),
+                gpu: Some(101),
+                network: Some(0),
+            },
+        ] {
+            let trees = classify(&rows, &responsible, 100, "omp-workspace", || hints);
+            assert_eq!(trees.app, HashSet::from([100]));
+            assert!(trees.app_partial);
+        }
+    }
+
+    #[test]
+    fn missing_responsibility_never_turns_a_shared_root_into_an_exclusive_one() {
+        let (rows, responsible) = nested_fixture();
+        for missing in [100, 300] {
+            let mut owners = responsible.clone();
+            owners.remove(&missing);
+            let trees = classify(&rows, &owners, 100, "omp-workspace", || WebKitPids {
+                web: Some(101),
+                ..WebKitPids::default()
+            });
+            assert_eq!(trees.app, HashSet::from([100, 101]));
+            assert!(trees.app_partial);
+        }
+    }
+
+    #[test]
+    fn sampler_excludes_its_ps_and_marks_only_known_subtotals_partial() {
+        let rows = [
+            rown(100, 1, "vecway"),
+            rown(101, 1, "com.apple.WebKit.WebContent"),
+            rown(102, 100, "/bin/ps"),
+            rown(103, 1, "/System/Library/Frameworks/Security.framework/XPCServices/authd.xpc/Contents/MacOS/authd"),
+        ];
+        let owners = HashMap::from([(100, 100), (101, 100)]);
+        let trees = classify(&rows, &owners, 100, "vecway", WebKitPids::default);
+        let complete = app_bucket_from(Some(&trees), 100, Some(20), |pid| {
+            assert_eq!(pid, 101);
+            Some(80)
+        });
+        assert_eq!((complete.bytes, complete.processes), (Some(100), 2));
+        assert!(!complete.partial);
+        for scan in [Some(&trees), None] {
+            let subtotal = app_bucket_from(scan, 100, Some(20), |_| None);
+            assert_eq!((subtotal.bytes, subtotal.processes), (Some(20), 1));
+            assert!(subtotal.partial);
+            let unknown = app_bucket_from(scan, 100, None, |_| Some(80));
+            assert_eq!((unknown.bytes, unknown.processes), (None, 0));
+        }
+    }
+
+    #[test]
+    fn missing_renderer_or_helper_owner_is_not_a_complete_sample() {
+        let rows = [
+            rown(100, 1, "vecway"),
+            rown(101, 1, "com.apple.WebKit.WebContent"),
+            rown(102, 1, "com.apple.WebKit.GPU"),
+        ];
+        let owners = HashMap::from([(100, 100)]);
+        let missing = classify(&rows[..1], &owners, 100, "vecway", WebKitPids::default);
+        assert!(missing.app_partial);
+        let called = std::cell::Cell::new(false);
+        let partial = classify(&rows, &owners, 100, "vecway", || {
+            assert!(!called.replace(true), "one WebKit lookup per sample");
+            WebKitPids {
+                web: Some(101),
+                ..WebKitPids::default()
+            }
+        });
+        assert_eq!(partial.app, HashSet::from([100, 101]));
+        assert!(partial.app_partial);
     }
 
     #[test]
@@ -751,7 +1009,10 @@ mod tests {
             responsible.insert(pid, 300);
         }
         // 303 stays charged to 100 but lives in the foreign tree.
-        let trees = prune_instance_trees(&rows, &responsible, 100, "omp-workspace", "omp");
+        let trees = classify(&rows, &responsible, 100, "omp-workspace", || {
+            panic!("independent instances do not need WebKit SPI")
+        });
+        assert!(!trees.app_partial);
         assert_eq!(trees.current, [100, 101, 200, 201].into_iter().collect());
         assert_eq!(trees.app, [100, 101].into_iter().collect());
 
@@ -768,7 +1029,7 @@ mod tests {
             row(300, 1, "999999", "omp"),
             rown(201, 200, "node"),
         ];
-        let trees = prune_instance_trees(&rows, &HashMap::new(), 100, "omp-workspace", "omp");
+        let trees = prune_instance_trees(&rows, 100, "omp-workspace", None);
         let mut probed = HashSet::new();
         let (spawned, external) = aggregate_omp(&trees, |pid| {
             assert!(probed.insert(pid), "duplicate footprint probe: {pid}");
@@ -782,6 +1043,8 @@ mod tests {
         assert_eq!(probed, HashSet::from([200, 201, 300]));
         assert_eq!(spawned.bytes, Some(20));
         assert_eq!(external.bytes, Some(30));
+        assert!(spawned.partial);
+        assert!(!external.partial);
         assert_eq!((spawned.processes, external.processes), (1, 1));
 
         // Unreadable member: bucket with no readable member is unknown.
@@ -793,6 +1056,7 @@ mod tests {
         // Partially readable: exited members are skipped, not counted as zero.
         let bucket = aggregate_bucket([1, 2], |pid| (pid == 1).then_some(5));
         assert_eq!((bucket.bytes, bucket.processes), (Some(5), 1));
+        assert!(bucket.partial);
         let empty = aggregate_bucket([], |_| None);
         assert_eq!((empty.bytes, empty.processes), (Some(0), 0));
     }
@@ -801,7 +1065,7 @@ mod tests {
     fn collect_real_snapshot() {
         // Runs the real collectors on this machine (macOS): prints actual
         // numbers so a human can sanity-check the bar against Activity Monitor.
-        let bd = collect();
+        let bd = collect(None);
         eprintln!("=== perf_breakdown live numbers ===");
         eprintln!("app: {:?} bytes, {} procs", bd.app.bytes, bd.app.processes);
         eprintln!(

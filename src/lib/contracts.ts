@@ -814,12 +814,16 @@ export interface ProcessMemoryInfo {
 	residentMb: number;
 	formatted: string;
 	processes: number;
+	/** True when only a subset of the instance could be measured. */
+	partial?: boolean;
 }
 
 /** One memory bucket in `perf_breakdown` (bytes null = unknown). */
 export interface PerfBucket {
 	bytes: number | null;
 	processes: number;
+	/** A known subtotal, not the complete process group. */
+	partial?: boolean;
 }
 
 /** One running omp-workspace instance; `label` = branch/worktree or "pid N". */

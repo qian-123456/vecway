@@ -163,17 +163,20 @@ export function BottomBar() {
 		liveToolTimingKey,
 	]);
 
-	const [memoryInfo, setMemoryInfo] = useState<Pick<ProcessMemoryInfo, "formatted" | "processes"> | null>(null);
-	const [perfData, setPerfData] = useState<PerfBreakdown | null>(null);
-	const [sampleStatus, setSampleStatus] = useState<"loading" | "ready" | "unavailable">("loading");
+	// One snapshot for both surfaces: undefined while collecting, null on failure.
+	const [sample, setSample] = useState<ProcessMemoryInfo | PerfBreakdown | null>();
 	const [perfOpen, setPerfOpen] = useState(false);
 	const statsBtnRef = useRef<HTMLButtonElement>(null);
 	const perfBtnRef = useRef<HTMLButtonElement>(null);
+	const togglePerformance = (open: boolean) => {
+		setSample(undefined);
+		setPerfOpen(open);
+	};
 
 	useEffect(() => {
 		if (bottomBarVisible) return;
 		setStatsOpen(false);
-		setPerfOpen(false);
+		togglePerformance(false);
 	}, [bottomBarVisible, setStatsOpen]);
 
 	useEffect(() => {
@@ -191,30 +194,19 @@ export function BottomBar() {
 			try {
 				if (perfOpen) {
 					const perf = await perfBreakdown();
-					if (!cancelled) {
-						if (perf) {
-							setPerfData(perf);
-							setMemoryInfo({ formatted: formatMemoryBytes(perf.app.bytes), processes: perf.app.processes });
-							setSampleStatus("ready");
-						} else {
-							setSampleStatus("unavailable");
-						}
-					}
+					if (!cancelled) setSample(perf ?? null);
 				} else {
 					const mem = await getAppMemoryUsage();
 					if (!cancelled) {
-						if (mem && typeof mem.formatted === "string" && mem.formatted.length > 0) {
-							setMemoryInfo((prev) =>
-								prev?.formatted === mem.formatted && prev.processes === mem.processes ? prev : mem,
-							);
-							setSampleStatus("ready");
-						} else {
-							setSampleStatus("unavailable");
-						}
+						setSample((prev) => {
+							if (!mem?.formatted || mem.formatted === "—") return null;
+							return prev && "formatted" in prev && prev.formatted === mem.formatted &&
+								prev.processes === mem.processes && !!prev.partial === !!mem.partial ? prev : mem;
+						});
 					}
 				}
 			} catch {
-				if (!cancelled) setSampleStatus("unavailable");
+				if (!cancelled) setSample(null);
 			} finally {
 				inFlight = false;
 				if (!cancelled && (document.visibilityState as string) !== "hidden") {
@@ -248,9 +240,25 @@ export function BottomBar() {
 		};
 	}, [bottomBarVisible, perfOpen]);
 
-	const realMemoryStr =
-		memoryInfo?.formatted ??
-		(sampleStatus === "loading" ? t("bottomBar.samplingLoading") : t("bottomBar.samplingUnavailable"));
+	const breakdown = sample && "app" in sample ? sample : null;
+	const app = sample && "app" in sample ? sample.app : sample;
+	const memory = app && "formatted" in app ? app.formatted : formatMemoryBytes(app?.bytes);
+	const available = memory !== "—";
+	const partial = available && app?.partial;
+	const processes = app?.processes ? t("bottomBar.processesCount", { count: app.processes }) : "";
+	let memoryText = memory;
+	let memoryTooltip: string;
+	if (sample === undefined) {
+		memoryText = memoryTooltip = t("bottomBar.samplingLoading");
+	} else if (!available) {
+		memoryTooltip = t("bottomBar.memoryUnavailableTooltip");
+	} else if (partial) {
+		memoryText = t("bottomBar.partialMemory", { memory });
+		memoryTooltip = t("bottomBar.partialMemoryTooltip", { processes, note: t("bottomBar.partialMemoryNote") });
+	} else {
+		memoryTooltip = t("bottomBar.memoryTooltip", { processes });
+	}
+	const memoryLabel = t("bottomBar.performance", { memory: memoryText });
 
 	const gitInfo = selectedSessionId ? activeSession?.git : draftGit;
 	const branch = gitInfo?.branch;
@@ -343,18 +351,10 @@ export function BottomBar() {
 				<button
 					ref={perfBtnRef}
 					type="button"
-					onClick={() => setPerfOpen((v) => !v)}
-					aria-label={t("bottomBar.performance", { memory: realMemoryStr })}
+					onClick={() => togglePerformance(!perfOpen)}
+					aria-label={memoryLabel}
 					aria-expanded={perfOpen}
-					title={
-						sampleStatus === "unavailable" && !memoryInfo
-							? t("bottomBar.memoryUnavailableTooltip")
-							: t("bottomBar.memoryTooltip", {
-									processes: memoryInfo?.processes
-										? t("bottomBar.processesCount", { count: memoryInfo.processes })
-										: "",
-								})
-					}
+					title={memoryTooltip}
 					className={clsx(
 						"flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--bg-active-fill)] hover:text-[var(--text)] active:scale-[0.97] cursor-pointer",
 						perfOpen && "bg-[var(--bg-hover)] text-[var(--text)]",
@@ -364,24 +364,20 @@ export function BottomBar() {
 						size={11}
 						className={clsx(
 							"shrink-0 transition-colors",
-							sampleStatus === "ready" && memoryInfo != null
-								? "text-emerald-500"
-								: "text-[var(--text-dim)]",
+							!available ? "text-[var(--text-dim)]" : partial ? "text-amber-500" : "text-emerald-500",
 						)}
 					/>
 					<BarPart id="memory" priority={3} collapsed={collapsed}>
 						<span className="font-mono text-[10.5px] tabular-nums">
-							{t("bottomBar.performance", { memory: realMemoryStr })}
+							{memoryLabel}
 						</span>
 					</BarPart>
 				</button>
 				{bottomBarVisible && perfOpen && <PerfPopover
 					anchor={perfBtnRef.current}
-					appMemory={realMemoryStr}
-					processes={memoryInfo?.processes}
-					breakdown={perfData}
+					breakdown={sample === undefined ? undefined : breakdown}
 					open
-					onClose={() => setPerfOpen(false)}
+					onClose={() => togglePerformance(false)}
 					ignoreRefs={[perfBtnRef]}
 				/>}
 
