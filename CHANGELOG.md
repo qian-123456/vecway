@@ -4,6 +4,12 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.8] - 2026-12-22
+
+### 修复与性能 / Fixes & Performance
+- **移动端键盘与输入区 / Mobile Keyboard & Composer**：iOS 原生键盘动画曲线透传到前端，输入区停靠、单行居中与选项行收起跟随同一时序和缓动，避免收键盘时瞬间落底或快速重新聚焦时跳到旧动画终点。 / Pass the native iOS keyboard animation curve to the web layer so the composer dock, single-line alignment and options-row collapse share the same timing and easing, avoiding a sudden drop or a jump to the old animation end on rapid refocus.
+- **长表格滚动稳定 / Table Scroll Stability**：向上滚动露出高表格时以可见的下一行作为阅读锚点，避免高度修正造成的阅读位置跳动。 / Anchor the visible successor row when scrolling up reveals a tall table so height corrections no longer shift the reading position.
+
 ## [v0.4.7] - 2026-12-22
 
 ### 新特性 / Features
