@@ -12,7 +12,7 @@ import type { TranscriptItem } from "../../lib/contracts";
 import { emptySessionLive, holdTranscript, useLive } from "../../stores/live";
 
 import { useSessions } from "../../stores/sessions";
-import { getTranscript, rpcUiRespond } from "../../lib/ipc";
+import { getTranscript, rpcSend, rpcUiRespond } from "../../lib/ipc";
 import { tNow } from "../../stores/language";
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn(async () => {}) }));
 vi.mock("../../lib/ipc", async (importOriginal) => ({
@@ -1135,11 +1135,13 @@ describe("agent_end answer handoff", () => {
 		expect(screen.getAllByText("Shared conclusion text")).toHaveLength(1);
 	});
 
-	it("preserves partial prose and renders a full inline error card with retry and switch-model buttons when a turn errors", () => {
+	it("keeps partial prose and continues the interrupted answer without sending another user message", async () => {
+		vi.mocked(rpcSend).mockClear();
 		useLive.setState({
 			sessions: {
 				s1: {
 					...emptySessionLive(),
+					alive: true,
 					items: [
 						item({ id: "u1", kind: "user", text: "Generate report" }),
 						item({
@@ -1158,15 +1160,20 @@ describe("agent_end answer handoff", () => {
 		expect(screen.getByRole("alert").textContent).toContain(
 			"502 Bad Gateway: upstream stream terminated unexpectedly",
 		);
-		expect(screen.getByRole("button", { name: /重试这一轮|Retry This Turn/ })).toBeTruthy();
+		expect(screen.getByText(/回答中断|Answer interrupted/)).toBeTruthy();
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: /继续回答|Continue Answer/ })));
+		expect(rpcSend).toHaveBeenCalledExactlyOnceWith("s1", { type: "resume" });
+		expect(screen.getAllByText("Generate report")).toHaveLength(1);
 		expect(screen.getByRole("button", { name: /换成别的模型|Switch Model/ })).toBeTruthy();
 	});
 
-	it("shows an explicit notice and recovery buttons when steps ran without generating a final text reply", () => {
+	it("offers continuation after completed steps without a final text reply", async () => {
+		vi.mocked(rpcSend).mockClear();
 		useLive.setState({
 			sessions: {
 				s1: {
 					...emptySessionLive(),
+					alive: true,
 					items: [
 						item({ id: "u1", kind: "user", text: "Check files" }),
 						item({
@@ -1187,6 +1194,24 @@ describe("agent_end answer handoff", () => {
 		mount("s1");
 		expect(screen.getByText(/已完成上述处理步骤|Completed the steps above/)).toBeTruthy();
 		expect(screen.getByRole("button", { name: /展开查看过程|View Steps/ })).toBeTruthy();
-		expect(screen.getByRole("button", { name: /重试这一轮|Retry This Turn/ })).toBeTruthy();
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: /继续回答|Continue Answer/ })));
+		expect(rpcSend).toHaveBeenCalledExactlyOnceWith("s1", { type: "resume" });
+		expect(screen.getAllByText("Check files")).toHaveLength(1);
+	});
+
+	it("does not offer to continue an old error after a newer turn", () => {
+		useLive.setState({ sessions: { s1: {
+			...emptySessionLive(),
+			items: [
+				item({ id: "u1", kind: "user", text: "Old question" }),
+				item({ id: "a1", kind: "assistant", errorMessage: "Old request failed", stopReason: "error" }),
+				item({ id: "u2", kind: "user", text: "New question" }),
+				item({ id: "a2", kind: "assistant", text: "New answer" }),
+			],
+		} } });
+		mount("s1");
+		expect(screen.getByRole("alert").textContent).toContain("Old request failed");
+		expect(screen.getByText("New answer")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /继续回答|Continue Answer/ })).toBeNull();
 	});
 });

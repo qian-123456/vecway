@@ -56,8 +56,6 @@ describe("TurnErrorCard", () => {
 			<TurnErrorCard
 				reason='404 Model "glm-5.3-flash" is not available'
 				modelRef="provider/glm-5.3-flash"
-				retrying={false}
-				onRetry={vi.fn()}
 				onSwitchModel={vi.fn()}
 				onDismiss={onDismiss}
 			/>,
@@ -73,8 +71,6 @@ describe("TurnErrorCard", () => {
 			<TurnErrorCard
 				reason="Network error"
 				modelRef={null}
-				retrying={false}
-				onRetry={vi.fn()}
 				onSwitchModel={vi.fn()}
 			/>,
 		);

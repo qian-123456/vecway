@@ -34,7 +34,7 @@ import type {
 } from "../../lib/contracts";
 import { confirmDialog, copyTextWithImages, errMsg } from "../../lib/dialogs";
 import { ensureLive, isResumeCancelled } from "../../lib/ensureLive";
-import { rpcSend } from "../../lib/ipc";
+import { rpcSend, takeoverExternal } from "../../lib/ipc";
 import { isComposing } from "../../lib/hooks";
 import { scrollBehavior } from "../../lib/motion";
 import { hasToolPrivacyRestored } from "../../lib/privacy";
@@ -1087,7 +1087,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 }) {
 	const { t } = useT();
 	const [forceOpenSteps, setForceOpenSteps] = useState(false);
-	const [retryingTurn, setRetryingTurn] = useState(false);
+	const [continuingAnswer, setContinuingAnswer] = useState(false);
 	const selecting = useShareSelection((s) => s.sessionId === sessionId);
 	const userSelected = useShareSelection(
 		(s) => !!block.userItem && s.selectedIds.includes(block.userItem.id),
@@ -1284,25 +1284,32 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 		!hasVisibleInterimProse &&
 		!hasAskTool;
 
-	const retryTurn = async () => {
-		if (retryingTurn) return;
-		const userItem = block.turn.userItem;
-		const raw = userItem?.text ?? "";
-		const imgs = userItem ? collectUserImages(raw, userItem.images) : [];
-		const prompt =
-			raw.trim() ||
-			(imgs.length > 0
-				? imgs.map((image, index) => image.marker || `[Image #${index + 1}]`).join(" ")
-				: t("chat.message.continueMissingReplyPrompt"));
-		setRetryingTurn(true);
+	const canContinueAnswer = isLatestTurn && !isForkDraftId(sessionId);
+	const continueDisabled = continuingAnswer || sessionWorking || !isTurnSettled;
+	const continueAnswer = async () => {
+		if (!canContinueAnswer || continueDisabled) return;
+		setContinuingAnswer(true);
 		try {
-			await sendPrompt(sessionId, prompt, imgs.length > 0 ? { images: imgs } : undefined);
+			if (useSessions.getState().sessions[sessionId]?.status === "external") {
+				const confirmed = await confirmDialog(t("chatView.send.takeoverConfirm"), {
+					danger: true,
+					okLabel: t("chatView.send.takeoverAction"),
+				});
+				if (!confirmed) return;
+				await takeoverExternal(sessionId);
+			} else if (!useLive.getState().sessions[sessionId]?.alive) {
+				await ensureLive(sessionId);
+			}
+			// OMP resume would interrupt a running answer, not queue behind it.
+			const current = useLive.getState().sessions[sessionId];
+			if (current?.streaming || current?.state?.isCompacting) return;
+			await rpcSend(sessionId, { type: "resume" });
 		} catch (err) {
 			if (!isResumeCancelled(err)) {
-				toast.error(t("chat.message.resendFailed", { error: errMsg(err) }));
+				toast.error(t("chat.message.continueAnswerFailed", { error: errMsg(err) }));
 			}
 		} finally {
-			setRetryingTurn(false);
+			setContinuingAnswer(false);
 		}
 	};
 
@@ -1486,8 +1493,8 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 						<TurnErrorCard
 							reason={terminalErrorReason}
 							modelRef={block.answerItem.model ?? block.turn.userItem?.model}
-							retrying={retryingTurn}
-							onRetry={() => void retryTurn()}
+							continueDisabled={continueDisabled}
+							onContinue={canContinueAnswer ? continueAnswer : undefined}
 							onSwitchModel={openComposerModelPicker}
 							onDismiss={dismissTurnError}
 						/>
@@ -1548,8 +1555,8 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 				<TurnErrorCard
 					reason={terminalErrorReason}
 					modelRef={block.turn.userItem?.model}
-					retrying={retryingTurn}
-					onRetry={() => void retryTurn()}
+					continueDisabled={continueDisabled}
+					onContinue={canContinueAnswer ? continueAnswer : undefined}
 					onSwitchModel={openComposerModelPicker}
 					onDismiss={dismissTurnError}
 				/>
@@ -1567,14 +1574,16 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								{t("chat.message.expandStepsAction")}
 							</button>
 						)}
-						<button
-							type="button"
-							disabled={retryingTurn}
-							onClick={() => void retryTurn()}
-							className="rounded-full bg-[var(--text)] px-3 py-1 text-[11px] font-medium text-[var(--bg-panel)] transition-[opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100"
-						>
-							{t("chat.message.retryThisTurn")}
-						</button>
+						{canContinueAnswer && (
+							<button
+								type="button"
+								disabled={continueDisabled}
+								onClick={continueAnswer}
+								className="whitespace-nowrap rounded-full bg-[var(--text)] px-3 py-1 text-[11px] font-medium text-[var(--bg-panel)] transition-[opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100"
+							>
+								{t("chat.message.continueAnswer")}
+							</button>
+						)}
 					</div>
 				</div>
 			)}
@@ -1610,15 +1619,15 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 export function TurnErrorCard({
 	reason,
 	modelRef,
-	retrying,
-	onRetry,
+	continueDisabled,
+	onContinue,
 	onSwitchModel,
 	onDismiss,
 }: {
 	reason: string;
 	modelRef: string | null | undefined;
-	retrying: boolean;
-	onRetry: () => void;
+	continueDisabled?: boolean;
+	onContinue?: () => void;
 	onSwitchModel: () => void;
 	onDismiss?: () => void;
 }) {
@@ -1649,14 +1658,16 @@ export function TurnErrorCard({
 			</div>
 			{isContextOverflowError(reason) && <ContextOverflowHint modelRef={modelRef} />}
 			<div className="flex flex-wrap items-center gap-2 pt-0.5">
-				<button
-					type="button"
-					disabled={retrying}
-					onClick={onRetry}
-					className="rounded-full bg-[var(--text)] px-3 py-1 text-[11px] font-medium text-[var(--bg-panel)] transition-[opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100"
-				>
-					{t("chat.message.retryThisTurn")}
-				</button>
+				{onContinue && (
+					<button
+						type="button"
+						disabled={continueDisabled}
+						onClick={onContinue}
+						className="whitespace-nowrap rounded-full bg-[var(--text)] px-3 py-1 text-[11px] font-medium text-[var(--bg-panel)] transition-[opacity,transform] duration-150 ease-[var(--ease-out)] hover:opacity-85 active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100"
+					>
+						{t("chat.message.continueAnswer")}
+					</button>
+				)}
 				<button
 					type="button"
 					onClick={onSwitchModel}
