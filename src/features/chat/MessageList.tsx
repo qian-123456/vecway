@@ -7,7 +7,7 @@ import { isHandbackPrompt, trimSideChatItems } from "./sideChatView";
  * message + live tool cards. Every turn and step carries `id="msg-<itemId>"` so the
  * heatmap and jump navigators can scroll to it. */
 
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { measureElement, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { flushSync } from "react-dom";
 import {
@@ -2879,6 +2879,9 @@ export function MessageList({
 	if (liveVisible) liveSeenAtRef.current = Date.now();
 	const jumpTimerRef = useRef(0);
 	const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
+	// An expensive row can exceed the overscan budget and remain a spacer
+	// until its bottom edge enters the viewport on an upward scroll.
+	const enteringRowKey = useRef<string | null>(null);
 	// Row height as the virtualizer will lay it out: measured when mounted
 	// before, else the content estimate.
 	const rowHeightOf = (i: number): number => {
@@ -2898,6 +2901,19 @@ export function MessageList({
 		paddingStart: olderHistoryHeight,
 		getScrollElement: () => scrollRef.current,
 		estimateSize: (index) => estimateBlockHeight(rows[index]),
+		measureElement: (node, entry, instance) => {
+			const size = measureElement(node, entry, instance);
+			// A matching first observation skips the resize callback entirely.
+			// Don't carry the correction over to a later expansion inside the row.
+			if (
+				entry && enteringRowKey.current !== null &&
+				enteringRowKey.current === node.getAttribute("data-row-key") &&
+				size === instance.measurementsCache[instance.indexFromElement(node)]?.size
+			) {
+				enteringRowKey.current = null;
+			}
+			return size;
+		},
 		// The render budget (not a fixed row count) decides how many neighbours mount.
 		overscan: 0,
 		// Cold open lands on the newest rows, never the oldest.
@@ -2946,6 +2962,18 @@ export function MessageList({
 		}
 	}, [rowIndexByKey, virtualizer]);
 	virtualizerRef.current = virtualizer;
+	const measureRow = useCallback((node: HTMLDivElement | null) => {
+		// A previously mounted successor at the fold is the reading anchor.
+		// The scroll direction may already be idle by the time React attaches
+		// the new row, and an idle measurement can run before layout effects.
+		if (node && virtualizer.range?.startIndex === Number(node.dataset.index)) {
+			const next = node.nextElementSibling?.getAttribute("data-row-key");
+			enteringRowKey.current = next && virtualizer.elementsCache.get(next) === node.nextElementSibling
+				? node.dataset.rowKey ?? null
+				: null;
+		}
+		virtualizer.measureElement(node);
+	}, [virtualizer]);
 
 	const captureWindowShiftAnchor = useCallback(
 		(mode: "prepend" | "top-trim") => {
@@ -3462,6 +3490,8 @@ export function MessageList({
 		_delta,
 		instance,
 	) => {
+		const entering = item.key === enteringRowKey.current;
+		if (entering) enteringRowKey.current = null;
 		if (paneReadingRef.current && !paneReadingRef.current.interrupted) return false;
 		// A history shift is settled once against the still-mounted DOM below.
 		// The pre-shift scroll offset is not a valid origin for size corrections.
@@ -3487,6 +3517,13 @@ export function MessageList({
 		) {
 			return false;
 		}
+		// Anchor the visible successor, not the new row's top. Its old size
+		// can be an estimate or a measurement from a different pane width.
+		if (
+			entering && !shouldFollow(followRef.current) &&
+			item.start < viewportTop &&
+			item.end <= viewportTop + (instance.scrollRect?.height ?? 0)
+		) return true;
 		return shouldCompensateResize(item, viewportTop, shouldFollow(followRef.current));
 	};
 
@@ -4782,7 +4819,7 @@ export function MessageList({
 										data-index={row.index}
 										data-row-key={String(row.key)}
 										data-turn-id={block.type === "turn" ? block.turnId : block.id}
-										ref={virtualizer.measureElement}
+										ref={measureRow}
 										className={clsx(
 											"relative flow-root w-full transition-colors duration-300",
 											block.type === "turn" && block.isContinuation ? "pt-0" : "pt-1",

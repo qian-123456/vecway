@@ -1201,6 +1201,46 @@ describe("MessageList streaming scroll stability", () => {
 		expect(ctl.getScrollTop()).toBe(bottomTop);
 	});
 
+	it.each([
+		{ cached: false, delta: -130 },
+		{ cached: false, delta: 1454 },
+		{ cached: true, delta: 4752 },
+		{ cached: true, delta: 0 },
+	])("keeps the next turn in place when scrolling up reveals a table (cached=$cached, delta=$delta)", ({ cached, delta }) => {
+		const table = ["| Module | Status |", "| --- | --- |",
+			...Array.from({ length: 72 }, (_, i) => `| Module ${i} | Verified |`)].join("\n");
+		const items = Array.from({ length: 7 }, (_, i) => [
+			makeItem({ id: `u${i}`, kind: "user", text: `Check ${i}` }),
+			makeItem({ id: `a${i}`, kind: "assistant", text: i === 0 ? table : `Result ${i}`, stopReason: "stop" }),
+		]).flat();
+		useLive.getState().setItems("upward", items, 100);
+		const el = document.createElement("div");
+		const ctl = attachScrollMetrics(el, { scrollHeight: 12000, clientHeight: 600 });
+		Object.defineProperty(el, "scrollTo", { value: ({ top }: { top: number }) => { el.scrollTop = top; } });
+		const view = render(<MessageList sessionId="upward" scrollRef={{ current: el }} />);
+		const v = virtualizerCapture.current!;
+		// An offscreen table measured before a width change can have a stale height.
+		if (cached) act(() => v.resizeItem(0, 2700));
+		const { end, size } = v.measurementsCache[0];
+		const scroll = (top: number) => {
+			fireEvent.wheel(el, { deltaY: -48 });
+			el.scrollTop = top;
+			fireEvent.scroll(el);
+		};
+		scroll(end + 30);
+		expect(view.queryByRole("table")).toBeNull();
+		scroll(end - 18);
+		expect(view.getByRole("table")).toBeTruthy();
+		act(() => {
+			const node = view.getByRole("table").closest<HTMLElement>("[data-index]")!;
+			const entry = { borderBoxSize: [{ inlineSize: 800, blockSize: size + delta }] } as unknown as ResizeObserverEntry;
+			v.resizeItem(0, v.options.measureElement(node, entry, v));
+		});
+		expect(end + delta - ctl.getScrollTop()).toBe(18);
+		act(() => v.resizeItem(0, size + delta + 40));
+		expect(end + delta - ctl.getScrollTop()).toBe(18);
+	});
+
 	it("keeps a table's reading position through consecutive scrolls and its first height measurement", () => {
 		const table = ["| Item | Result |", "| --- | --- |",
 			...Array.from({ length: 30 }, (_, index) => `| Row ${index} | Stable result |`)].join("\n");
