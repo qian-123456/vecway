@@ -4,6 +4,18 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.7] - 2026-12-22
+
+### 新特性 / Features
+- **通知提示音 / Notification Sounds**：新增可选开启的 Vecway 通知提示音，提供独立音量与试听，保留系统通知与会话跳转；显式测试通知使用默认提示音且不改动已保存偏好。 / Added opt-in Vecway notification chimes with independent volume and preview while keeping system notifications and session links; explicit test notifications use the default sound without changing saved preferences.
+- **统一会话进度 / Unified Session Progress**：桌面端把 OMP 计划、子代理和会话任务合并为一个紧凑进度胶囊，统一 To-do/TODO 标签；接管后保留会话来源，补齐遗漏的对话变化并持久化侧边栏可见性。 / Desktop shows OMP plans, subagents and session-owned jobs in one compact capsule with consistent To-do/TODO labeling, preserving session origin through takeover and reconciling missed transcript changes and sidebar visibility.
+
+### 修复与性能 / Fixes & Performance
+- **中断回复续接 / Resume Interrupted Replies**：使用 OMP resume 续接最新中断或未完成的回答，不再重发已有用户消息和附件。 / Use OMP resume to continue the latest interrupted or unfinished reply without resending existing user messages or attachments.
+- **内存与历史预算 / Memory & History Budgets**：按实例归因 WebKit 内存并区分不完整读数与无数据；隐藏会话按正常预算释放历史与索引而不丢掉未保存的回复恢复，并在出错、进程退出与空闲对账时释放每请求计时数据。 / Attribute WebKit memory per instance and distinguish incomplete readings from unavailable data; apply normal history and index budgets to hidden sessions without discarding unsaved reply recovery, and release per-request timing data on error, exit and idle reconciliation.
+- **长对话渲染与滚动 / Long Chats & Scroll Stability**：减少转写负载拷贝，复用稳定 Markdown 与模型选项并合并输入框重排；调宽面板时保持对话列连续并隔离横向滚动，历史加载前恢复实时阅读位置并复用已测量行高。 / Avoid copying transcript payloads, reuse stable Markdown and model options, and coalesce composer reflows; keep the conversation column continuous across panel resizes and restore live reading positions before history loads.
+- **移动端连接与输入 / Mobile Connection & Composer**：把健康的 iOS 连接入口移入设置，仅保留离线蓝牙救援横幅；键盘收起前把添加按钮留在选项行。 / Move the healthy iOS Mac connection entry into settings while keeping offline Bluetooth rescue, and keep the composer add button on the options row until the keyboard collapses it.
+
 ## [v0.4.6] - 2026-12-21
 
 ### 新特性 / Features
