@@ -33,7 +33,7 @@ afterEach(cleanup);
 const click = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("session progress", () => {
-	it("keeps TODO progress separate and does not change the selected list on live updates", () => {
+	it("keeps to-do progress separate and does not change the selected list on live updates", () => {
 		const view = render(<TopCapsule />);
 		click(/待办 1\/2.*1 运行中/);
 		expect(screen.getByText("Verify").closest("li")?.getAttribute("aria-current")).toBe("step");

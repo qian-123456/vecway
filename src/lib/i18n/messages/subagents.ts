@@ -229,7 +229,7 @@ export default defineMessages({
 		collapseSubtreeTitle: "Collapse sub-agents",
 		childSubagentsCount: "{count} sub-agents",
 		expandPanelTitle: "Show work progress",
-		plan: "TODO",
+		plan: "To-do",
 		jobs: "Background jobs",
 		observing: "Observing {count}",
 		observeOnly: "Observe only",
