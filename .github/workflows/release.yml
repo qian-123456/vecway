@@ -24,7 +24,7 @@ jobs:
         include:
           - target: 'aarch64-apple-darwin'
             args: '--target aarch64-apple-darwin'
-            runs_on: 'macos-15'
+            runs_on: 'xcode-27'
           - target: 'x86_64-apple-darwin'
             args: '--target x86_64-apple-darwin'
             runs_on: 'macos-15-intel'
