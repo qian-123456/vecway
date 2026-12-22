@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { forkDraftId } from "../features/sessions/forkDraftKey";
+import type { ComposerState } from "./composer";
 
 // Reset module initialization to exercise the storage read that a new WebView performs.
-async function coldComposer() {
+async function coldComposerStore() {
 	vi.resetModules();
-	return (await import("./composer")).useComposer.getState();
+	return (await import("./composer")).useComposer;
+}
+
+async function coldComposer() {
+	return (await coldComposerStore()).getState();
 }
 
 beforeEach(() => localStorage.clear());
@@ -44,6 +50,66 @@ describe("desktop draft recovery", () => {
 	it("restores attached idea file paths rather than only text and image paths", async () => {
 		(await coldComposer()).addAttachedIdeas("chat", [{ id: "idea-1", kind: "idea", text: "See notes", images: [], files: ["/repo/notes.md"] }]);
 		expect((await coldComposer()).attachedIdeas.chat?.[0]?.files).toEqual(["/repo/notes.md"]);
+	});
+
+	it("releases recovered content from the startup snapshot after clearing and pruning", async () => {
+		const fresh = await coldComposerStore();
+		const snapshotBytes = (state: ComposerState) =>
+			new TextEncoder().encode(JSON.stringify(state)).length;
+		const emptyBytes = snapshotBytes(fresh.getInitialState());
+		const syntheticText = "Synthetic text\n".repeat(4096);
+		const ideaRange = { id: "range-1", start: 0, end: 9 };
+		const attached = { id: "attached-1", kind: "idea" as const, text: "Idea notes", images: ["/example/idea.png"], files: ["/example/idea.md"] };
+		const fork = forkDraftId("deleted", "answer");
+		const seed = fresh.getState();
+		seed.setDraft("sent", syntheticText, [ideaRange]);
+		seed.addAnnotation("sent", { source: "message", text: "Recovered quote" });
+		seed.setImages("sent", [{ id: "cimg-100", path: "/example/image.png" }]);
+		seed.setFiles("sent", [{ id: "cfile-500", path: "/example/notes.md" }]);
+		seed.addAttachedIdeas("sent", [attached]);
+		seed.setDraft(fork, "Unsent fork");
+		seed.setSideChatDraft("deleted", "Unsent follow-up");
+		seed.addAnnotation("sidechat:deleted", { source: "diff", text: "Auxiliary quote" });
+		seed.setDraft("keep", "Unrelated draft");
+		seed.pushHistory("Previous prompt");
+
+		const write = vi.spyOn(Storage.prototype, "setItem");
+		const remove = vi.spyOn(Storage.prototype, "removeItem");
+		let reopened;
+		try {
+			reopened = await coldComposerStore();
+			expect(write).not.toHaveBeenCalled();
+			expect(remove).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+			remove.mockRestore();
+		}
+		const recovered = reopened.getState();
+		expect(recovered).toMatchObject({
+			drafts: { sent: syntheticText, [fork]: "Unsent fork", keep: "Unrelated draft" },
+			draftIdeas: { sent: [ideaRange] },
+			sideChatDrafts: { deleted: "Unsent follow-up" },
+			annotations: {
+				sent: [{ text: "Recovered quote" }],
+				"sidechat:deleted": [{ text: "Auxiliary quote" }],
+			},
+			images: { sent: [{ id: "cimg-100", path: "/example/image.png" }] },
+			files: { sent: [{ id: "cfile-500", path: "/example/notes.md" }] },
+			attachedIdeas: { sent: [attached] },
+			history: ["Previous prompt"],
+		});
+		expect(recovered.addImage("sent", "/example/new.png").id).toBe("cimg-501");
+		recovered.clearSession("sent");
+		recovered.pruneSessions(["deleted"]);
+		recovered.clearHistory();
+		for (const cleared of [reopened.getState(), await coldComposer()]) {
+			expect(cleared.drafts).toEqual({ keep: "Unrelated draft" });
+			for (const map of [cleared.draftIdeas, cleared.sideChatDrafts, cleared.annotations, cleared.images, cleared.files, cleared.attachedIdeas]) {
+				expect(map).toEqual({});
+			}
+			expect(cleared.history).toEqual([]);
+		}
+		expect(snapshotBytes(reopened.getInitialState()), "serialized startup snapshot after clearing (UTF-8 bytes)").toBe(emptyBytes);
 	});
 
 	it("restores drafts from existing installs without resurrecting cleared or deleted content", async () => {

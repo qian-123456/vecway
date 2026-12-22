@@ -770,6 +770,17 @@ impl WindowIndex {
             .map(|(_, s)| s.as_str())
     }
 
+    fn page_stats(&mut self) -> Vec<TranscriptStatsItem> {
+        // An oversized index is discarded after this read. Transfer its stats
+        // rather than duplicating the entire history just before dropping it.
+        // Keep approx_bytes intact: cache admission must still reject the index.
+        if self.approx_bytes > DEFAULT_INDEX_BUDGET.max_bytes {
+            std::mem::take(&mut self.stats)
+        } else {
+            self.stats.clone()
+        }
+    }
+
     fn recompute_approx_bytes(&mut self) {
         let rows_bytes = self.rows.capacity() * std::mem::size_of::<WindowRow>()
             + self.rows.iter().map(|r| r.id.capacity()).sum::<usize>();
@@ -1481,9 +1492,7 @@ fn materialize_backward_slice(
     scratch: &mut Vec<u8>,
 ) -> std::io::Result<Option<(Vec<TranscriptItem>, Option<WindowRow>)>> {
     let mut items = Vec::with_capacity(slice.len().min(target_rows));
-    let mut selected = Vec::with_capacity(items.capacity());
     let mut bytes = 0usize;
-    let mut taken = 0usize;
     for row in slice.iter().rev() {
         if items.len() >= target_rows {
             break;
@@ -1500,15 +1509,12 @@ fn materialize_backward_slice(
         }
         bytes = next;
         items.push(item);
-        selected.push(row.clone());
-        taken += 1;
         if bytes >= WINDOW_BYTES {
             break;
         }
     }
     items.reverse();
-    selected.reverse();
-    let has_more_older = has_older_outside_slice || taken < slice.len();
+    let has_more_older = has_older_outside_slice || items.len() < slice.len();
     // Prefer a whole turn whenever the page boundary lands close to the
     // next user message. Shift the cursor with the boundary so omitted
     // rows are still available on the immediately preceding page.
@@ -1520,10 +1526,14 @@ fn materialize_backward_slice(
             .filter(|&boundary| boundary > 0)
         {
             items.drain(..boundary);
-            selected.drain(..boundary);
         }
     }
-    let oldest = has_more_older.then(|| selected.first().cloned()).flatten();
+    // The returned items are a contiguous suffix, even after turn alignment.
+    let oldest = if has_more_older {
+        slice.get(slice.len() - items.len()).cloned()
+    } else {
+        None
+    };
     Ok(Some((items, oldest)))
 }
 
@@ -1534,9 +1544,7 @@ fn materialize_forward_slice(
     scratch: &mut Vec<u8>,
 ) -> std::io::Result<Option<(Vec<TranscriptItem>, Option<WindowRow>)>> {
     let mut items = Vec::with_capacity(slice.len().min(target_rows));
-    let mut selected = Vec::with_capacity(items.capacity());
     let mut bytes = 0usize;
-    let mut taken = 0usize;
     for row in slice {
         if items.len() >= target_rows {
             break;
@@ -1553,13 +1561,11 @@ fn materialize_forward_slice(
         }
         bytes = next;
         items.push(item);
-        selected.push(row.clone());
-        taken += 1;
         if bytes >= WINDOW_BYTES {
             break;
         }
     }
-    let has_more_newer = taken < slice.len();
+    let has_more_newer = items.len() < slice.len();
     if has_more_newer && items.len() > 1 {
         let search_start = items.len().saturating_sub(24);
         if let Some(rel) = items[search_start..]
@@ -1569,11 +1575,14 @@ fn materialize_forward_slice(
             let boundary = search_start + rel;
             if boundary > 0 {
                 items.truncate(boundary);
-                selected.truncate(boundary);
             }
         }
     }
-    let newest = has_more_newer.then(|| selected.last().cloned()).flatten();
+    let newest = if has_more_newer {
+        slice[..items.len()].last().cloned()
+    } else {
+        None
+    };
     Ok(Some((items, newest)))
 }
 
@@ -2100,7 +2109,7 @@ fn read_window_once(
                         delta: false,
                         unchanged: false,
                         stats_pending: false,
-                        stats_items: reached_tail.then(|| index.stats.clone()),
+                        stats_items: reached_tail.then(|| index.page_stats()),
                     }
                 }
             }
@@ -2156,7 +2165,7 @@ fn read_window_once(
                     delta: false,
                     unchanged: false,
                     stats_pending: false,
-                    stats_items: Some(index.stats.clone()),
+                    stats_items: Some(index.page_stats()),
                 }
             }
         }
@@ -3148,7 +3157,11 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem, compact: bool) {
                 // only content is an image keeps its text empty but must stay
                 // visible (the UI renders the attachments).
                 item.hidden = user_text_hidden(&raw, clean, !item.images.is_empty());
-                item.text = opt(clean.to_string());
+                item.text = if clean.len() == raw.len() {
+                    opt(raw)
+                } else {
+                    opt(clean.to_owned())
+                };
             }
         }
         "developer" => {
@@ -3160,42 +3173,50 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem, compact: bool) {
             item.kind = TranscriptKind::Assistant;
             let mut texts = Vec::new();
             let mut thinking = Vec::new();
-            let mut assistant_parts = Vec::new();
-            for block in msg
+            let blocks = msg
                 .get("content")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                match block.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        let text = s(block, "text");
-                        if !text.trim().is_empty() {
-                            texts.push(text.clone());
-                            if block.get("narration").and_then(Value::as_bool) == Some(true) {
-                                assistant_parts.push(AssistantContentPart::Narration { text });
-                            } else {
-                                assistant_parts.push(AssistantContentPart::Text { text });
-                            }
-                        }
+                .map_or(&[][..], Vec::as_slice);
+            // Only narrated responses expose ordered parts. Borrow prose from
+            // the parsed row until we know which display strings are needed.
+            let keep_parts = blocks.iter().any(|block| {
+                block["narration"] == true
+                    && match block["type"].as_str() {
+                        Some(kind @ ("text" | "thinking")) => block[kind]
+                            .as_str()
+                            .is_some_and(|text| !text.trim().is_empty()),
+                        _ => false,
                     }
-                    Some("thinking") => {
-                        let text = s(block, "thinking");
+            });
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some(kind @ ("text" | "thinking")) => {
+                        let text = block[kind].as_str().unwrap_or_default();
                         if text.trim().is_empty() {
                             continue;
                         }
-                        if block.get("narration").and_then(Value::as_bool) == Some(true) {
-                            texts.push(text.clone());
-                            assistant_parts.push(AssistantContentPart::Narration { text });
+                        let narration = block["narration"] == true;
+                        if kind == "text" || narration {
+                            texts.push(text);
                         } else {
-                            thinking.push(text.clone());
-                            assistant_parts.push(AssistantContentPart::Thinking { text });
+                            thinking.push(text);
+                        }
+                        if keep_parts {
+                            let text = text.to_owned();
+                            item.assistant_parts.push(if narration {
+                                AssistantContentPart::Narration { text }
+                            } else if kind == "text" {
+                                AssistantContentPart::Text { text }
+                            } else {
+                                AssistantContentPart::Thinking { text }
+                            });
                         }
                     }
                     Some("toolCall") => {
                         let id = s(block, "id");
-                        if !id.is_empty() {
-                            assistant_parts.push(AssistantContentPart::Tool { id: id.clone() });
+                        if keep_parts && !id.is_empty() {
+                            item.assistant_parts
+                                .push(AssistantContentPart::Tool { id: id.clone() });
                         }
                         let name = s(block, "name");
                         let raw_args = block.get("arguments").unwrap_or(&Value::Null);
@@ -3226,21 +3247,14 @@ fn normalize_message(msg: &Value, item: &mut TranscriptItem, compact: bool) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let raw_text = opt(texts.join("\n\n")).or_else(|| error_message.clone());
-            if texts.is_empty() {
-                if let Some(text) = raw_text.as_ref().filter(|text| !text.trim().is_empty()) {
-                    assistant_parts.push(AssistantContentPart::Text { text: text.clone() });
-                }
+            item.text = match texts.as_slice() {
+                [] => error_message
+                    .as_deref()
+                    .map(super::parse::strip_image_markers),
+                [text] => Some(super::parse::strip_image_markers(text)),
+                _ => Some(super::parse::strip_image_markers(&texts.join("\n\n"))),
             }
-            if assistant_parts
-                .iter()
-                .any(|part| matches!(part, AssistantContentPart::Narration { .. }))
-            {
-                item.assistant_parts = assistant_parts;
-            }
-            item.text = raw_text
-                .map(|t| super::parse::strip_image_markers(&t))
-                .filter(|t| !t.trim().is_empty());
+            .filter(|t| !t.is_empty());
             item.thinking = opt(thinking.join("\n\n"));
             item.usage = msg.get("usage").map(parse_usage);
             item.model = msg.get("model").and_then(Value::as_str).map(str::to_string);
@@ -3957,6 +3971,42 @@ mod tests {
             serde_json::to_vec(&full.items[5_000 - WINDOW_ROWS..]).unwrap(),
         );
         assert!(latest_bytes < full_bytes / 10);
+    }
+
+    #[test]
+    fn window_over_budget_returns_complete_stats_on_reopen_and_forward_paging() {
+        let sid = format!("oversize-{}", uuid::Uuid::new_v4());
+        let count = WINDOW_INDEX_MAX_BYTES / std::mem::size_of::<TranscriptStatsItem>() + 1;
+        let fixture = WindowFixture::new(&[]);
+        let mut writer = std::io::BufWriter::new(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&fixture.0)
+                .unwrap(),
+        );
+        for i in 0..count {
+            writeln!(writer, "{}", window_entry(i, "question")).unwrap();
+        }
+        writer.flush().unwrap();
+        let first = read_window(&fixture.0, &sid, None, None).unwrap();
+        let stats = first.stats_items.unwrap();
+        assert_eq!(stats.len(), count);
+        assert_eq!(stats[0].id, "entry-0");
+        assert_eq!(stats[count - 1].id, first.items.last().unwrap().id);
+        let cursor = TranscriptWindowAfterCursor {
+            after_offset: 0,
+            after_id: Some(stats[count - 2].id.clone()),
+            snapshot_offset: first.next_offset,
+            stamp: first.snapshot.unwrap().stamp,
+        };
+        let last =
+            read_window_with_options(&fixture.0, &sid, None, Some(&cursor), None, None, Regular)
+                .unwrap();
+        assert!(!last.reset && last.newer_cursor.is_none());
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(last.items[0].id, stats[count - 1].id);
+        assert_eq!(last.stats_items.unwrap().len(), count);
+        evict_window_index(&sid);
     }
 
     #[test]
@@ -5250,6 +5300,24 @@ mod tests {
                 && id == "c1"
                 && after == "after"
         ));
+    }
+
+    #[test]
+    fn assistant_ignores_empty_or_non_prose_narration_and_preserves_separators() {
+        let entry = serde_json::json!({"type":"message", "message":{
+            "role":"assistant", "content":[
+                {"type":"text", "text":"  first"},
+                {"type":"thinking", "thinking":" \n", "narration":true},
+                {"type":"toolCall", "id":"c1", "name":"read", "narration":true},
+                {"type":"thinking", "thinking":"private"},
+                {"type":"text", "text":"second [Image #1] "}
+            ]
+        }});
+        let item = normalize_entry(&entry).unwrap();
+        assert_eq!(item.text.as_deref(), Some("first\n\nsecond"));
+        assert_eq!(item.thinking.as_deref(), Some("private"));
+        assert_eq!(item.tool_calls[0].id, "c1");
+        assert!(item.assistant_parts.is_empty());
     }
 
     /// A user message whose only content is an image must stay visible: the

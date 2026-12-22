@@ -298,8 +298,6 @@ function saveAnnotationDrafts(annotations: Record<string, Annotation[]>): void {
 	} catch { /* Storage unavailable. */ }
 }
 
-const initialAnnotations = loadAnnotations();
-
 const STORAGE_KEY_IMAGES = "omp_composer_images";
 
 function loadImages(): Record<string, ComposerImage[]> {
@@ -335,8 +333,6 @@ function saveImages(images: Record<string, ComposerImage[]>): void {
 	}
 }
 
-const initialImages = loadImages();
-
 const STORAGE_KEY_FILES = "omp_composer_files";
 
 function loadFiles(): Record<string, ComposerFile[]> {
@@ -369,8 +365,6 @@ function saveFiles(files: Record<string, ComposerFile[]>): void {
 		// quota / private mode: attachments stay in memory only
 	}
 }
-
-const initialFiles = loadFiles();
 
 const STORAGE_KEY_ATTACHED_IDEAS = "omp_composer_attached_ideas";
 
@@ -422,25 +416,10 @@ function saveAttachedIdeas(attachedIdeas: Record<string, AttachedIdeaItem[]>): v
 	}
 }
 
-const initialAttachedIdeas = loadAttachedIdeas();
-// Continue numbering past attachment and annotation ids restored from disk.
-let nextId =
-	1 +
-	Math.max(
-		0,
-		...Object.values(initialImages).flatMap((l) =>
-			l.map((i) => Number(/^cimg-(\d+)$/.exec(i.id)?.[1] ?? 0)),
-		),
-		...Object.values(initialFiles).flatMap((l) =>
-			l.map((f) => Number(/^cfile-(\d+)$/.exec(f.id)?.[1] ?? 0)),
-		),
-		...Object.values(initialAnnotations).flatMap((l) =>
-			l.map((a) => Number(/^ann-(\d+)$/.exec(a.id)?.[1] ?? 0)),
-		),
-	);
+let nextId = 1;
 
 export const useComposer = create<ComposerState>((set, get) => ({
-	annotations: initialAnnotations,
+	annotations: {},
 	addAnnotation: (sessionId, a) =>
 		set((s) => ({
 			annotations: {
@@ -512,7 +491,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			}
 			return { annotationTarget: target };
 		}),
-	images: initialImages,
+	images: {},
 	addImage: (sessionId, path, name, dimensions) => {
 		const img: ComposerImage = {
 			id: `cimg-${nextId++}`,
@@ -559,7 +538,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		set((s) => ({
 			images: { ...s.images, [sessionId]: [] },
 		})),
-	files: initialFiles,
+	files: {},
 	addFile: (sessionId, path, name) => {
 		const file: ComposerFile = {
 			id: `cfile-${nextId++}`,
@@ -591,7 +570,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 		set((s) => ({
 			files: { ...s.files, [sessionId]: [] },
 		})),
-	attachedIdeas: initialAttachedIdeas,
+	attachedIdeas: {},
 	addAttachedIdeas: (sessionId, items) => {
 		if (items.length === 0) return;
 		set((s) => {
@@ -666,7 +645,8 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			else delete next[sessionId];
 			return { collapsed: next };
 		}),
-	...loadComposerDrafts(),
+	drafts: {},
+	draftIdeas: {},
 	setDraft: (sessionId, text, addedIdeas, consumedPrefix = 0, edit) =>
 		set((s) => {
 			const previous = s.drafts[sessionId];
@@ -693,7 +673,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			return { drafts, draftIdeas };
 		}),
 	clearDraft: (sessionId) => get().setDraft(sessionId, ""),
-	sideChatDrafts: loadSideChatDrafts(),
+	sideChatDrafts: {},
 	setSideChatDraft: (parentId, text) =>
 		set((s) => {
 			if (s.sideChatDrafts[parentId] === text) return s;
@@ -702,7 +682,7 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			return { sideChatDrafts };
 		}),
 	clearSideChatDraft: (parentId) => get().setSideChatDraft(parentId, ""),
-	history: loadHistory(),
+	history: [],
 	pushHistory: (entry) => {
 		const trimmed = entry.trim();
 		if (!trimmed) return;
@@ -789,6 +769,37 @@ export const useComposer = create<ComposerState>((set, get) => ({
 			};
 		}),
 }));
+
+// Zustand keeps the creator result for getInitialState(). Restore only into
+// the live state so clearing a draft can release its startup payload. Do this
+// before installing the persistence listeners so restoration doesn't save it.
+{
+	const annotations = loadAnnotations();
+	const images = loadImages();
+	const files = loadFiles();
+	const attachedIdeas = loadAttachedIdeas();
+	// Continue numbering past attachment and annotation ids restored from disk.
+	for (const [records, pattern] of [
+		[annotations, /^ann-(\d+)$/],
+		[images, /^cimg-(\d+)$/],
+		[files, /^cfile-(\d+)$/],
+	] as const) {
+		for (const list of Object.values(records)) {
+			for (const { id } of list) {
+				nextId = Math.max(nextId, 1 + Number(pattern.exec(id)?.[1] ?? 0));
+			}
+		}
+	}
+	useComposer.setState({
+		annotations,
+		images,
+		files,
+		attachedIdeas,
+		...loadComposerDrafts(),
+		sideChatDrafts: loadSideChatDrafts(),
+		history: loadHistory(),
+	});
+}
 
 /** Persist attachments with the drafts: a restored `🖼️#N` draft must still know its paths. */
 let lastSavedImages = useComposer.getState().images;
