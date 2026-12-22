@@ -118,6 +118,14 @@ pub fn in_quiet_hours(hm: &str, from: &str, to: &str) -> bool {
     }
 }
 
+fn quiet_now(settings: &Settings) -> bool {
+    let (Some(from), Some(to)) = (&settings.notify_quiet_from, &settings.notify_quiet_to) else {
+        return false;
+    };
+    let now = chrono::Local::now().format("%H:%M").to_string();
+    in_quiet_hours(&now, from.trim(), to.trim())
+}
+
 fn window_focused(state: &AppState) -> bool {
     state
         .app
@@ -136,11 +144,8 @@ async fn on_status(state: &AppState, session_id: &str, new: SessionStatus) {
         return;
     }
     // Quiet hours: suppress native notifications, keep the dock badge current.
-    if let (Some(from), Some(to)) = (&settings.notify_quiet_from, &settings.notify_quiet_to) {
-        let now = chrono::Local::now().format("%H:%M").to_string();
-        if in_quiet_hours(&now, from.trim(), to.trim()) {
-            return;
-        }
+    if quiet_now(&settings) {
+        return;
     }
     let meta = crate::todos::sessions::lookup(state, session_id).await;
     if let Some(m) = &meta {
@@ -174,8 +179,6 @@ async fn on_status(state: &AppState, session_id: &str, new: SessionStatus) {
 }
 
 pub fn send(state: &AppState, title: &str, body: &str, sound: bool) {
-    #[cfg(target_os = "macos")]
-    let sound = sound && state.settings.read().notify_sound;
     send_with_session(state, title, body, sound, None);
 }
 
@@ -188,11 +191,19 @@ pub(crate) fn send_with_session(
 ) {
     #[cfg(target_os = "macos")]
     {
-        let _ = state;
+        let state = state.clone();
         let (title, body) = (title.to_owned(), body.to_owned());
         let session_id = session_id.map(str::to_owned);
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = macos::deliver(&title, &body, sound, session_id.as_deref()).await {
+            if let Err(error) = macos::deliver(
+                &state,
+                &title,
+                &body,
+                macos::SoundRequest::Automatic(sound),
+                session_id.as_deref(),
+            )
+            .await
+            {
                 tracing::warn!(?error, "notification failed");
             }
         });
@@ -247,10 +258,14 @@ mod tests {
     #[test]
     fn missing_sound_preference_preserves_other_saved_settings() {
         let mut settings = serde_json::to_value(Settings::default()).unwrap();
-        settings.as_object_mut().unwrap().remove("notifySound");
+        for key in ["notifySound", "notifyAppSound", "notifySoundVolume"] {
+            settings.as_object_mut().unwrap().remove(key);
+        }
         settings["notifyApproval"] = false.into();
         let loaded: Settings = serde_json::from_value(settings).unwrap();
         assert!(loaded.notify_sound);
+        assert!(!loaded.notify_app_sound);
+        assert_eq!(loaded.notify_sound_volume, 65);
         assert!(!loaded.notify_approval);
     }
 

@@ -229,7 +229,7 @@ export const FIELD_REGISTRY: FieldDefinition[] = [
 	{
 		id: "notifySound",
 		sectionId: "notifications",
-		keywords: ["sound", "声音", "提示音", "静音"],
+		keywords: ["sound", "volume", "preview", "声音", "提示音", "音量", "试听", "静音"],
 	},
 	{
 		id: "dockBadgeEnabled",

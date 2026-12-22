@@ -7,6 +7,20 @@ describe("validateSettingsShape", () => {
 		expect(validateSettingsShape({ useLocalAgy: "yes" }).ok).toBe(false);
 	});
 
+	it("preserves notification audio choices when importing settings", () => {
+		for (const notifySoundVolume of [0, 65, 100]) {
+			const audio = { notifyAppSound: true, notifySound: false, notifySoundVolume };
+			expect(validateSettingsShape(audio)).toEqual({ ok: true, value: audio });
+		}
+	});
+
+	it("rejects invalid notification audio choices instead of silently importing them", () => {
+		expect(validateSettingsShape({ notifyAppSound: "yes" }).ok).toBe(false);
+		for (const notifySoundVolume of [-1, 101, 2.5, "30", null]) {
+			expect(validateSettingsShape({ notifySoundVolume }).ok).toBe(false);
+		}
+	});
+
 	it.each(["skip", "coalesce", "queue", "parallel"])("imports the global %s overlap policy", (automationOverlapPolicy) => {
 		expect(validateSettingsShape({ automationOverlapPolicy })).toEqual({ ok: true, value: { automationOverlapPolicy } });
 	});

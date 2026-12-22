@@ -468,7 +468,9 @@ pub struct Settings {
   pub idle_suspend_minutes: u32,     // default 15; 0 = never
   pub default_approval_mode: String, // default "write"
   pub omp_binary: String,            // default "omp"
-  pub notify_turn_end: bool, pub notify_approval: bool, pub notify_exit: bool, pub notify_sound: bool, // all default true, sound false
+  pub notify_turn_end: bool, pub notify_approval: bool, pub notify_exit: bool, pub notify_sound: bool, // all default true
+  pub notify_app_sound: bool,         // default false: opt in to independent macOS desktop audio
+  pub notify_sound_volume: u8,        // 0..=100, default 65; independent audio and preview only
   pub capsule_visible: bool,         // default true
   pub mobile_enabled: bool,          // default false
   pub mobile_port: u16,              // default 7788
@@ -947,7 +949,8 @@ Plugin-SDK internal IPC and mobile are outside this capture boundary.
 - `diagnose_build_prompt(target_session_id) -> String`
 - `backlog_list() -> Vec<BacklogItem>` (ALL rows, including trashed ones with `deletedAt` set; the UI filters), `backlog_add(text, kind, refs: Vec<BacklogRef>, project_dir: Option<String>) -> BacklogItem`, `backlog_update(id, patch: {text?, kind?, status?, targetSessionId?, refs?}) -> BacklogItem`, `backlog_delete(ids: Vec<String>)` (soft delete: sets `deleted_at`), `backlog_restore(ids)` (clears `deleted_at`, records `restored_at` and refreshes `updated_at`), `backlog_purge(ids)` (hard delete); each emits `backlog:changed` once. `backlog::init` first moves finished (done|closed) rows last updated more than 30 days ago into the trash, except explicitly restored rows until a later status action, then hard-deletes rows trashed more than 7 days ago. Trashed rows stay in the table, so the storage image GC still protects their images. `backlog_build_prompt(ids: Vec<String>) -> String` (one item → full template; several → one preamble + compact numbered list + one closing).
 - `backlog_export_markdown(path, content, assets: {placeholder: string, sourcePath: string}[]) -> string` returns the absolute Markdown path. The file and its optional `<stem>.assets/` directory share a non-colliding stem. Image links point to absolute paths of independent copies. Direct clipboard export uses the original absolute paths instead. `ideasExportDir` selects a default directory (`null` opens the save dialog).
-- `notify_test(session_id: Option<String>) -> ()` bypasses session and quiet-hours filters and requests the default notification sound without changing the saved sound preference. On macOS, the notification can return to the supplied session. The command returns after system submission, or rejects with `{kind: "unbundled" | "denied" | "system", detail?: string}`. macOS controls actual presentation and sound.
+- `notify_test(session_id: Option<String>) -> ()` bypasses session and quiet-hours filters and uses the saved sound preference. On macOS, the notification can return to the supplied session. Native sound respects macOS Focus; independent sound is macOS desktop opt-in and plays after the system accepts the silent notification. Background daemon delivery continues to use system audio. The command can reject with `{kind: "unbundled" | "denied" | "system", detail?: string}`.
+- `notify_preview_sound(volume: u8) -> ()` plays the macOS desktop sound at an integer volume from 0 to 100 (0 is silent). It does not send an OS notification or require notification authorization and does not change settings.
 - `notify_authorization_status() -> "authorized" | "denied" | "notDetermined" | "unbundled" | "unsupported"` queries `UNUserNotificationCenter` authorization status without prompting (`unbundled` when outside a `.app` bundle, `unsupported` on non-macOS).
 - `notify_open_system_settings() -> ()` opens `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=<bundle_id>` (omitting `?id=` when unbundled/empty) on macOS; errors on non-macOS.
 - `notify_set_viewed_session(session_id: Option<String>)` records which session is visible in the desktop conversation pane for foreground notification suppression.

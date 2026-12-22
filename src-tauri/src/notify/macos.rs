@@ -21,6 +21,8 @@ use tauri::{Emitter as _, Manager as _};
 use tokio::sync::oneshot;
 
 use super::commands::{NotifyAuthStatus, NotifyTestError};
+use crate::contracts::Settings;
+use crate::state::AppState;
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(120);
 const SUBMISSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -136,18 +138,93 @@ pub(super) fn install_delegate(app: &tauri::AppHandle) {
     });
 }
 
-pub(crate) async fn deliver(
+pub(super) enum SoundRequest {
+    Automatic(bool),
+    Test,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    Silent,
+    Native,
+    App(u8),
+}
+
+impl SoundRequest {
+    fn resolve(&self, settings: &Settings, quiet: bool) -> Sound {
+        if !settings.notify_sound || matches!(self, Self::Automatic(false)) {
+            return Sound::Silent;
+        }
+        if !settings.notify_app_sound {
+            return Sound::Native;
+        }
+        if settings.notify_sound_volume == 0 || (quiet && !matches!(self, Self::Test)) {
+            return Sound::Silent;
+        }
+        Sound::App(settings.notify_sound_volume)
+    }
+}
+
+pub(super) async fn play_chime(volume: u8) -> Result<(), String> {
+    if volume == 0 {
+        return Ok(());
+    }
+    // Keep alerts from overlapping when several sessions finish together.
+    static ACTIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_active) = ACTIVE.try_lock() else {
+        return Ok(());
+    };
+    // AppKit playback can fail to start I/O even after accepting the sound.
+    // Use macOS's media player, independent of the system alert volume.
+    let mut command = tokio::process::Command::new("/usr/bin/afplay");
+    command
+        .arg("-v")
+        .arg((f32::from(volume.min(100)) / 100.0).to_string())
+        .arg("/System/Library/Sounds/Glass.aiff")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(SUBMISSION_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "Notification chime timed out".to_string())?
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "Notification chime exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn deliver(
+    state: &AppState,
     title: &str,
     body: &str,
-    sound: bool,
+    request: SoundRequest,
     session_id: Option<&str>,
 ) -> Result<(), NotifyTestError> {
     // macOS prompts only on the first request. Later callbacks reflect the current system choice.
     let authorization = autoreleasepool(|_| request_authorization())?;
     wait_for(authorization, AUTHORIZATION_TIMEOUT, "authorization").await?;
 
+    // The permission prompt can stay open for a while. Read current preferences afterwards.
+    let sound = {
+        let settings = state.settings.read();
+        let quiet = settings.notify_app_sound
+            && matches!(request, SoundRequest::Automatic(true))
+            && super::quiet_now(&settings);
+        request.resolve(&settings, quiet)
+    };
     let submission = autoreleasepool(|_| submit(title, body, sound, session_id))?;
-    wait_for(submission, SUBMISSION_TIMEOUT, "submission").await
+    wait_for(submission, SUBMISSION_TIMEOUT, "submission").await?;
+    if let Sound::App(volume) = sound {
+        play_chime(volume)
+            .await
+            .map_err(|detail| NotifyTestError::System { detail })?;
+    }
+    Ok(())
 }
 
 /// Non-prompting delivery for headless background processes: check existing authorization
@@ -163,6 +240,7 @@ pub(crate) async fn deliver_if_authorized(
         return Err(NotifyTestError::Denied);
     }
 
+    let sound = if sound { Sound::Native } else { Sound::Silent };
     let submission = autoreleasepool(|_| submit(title, body, sound, None))?;
     wait_for(submission, SUBMISSION_TIMEOUT, "submission").await
 }
@@ -275,13 +353,13 @@ fn request_authorization() -> Result<oneshot::Receiver<NotificationResult>, Noti
 fn notification_content(
     title: &str,
     body: &str,
-    sound: bool,
+    sound: Sound,
     session_id: Option<&str>,
 ) -> Retained<UNMutableNotificationContent> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(title));
     content.setBody(&NSString::from_str(body));
-    if sound {
+    if sound == Sound::Native {
         content.setSound(Some(&UNNotificationSound::defaultSound()));
     }
     if let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
@@ -301,7 +379,7 @@ fn notification_content(
 fn submit(
     title: &str,
     body: &str,
-    sound: bool,
+    sound: Sound,
     session_id: Option<&str>,
 ) -> Result<oneshot::Receiver<NotificationResult>, NotifyTestError> {
     let center = center()?;
@@ -362,6 +440,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn app_sound_is_opt_in_and_respects_mutes() {
+        let mut settings = Settings {
+            notify_sound_volume: 0,
+            ..Settings::default()
+        };
+        let automatic = SoundRequest::Automatic(true);
+        assert_eq!(automatic.resolve(&settings, false), Sound::Native);
+        settings.notify_app_sound = true;
+        assert_eq!(automatic.resolve(&settings, false), Sound::Silent);
+        settings.notify_sound_volume = 42;
+        assert_eq!(automatic.resolve(&settings, false), Sound::App(42));
+        assert_eq!(automatic.resolve(&settings, true), Sound::Silent);
+        assert_eq!(SoundRequest::Test.resolve(&settings, true), Sound::App(42));
+        assert_eq!(
+            SoundRequest::Automatic(false).resolve(&settings, false),
+            Sound::Silent
+        );
+        settings.notify_sound = false;
+        assert_eq!(automatic.resolve(&settings, false), Sound::Silent);
+        assert_eq!(SoundRequest::Test.resolve(&settings, false), Sound::Silent);
+    }
+
+    #[test]
     fn session_content_routes_only_open_actions_and_respects_sound() {
         use objc2_user_notifications::UNNotificationDismissActionIdentifier;
 
@@ -373,7 +474,7 @@ mod tests {
             )
         };
         let id = "project/会话:42";
-        let content = notification_content("Title", "Body", true, Some(id));
+        let content = notification_content("Title", "Body", Sound::Native, Some(id));
         assert!(content.sound().is_some());
         assert!(presentation_options(&content).contains(UNNotificationPresentationOptions::Sound));
         assert_eq!(session_target(open, &content).as_deref(), Some(id));
@@ -384,12 +485,15 @@ mod tests {
         assert_eq!(session_target(dismiss, &content), None);
         assert_eq!(session_target(ns_string!("other"), &content), None);
 
-        let silent = notification_content("Title", "Body", false, Some(id));
-        assert!(silent.sound().is_none());
-        assert!(!presentation_options(&silent).contains(UNNotificationPresentationOptions::Sound));
-        assert_eq!(session_target(open, &silent).as_deref(), Some(id));
+        for sound in [Sound::Silent, Sound::App(42)] {
+            let silent = notification_content("Title", "Body", sound, Some(id));
+            assert!(silent.sound().is_none());
+            let options = presentation_options(&silent);
+            assert!(!options.contains(UNNotificationPresentationOptions::Sound));
+            assert_eq!(session_target(open, &silent).as_deref(), Some(id));
+        }
 
-        let generic = notification_content("Title", "Body", true, None);
+        let generic = notification_content("Title", "Body", Sound::Native, None);
         assert_eq!(session_target(open, &generic), None);
         assert!(generic.categoryIdentifier().is_empty());
     }

@@ -32,17 +32,36 @@ pub async fn notify_test(
     state: tauri::State<'_, AppState>,
     session_id: Option<String>,
 ) -> Result<(), NotifyTestError> {
-    // Test the system sound even when regular notifications are muted in Vecway.
+    // Manual tests bypass quiet hours, but use the configured notification sound.
     const BODY: &str = "测试通知：通知功能正常";
     #[cfg(target_os = "macos")]
     {
-        let _ = state;
-        super::macos::deliver("Vecway", BODY, true, session_id.as_deref()).await
+        super::macos::deliver(
+            &state,
+            "Vecway",
+            BODY,
+            super::macos::SoundRequest::Test,
+            session_id.as_deref(),
+        )
+        .await
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = session_id;
-        super::show_with_plugin(&state, "Vecway", BODY, true)
+        let sound = state.settings.read().notify_sound;
+        super::show_with_plugin(&state, "Vecway", BODY, sound)
+    }
+}
+
+#[tauri::command]
+pub async fn notify_preview_sound(volume: u8) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return super::macos::play_chime(volume).await;
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = volume;
+        Err("App notification sound is only available on macOS".to_string())
     }
 }
 

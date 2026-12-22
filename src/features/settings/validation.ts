@@ -48,6 +48,7 @@ export function validateSettingsShape(input: unknown): ValidationResult {
 		"notifyApproval",
 		"notifyExit",
 		"notifySound",
+		"notifyAppSound",
 		"capsuleVisible",
 		"mobileEnabled",
 		"mobileIpv6Enabled",
@@ -65,6 +66,14 @@ export function validateSettingsShape(input: unknown): ValidationResult {
 			}
 			(out as Record<string, unknown>)[k] = raw[k];
 		}
+	}
+
+	if ("notifySoundVolume" in raw) {
+		const volume = raw.notifySoundVolume;
+		if (typeof volume !== "number" || !Number.isInteger(volume) || volume < 0 || volume > 100) {
+			return { ok: false, error: tNow("settingsCore.validation.notifySoundVolumeRange") };
+		}
+		out.notifySoundVolume = volume;
 	}
 
 	if ("turnCheckpoints" in raw) {

@@ -466,6 +466,11 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
         Shortcut::from_str(shortcut).map_err(|e| format!("快捷键格式无效 \"{shortcut}\": {e}"))?;
     }
 
+    // 9. App notification volume, as a percentage.
+    if settings.notify_sound_volume > 100 {
+        return Err("通知提示音音量必须在 0 到 100 之间".to_string());
+    }
+
     // 10. Notification quiet hours: "HH:MM", both bounds set together.
     match (&settings.notify_quiet_from, &settings.notify_quiet_to) {
         (Some(from), Some(to)) => {
@@ -1672,6 +1677,19 @@ mod tests {
 
         settings.quick_capture_shortcut = "Ctrl++".to_string();
         assert!(validate(&settings).unwrap_err().contains("快捷键格式无效"));
+    }
+
+    #[test]
+    fn test_validate_notify_sound_volume() {
+        let mut settings = Settings {
+            notify_sound_volume: 0,
+            ..Settings::default()
+        };
+        assert!(validate(&settings).is_ok());
+        settings.notify_sound_volume = 100;
+        assert!(validate(&settings).is_ok());
+        settings.notify_sound_volume = 101;
+        assert!(validate(&settings).unwrap_err().contains("音量"));
     }
 
     #[test]

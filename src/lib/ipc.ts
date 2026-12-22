@@ -825,6 +825,7 @@ export const backlogExportMarkdown = (
 export type NotifyAuthStatus = "authorized" | "denied" | "notDetermined" | "unbundled" | "unsupported";
 
 export const notifyTest = (sessionId: string | null) => invoke<void>("notify_test", { sessionId });
+export const notifyPreviewSound = (volume: number) => invoke<void>("notify_preview_sound", { volume });
 export const notifyTakeSessionTarget = () => invoke<string | null>("notify_take_session_target");
 export const notifyAuthorizationStatus = () => invoke<NotifyAuthStatus>("notify_authorization_status");
 export const notifyOpenSystemSettings = () => invoke<void>("notify_open_system_settings");

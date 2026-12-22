@@ -958,6 +958,10 @@ export interface Settings {
 	notifyApproval: boolean;
 	notifyExit: boolean;
 	notifySound: boolean;
+	/** Opt in to in-app notification audio on macOS instead of the system alert sound. */
+	notifyAppSound: boolean;
+	/** In-app notification and preview volume (0–100). */
+	notifySoundVolume: number;
 	capsuleVisible: boolean;
 	mobileEnabled: boolean;
 	mobilePort: number;

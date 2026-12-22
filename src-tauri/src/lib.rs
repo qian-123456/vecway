@@ -797,6 +797,7 @@ pub fn run() {
             backlog::commands::backlog_export_markdown,
             // D — notify
             notify::commands::notify_test,
+            notify::commands::notify_preview_sound,
             notify::commands::notify_take_session_target,
             notify::commands::notify_authorization_status,
             notify::commands::notify_open_system_settings,

@@ -1,11 +1,17 @@
 /** Settings ▸ 通知 (`notifications`): when to notify, how, and quiet hours. */
 import clsx from "clsx";
-import { Bell, ExternalLink } from "lucide-react";
+import { Bell, ExternalLink, Volume2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errMsg } from "../../../lib/dialogs";
 import { claimEscape } from "../../../lib/escapeClaim";
 import { isComposing } from "../../../lib/hooks";
-import { notifyAuthorizationStatus, notifyOpenSystemSettings, notifyTest, type NotifyAuthStatus } from "../../../lib/ipc";
+import {
+	notifyAuthorizationStatus,
+	notifyOpenSystemSettings,
+	notifyPreviewSound,
+	notifyTest,
+	type NotifyAuthStatus,
+} from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { tNow, useT } from "../../../stores/language";
 import { useUi } from "../../../stores/ui";
@@ -20,15 +26,21 @@ import {
 	ToggleRow,
 	useSaveStatus,
 } from "../ui";
-type TestResult = { ok: true; at: string } | { ok: false; error: string; denied?: boolean } | null;
+
+type TestResult =
+	| { ok: true; silent: boolean }
+	| { ok: false; error: string; denied?: boolean }
+	| null;
 
 export function NotificationsSection() {
-	const { t, locale } = useT();
+	const { t } = useT();
 	const { settings, save } = useAppSettings();
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<TestResult>(null);
 	const [authStatus, setAuthStatus] = useState<NotifyAuthStatus | null>(null);
 	const [openingSettings, setOpeningSettings] = useState(false);
+	const isMac = authStatus !== null && authStatus !== "unsupported";
+	const muted = settings?.notifySound === false || (isMac && settings?.notifyAppSound === true && settings.notifySoundVolume === 0);
 
 	useEffect(() => {
 		let active = true;
@@ -59,7 +71,7 @@ export function NotificationsSection() {
 		try {
 			await notifyTest(useUi.getState().selectedSessionId);
 			setAuthStatus((status) => (status === "notDetermined" || status === "denied" ? "authorized" : status));
-			setTestResult({ ok: true, at: new Date().toLocaleTimeString(locale, { hour12: false }) });
+			setTestResult({ ok: true, silent: muted });
 		} catch (err) {
 			let error = errMsg(err);
 			let denied = false;
@@ -133,6 +145,18 @@ export function NotificationsSection() {
 					checked={settings?.notifySound ?? true}
 					onChange={(v) => save({ notifySound: v })}
 				/>
+				{isMac && (
+					<>
+						<ToggleRow
+							fieldId="notifyAppSound"
+							label={t("notifications.notifyAppSound")}
+							infoTip={t("notifications.notifyAppSoundDesc")}
+							checked={settings?.notifyAppSound ?? false}
+							onChange={(v) => save({ notifyAppSound: v })}
+						/>
+						<AppSoundVolumeRow />
+					</>
+				)}
 				<ToggleRow
 					fieldId="dockBadgeEnabled"
 					label={t("notifications.dockBadgeEnabled")}
@@ -143,7 +167,7 @@ export function NotificationsSection() {
 				<SettingRow
 					fieldId="notifyTest"
 					label={t("notifications.notifyTest")}
-					description={t("notifications.notifyTestDesc")}
+					infoTip={t("notifications.notifyTestDesc")}
 					control={
 						<Button icon={Bell} loading={testing} onClick={handleNotifyTest}>
 							{testing ? t("notifications.testSending") : t("notifications.testSend")}
@@ -151,10 +175,11 @@ export function NotificationsSection() {
 					}
 				>
 					{testResult?.ok && (
-						<Notice tone="success" title={t("notifications.testSentTitle", { time: testResult.at })} action={settingsAction}>
-							{t("notifications.testSentHelp")}
-							{settingsAction && <p>{t("notifications.testSentMacHelp")}</p>}
-						</Notice>
+						<Notice
+							tone="success"
+							title={testResult.silent ? t("notifications.testSentSilent") : t("notifications.testSentTitle")}
+							action={settingsAction}
+						/>
 					)}
 					{testResult && !testResult.ok && (
 						<Notice
@@ -177,6 +202,66 @@ export function NotificationsSection() {
 				<QuietHoursRow />
 			</SettingsCard>
 		</div>
+	);
+}
+
+function AppSoundVolumeRow() {
+	const { t } = useT();
+	const { settings, save } = useAppSettings();
+	const status = useSaveStatus();
+	const [draft, setDraft] = useState<number | null>(null);
+	const [previewing, setPreviewing] = useState(false);
+	const saved = settings?.notifySoundVolume ?? 65;
+	const volume = draft ?? saved;
+	const commit = () => {
+		if (draft === null) return;
+		setDraft(null);
+		if (draft !== saved) void status.run(() => save({ notifySoundVolume: draft }));
+	};
+	const preview = async () => {
+		setPreviewing(true);
+		try {
+			await notifyPreviewSound(volume);
+		} catch {
+			toast.error(t("notifications.previewFailed"));
+		} finally {
+			setPreviewing(false);
+		}
+	};
+
+	return (
+		<SettingRow
+			fieldId="notifySoundVolume"
+			label={t("notifications.notifySoundVolume")}
+			infoTip={t("notifications.notifySoundVolumeDesc")}
+			status={status.status}
+			statusError={status.error}
+			control={
+				<>
+					<input
+						type="range"
+						aria-label={t("notifications.notifySoundVolume")}
+						aria-valuetext={`${volume}%`}
+						min={0}
+						max={100}
+						value={volume}
+						onChange={(e) => setDraft(e.target.valueAsNumber)}
+						onPointerUp={commit}
+						onPointerCancel={() => setDraft(null)}
+						onKeyUp={commit}
+						onBlur={commit}
+						style={{
+							background: `linear-gradient(to right, var(--accent) ${volume}%, color-mix(in srgb, var(--text) 14%, var(--bg-hover)) ${volume}%)`,
+						}}
+						className="settings-range h-1.5 w-32 cursor-pointer appearance-none rounded-full accent-[var(--accent)]"
+					/>
+					<span className="w-9 text-right text-xs tabular-nums text-[var(--text-muted)]">{volume}%</span>
+					<Button size="sm" icon={Volume2} loading={previewing} onClick={preview}>
+						{t("notifications.previewSound")}
+					</Button>
+				</>
+			}
+		/>
 	);
 }
 

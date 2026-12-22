@@ -1422,6 +1422,12 @@ pub struct Settings {
     pub notify_exit: bool,
     #[serde(default = "default_true")]
     pub notify_sound: bool,
+    /// Opt in to app playback instead of the native sound on macOS desktop.
+    #[serde(default)]
+    pub notify_app_sound: bool,
+    /// App playback only, as a percentage of the output volume.
+    #[serde(default = "default_notify_sound_volume")]
+    pub notify_sound_volume: u8,
     /// Default true.
     pub capsule_visible: bool,
     /// Default false.
@@ -1590,6 +1596,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_notify_sound_volume() -> u8 {
+    65
+}
+
 fn default_doctor_model() -> String {
     "smol".to_string()
 }
@@ -1648,6 +1658,8 @@ impl Default for Settings {
             notify_approval: true,
             notify_exit: true,
             notify_sound: true,
+            notify_app_sound: false,
+            notify_sound_volume: default_notify_sound_volume(),
             capsule_visible: true,
             mobile_enabled: false,
             mobile_port: 7788,
