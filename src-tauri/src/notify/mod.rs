@@ -38,7 +38,7 @@ pub fn message_for(new: SessionStatus, s: &Settings) -> Option<&'static str> {
 /// Status-change → notification subscriber; SessionsChanged + 60 s tick → dock badge.
 pub fn init(state: AppState) {
     #[cfg(target_os = "macos")]
-    macos::install_foreground_delegate();
+    macos::install_delegate(&state.app);
 
     let started = Instant::now();
     let mut rx = state.bus.subscribe();
@@ -164,24 +164,46 @@ async fn on_status(state: &AppState, session_id: &str, new: SessionStatus) {
         Some(s) if !s.is_empty() => format!("{body} · {s}"),
         _ => body.to_string(),
     };
-    send(state, &title, &body, settings.notify_sound);
+    send_with_session(
+        state,
+        &title,
+        &body,
+        settings.notify_sound,
+        Some(session_id),
+    );
 }
 
 pub fn send(state: &AppState, title: &str, body: &str, sound: bool) {
     #[cfg(target_os = "macos")]
+    let sound = sound && state.settings.read().notify_sound;
+    send_with_session(state, title, body, sound, None);
+}
+
+pub(crate) fn send_with_session(
+    state: &AppState,
+    title: &str,
+    body: &str,
+    sound: bool,
+    session_id: Option<&str>,
+) {
+    #[cfg(target_os = "macos")]
     {
         let _ = state;
         let (title, body) = (title.to_owned(), body.to_owned());
+        let session_id = session_id.map(str::to_owned);
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = macos::deliver(&title, &body, sound).await {
+            if let Err(error) = macos::deliver(&title, &body, sound, session_id.as_deref()).await {
                 tracing::warn!(?error, "notification failed");
             }
         });
     }
 
     #[cfg(not(target_os = "macos"))]
-    if let Err(error) = show_with_plugin(state, title, body, sound) {
-        tracing::warn!(?error, "notification failed");
+    {
+        let _ = session_id;
+        if let Err(error) = show_with_plugin(state, title, body, sound) {
+            tracing::warn!(?error, "notification failed");
+        }
     }
 }
 
@@ -221,6 +243,16 @@ pub async fn refresh_badge(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_sound_preference_preserves_other_saved_settings() {
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        settings.as_object_mut().unwrap().remove("notifySound");
+        settings["notifyApproval"] = false.into();
+        let loaded: Settings = serde_json::from_value(settings).unwrap();
+        assert!(loaded.notify_sound);
+        assert!(!loaded.notify_approval);
+    }
 
     #[test]
     fn badge_count_window_and_kinds() {

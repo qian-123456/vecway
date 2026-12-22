@@ -158,6 +158,8 @@ pub struct AppState {
     pub bus: EventBus,
     pub settings: Arc<parking_lot::RwLock<Settings>>,
     pub(crate) notification_viewed_session: Arc<parking_lot::RwLock<Option<String>>>,
+    /// Latest notification click, retained until the desktop listener is ready to consume it.
+    pub(crate) notification_session_target: Arc<parking_lot::Mutex<Option<String>>>,
 }
 
 impl AppState {
@@ -168,6 +170,7 @@ impl AppState {
             bus: EventBus::new(),
             settings: Arc::new(parking_lot::RwLock::new(settings)),
             notification_viewed_session: Arc::default(),
+            notification_session_target: Arc::default(),
         }
     }
 

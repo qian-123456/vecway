@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as ipc from "../../../lib/ipc";
+import { useUi } from "../../../stores/ui";
 import { NotificationsSection } from "./NotificationsSection";
 
 afterEach(() => {
@@ -17,6 +18,33 @@ it("waits for system acceptance before showing that the test was submitted", asy
 	expect(screen.queryByText(/已在 .* 提交测试通知/)).toBeNull();
 	complete();
 	expect(await screen.findByText(/已在 .* 提交测试通知/)).toBeDefined();
+});
+
+it("targets the session selected at send time and offers sound settings after submission", async () => {
+	vi.spyOn(ipc, "notifyAuthorizationStatus").mockResolvedValue("authorized");
+	const send = vi.spyOn(ipc, "notifyTest").mockResolvedValue(undefined);
+	const open = vi.spyOn(ipc, "notifyOpenSystemSettings").mockResolvedValue(undefined);
+	render(<NotificationsSection />);
+	const previous = useUi.getState().selectedSessionId;
+	try {
+		useUi.setState({ selectedSessionId: "session-at-send" });
+		fireEvent.click(screen.getByRole("button", { name: "发送测试通知" }));
+		expect(send).toHaveBeenCalledWith("session-at-send");
+		fireEvent.click(await screen.findByRole("button", { name: "打开系统设置" }));
+		await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+	} finally {
+		useUi.setState({ selectedSessionId: previous });
+	}
+});
+
+it("submits without a session and omits the macOS settings shortcut on unsupported platforms", async () => {
+	vi.spyOn(ipc, "notifyAuthorizationStatus").mockResolvedValue("unsupported");
+	const send = vi.spyOn(ipc, "notifyTest").mockResolvedValue(undefined);
+	render(<NotificationsSection />);
+	fireEvent.click(screen.getByRole("button", { name: "发送测试通知" }));
+	await screen.findByText(/已在 .* 提交测试通知/);
+	expect(send).toHaveBeenCalledWith(null);
+	expect(screen.queryByRole("button", { name: "打开系统设置" })).toBeNull();
 });
 
 it.each([

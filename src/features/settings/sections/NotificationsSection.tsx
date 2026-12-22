@@ -8,6 +8,7 @@ import { isComposing } from "../../../lib/hooks";
 import { notifyAuthorizationStatus, notifyOpenSystemSettings, notifyTest, type NotifyAuthStatus } from "../../../lib/ipc";
 import { toast } from "../../../lib/toast";
 import { tNow, useT } from "../../../stores/language";
+import { useUi } from "../../../stores/ui";
 import { saveAppSettings, useAppSettings } from "../useAppSettings";
 import { Notice } from "../../../components/Notice";
 import {
@@ -56,8 +57,8 @@ export function NotificationsSection() {
 		setTesting(true);
 		setTestResult(null);
 		try {
-			await notifyTest();
-			setAuthStatus("authorized");
+			await notifyTest(useUi.getState().selectedSessionId);
+			setAuthStatus((status) => (status === "notDetermined" || status === "denied" ? "authorized" : status));
 			setTestResult({ ok: true, at: new Date().toLocaleTimeString(locale, { hour12: false }) });
 		} catch (err) {
 			let error = errMsg(err);
@@ -89,6 +90,12 @@ export function NotificationsSection() {
 			setOpeningSettings(false);
 		}
 	};
+
+	const settingsAction = authStatus === "authorized" || authStatus === "denied" ? (
+		<Button size="sm" icon={ExternalLink} loading={openingSettings} onClick={handleOpenSystemSettings}>
+			{t("notifications.openSystemSettings")}
+		</Button>
+	) : undefined;
 
 	return (
 		<div className="space-y-6">
@@ -136,7 +143,7 @@ export function NotificationsSection() {
 				<SettingRow
 					fieldId="notifyTest"
 					label={t("notifications.notifyTest")}
-					infoTip={t("notifications.notifyTestDesc")}
+					description={t("notifications.notifyTestDesc")}
 					control={
 						<Button icon={Bell} loading={testing} onClick={handleNotifyTest}>
 							{testing ? t("notifications.testSending") : t("notifications.testSend")}
@@ -144,32 +151,23 @@ export function NotificationsSection() {
 					}
 				>
 					{testResult?.ok && (
-						<Notice tone="success" title={t("notifications.testSentTitle", { time: testResult.at })}>
+						<Notice tone="success" title={t("notifications.testSentTitle", { time: testResult.at })} action={settingsAction}>
 							{t("notifications.testSentHelp")}
+							{settingsAction && <p>{t("notifications.testSentMacHelp")}</p>}
 						</Notice>
 					)}
 					{testResult && !testResult.ok && (
 						<Notice
 							tone="danger"
 							title={t("notifications.testFailedTitle", { error: testResult.error })}
-							action={
-								testResult.denied ? (
-									<Button size="sm" icon={ExternalLink} loading={openingSettings} onClick={handleOpenSystemSettings}>
-										{t("notifications.openSystemSettings")}
-									</Button>
-								) : undefined
-							}
+							action={testResult.denied ? settingsAction : undefined}
 						/>
 					)}
 					{!testResult && authStatus === "denied" && (
 						<Notice
 							tone="warning"
 							title={t("notifications.permissionDeniedBanner")}
-							action={
-								<Button size="sm" icon={ExternalLink} loading={openingSettings} onClick={handleOpenSystemSettings}>
-									{t("notifications.openSystemSettings")}
-								</Button>
-							}
+							action={settingsAction}
 						/>
 					)}
 				</SettingRow>

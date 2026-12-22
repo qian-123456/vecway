@@ -124,6 +124,10 @@ export const onTmLog = (
 export const onQuickCapture = (cb: () => void): Promise<UnlistenFn> =>
 	listen<null>("quick-capture", () => cb());
 
+/** A native notification was opened; drain the pending target even after a cold launch. */
+export const onNotificationSessionClicked = (cb: () => void): Promise<UnlistenFn> =>
+	listen<null>("notification:session-clicked", () => cb());
+
 export const onProvidersOauth = (
 	cb: (payload: OauthUiEvent) => void,
 ): Promise<UnlistenFn> =>

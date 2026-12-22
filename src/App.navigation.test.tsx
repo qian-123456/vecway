@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta, Workspace } from "./lib/contracts";
 
 const backend = vi.hoisted(() => ({ sessions: [] as SessionMeta[], workspaces: [] as Workspace[] }));
+const notification = vi.hoisted(() => ({
+	target: null as string | null,
+	click: undefined as (() => void) | undefined,
+}));
 const overlayMounts = vi.hoisted(() => ({
 	settings: 0,
 	diagnose: 0,
@@ -23,6 +27,11 @@ const broken = vi.hoisted(() => ({
 const moduleFailure = "Failed to fetch dynamically imported module: /src/features/chat/SessionView.tsx";
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+		if (cmd === "notify_take_session_target") {
+			const target = notification.target;
+			notification.target = null;
+			return target;
+		}
 		if (cmd === "list_sessions") return backend.sessions;
 		if (cmd === "get_session_meta") {
 			const sid = args?.sessionId;
@@ -37,7 +46,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 	convertFileSrc: (path: string) => path,
 	Channel: class {},
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({
+	listen: vi.fn(async (event: string, handler: () => void) => {
+		if (event !== "notification:session-clicked") return () => {};
+		notification.click = handler;
+		return () => { if (notification.click === handler) notification.click = undefined; };
+	}),
+	emit: vi.fn(async () => {}),
+}));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({
 	hide: vi.fn(), onFocusChanged: async () => () => {}, onResized: async () => () => {},
 	isFullscreen: async () => false, setTitle: async () => {}, label: "main",
@@ -164,6 +180,8 @@ beforeEach(() => {
 	overlayMounts.resumeCwd = 0;
 	overlayMounts.resumeModel = 0;
 	localStorage.clear();
+	notification.target = null;
+	notification.click = undefined;
 	backend.sessions = [session("a", "code"), session("b", "work")];
 	backend.workspaces = [{ id: "a", path: "/repo/a", name: "A", kind: "project", mode: "code", sort: 0 }];
 	useSessions.setState({ sessions: Object.fromEntries(backend.sessions.map((s) => [s.id, s])), workspaces: backend.workspaces, hasLoaded: false, loadError: null });
@@ -180,6 +198,57 @@ afterEach(() => {
 });
 
 describe("shell navigation ownership", () => {
+	it("opens the notification's session instead of leaving the foreground conversation selected", async () => {
+		useUi.getState().selectSession("a");
+		useUi.getState().setRightTab("files");
+		useUi.getState().setRightMaximized(true);
+		const view = render(<App />);
+		await waitFor(() => expect(notification.click).toBeDefined());
+
+		await act(async () => {
+			notification.target = "b";
+			notification.click?.();
+		});
+
+		expect((await view.findByTestId("session")).textContent).toBe("b");
+		expect(useSidebarStore.getState().activeMode).toBe("work");
+	});
+
+	it("opens a notification clicked before the listener started, even if the target is not in the loaded page", async () => {
+		useSessions.setState({ sessions: { a: backend.sessions[0] } });
+		useUi.setState({ lastSessionId: "a" });
+		notification.target = "b";
+		const view = render(<App />);
+
+		expect((await view.findByTestId("session")).textContent).toBe("b");
+		act(() => useSessions.setState({ hasLoaded: true }));
+		expect(view.getByTestId("session").textContent).toBe("b");
+	});
+
+	it("keeps the active view when an old notification refers to a missing session", async () => {
+		useUi.getState().selectSession("a");
+		const view = render(<App />);
+		await view.findByTestId("session");
+		await act(async () => {
+			notification.target = "deleted";
+			notification.click?.();
+		});
+		expect(view.getByTestId("session").textContent).toBe("a");
+	});
+
+	it("returns from notification settings to the session that sent the test", async () => {
+		useUi.getState().selectSession("a");
+		useUi.getState().openSettings("notifications");
+		const view = render(<App />);
+		expect((await view.findByTestId("settings-overlay")).dataset.open).toBe("true");
+		await act(async () => {
+			notification.target = "a";
+			notification.click?.();
+		});
+		expect((await view.findByTestId("session")).textContent).toBe("a");
+		expect(view.queryByTestId("settings-overlay")?.dataset.open).not.toBe("true");
+	});
+
 	it("72: follows a cross-space selection with the sidebar unmounted", async () => {
 		const view = render(<App />);
 		act(() => useUi.getState().selectSession("b"));

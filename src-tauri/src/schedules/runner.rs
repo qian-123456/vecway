@@ -1046,11 +1046,12 @@ async fn execute_run_with_existing_run(
             let _ = crate::todos::store::upsert(&db, &format!("sched:{run_id}"), &new_todo, true);
         }
         if let Some(sound) = notify_sound {
-            crate::notify::send(
+            crate::notify::send_with_session(
                 &state,
                 &format!("自动化「{}」等你确认", schedule.name),
                 "需要你的审批或回答，已安全暂停",
                 sound,
+                Some(&session_id),
             );
         }
         crate::todos::notify_changed(&state);

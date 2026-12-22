@@ -1416,10 +1416,11 @@ pub struct Settings {
     /// Default false: follow OMP's own agy resolution unless user opts into reusing local `agy`.
     #[serde(default)]
     pub use_local_agy: bool,
-    /// Defaults: turn_end/approval/exit true, sound false.
+    /// Session notifications and sound are enabled by default.
     pub notify_turn_end: bool,
     pub notify_approval: bool,
     pub notify_exit: bool,
+    #[serde(default = "default_true")]
     pub notify_sound: bool,
     /// Default true.
     pub capsule_visible: bool,
@@ -1646,7 +1647,7 @@ impl Default for Settings {
             notify_turn_end: true,
             notify_approval: true,
             notify_exit: true,
-            notify_sound: false,
+            notify_sound: true,
             capsule_visible: true,
             mobile_enabled: false,
             mobile_port: 7788,

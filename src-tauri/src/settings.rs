@@ -2073,7 +2073,7 @@ mod tests {
         let mem_lock = parking_lot::RwLock::new(initial);
 
         // Simulate concurrent mobile update setting automationBackgroundEnabled = false,
-        // followed by a desktop partial patch updating an unrelated field (notifySound = true).
+        // followed by a desktop partial patch updating an unrelated field (notifySound = false).
         let (after_mobile, bg_changed) = update_automation_in_stores(
             &db_lock,
             &mem_lock,
@@ -2090,15 +2090,17 @@ mod tests {
         let (after_desktop, bg_changed_2, auto_changed_2) = patch_in_stores(
             &db_lock,
             &mem_lock,
-            serde_json::json!({ "notifySound": true }),
+            serde_json::json!({ "notifySound": false }),
         )
         .await
         .unwrap();
         assert!(!bg_changed_2);
         assert!(!auto_changed_2);
-        assert!(after_desktop.notify_sound);
+        assert!(!after_desktop.notify_sound);
         assert!(!after_desktop.automation_background_enabled);
-        assert!(!db::load_settings(&db_lock.lock()).automation_background_enabled);
+        let persisted = db::load_settings(&db_lock.lock());
+        assert!(!persisted.automation_background_enabled);
+        assert!(!persisted.notify_sound);
 
         // Rejects non-object and unknown keys without mutating persisted settings.
         assert!(
@@ -2111,7 +2113,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(mem_lock.read().notify_sound);
+        assert!(!mem_lock.read().notify_sound);
         assert!(!mem_lock.read().automation_background_enabled);
 
         // Patching an automation field marks auto_changed = true.

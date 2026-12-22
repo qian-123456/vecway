@@ -19,7 +19,8 @@ import { useDoctorAutoScheduler } from "./features/heatmap/doctorStore";
 import { startTodos } from "./features/todos/store";
 import { startSettingsSync } from "./features/settings/store";
 
-import { notifySetViewedSession, terminalSetCurrentSession } from "./lib/ipc";
+import { onNotificationSessionClicked } from "./lib/events";
+import { notifySetViewedSession, notifyTakeSessionTarget, terminalSetCurrentSession } from "./lib/ipc";
 import { RESUME_MISSING_CWD_MODAL, RESUME_MISSING_MODEL_MODAL } from "./lib/ensureLive";
 import { claimEscape } from "./lib/escapeClaim";
 import { installNativeShortcuts } from "./lib/nativeShortcuts";
@@ -683,6 +684,41 @@ export default function App() {
 			if (state.activeMode !== prev.activeMode) restoreCancelledRef.current = true;
 		});
 		return () => { stopUi(); stopMode(); };
+	}, []);
+
+	useEffect(() => {
+		let active = true;
+		let unlisten: (() => void) | undefined;
+		let latestOpen = 0;
+		const openSession = async (sessionId: string) => {
+			const request = ++latestOpen;
+			const target = await useSessions.getState().fetchSessionMeta(sessionId);
+			if (!active || request !== latestOpen || !target) return;
+			const ui = useUi.getState();
+			if (ui.centerView === "settings") ui.closeSettings();
+			if (ui.rightMaximized) ui.setRightMaximized(false);
+			ui.selectSession(sessionId);
+		};
+		// Serialize slot reads, but let a newer click supersede a slow metadata lookup.
+		let drain = Promise.resolve();
+		const takeTarget = () => {
+			drain = drain.then(async () => {
+				if (!active) return;
+				const sessionId = await notifyTakeSessionTarget();
+				if (active && sessionId) void openSession(sessionId);
+			}).catch(() => {});
+		};
+		void onNotificationSessionClicked(takeTarget).then((stop) => {
+			if (!active) stop();
+			else {
+				unlisten = stop;
+				takeTarget();
+			}
+		}).catch(() => {});
+		return () => {
+			active = false;
+			unlisten?.();
+		};
 	}, []);
 
 	// Restore last session once the session list finishes loading

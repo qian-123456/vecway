@@ -28,13 +28,27 @@ pub enum NotifyAuthStatus {
 }
 
 #[tauri::command]
-pub async fn notify_test(state: tauri::State<'_, AppState>) -> Result<(), NotifyTestError> {
-    let sound = state.settings.read().notify_sound;
+pub async fn notify_test(
+    state: tauri::State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<(), NotifyTestError> {
+    // Test the system sound even when regular notifications are muted in Vecway.
+    const BODY: &str = "测试通知：通知功能正常";
     #[cfg(target_os = "macos")]
-    return super::macos::deliver("Vecway", "测试通知：通知功能正常", sound).await;
-
+    {
+        let _ = state;
+        super::macos::deliver("Vecway", BODY, true, session_id.as_deref()).await
+    }
     #[cfg(not(target_os = "macos"))]
-    super::show_with_plugin(&state, "Vecway", "测试通知：通知功能正常", sound)
+    {
+        let _ = session_id;
+        super::show_with_plugin(&state, "Vecway", BODY, true)
+    }
+}
+
+#[tauri::command]
+pub fn notify_take_session_target(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.notification_session_target.lock().take()
 }
 
 #[tauri::command]
