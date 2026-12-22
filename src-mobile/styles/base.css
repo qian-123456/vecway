@@ -210,36 +210,78 @@ html[data-kb-native="1"] .m-app {
 	height: 100dvh;
 	transform: none;
 }
-/* GPU-composited keyboard dock: translates without per-frame layout reflow. */
+/* Keep keyboard movement composited; only the composer safe-area gap also changes in layout. */
 html[data-kb-native="1"] .m-kb-dock {
 	transform: translate3d(0, calc(-1 * var(--m-kb, 0px)), 0);
-	transition: transform var(--m-kb-dur, 0ms) var(--m-ease-sheet);
 	will-change: transform;
 }
 html[data-kb-native="1"] .m-kb-lift {
 	transform: translate3d(0, calc(-0.32 * var(--m-kb, 0px)), 0);
-	transition: transform var(--m-kb-dur, 0ms) var(--m-ease-sheet);
 	will-change: transform;
+}
+.m-composer-dock {
+	padding-bottom: calc(var(--m-composer-gap, 8px) + var(--m-safe-bottom));
+}
+html[data-kb-open="1"] .m-composer-dock {
+	padding-bottom: var(--m-composer-kb-gap, 8px);
+}
+html[data-kb-native="1"] :is(.m-kb-dock, .m-kb-lift, .m-composer-dock) {
+	transition-property: transform;
+	transition-duration: var(--m-kb-dur, 0ms);
+	transition-timing-function: var(--m-kb-ease, ease-in-out);
+}
+html[data-kb-native="1"] .m-composer-dock {
+	transition-property: transform, padding-bottom;
 }
 .m-kb-pad {
 	padding-bottom: 16px;
 }
 
+.m-composer-input-row,
 .m-composer-options {
-	height: 3rem;
+	--m-composer-time: var(--m-dur-fast);
+	--m-composer-ease: var(--m-ease);
+}
+html[data-kb-native="1"] :is(.m-composer-input-row, .m-composer-options) {
+	--m-composer-time: var(--m-kb-dur, 0ms);
+	--m-composer-ease: var(--m-kb-ease, var(--m-ease-sheet));
+}
+.m-composer-input-row {
+	padding-inline: 0.75rem;
+	transition: padding-inline var(--m-composer-time) var(--m-composer-ease);
+}
+.m-composer-input-row textarea {
+	padding-block: 13px 5px;
+}
+.m-composer-input-row[data-compact="true"] textarea {
+	padding-block: 9px;
+}
+html[data-kb-native="1"] .m-composer-input-row textarea {
+	transition: max-height var(--m-composer-time) var(--m-composer-ease);
+}
+.m-composer-input-row[data-compact="true"] {
+	min-height: 3rem;
+	padding-block: 0.125rem;
+	padding-inline: 3rem 5.75rem;
+}
+
+.m-composer-options {
+	height: 2.75rem;
 	flex: none;
 	overflow: hidden;
 	opacity: 1;
 	visibility: visible;
-	transition: height var(--m-dur-fast) var(--m-ease), opacity var(--m-dur-fast) var(--m-ease);
+	transition: height var(--m-composer-time) var(--m-composer-ease),
+		opacity var(--m-composer-time) var(--m-composer-ease);
 }
 .m-composer-options[data-collapsed="true"] {
 	height: 0;
 	opacity: 0;
 	pointer-events: none;
 	visibility: hidden;
-	transition: height var(--m-dur-fast) var(--m-ease), opacity var(--m-dur-fast) var(--m-ease),
-		visibility 0s var(--m-dur-fast);
+	transition: height var(--m-composer-time) var(--m-composer-ease),
+		opacity var(--m-composer-time) var(--m-composer-ease),
+		visibility 0s var(--m-composer-time);
 }
 
 html[data-kb-native="1"] .m-kb-pad {
@@ -512,10 +554,11 @@ html[data-scheme="light"] .m-glass-btn:active {
 	.m-app {
 		transition: none;
 	}
-	html[data-kb-native="1"] .m-kb-dock,
-	html[data-kb-native="1"] .m-kb-lift {
+	html[data-kb-native="1"] :is(.m-kb-dock, .m-kb-lift, .m-composer-dock) {
 		transition: none;
 	}
+	html[data-kb-native="1"] .m-composer-input-row textarea,
+	.m-composer-input-row,
 	.m-composer-options,
 	.m-composer-options[data-collapsed="true"] {
 		transition: none;

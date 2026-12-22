@@ -10,7 +10,6 @@ import { ActionTile } from "../../ui/ActionTile";
 import { quoteMarkdown, type Attachment } from "../chat/chatStore";
 import { ChatHeader } from "../chat/components/ChatHeader";
 import { ComposerCapsule, type ComposerApi } from "../chat/components/ComposerCapsule";
-import { useKeyboardOpen } from "../chat/components/ComposerToolbar";
 import { EmptyChatCanvas } from "../chat/components/EmptyChatCanvas";
 import { ModelThinkingSheet } from "../chat/components/ModelThinkingSheet";
 import { ThinkingSourcePopover } from "../chat/components/ThinkingLevelPopover";
@@ -41,7 +40,6 @@ export function HomePage(_props: PageProps) {
 	const [sending, setSending] = useState(false);
 	const mode = useTree((s) => s.mode);
 	const allSessions = useSessions((s) => s.list);
-	const kbOpen = useKeyboardOpen();
 	const [directoryOpen, setDirectoryOpen] = useState(false);
 	const [directory, setDirectory] = useState<DirEntry | null>(null);
 	const [homeDir, setHomeDir] = useState<string | null>(null);
@@ -557,8 +555,7 @@ export function HomePage(_props: PageProps) {
 				recentSessions={recentSessions}
 			/>
 			<div
-				className="m-kb-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent px-3.5 pt-3"
-				style={{ paddingBottom: kbOpen ? "10px" : "calc(var(--m-safe-bottom) + 12px)" }}
+				className="m-kb-dock m-composer-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent px-3.5 pt-3 [--m-composer-gap:12px] [--m-composer-kb-gap:10px]"
 			>
 				{planOn && (
 					<div className="mb-2 flex justify-start">

@@ -256,7 +256,7 @@ export function ComposerCapsule({
 			)}
 			<div className="relative flex flex-col rounded-(--m-composer-radius) border border-m-composer-border bg-m-composer-bg shadow-m-composer backdrop-blur-xl transition-[border-color,background-color] duration-(--m-dur-fast) focus-within:border-m-border-strong">
 				{top != null && <div className="max-h-[26vh] overflow-y-auto overscroll-contain p-2.5 pb-0">{top}</div>}
-				<div className={`flex min-h-12 items-end pr-1 py-0.5 ${keyboardOpen || !hasOptions ? "pl-12" : "pl-2"}`}>
+				<div className="m-composer-input-row flex items-center" data-compact={keyboardOpen || !hasOptions}>
 					<button
 						type="button"
 						aria-label="添加"
@@ -264,7 +264,7 @@ export function ComposerCapsule({
 							if (keyboardOpen && document.activeElement === ta.current) e.preventDefault();
 						}}
 						onClick={onPlus}
-						className="absolute bottom-1 left-1 flex h-11 w-11 items-center justify-center rounded-full"
+						className="absolute bottom-0.5 left-1 flex h-11 w-11 items-center justify-center rounded-full"
 					>
 						<span className="flex h-8 w-8 items-center justify-center rounded-full text-m-text-2 transition-[background-color,color,transform,scale] duration-(--m-dur-press) ease-m hover:bg-m-surface hover:text-m-text active:scale-95 active:bg-m-surface-2">
 							<Plus size={18} strokeWidth={2} />
@@ -303,19 +303,21 @@ export function ComposerCapsule({
 								if (!e.repeat) submit();
 							}}
 							style={{ maxHeight: MAX_INPUT, outline: "none", boxShadow: "none" }}
-							className={`m-selectable min-h-[42px] w-full min-w-0 resize-none bg-transparent pt-3 pb-1.5 pl-1 text-m-md leading-6 text-m-text outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 placeholder:text-m-text-3 ${hasText || tall ? "pr-10" : "pr-1"}`}
+							className={`m-selectable min-h-[42px] w-full min-w-0 resize-none bg-transparent pl-1 text-m-md leading-6 text-m-text outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 placeholder:text-m-text-3 ${hasText || tall ? "pr-10" : "pr-1"}`}
 						/>
 						{(hasText || tall) && (
 							<button
 								type="button"
 								aria-label="全屏编辑消息"
 								onClick={openExpand}
-								className="m-press absolute top-1.5 right-1.5 flex h-9 w-9 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
+								className="m-press absolute top-[3px] right-1.5 flex h-9 w-9 items-center justify-center rounded-full text-m-text-3 active:bg-m-surface-hover active:text-m-text"
 							>
 								<Maximize2 size={14} strokeWidth={1.85} />
 							</button>
 						)}
 					</div>
+				</div>
+				<div className="absolute right-1 bottom-0.5 flex items-center">
 					<button
 						type="button"
 						aria-label={recording ? "停止录音" : "语音输入"}
@@ -377,7 +379,7 @@ export function ComposerCapsule({
 						aria-hidden={keyboardOpen || undefined}
 						inert={keyboardOpen}
 					>
-						<div className="flex min-w-0 items-center gap-0.5 pl-12 pr-2 pb-1 text-xs">
+						<div className="flex min-w-0 items-center gap-0.5 pr-[92px] pl-12 text-xs">
 							{hasModel && (
 								<button
 									type="button"

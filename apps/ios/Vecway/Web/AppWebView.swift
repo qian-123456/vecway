@@ -379,12 +379,6 @@ struct AppWebView: UIViewRepresentable {
                 name: UIResponder.keyboardWillChangeFrameNotification,
                 object: nil
             )
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleKeyboardWillHide(_:)),
-                name: UIResponder.keyboardWillHideNotification,
-                object: nil
-            )
         }
 
         func detach() {
@@ -410,11 +404,10 @@ struct AppWebView: UIViewRepresentable {
                   let endFrameScreen = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else {
                 return
             }
-            let duration = (userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
-            let durationMs = max(0, Int((duration * 1000.0).rounded()))
-
             guard let webView, let window = webView.window else { return }
-            let endFrameInWindow = window.convert(endFrameScreen, from: nil as UIWindow?)
+            let screen = (notification.object as? UIScreen) ?? window.screen
+            guard screen === window.screen else { return }
+            let endFrameInWindow = screen.coordinateSpace.convert(endFrameScreen, to: window)
             let webViewFrameInWindow = webView.convert(webView.bounds, to: window)
 
             let isBottomDocked = endFrameInWindow.maxY >= webViewFrameInWindow.maxY - 4
@@ -431,22 +424,20 @@ struct AppWebView: UIViewRepresentable {
                 overlap = min(Double(webViewFrameInWindow.height), rawOverlap)
             }
 
-            emitKeyboardIfChanged(height: overlap, durationMs: durationMs)
-        }
-
-        @objc private func handleKeyboardWillHide(_ notification: Notification) {
-            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+            let duration = (userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
             let durationMs = max(0, Int((duration * 1000.0).rounded()))
-            emitKeyboardIfChanged(height: 0, durationMs: durationMs)
+            let curve = (userInfo[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.intValue
+                ?? UIView.AnimationCurve.easeInOut.rawValue
+            emitKeyboardIfChanged(height: overlap, durationMs: durationMs, curve: curve)
         }
 
-        private func emitKeyboardIfChanged(height: Double, durationMs: Int) {
+        private func emitKeyboardIfChanged(height: Double, durationMs: Int, curve: Int) {
             let clampedHeight = height.isFinite ? max(0.0, height) : 0.0
             if abs(clampedHeight - lastKeyboardHeight) < 0.5 {
                 return
             }
             lastKeyboardHeight = clampedHeight
-            controller.bridgeRouter.notifyKeyboard(height: clampedHeight, durationMs: durationMs)
+            controller.bridgeRouter.notifyKeyboard(height: clampedHeight, durationMs: durationMs, curve: curve)
         }
 
         func webView(

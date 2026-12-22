@@ -82,12 +82,13 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
         ])
     }
 
-    func notifyKeyboard(height: Double, durationMs: Int) {
+    func notifyKeyboard(height: Double, durationMs: Int, curve: Int) {
         let safeHeight = height.isFinite ? max(0.0, height) : 0.0
         dispatchToJS([
             "type": "keyboard",
             "height": safeHeight,
             "durationMs": max(0, durationMs),
+            "curve": curve,
         ])
     }
 
@@ -814,7 +815,8 @@ final class BridgeRouter: NSObject, WKScriptMessageHandler {
               if (msg.type === "keyboard") {
                 lastKeyboard = {
                   height: typeof msg.height === "number" ? msg.height : 0,
-                  durationMs: typeof msg.durationMs === "number" ? msg.durationMs : 0
+                  durationMs: typeof msg.durationMs === "number" ? msg.durationMs : 0,
+                  curve: typeof msg.curve === "number" ? msg.curve : 0
                 };
                 keyboardListeners.forEach(function (cb) {
                   try { cb(lastKeyboard); } catch (_) {}

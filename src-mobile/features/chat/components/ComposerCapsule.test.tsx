@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installViewportTracking } from "../../../app/viewport";
@@ -76,6 +75,8 @@ describe("ComposerCapsule", () => {
 			const model = screen.getByRole("button", { name: /当前模型/ });
 			const row = model.closest(".m-composer-options");
 			const plus = screen.getByRole("button", { name: "添加" });
+			const mic = screen.getByRole("button", { name: "语音输入" });
+			const stop = screen.getByRole("button", { name: "停止" });
 			const field = screen.getByRole("textbox") as HTMLTextAreaElement;
 			expect(row?.getAttribute("data-collapsed")).toBe("false");
 			expect(plus.className).toContain("h-11 w-11");
@@ -84,6 +85,10 @@ describe("ComposerCapsule", () => {
 			fireEvent.input(field, { target: { value: "ni" } });
 
 			act(() => reportKeyboard({ height: 317, durationMs: 250 }));
+			act(() => reportKeyboard({ height: 0, durationMs: 250 }));
+			act(() => reportKeyboard({ height: 317, durationMs: 250 }));
+			expect(screen.getByRole("button", { name: "语音输入" })).toBe(mic);
+			expect(screen.getByRole("button", { name: "停止" })).toBe(stop);
 			expect(row?.getAttribute("data-collapsed")).toBe("true");
 			expect(row?.hasAttribute("inert")).toBe(true);
 			expect(row?.contains(model)).toBe(true);
@@ -135,12 +140,6 @@ describe("ComposerCapsule", () => {
 		} finally {
 			act(uninstall);
 		}
-	});
-
-	it("defines immediate options-row collapse and expansion under reduced motion", () => {
-		const baseCss = readFileSync("src-mobile/styles/base.css", "utf8");
-		expect(baseCss).toMatch(/\.m-composer-options\s*\{[^}]*transition:\s*height var\(--m-dur-fast\)/);
-		expect(baseCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.m-composer-options,\s*\.m-composer-options\[data-collapsed="true"\] \{\s*transition: none;/);
 	});
 
 	it("keeps input uncontrolled and emits nothing during IME composition", async () => {

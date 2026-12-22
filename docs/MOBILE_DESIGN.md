@@ -186,13 +186,12 @@ must not be mistaken for a close gesture; a cancelled horizontal swipe springs b
 
 ### 4.4 Composer
 Floating capsule at the bottom, 16px side margin, `--m-composer-bg` with `--m-composer-shadow` (no
-`focus-within` glow), radius 28, min height 56: primary input row `[textarea + Maximize2] [🎤] [primary Send/Stop]`
-at top, and collapsible options row `[+] [model] [thinking] … [ctx ring]` below.
-Actual textarea height determines multiline layout; the capsule grows up to 40% of the viewport
-and primary controls stay anchored to the visible input area. As the soft keyboard rises,
-the model/thinking/context row collapses fluidly and restores when the keyboard closes. The `+`
-stays tappable at the lower left, beside the textarea when there is only one visible row. Voice
-and Send/Stop stay beside the input. Model, thinking, context and voice triggers remain shell-free.
+`focus-within` glow), radius 28. With the keyboard down, the input occupies the top row; the
+bottom row has `[+] [model] [thinking] … [ctx ring]` on the left and `[🎤] [Send/Stop]` on the right.
+As the keyboard rises, the model/thinking/context row collapses and the input shares one row
+with the add, microphone and primary buttons. The single-line input and its placeholder are
+centered against those buttons. Multi-line input grows upward within the viewport cap. The dock
+and layout follow the same keyboard timing and reverse from their current positions.
 - `+` opens a ChatGPT-style **actions sheet**: compact 4-column tile grid (`拍照` with
   `capture="environment"`, `相册`, `文件`, `草图`) followed by grouped menu rows for `电脑端文件`,
   directory selection, `目标`, and the `规划模式` toggle switch.

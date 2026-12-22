@@ -16,7 +16,6 @@ import { BEHAVIOR_HINT, BEHAVIOR_LABEL, type StreamBehavior } from "../lib/promp
 import { commandAction, commandInput, detectSlashQuery, type SlashCmd } from "../lib/slash";
 import { clearUnsent, saveUnsent, UNSENT_DEBOUNCE_MS } from "../lib/unsent";
 import { ComposerCapsule, type ComposerApi } from "./ComposerCapsule";
-import { useKeyboardOpen } from "./ComposerToolbar";
 import { ContextSheet } from "./ContextSheet";
 import { GoalSheet, goalLabel } from "./GoalSheet";
 import { RemoteFilePickerSheet } from "./RemoteFilePickerSheet";
@@ -49,7 +48,6 @@ export function Composer({
 	const treeEdit = useChat((s) => s.treeEdit);
 	const compacting = useChat((s) => s.compacting);
 	const [behavior, setBehavior] = usePref<StreamBehavior>("chat.streamBehavior", "followUp");
-	const kbOpen = useKeyboardOpen();
 	const [slashQuery, setSlashQuery] = useState<string | null>(null);
 	const [sheet, setSheet] = useState<Sheet>(null);
 	const [sketch, setSketch] = useState(false);
@@ -330,9 +328,8 @@ export function Composer({
 	return (
 		<div
 			ref={composerRef}
-			className="relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent pt-1.5"
+			className="m-composer-dock relative shrink-0 bg-gradient-to-t from-m-bg via-m-bg/95 to-transparent pt-1.5"
 			style={{
-				paddingBottom: kbOpen ? "8px" : "calc(var(--m-safe-bottom) + 8px)",
 				paddingInlineStart: "calc(var(--m-safe-left) + 12px)",
 				paddingInlineEnd: "calc(var(--m-safe-right) + 12px)",
 			}}

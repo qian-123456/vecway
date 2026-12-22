@@ -44,6 +44,8 @@ export interface NativeHttpResponse {
 export interface NativeKeyboardEvent {
 	height: number;
 	durationMs: number;
+	/** Raw UIKit animation curve, when provided by iOS. */
+	curve?: number;
 }
 
 export interface NativeSseHandlers {
