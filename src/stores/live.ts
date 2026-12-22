@@ -1717,6 +1717,7 @@ function reduce(
 				streamingMessage: null,
 				tools: {},
 				liveRequests: [],
+				thinkingDurations: {},
 				...archiveRetry(live, Date.now()),
 			};
 		}
@@ -1881,6 +1882,7 @@ function reduce(
 							streamingMessage: null,
 							tools: {},
 							liveRequests: [],
+							thinkingDurations: {},
 							...archiveRetry(
 								live,
 								typeof frame.timestamp === "number" ? frame.timestamp : Date.now(),
@@ -2307,6 +2309,7 @@ export const useLive = create<LiveState>((set) => ({
 						pendingUi: [],
 						tools: {},
 						liveRequests: [],
+						thinkingDurations: {},
 						interruption: live.streaming ? (live.exitIntent ?? "disconnected") : live.interruption,
 						exitIntent: undefined,
 						restoredUnfinished: snapshot ?? live.restoredUnfinished,
@@ -2877,7 +2880,6 @@ useLive.subscribe((s, prev) => {
 			}
 			evictLeftTranscripts();
 		} else if (before && !shownTranscripts.has(sid) && leftTranscripts.length && (
-			(before.restoredUnfinished && !live.restoredUnfinished) ||
 			(before.pendingUserEchoes !== live.pendingUserEchoes &&
 				before.pendingUserEchoes.some((echo) => !echo.delivered) &&
 				!live.pendingUserEchoes.some((echo) => !echo.delivered)) ||
@@ -3096,10 +3098,6 @@ function isUnstartedSideChat(live: SessionLive, kind?: string | null): boolean {
 		!live.items.some((item) => item.kind === "user" && isSideChatPrompt(item.text));
 }
 
-function hasUnfinishedStreamSnapshot(id: string, live: SessionLive): boolean {
-	return live.restoredUnfinished != null || snapshotTimers.has(id) || loadSnapshot(id) !== null;
-}
-
 export function isTreeNavigatedSession(id: string): boolean {
 	return treeNavigatedSessions.has(id) || treeResendSessions.has(id);
 }
@@ -3209,16 +3207,14 @@ export function evictLeftTranscripts(now = Date.now()): void {
 			const hasPersistedTranscript = Boolean(
 				meta?.file || live.historyWindow || live.nextOffset > 0 || live.tailId != null,
 			);
-			// Safety skip boundaries: never compress active work, undelivered inputs,
-			// unstarted side-chats, sessions with unfinished stream snapshots, or
-			// tree-navigated sessions.
+			// An interrupted reply lives separately in restoredUnfinished or on disk.
+			// Retain it across eviction without pinning the reloadable history and index.
 			if (
 				!hasPersistedTranscript ||
 				live.streaming ||
 				(live.alive && isFlowBusy(live)) ||
 				live.pendingUserEchoes.some((echo) => !echo.delivered) ||
 				isUnstartedSideChat(live, meta?.kind) ||
-				hasUnfinishedStreamSnapshot(id, live) ||
 				isTreeNavigatedSession(id)
 			) {
 				remaining.push(entry);

@@ -851,7 +851,7 @@ describe("idle history budget", () => {
 		expect(s1.tailPreviewItems?.map((it) => it.id)).toEqual(["u1", "a1"]);
 	});
 
-	it("skips Tier 2 compression for unstarted side-chats, unfinished stream snapshots, and tree:navigated sessions", () => {
+	it("keeps unstarted side-chats and tree navigation resident but retains interrupted replies independently", () => {
 		useSessions.setState({
 			sessions: {
 				side: { id: "side", file: "/side.jsonl", kind: "side" } as never,
@@ -871,28 +871,15 @@ describe("idle history budget", () => {
 		leaveSide();
 
 		const leaveSnap = holdTranscript("snap");
-		useLive.setState((s) => ({
-			sessions: {
-				...s.sessions,
-				snap: {
-					...emptySessionLive(),
-					items: [item("u1")],
-					restoredUnfinished: {
-						v: 1,
-						savedAt: Date.now(),
-						answerText: "partial...",
-						toolIds: [],
-						streamingMessage: null,
-						liveRequests: [],
-						tools: {},
-						thinkingStartedAt: null,
-						thinkingEndedAt: null,
-						turnStartedAt: null,
-						thinkingDurations: {},
-					},
-				},
-			},
-		}));
+		const store = useLive.getState();
+		store.setItems("snap", [item("u1")], 100, "u1", {
+			olderCursor: { beforeOffset: 80, snapshotOffset: 100, stamp: "s" },
+			snapshot: { offset: 100, stamp: "s" }, prependVersion: 0,
+			statsItems: [{ id: "u1", kind: "user", ts: item("u1").ts }],
+		});
+		const emit = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: "snap", frame });
+		emit({ type: "agent_start" });
+		emit({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "partial..." }] } });
 		leaveSnap();
 
 		const leaveNav = holdTranscript("nav");
@@ -905,9 +892,16 @@ describe("idle history budget", () => {
 		useLive.getState().setItems("evictor", [item("ev1")], 10, "ev1");
 		leaveEvictor();
 
-		// All three guarded sessions MUST retain full `items` untouched.
-		expect(useLive.getState().sessions.side.items.map((i) => i.id)).toEqual(["inherited"]);
+		// A hidden live turn still needs its history. Once interrupted, only the
+		// unsaved reply and a bounded preview need to survive the switch.
 		expect(useLive.getState().sessions.snap.items.map((i) => i.id)).toEqual(["u1"]);
+		store.reduceProcess({ sessionId: "snap", running: false, exitCode: 1 });
+		const hidden = useLive.getState().sessions.snap;
+		expect(hidden.items).toEqual([]);
+		expect(hidden.historyWindow).toBeUndefined();
+		expect(hidden.tailPreviewItems?.map((i) => i.id)).toEqual(["u1"]);
+		expect(hidden.restoredUnfinished?.answerText).toBe("partial...");
+		expect(useLive.getState().sessions.side.items.map((i) => i.id)).toEqual(["inherited"]);
 		expect(useLive.getState().sessions.nav.items.map((i) => i.id)).toEqual(["branch-u1"]);
 	});
 });

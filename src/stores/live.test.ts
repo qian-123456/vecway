@@ -237,6 +237,19 @@ describe("live reducer — streaming lifecycle", () => {
 		expect(live().streamingMessage).toBeNull();
 	});
 
+	it.each(["error", "idle", "exit"])("retires request timings when a turn settles via %s", (reason) => {
+		frame({ type: "agent_start" });
+		frame({ type: "message_update", timestamp: 1000, message: {
+			role: "assistant", content: [{ type: "thinking", thinking: "analyzing..." }],
+		} });
+		frame({ type: "message_end", messageId: "m1", timestamp: 2000 });
+		expect(live().thinkingDurations?.m1).toEqual({ startedAt: 1000, endedAt: 2000 });
+		if (reason === "exit") useLive.getState().reduceProcess({ sessionId: SID, running: false, exitCode: 1 });
+		else if (reason === "idle") frame({ type: "response", command: "get_state", success: true, data: { isStreaming: false } });
+		else frame({ type: "error" });
+		expect(live().thinkingDurations).toEqual({});
+	});
+
 	it("records thinking start and end timestamps", () => {
 		frame({
 			type: "message_update",

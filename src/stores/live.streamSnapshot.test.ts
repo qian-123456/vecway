@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { TranscriptItem } from "../lib/contracts";
-import { pruneRemovedSessions, setExitIntent, useLive, type SessionLive } from "./live";
+import { evictLeftTranscripts, holdTranscript, pruneRemovedSessions, setExitIntent, useLive, WARM_IDLE_TRANSCRIPT_MS, type SessionLive } from "./live";
 import {
 	clearSnapshot,
 	loadSnapshot,
@@ -284,6 +284,28 @@ describe("restore while the session is still streaming", () => {
 });
 
 describe("restore as an unfinished row when the backend is idle", () => {
+	it.each([true, false])("expires hidden history without losing the reply (hydrated: %s)", (hydrated) => {
+		const sid = `hidden-snapshot-${hydrated}`;
+		const reply = "Interrupted reply not yet present in the journal";
+		const store = useLive.getState();
+		const leave = holdTranscript(sid);
+		store.setItems(sid, [item("earlier", "Prior answer")], 100, "earlier");
+		saveSnapshot(sid, snapOf(reply));
+		if (hydrated) store.hydrateStreamSnapshot(sid);
+		leave();
+		evictLeftTranscripts(Date.now() + WARM_IDLE_TRANSCRIPT_MS + 1);
+		expect(useLive.getState().sessions[sid].items).toEqual([]);
+		expect(loadSnapshot(sid)?.answerText).toBe(reply);
+
+		const release = holdTranscript(sid);
+		store.hydrateStreamSnapshot(sid);
+		expect(useLive.getState().sessions[sid].restoredUnfinished?.answerText).toBe(reply);
+		store.setItems(sid, [item("committed", `${reply} (complete)`)], 200, "committed");
+		expect(useLive.getState().sessions[sid].restoredUnfinished).toBeNull();
+		expect(loadSnapshot(sid)).toBeNull();
+		release();
+	});
+
 	it("restores the row, then dedupes it once the transcript carries the content", () => {
 		const SID = "restore-unfinished";
 		const text = "这一段回答写到一半应用就重启了，后半句已经丢失";
@@ -392,7 +414,6 @@ describe("retention lifecycle", () => {
 	});
 
 	it("evicts a left session's transcript and subagents once its process finishes", async () => {
-		const { holdTranscript } = await import("./live");
 		const { useSessions } = await import("./sessions");
 		const ids = ["evict-busy", "evict-idle-1", "evict-idle-2", "evict-idle-3"];
 		useSessions.setState({
