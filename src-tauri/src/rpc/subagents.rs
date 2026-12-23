@@ -134,6 +134,8 @@ struct AgentMeta {
     last_assistant_text: Option<String>,
     run_started_at: Option<SystemTime>,
     last_stop_reason: Option<String>,
+    failure_reason: Option<String>,
+    exited: bool,
     has_assistant: bool,
 }
 
@@ -143,9 +145,50 @@ enum ScanMode {
     Detail,
 }
 
+/// omp appends the local request dump location (or a dump write error) to
+/// provider errors. Only return the explanation to the overview.
+fn failure_reason(msg: &Value) -> Option<String> {
+    let reason = ["errorMessage", "abortReason"]
+        .into_iter()
+        .filter_map(|key| msg.get(key)?.as_str())
+        .map(str::trim)
+        .find(|text| !text.is_empty())?;
+    let mut text = String::new();
+    for line in reason.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("raw-http-request=")
+            || trimmed.starts_with("raw-http-request-save-failed=")
+        {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(line);
+    }
+    (!text.is_empty()).then_some(text)
+}
+
 fn accumulate(meta: &mut AgentMeta, v: &Value, mode: ScanMode) {
     let ts = v.get("timestamp").and_then(Value::as_str);
-    match v.get("type").and_then(Value::as_str) {
+    let kind = v.get("type").and_then(Value::as_str);
+    if is_session_exit(v) {
+        meta.exited = true;
+        return;
+    }
+    // Closing a session preserves its last outcome; a resumed run must not
+    // inherit that outcome or its fallback answer while awaiting a reply.
+    if kind == Some("session_init") || (meta.exited && kind == Some("message")) {
+        meta.run_started_at = ts
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+            .map(SystemTime::from);
+        meta.last_stop_reason = None;
+        meta.failure_reason = None;
+        meta.last_assistant_text = None;
+        meta.has_assistant = false;
+        meta.exited = false;
+    }
+    match kind {
         Some("session") => {
             if v.get("id").and_then(Value::as_str).is_some() {
                 meta.has_session_header = true;
@@ -168,10 +211,6 @@ fn accumulate(meta: &mut AgentMeta, v: &Value, mode: ScanMode) {
                 .map(str::to_string);
         }
         Some("session_init") => {
-            meta.run_started_at = ts
-                .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-                .map(SystemTime::from);
-            meta.last_stop_reason = None;
             if let Some(sp) = v.get("systemPrompt").and_then(Value::as_str) {
                 meta.has_system_prompt = true;
                 if mode == ScanMode::Detail && meta.system_prompt.is_none() {
@@ -244,8 +283,12 @@ fn accumulate(meta: &mut AgentMeta, v: &Value, mode: ScanMode) {
                     } else {
                         meta.cost.zip(usage.cost).map(|(a, b)| a + b)
                     };
-                    if let Some(sr) = msg.get("stopReason").and_then(Value::as_str) {
-                        meta.last_stop_reason = Some(sr.to_string());
+                    meta.last_stop_reason = msg
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if mode == ScanMode::Detail {
+                        meta.failure_reason = failure_reason(msg);
                     }
                 }
                 _ => {}
@@ -279,6 +322,7 @@ impl AgentState {
             &meta.prompt,
             &meta.last_assistant_text,
             &meta.last_stop_reason,
+            &meta.failure_reason,
         ];
         std::mem::size_of::<Self>()
             + strings
@@ -388,25 +432,22 @@ fn infer_status(
         let metadata = fs::metadata(&path).ok()?;
         metadata.is_file().then_some((path, metadata))
     });
-    let output = if let Some((path, metadata)) = artifact {
-        // A resumed child can leave its previous result on disk while working.
-        let stale = meta
-            .run_started_at
-            .zip(metadata.modified().ok())
-            .is_some_and(|(started, modified)| modified < started);
-        if !stale {
-            return (SubagentStatus::Completed, Some(path));
-        }
-        Some(path)
-    } else {
-        None
-    };
+    // omp also publishes raw output (even empty output) on failed/aborted
+    // runs. Keep the path but use a current, nonempty artifact as a completion
+    // heuristic only in the absence of an explicit terminal outcome.
+    let current_output = artifact.as_ref().is_some_and(|(_, metadata)| {
+        metadata.len() > 0
+            && !meta
+                .run_started_at
+                .zip(metadata.modified().ok())
+                .is_some_and(|(started, modified)| modified < started)
+    });
+    let output = artifact.map(|(path, _)| path);
     // omp keeps the lock file while the child is alive; only an existing,
     // recently touched lock proves a live child. A hot transcript alone does
     // not: a finished child's final write is also "fresh" for minutes.
     let stop = meta.last_stop_reason.as_deref().unwrap_or("");
-    let lock_alive = lock.exists() && fresh_enough(mtime(&lock));
-    if lock_alive {
+    if !meta.exited && !current_output && fresh_enough(mtime(&lock)) {
         return (SubagentStatus::Running, output);
     }
     // Only stop reasons with known terminal semantics end a run. Anything else
@@ -418,7 +459,10 @@ fn infer_status(
         "aborted" | "abort" | "cancelled" | "canceled" => return (SubagentStatus::Aborted, output),
         _ => {}
     }
-    if fresh_enough(file_mtime) {
+    if current_output {
+        return (SubagentStatus::Completed, output);
+    }
+    if !meta.exited && fresh_enough(file_mtime) {
         // No terminal marker yet and the transcript is still being written.
         return (SubagentStatus::Running, output);
     }
@@ -1327,6 +1371,10 @@ fn transcript_with_mutex_opts(
         agent_id: agent_id.to_string(),
         file: file.to_string_lossy().into_owned(),
         summary,
+        failure_reason: match status {
+            SubagentStatus::Failed | SubagentStatus::Aborted => res.state.meta.failure_reason,
+            _ => None,
+        },
         system_prompt,
         prompt: res.state.meta.prompt,
         items,
@@ -1832,12 +1880,71 @@ mod tests {
     }
 
     #[test]
-    fn infer_status_output_file_is_completed() {
+    fn infer_status_output_file_settles_nonterminal_stop() {
         let (root, _p, dir) = setup();
         fs::write(dir.join("a.md"), "out").unwrap();
-        let (st, out) = infer_status(&dir, "a", &meta_with_stop(Some("error"), true), stale());
+        let (st, out) = infer_status(&dir, "a", &meta_with_stop(Some("toolUse"), true), stale());
         assert_eq!(st, SubagentStatus::Completed);
         assert!(out.is_some());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn failed_and_aborted_artifacts_keep_latest_outcome_and_reason() {
+        use std::io::Write;
+
+        let (root, parent, dir) = setup();
+        let parent = parent.to_str().unwrap();
+        let mut log = fs::File::create(dir.join("A.jsonl")).unwrap();
+        let mut list_cache = ScanCache::default();
+        let detail_cache = Mutex::new(ScanCache::default());
+        let overview = TranscriptOptions {
+            include_output: false,
+            include_items: false,
+            include_system_prompt: false,
+        };
+        let detail =
+            |opts| transcript_with_mutex_opts(parent, "A", 0, opts, &root, &detail_cache).unwrap();
+        writeln!(log, r#"{{"type":"session","id":"A"}}"#).unwrap();
+        for (stop, status, output, reason) in [
+            ("error", SubagentStatus::Failed, "", "400 invalid_prompt"),
+            ("aborted", SubagentStatus::Aborted, "partial", "cancelled"),
+        ] {
+            writeln!(log, r#"{{"type":"session_init"}}"#).unwrap();
+            let reply = serde_json::json!({
+                "type": "message", "message": {
+                    "role": "assistant", "stopReason": stop, "content": [],
+                    "errorMessage": format!("{reason}\nraw-http-request=/private/logs/dump.json")
+                }
+            });
+            writeln!(log, "{reply}").unwrap();
+            writeln!(log, r#"{{"type":"custom","customType":"session_exit"}}"#).unwrap();
+            fs::write(dir.join("A.md"), output).unwrap();
+            fs::write(dir.join(".A.jsonl.lock.os"), "").unwrap();
+            let rows = list_with(parent, &root, &mut list_cache).unwrap();
+            assert_eq!(rows[0].status, status);
+            assert!(rows[0].output_path.is_some());
+            let view = detail(overview);
+            assert_eq!(view.summary.status, status);
+            assert_eq!(view.failure_reason.as_deref(), Some(reason));
+            assert!(view.items.is_empty() && view.output.is_none());
+            let full = detail(TranscriptOptions::default());
+            assert_eq!(full.summary.status, status);
+            assert_eq!(
+                full.output.as_deref(),
+                (!output.is_empty()).then_some(output)
+            );
+            assert_eq!(full.failure_reason.as_deref(), Some(reason));
+        }
+        writeln!(log, r#"{{"type":"session_init"}}"#).unwrap();
+        writeln!(
+            log,
+            r#"{{"type":"message","message":{{"role":"assistant","stopReason":"stop"}}}}"#
+        )
+        .unwrap();
+        let recovered = detail(overview);
+        assert_eq!(recovered.summary.status, SubagentStatus::Completed);
+        assert!(recovered.failure_reason.is_none());
         fs::remove_dir_all(&root).ok();
     }
 

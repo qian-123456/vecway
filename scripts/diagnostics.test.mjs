@@ -361,6 +361,41 @@ test('reading corrections, slow phases and installed error fingerprints survive 
   bounded(result);
 });
 
+test('reading window evidence accepts only bounded reading fields and retains legacy records', async (t) => {
+  const f = await fixture(t);
+  const info = { operation: null, level: 'INFO' };
+  const observation = { code: undefined, command: undefined, outcome: 'observed', requestId: undefined, childPid: undefined };
+  const reading = { ...observation, source: 'layout', before: 900, after: 130, following: false };
+  const change = (fields) => event('frontend.reading_changed', { ...reading, ...fields }, info);
+  const reconcile = (fields) => event('frontend.state_reconciled', { ...observation, source: 'state_reconcile', ...fields }, info);
+  const codes = ['git_stage_failed', 'git_commit_failed', 'image_decode_failed', 'image_encode_failed'];
+  await f.write([
+    change(),
+    change({ windowChange: 'prepend', anchorKept: true }),
+    change({ windowChange: 'top-trim', anchorKept: false, removedRows: 17, messageId: SECRET, text: SECRET }),
+    change({ windowChange: 'full-read', removedRows: 0 }),
+    reconcile({ removedRows: 2 }),
+    change({ windowChange: SECRET }),
+    change({ anchorKept: 'false' }),
+    change({ removedRows: -1 }),
+    change({ removedRows: 0x100000000 }),
+    reconcile({ windowChange: 'top-trim' }),
+    reconcile({ anchorKept: false }),
+    ...codes.map((code) => event('frontend.ipc_finished', { ...observation, source: 'ipc', outcome: 'error', code }, { operation: null })),
+  ]);
+  const result = await f.query();
+  assert.equal(result.coverage.counts.invalidRecords, 6);
+  assert.deepEqual(result.events.map(({ event, windowChange, anchorKept, removedRows }) => [event, windowChange, anchorKept, removedRows]), [
+    ['frontend.state_reconciled', undefined, undefined, 2],
+    ['frontend.reading_changed', 'full-read', undefined, 0],
+    ['frontend.reading_changed', 'top-trim', false, 17],
+    ['frontend.reading_changed', 'prepend', true, undefined],
+    ['frontend.reading_changed', undefined, undefined, undefined],
+  ]);
+  assert.deepEqual(result.issues.map(({ evidence }) => evidence.code).sort(), [...codes].sort());
+  bounded(result);
+});
+
 test('cancelled RPC command completions keep command identity without creating failures', async (t) => {
   const f = await fixture(t);
   const commands = ['get_entries', 'get_tree', 'get_available_commands', 'get_messages', 'set_session_name'];

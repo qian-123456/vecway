@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { confirmDialog } from "./dialogs";
+import { confirmDialog, errMsg } from "./dialogs";
 
 afterEach(cleanup);
+
+it("keeps file error details readable without exposing diagnostic prefixes", () => {
+	expect(errMsg("IO_NOT_FOUND: read transcript s1: missing file")).toBe("read transcript s1: missing file");
+	expect(errMsg(new Error("IMAGE_DECODE_FAILED: invalid image data"))).toBe("invalid image data");
+	expect(errMsg("unrelated: IO_OTHER: detail")).toBe("unrelated: IO_OTHER: detail");
+});
 
 describe("confirmDialog danger Enter safety", () => {
 	it("blocks non-button Enter when danger=true and requires explicit button activation", async () => {

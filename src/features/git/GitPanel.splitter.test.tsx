@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/ipc", () => ({
@@ -10,7 +10,7 @@ vi.mock("../../lib/ipc", () => ({
 	]),
 	tmList: vi.fn(async () => []),
 	gitSummary: vi.fn(async () => ({ isRepo: true, branch: "main", files: [], dirtyCount: 0 })),
-	gitLog: vi.fn(async () => []),
+	gitLog: vi.fn(async () => ({ commits: [], forkPoint: null, base: null })),
 	gitDiff: vi.fn(async () => ""),
 }));
 vi.mock("./WorktreeSection", () => ({ WorktreeSection: () => <div data-testid="wt-section" /> }));
@@ -19,11 +19,9 @@ vi.mock("./TimelineSection", () => ({ TimelineSection: () => null }));
 vi.mock("./CheckpointsCard", () => ({ CheckpointsCard: () => null }));
 vi.mock("./BranchAssetSection", () => ({ BranchAssetSection: () => null }));
 vi.mock("./WorktreeHoverCard", () => ({ WorktreeHoverCard: () => null }));
-vi.mock("./useAutoRefresh", () => ({
-	keepIfEqual: <T,>(_prev: T, next: T) => next,
-	useAutoRefresh: () => {},
-}));
 
+import { gitLog, gitRepoRoot, gitSummary } from "../../lib/ipc";
+import { tNow } from "../../stores/language";
 import { useSessions } from "../../stores/sessions";
 import { useUi } from "../../stores/ui";
 import { GitPanel } from "./GitPanel";
@@ -41,6 +39,8 @@ describe("GitPanel splitter pointer & Escape cleanup (M18)", () => {
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
+		vi.useRealTimers();
+		vi.clearAllMocks();
 	});
 
 	it("ignores foreign pointerIds and removes window Escape listener on lostpointercapture and unmount", async () => {
@@ -78,5 +78,43 @@ describe("GitPanel splitter pointer & Escape cleanup (M18)", () => {
 		fireEvent.pointerDown(sep, { button: 0, pointerId: 22, clientY: 220 });
 		unmount();
 		expect(removeSpy).toHaveBeenCalledWith("keydown", expect.any(Function), true);
+	});
+
+	it("waits for a stalled summary after history fails, then delivers one trailing manual refresh", async () => {
+		vi.useFakeTimers();
+		const summary = { isRepo: true, branch: "main", hasUncommitted: false, files: [] };
+		// ES2021 does not expose Promise.withResolvers.
+		let finish!: () => void;
+		vi.mocked(gitSummary).mockImplementationOnce(() => new Promise((resolve) => {
+			finish = () => resolve(summary);
+		})).mockResolvedValue(summary);
+		vi.mocked(gitLog).mockRejectedValueOnce("history unavailable");
+		render(<GitPanel />);
+		await act(async () => {});
+		expect(gitSummary).toHaveBeenCalledTimes(1);
+
+		const refresh = screen.getByRole("button", { name: tNow("common.refresh") });
+		await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+		fireEvent.click(refresh);
+		fireEvent.click(refresh);
+		await act(async () => {});
+		expect(gitSummary).toHaveBeenCalledTimes(1);
+		expect(gitLog).toHaveBeenCalledTimes(1);
+		await act(async () => { finish(); });
+		expect(gitSummary).toHaveBeenCalledTimes(2);
+		expect(gitLog).toHaveBeenCalledTimes(2);
+		expect(screen.queryByText("history unavailable")).toBeNull();
+		await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+		expect(gitSummary).toHaveBeenCalledTimes(3);
+
+		vi.mocked(gitRepoRoot).mockRejectedValueOnce("repository unavailable");
+		fireEvent.click(refresh);
+		await act(async () => {});
+		expect(screen.getByText("repository unavailable")).toBeTruthy();
+		expect(refresh.querySelector(".animate-spin")).toBeNull();
+		expect(screen.getByRole("separator")).toBeTruthy();
+		fireEvent.click(refresh);
+		await act(async () => {});
+		expect(screen.queryByText("repository unavailable")).toBeNull();
 	});
 });

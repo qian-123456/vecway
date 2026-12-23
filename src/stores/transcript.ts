@@ -17,7 +17,11 @@ const requests = new Map<string, symbol>();
 const olderRequests = new Map<string, Promise<boolean>>();
 const newerRequests = new Map<string, Promise<boolean>>();
 const hydrateRequests = new Map<string, Promise<boolean>>();
-const fullRequests = new Map<string, { promise: Promise<boolean>; messageOnly: boolean }>();
+const fullRequests = new Map<string, {
+	promise: Promise<boolean>;
+	messageOnly: boolean;
+	catchUp?: Promise<boolean>;
+}>();
 
 function joinFullRead(sessionId: string, messageOnly = false): Promise<boolean> | undefined {
 	const request = fullRequests.get(sessionId);
@@ -150,8 +154,19 @@ export function invalidateTranscriptCache(sessionIds: readonly string[]): void {
 
 /** Every writer of a real session's transcript cache shares request ordering. */
 export function refreshTranscriptCache(sessionId: string, incremental = false): Promise<boolean> {
-	const all = joinFullRead(sessionId);
-	if (all) return all;
+	const full = fullRequests.get(sessionId);
+	if (full) {
+		full.messageOnly = false;
+		// A jump may have captured EOF before the last streaming frame was
+		// flushed. One verified tail read covers all boundaries it overlapped.
+		if (incremental) {
+			return full.catchUp ??= full.promise.then((applied) =>
+				applied && useLive.getState().sessions[sessionId] && !requests.has(sessionId)
+					? readTranscriptCache(sessionId, true) : false,
+			);
+		}
+		return full.promise;
+	}
 	if (incremental && useLive.getState().sessions[sessionId]?.historyWindow) {
 		return appendTranscriptWindow(sessionId);
 	}
@@ -313,10 +328,15 @@ export async function openTranscriptWindow(
 	const all = joinFullRead(sessionId);
 	if (all) return all;
 	if (isTreeNavigatedSession(sessionId)) return readTranscriptCache(sessionId, false);
+	const cached = useLive.getState().sessions[sessionId];
+	// A jump or branch read may already have materialized the entire journal.
+	// Revalidate its tail instead of replacing it with a much shorter cold page.
+	if (!cached?.historyWindow && cached?.nextOffset && cached.tailId && cached.items.length) {
+		return readTranscriptCache(sessionId, true);
+	}
 	const request = Symbol(sessionId);
 	requests.set(sessionId, request);
 	newerRequests.delete(sessionId);
-	const cached = useLive.getState().sessions[sessionId];
 	const history = cached?.historyWindow;
 	const known = history?.snapshot ?? null;
 	// A delta can advance nextOffset past the last indexed snapshot. A trimmed

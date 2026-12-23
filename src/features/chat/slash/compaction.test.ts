@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { useLive } from "../../../stores/live";
+import { isFlowBusy, useLive } from "../../../stores/live";
+import { toast } from "../../../lib/toast";
 import {
 	cancelCompaction,
 	DEFAULT_COMPACTION_TIMEOUT_MS,
@@ -111,7 +112,7 @@ describe("compaction", () => {
 		expect(isCompacting("s6")).toBe(true);
 
 		const abort = cancelCompaction("s6", { rpcSend });
-		expect(rows("s6")).toEqual([]);
+		expect(rows("s6")[0].status).toBe("running");
 		await abort;
 		gate.resolve();
 		const result = await task;
@@ -119,6 +120,49 @@ describe("compaction", () => {
 		expect(isCompacting("s6")).toBe(false);
 		expect(sent).toContain("abort");
 		expect(rows("s6")).toEqual([]);
+	});
+
+	it("keeps a running compaction and its real failure when the abort is rejected", async () => {
+		const sessionId = "abort-rejected";
+		const failed = vi.spyOn(toast, "error").mockImplementation(() => {});
+		const gate = deferred<void>();
+		const task = runCompaction({ sessionId, rpcSend: (cmd) => cmd.type === "compact" ? gate.promise : Promise.resolve(), errorText: String });
+		try {
+			await cancelCompaction(sessionId, { rpcSend: async () => { throw new Error("abort denied"); } });
+			expect(failed).toHaveBeenCalledWith(expect.stringContaining("abort denied"));
+			expect(isCompacting(sessionId)).toBe(true);
+			expect(rows(sessionId)[0].status).toBe("running");
+		} finally {
+			failed.mockRestore();
+			gate.reject("provider rejected compaction");
+			await task;
+		}
+		expect(rows(sessionId)).toMatchObject([{ status: "error", detail: "provider rejected compaction" }]);
+	});
+
+	it.each([false, true])("releases send after an acknowledged automatic abort (saw start=%s)", async (sawStart) => {
+		const sessionId = `automatic-abort-${sawStart}`;
+		const frame = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId, frame });
+		if (sawStart) frame({ type: "auto_compaction_start" });
+		frame({ type: "response", command: "get_state", success: true, data: { isCompacting: true } });
+		expect(isFlowBusy(useLive.getState().sessions[sessionId])).toBe(true);
+		await cancelCompaction(sessionId, { rpcSend: async () => ({}) });
+		expect(isFlowBusy(useLive.getState().sessions[sessionId])).toBe(false);
+		expect(rows(sessionId)).toEqual([]);
+	});
+
+	it("does not erase an automatic failure or its successor when a late abort succeeds", async () => {
+		const sessionId = "auto-abort";
+		const frame = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId, frame });
+		frame({ type: "auto_compaction_start" });
+		const gate = deferred<void>();
+		const abort = cancelCompaction(sessionId, { rpcSend: () => gate.promise });
+		frame({ type: "auto_compaction_end", errorMessage: "provider refused" });
+		frame({ type: "auto_compaction_start" });
+		gate.resolve();
+		await abort;
+		expect(rows(sessionId)).toMatchObject([{ status: "error", detail: "provider refused" }, { status: "running" }]);
+		frame({ type: "auto_compaction_end", aborted: true });
 	});
 
 	it("cancels before startup without dispatching a late compact or clearing a new run", async () => {

@@ -53,6 +53,21 @@ describe("mergeDiskAndLive", () => {
 		expect(mergeDiskAndLive([disk({ ...current, status: "failed" })], live).rows["0-Explore"].status).toBe("failed");
 	});
 
+	it("keeps disk failures and live aborts in the count and detail row until a newer run", () => {
+		const id = "0-Explore";
+		const failed = disk({ status: "failed" });
+		const done = { status: "completed" as const, label: "x" };
+		const stale = mergeDiskAndLive([failed], { [id]: done });
+		expect(stale.rows[id].status).toBe("failed");
+		expect(subagentCounts(stale.subagents).failed).toBe(1);
+		const lastUpdate = Date.parse("2026-01-01T00:01:00Z");
+		const later = mergeDiskAndLive([failed], { [id]: { ...done, lastUpdate } });
+		expect(later.rows[id].status).toBe("completed");
+		const abort = mergeDiskAndLive([disk({ status: "completed" })], { [id]: { ...done, status: "aborted" } });
+		expect(abort.rows[id].status).toBe("aborted");
+		expect(abort.subagents[id].status).toBe("aborted");
+	});
+
 	it("live running status wins over disk pending status", () => {
 		const { rows } = mergeDiskAndLive([disk({ status: "pending" })], {
 			"0-Explore": { status: "running", label: "x", agent: "explore" },
@@ -230,6 +245,19 @@ describe("mergeDiskAndLive context + status", () => {
 		);
 		expect(rows["0-Explore"].sharedContext).toBe("SHARED CTX");
 		expect(rows["0-Explore"].solutionSpace).toBe("narrow");
+	});
+
+	it("includes a launch failure with no file and keeps the reason for a child with partial output", () => {
+		const details = { results: [
+			{ id: "0-Explore", exitCode: 1, error: "400 invalid_prompt" },
+			{ id: "NoFile", aborted: true, abortReason: "time limit" },
+		] };
+		const { rows, subagents } = mergeDiskAndLive(
+			[disk({ status: "completed" })], {}, { t1: { ...tools.t1, details } },
+		);
+		expect(rows["0-Explore"]).toMatchObject({ status: "failed", error: "400 invalid_prompt" });
+		expect(rows.NoFile).toMatchObject({ status: "aborted", abortReason: "time limit" });
+		expect(subagentCounts(subagents)).toEqual({ running: 0, queued: 0, done: 0, failed: 2 });
 	});
 
 	it("live terminal wins over stale disk running; duration comes from child progress, not batch times", () => {

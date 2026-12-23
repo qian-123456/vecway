@@ -6,13 +6,14 @@ import { ChangesSection } from "./ChangesSection";
 
 const mocks = vi.hoisted(() => ({
 	commit: vi.fn(),
+	suggest: vi.fn(),
 	copy: vi.fn(),
 	error: vi.fn(),
 	success: vi.fn(),
 }));
 vi.mock("../../lib/ipc", () => ({
 	gitCommit: mocks.commit,
-	gitCommitSuggest: vi.fn(),
+	gitCommitSuggest: mocks.suggest,
 	gitRestoreFile: vi.fn(),
 	dispatchPrompt: vi.fn(),
 }));
@@ -30,7 +31,7 @@ const stderr = [
 	"fatal: adding files failed",
 ].join("\n");
 
-function mountArchive() {
+function mountArchive(custom = true) {
 	const onChanged = vi.fn();
 	render(
 		<ChangesSection
@@ -46,11 +47,12 @@ function mountArchive() {
 			onChanged={onChanged}
 		/>,
 	);
-	fireEvent.click(screen.getByRole("button", { name: tNow("git.changes.customDescAria") }));
-	const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
-	fireEvent.change(editor, { target: { value: "docs: archive notes" } });
+	if (custom) {
+		fireEvent.click(screen.getByRole("button", { name: tNow("git.changes.customDescAria") }));
+		fireEvent.change(screen.getByRole("textbox"), { target: { value: "docs: archive notes" } });
+	}
 	const save = () => fireEvent.click(screen.getByRole("button", { name: tNow("git.changes.saveFilesCount", { count: 1 }) }));
-	return { editor, onChanged, save };
+	return { onChanged, save };
 }
 
 beforeEach(() => vi.resetAllMocks());
@@ -63,7 +65,8 @@ describe("archive staging failure", () => {
 	it("keeps the exact Unicode path and complete failure visible until a successful retry", async () => {
 		const error = `git add 失败: ${stderr}`;
 		mocks.commit.mockRejectedValueOnce(error).mockResolvedValueOnce("committed");
-		const { editor, onChanged, save } = mountArchive();
+		const { onChanged, save } = mountArchive();
+		const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
 		save();
 
 		const alert = await screen.findByRole("alert");
@@ -89,7 +92,24 @@ describe("archive staging failure", () => {
 		const { save } = mountArchive();
 		save();
 
-		await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(tNow("git.changes.saveFailed", { error })));
-		expect(screen.queryByRole("alert")).toBeNull();
+		const alert = await screen.findByRole("alert");
+		expect(within(alert).getByText(toplevel)).toBeTruthy();
+		expect(alert.querySelector("pre")?.textContent).toBe(tNow("git.changes.saveFailed", { error }));
+		expect(within(alert).queryByText(tNow("git.changes.shortReadRecovery"))).toBeNull();
+	});
+
+	it("lets the user edit and retry a generated description without another model request", async () => {
+		const generated = "fix: repair build\n\n- preserve the build step";
+		mocks.suggest.mockResolvedValueOnce(generated);
+		mocks.commit.mockRejectedValueOnce("git commit 失败: hook rejected").mockResolvedValueOnce("saved");
+		const { onChanged, save } = mountArchive(false);
+		save();
+		const editor = await screen.findByRole<HTMLTextAreaElement>("textbox");
+		expect(editor.value).toBe(generated);
+		fireEvent.change(editor, { target: { value: "fix: repair build setup" } });
+		save();
+		await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+		expect(mocks.suggest).toHaveBeenCalledOnce();
+		expect(mocks.commit).toHaveBeenNthCalledWith(2, toplevel, "fix: repair build setup");
 	});
 });

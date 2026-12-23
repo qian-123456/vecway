@@ -1139,6 +1139,20 @@ describe("live reducer — queued messages", () => {
 });
 
 describe("live reducer — compaction / handoff dividers", () => {
+	it.each([false, true])("releases automatic compaction after the host leaves (direct replacement=%s)", (replace) => {
+		const process = (running: boolean) => useLive.getState().reduceProcess({ sessionId: SID, running, exitCode: null });
+		process(true);
+		frame({ type: "auto_compaction_start" });
+		frame({ type: "response", command: "get_state", success: true, data: { isCompacting: true } });
+		expect(isFlowBusy(live())).toBe(true);
+		process(replace);
+		expect(isFlowBusy(live())).toBe(false);
+		expect(live().flowNotices).toMatchObject([{ status: "error", detail: expect.any(String) }]);
+		if (!replace) process(true);
+		frame({ type: "auto_compaction_start" });
+		expect(live().flowNotices.map((n) => n.status)).toEqual(["error", "running"]);
+	});
+
 	it("auto compaction runs then settles in place with tokens", () => {
 		frame({ type: "auto_compaction_start", reason: "threshold", action: "context-full" });
 		expect(live().flowNotices).toMatchObject([{ kind: "compaction", status: "running" }]);
@@ -1166,8 +1180,10 @@ describe("live reducer — compaction / handoff dividers", () => {
 
 	it("drops aborted auto-compactions but keeps actual failures", () => {
 		frame({ type: "auto_compaction_start" });
+		frame({ type: "response", command: "get_state", success: true, data: { isCompacting: true } });
 		frame({ type: "auto_compaction_end", aborted: true });
 		expect(live().flowNotices).toEqual([]);
+		expect(isFlowBusy(live())).toBe(false);
 		frame({ type: "auto_compaction_start" });
 		frame({ type: "auto_compaction_end", errorMessage: "provider unavailable" });
 		expect(live().flowNotices).toMatchObject([{ status: "error", detail: "provider unavailable" }]);

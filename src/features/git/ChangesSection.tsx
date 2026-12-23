@@ -84,7 +84,8 @@ function CommitComposer({
 	// A restored hand-written draft re-opens the manual message editor.
 	const [custom, setCustom] = useState(() => message !== "");
 	const [phase, setPhase] = useState<"idle" | "naming" | "saving">("idle");
-	const [shortRead, setShortRead] = useState<{ path: string; error: string } | null>(null);
+	const [failure, setFailure] = useState<{ error: string; shortReadPath?: string } | null>(null);
+	const shortReadPath = failure?.shortReadPath;
 	// An agent still editing this worktree would get saved mid-change.
 	const working = useSessions((s) =>
 		Object.values(s.sessions).some(
@@ -105,7 +106,6 @@ function CommitComposer({
 	};
 
 	const save = async () => {
-		setShortRead(null);
 		let msg = custom ? message.trim() : "";
 		try {
 			if (!msg) {
@@ -115,6 +115,7 @@ function CommitComposer({
 			}
 			setPhase("saving");
 			await gitCommit(cwd, msg);
+			setFailure(null);
 			const first = msg.split("\n")[0];
 			toast.success(
 				t("git.changes.savedWithSummary", {
@@ -132,10 +133,10 @@ function CommitComposer({
 			const path = error.startsWith(addPrefix)
 				? /(?:^|\n)error: short read while indexing ([^\r\n]+)\r?\nerror: \1: failed to insert into database(?:\r?\n|$)/.exec(error.slice(addPrefix.length))?.[1]
 				: undefined;
-			if (path) setShortRead({ path: joinPath(toplevel, path), error });
-			else toast.error(t("git.changes.saveFailed", { error }));
-			// Offer the manual path when the AI message could not be produced.
-			if (!msg) setCustom(true);
+			setFailure({ error, shortReadPath: path ? joinPath(toplevel, path) : undefined });
+			// Reuse a generated message on retry without replacing an existing draft.
+			if (!message && msg) setMessage(msg);
+			setCustom(true);
 		} finally {
 			setPhase("idle");
 		}
@@ -181,20 +182,24 @@ function CommitComposer({
 					<PenLine size={12} />
 				</button>
 			</div>
-			{shortRead && (
+			{failure && (
 				<div role="alert" className="min-w-0 space-y-1 rounded border border-rose-700/50 bg-rose-950/30 px-2 py-1.5 text-[11px] text-rose-200">
-					<p className="font-medium">{t("git.changes.shortReadTitle")}</p>
-					<code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{shortRead.path}</code>
-					<button
-						type="button"
-						onClick={() => void copyText(shortRead.path, { label: t("git.changes.copiedAbsolutePath") })}
-						className="inline-flex items-center gap-1 rounded px-1 py-0.5 underline hover:bg-rose-900/40"
-					>
-						<Copy size={11} />
-						{t("git.changes.shortReadCopyPath")}
-					</button>
-					<p>{t("git.changes.shortReadRecovery")}</p>
-					<pre className="max-h-32 overflow-auto whitespace-pre-wrap select-text [overflow-wrap:anywhere]">{shortRead.error}</pre>
+					{shortReadPath ? (
+						<>
+							<p className="font-medium">{t("git.changes.shortReadTitle")}</p>
+							<code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{shortReadPath}</code>
+							<button
+								type="button"
+								onClick={() => void copyText(shortReadPath, { label: t("git.changes.copiedAbsolutePath") })}
+								className="inline-flex items-center gap-1 rounded px-1 py-0.5 underline hover:bg-rose-900/40"
+							>
+								<Copy size={11} />
+								{t("git.changes.shortReadCopyPath")}
+							</button>
+							<p>{t("git.changes.shortReadRecovery")}</p>
+						</>
+					) : <code className="block select-text [overflow-wrap:anywhere]">{toplevel}</code>}
+					<pre className="max-h-32 overflow-auto whitespace-pre-wrap select-text [overflow-wrap:anywhere]">{shortReadPath ? failure.error : t("git.changes.saveFailed", { error: failure.error })}</pre>
 				</div>
 			)}
 			{custom && (

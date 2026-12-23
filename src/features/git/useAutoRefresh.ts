@@ -1,69 +1,73 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
-/**
- * Calls the latest `refresh` every `ms` while the window is visible; pauses while
- * document.visibilityState === "hidden", refreshes immediately on un-hide and on
- * window focus, and skips overlapping runs.
- */
-export function useAutoRefresh(refresh: () => void | Promise<unknown>, ms: number) {
+/** Poll while visible and return a requester for initial and manual loads.
+ * Explicit requests coalesce into one trailing load; automatic ones join active work. */
+export function useAutoRefresh(refresh: (visible: boolean) => Promise<unknown>, ms: number) {
 	const latest = useRef(refresh);
 	latest.current = refresh;
+	const active = useRef<Promise<void> | null>(null);
+	const pending = useRef<boolean | null>(null);
+	const mounted = useRef(false);
+
+	const request = useCallback((visible = true, trailing = true): Promise<void> => {
+		if (!mounted.current) return Promise.resolve();
+		if (!active.current || trailing) pending.current = visible || pending.current === true;
+		if (active.current) return active.current;
+
+		// Publish the promise before calling the loader, even if it throws synchronously.
+		active.current = Promise.resolve().then(async () => {
+			try {
+				while (pending.current !== null) {
+					const showLoading = pending.current;
+					pending.current = null;
+					try {
+						await latest.current(showLoading);
+					} catch (error) {
+						// Loaders own user-facing errors; keep draining and report unexpected failures.
+						console.error(error);
+					}
+				}
+			} finally {
+				active.current = null;
+			}
+		});
+		return active.current;
+	}, []);
 
 	useEffect(() => {
-		let timer: number | null = null;
-		let inFlight = false;
+		mounted.current = true;
+		let timer: number | undefined;
 		let cancelled = false;
 
-		const clear = () => {
-			if (timer !== null) {
-				window.clearTimeout(timer);
-				timer = null;
-			}
-		};
-
 		const scheduleNext = () => {
-			clear();
+			window.clearTimeout(timer);
 			if (cancelled || document.visibilityState === "hidden") return;
-			timer = window.setTimeout(() => {
-				void run();
-			}, ms);
+			timer = window.setTimeout(() => { void run(); }, ms);
 		};
 
 		const run = async () => {
-			if (cancelled || document.visibilityState === "hidden") return;
-			if (inFlight) return;
-			inFlight = true;
-			try {
-				await latest.current();
-			} finally {
-				inFlight = false;
-				scheduleNext();
-			}
+			window.clearTimeout(timer);
+			if (document.visibilityState === "hidden") return;
+			await request(false, false);
+			scheduleNext();
 		};
 
-		const onVisibility = () => {
-			clear();
-			if (document.visibilityState === "visible") void run();
-		};
-
-		const onFocus = () => {
-			if (document.visibilityState === "visible") {
-				clear();
-				void run();
-			}
-		};
-
-		document.addEventListener("visibilitychange", onVisibility);
-		window.addEventListener("focus", onFocus);
+		const onWake = () => { void run(); };
+		document.addEventListener("visibilitychange", onWake);
+		window.addEventListener("focus", onWake);
 		scheduleNext();
 
 		return () => {
 			cancelled = true;
-			clear();
-			document.removeEventListener("visibilitychange", onVisibility);
-			window.removeEventListener("focus", onFocus);
+			mounted.current = false;
+			pending.current = null;
+			window.clearTimeout(timer);
+			document.removeEventListener("visibilitychange", onWake);
+			window.removeEventListener("focus", onWake);
 		};
-	}, [ms]);
+	}, [ms, request]);
+
+	return request;
 }
 
 /** Returns `prev` when `next` is structurally identical, so setState bails out of a re-render. */

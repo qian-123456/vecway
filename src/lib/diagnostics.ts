@@ -35,6 +35,7 @@ const CODES: Record<string, true> = {
 	command_timeout: true, response_channel_closed: true, upstream_rejected: true, spawn_failed: true,
 	startup_timeout: true, protocol_invalid: true, io_permission_denied: true, io_not_found: true,
 	io_other: true, cwd_missing: true, session_held: true, unexpected_error: true,
+	git_stage_failed: true, git_commit_failed: true, image_decode_failed: true, image_encode_failed: true,
 	js_error: true, promise_rejection: true, resource_load_error: true,
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -215,6 +216,11 @@ export function recordDiagnostic(input: FrontendDiagnosticInput): void {
 			event.before = input.before;
 			event.after = input.after;
 			event.following = input.following;
+			if (input.source === "history" && (input.windowChange === "prepend" ||
+				input.windowChange === "top-trim" || input.windowChange === "full-read")) {
+				event.windowChange = input.windowChange;
+				if (typeof input.anchorKept === "boolean") event.anchorKept = input.anchorKept;
+			}
 		} else if (READING_SOURCES[input.source as ReadingChangeSource] === true) return;
 		const frames = safeFrames(input.frames, false);
 		if (frames) event.frames = frames;
@@ -231,12 +237,15 @@ function pixel(value: unknown): value is number {
 }
 
 /** Keep discrete reading corrections and reversals, not animation frames or sub-line drift. */
-export function recordReadingChange(sessionId: string, source: ReadingChangeSource, before: number, after: number, following: boolean): void {
+export function recordReadingChange(
+	sessionId: string, source: ReadingChangeSource, before: number, after: number, following: boolean,
+	shift?: Pick<FrontendDiagnosticInput, "windowChange" | "anchorKept" | "removedRows">,
+): void {
 	const state = runtime();
 	if (!state.enabled || state.closed || !UUID.test(sessionId) || READING_SOURCES[source] !== true) return;
 	const from = Math.round(before);
 	const to = Math.round(after);
-	if (!pixel(from) || !pixel(to) || (source !== "follow" && Math.abs(to - from) < 16)) return;
+	if (!pixel(from) || !pixel(to) || (!shift && source !== "follow" && Math.abs(to - from) < 16)) return;
 	const recent = state.reading ??= new Map();
 	let last = recent.get(source);
 	if (last?.sessionId !== sessionId || last.following !== following) {
@@ -246,19 +255,32 @@ export function recordReadingChange(sessionId: string, source: ReadingChangeSour
 	const at = performance.now();
 	const direction = to < from ? "up" : "down";
 	const previous = last[direction];
-	if (previous !== undefined && at - previous < 1000) return;
+	if (!shift && previous !== undefined && at - previous < 1000) return;
 	last[direction] = at;
 	recordDiagnostic({ event: "frontend.reading_changed", occurredAt: new Date().toISOString(),
-		sessionId, source, before: from, after: to, following });
+		sessionId, source, before: from, after: to, following,
+		windowChange: shift?.windowChange, anchorKept: shift?.anchorKept, removedRows: shift?.removedRows });
 }
 
-function classify(error: unknown): DiagnosticCode {
+function classify(command: string, error: unknown): DiagnosticCode {
 	let message: unknown;
 	try { message = typeof error === "string" ? error : error instanceof Error ? error.message : undefined; }
 	catch { return "unexpected_error"; }
 	if (typeof message !== "string") return "unexpected_error";
 	if (message?.startsWith("CWD_MISSING:")) return "cwd_missing";
 	if (message?.startsWith("SESSION_HELD:")) return "session_held";
+	if (command === "git_commit") {
+		if (message.startsWith("git add 失败: ")) return "git_stage_failed";
+		if (message.startsWith("git commit 失败: ")) return "git_commit_failed";
+		if (message === "提交信息不能为空") return "invalid_command";
+	}
+	if (command === "get_transcript" || command === "get_transcript_window" || command === "get_image_thumbnail") {
+		if (message.startsWith("IO_NOT_FOUND:") || message.startsWith("session not found: ")) return "io_not_found";
+		if (message.startsWith("IO_PERMISSION_DENIED:")) return "io_permission_denied";
+		if (message.startsWith("IO_OTHER:")) return "io_other";
+		if (message.startsWith("IMAGE_DECODE_FAILED:")) return "image_decode_failed";
+		if (message.startsWith("IMAGE_ENCODE_FAILED:")) return "image_encode_failed";
+	}
 	switch (message) {
 		case "command must be a JSON object": return "invalid_command";
 		case "session is not live": case "session not live after restart": return "not_live";
@@ -367,7 +389,7 @@ export const invokeWithDiagnostics: typeof invoke = <T>(command: string, args?: 
 			const durationMs = Math.max(0, performance.now() - started);
 			if (failed || (correlated && !quietPoll) || durationMs >= 2000) {
 				recordDiagnostic({ ...context, event: "frontend.ipc_finished", source: "ipc", occurredAt: new Date().toISOString(),
-					durationMs, outcome: failed ? "error" : "ok", ...(failed ? { code: classify(error) } : {}) });
+					durationMs, outcome: failed ? "error" : "ok", ...(failed ? { code: classify(command, error) } : {}) });
 			}
 		} catch { /* Preserve the original result, even for hostile Error getters. */ }
 	};

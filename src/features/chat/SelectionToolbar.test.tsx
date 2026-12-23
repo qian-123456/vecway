@@ -50,7 +50,7 @@ vi.mock("../../lib/ipc", () => ({
 	clipboardFilePaths: h.clipboardFilePaths,
 	validatePath: vi.fn(async () => ({ exists: false })),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p, isTauri: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.pick }));
 
 beforeAll(() => {

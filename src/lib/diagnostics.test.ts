@@ -49,6 +49,25 @@ afterEach(() => {
 });
 
 describe("business invoke transparency", () => {
+	it.each([
+		["get_transcript", "session not found: ", "io_not_found"],
+		["get_transcript_window", "IO_PERMISSION_DENIED: ", "io_permission_denied"],
+		["get_image_thumbnail", "IO_NOT_FOUND: ", "io_not_found"],
+		["get_image_thumbnail", "IMAGE_DECODE_FAILED: ", "image_decode_failed"],
+		["get_image_thumbnail", "IMAGE_ENCODE_FAILED: ", "image_encode_failed"],
+		["git_commit", "git add 失败: ", "git_stage_failed"],
+		["git_commit", "git commit 失败: ", "git_commit_failed"],
+		["rpc_send", "git commit 失败: ", "unexpected_error"],
+	])("classifies %s %s without retaining error text", async (command, prefix, code) => {
+		const rejection = `${prefix}PRIVATE_PATH`;
+		rawInvoke.mockRejectedValueOnce(rejection);
+		await expect(diagnostics.invokeWithDiagnostics(command)).rejects.toBe(rejection);
+		await vi.runAllTimersAsync();
+		const finished = batches().flatMap(({ events }) => events).find((event) => event.event === "frontend.ipc_finished");
+		expect(finished).toMatchObject({ command, code, outcome: "error" });
+		expect(JSON.stringify(batches())).not.toContain("PRIVATE_PATH");
+	});
+
 	it("preserves promise, fulfilled object, ArrayBuffer/Uint8Array and InvokeOptions identity", async () => {
 		const value = { transcript: "PROMPT_SECRET", audio: "AUDIO_SECRET" };
 		const result = Promise.resolve(value);
@@ -349,6 +368,18 @@ describe("diagnostic preference transitions", () => {
 });
 
 describe("reading changes", () => {
+	it("keeps distinct shifts even in the same frame and never copies a passage into diagnostics", async () => {
+		const shift = { windowChange: "top-trim" as const, anchorKept: true, removedRows: 100, text: "PRIVATE_PASSAGE" };
+		diagnostics.recordReadingChange(SESSION, "history", 50000, 3000, false, shift);
+		diagnostics.recordReadingChange(SESSION, "history", 3000, 3000, false, { windowChange: "full-read", anchorKept: false, removedRows: 0 });
+		await vi.runAllTimersAsync();
+		expect(batches()[0].events).toMatchObject([
+			{ windowChange: "top-trim", anchorKept: true, removedRows: 100 },
+			{ windowChange: "full-read", anchorKept: false, removedRows: 0 },
+		]);
+		expect(JSON.stringify(batches())).not.toContain("PRIVATE_PASSAGE");
+	});
+
 	it("keeps each direction of a jump without logging each frame, sub-line drift or invalid IDs", async () => {
 		diagnostics.recordReadingChange("SECRET", "jump", 0, 500, false);
 		diagnostics.recordReadingChange(SESSION, "stream", 2, 3, false);

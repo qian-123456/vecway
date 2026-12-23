@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::contracts::{
     DiagnosticAck, DiagnosticAckStatus, DiagnosticCode, DiagnosticContext, DiagnosticExitIntent,
     DiagnosticOutcome, FrontendDiagnosticEvent, FrontendDiagnosticInput, FrontendDiagnosticSource,
+    ReadingWindowChange,
 };
 
 const TARGET: &str = "ompws.diagnostics";
@@ -73,6 +74,8 @@ pub struct DiagnosticEvent {
     pub before: Option<i32>,
     pub after: Option<i32>,
     pub following: Option<bool>,
+    pub window_change: Option<ReadingWindowChange>,
+    pub anchor_kept: Option<bool>,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub exit_intent: Option<String>,
@@ -117,6 +120,8 @@ impl Default for DiagnosticEvent {
             before: None,
             after: None,
             following: None,
+            window_change: None,
+            anchor_kept: None,
             exit_code: None,
             exit_signal: None,
             exit_intent: None,
@@ -608,7 +613,12 @@ fn emit_with_metadata(event: DiagnosticEvent, metadata: &Metadata) {
                     errorKind = event.error_kind.as_deref(), appVersion = env!("CARGO_PKG_VERSION")),
                 "frontend.reading_changed" => record!($level;
                     occurredAt = event.occurred_at.as_deref(), before = event.before,
-                    after = event.after, following = event.following),
+                    after = event.after, following = event.following,
+                    windowChange = event.window_change.map(|change| match change {
+                        ReadingWindowChange::Prepend => "prepend",
+                        ReadingWindowChange::TopTrim => "top-trim",
+                        ReadingWindowChange::FullRead => "full-read",
+                    }), anchorKept = event.anchor_kept, removedRows = event.removed_rows),
                 _ => record!($level;
                     occurredAt = event.occurred_at.as_deref(), frames = event.frames.as_deref(),
                     removedRows = event.removed_rows),
@@ -785,6 +795,8 @@ fn frontend_event(input: FrontendDiagnosticInput) -> (Option<String>, Diagnostic
     event.before = input.before;
     event.after = input.after;
     event.following = input.following;
+    event.window_change = input.window_change;
+    event.anchor_kept = input.anchor_kept;
     event.alive = context.alive;
     event.streaming = context.streaming;
     event.removed_rows = context.removed_rows;
@@ -853,6 +865,10 @@ fn code_name(value: DiagnosticCode) -> &'static str {
         DiagnosticCode::IoOther => "io_other",
         DiagnosticCode::CwdMissing => "cwd_missing",
         DiagnosticCode::SessionHeld => "session_held",
+        DiagnosticCode::GitStageFailed => "git_stage_failed",
+        DiagnosticCode::GitCommitFailed => "git_commit_failed",
+        DiagnosticCode::ImageDecodeFailed => "image_decode_failed",
+        DiagnosticCode::ImageEncodeFailed => "image_encode_failed",
         DiagnosticCode::UnexpectedError => "unexpected_error",
         DiagnosticCode::JsError => "js_error",
         DiagnosticCode::PromiseRejection => "promise_rejection",
@@ -1029,6 +1045,7 @@ fn valid_frontend(event: &FrontendDiagnosticInput) -> bool {
         || reading != event.after.is_some()
         || reading != event.following.is_some()
         || (reading && event.session_id.is_none())
+        || (!reading && (event.window_change.is_some() || event.anchor_kept.is_some()))
         || event.error_kind.as_deref().is_some_and(|kind| {
             event.event != FrontendDiagnosticEvent::Error || !valid_error_kind(kind)
         })
@@ -1146,6 +1163,10 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
         "io_other",
         "cwd_missing",
         "session_held",
+        "git_stage_failed",
+        "git_commit_failed",
+        "image_decode_failed",
+        "image_encode_failed",
         "unexpected_error",
         "js_error",
         "promise_rejection",
@@ -1169,6 +1190,8 @@ fn valid_event(event: &DiagnosticEvent) -> bool {
                 && event.following.is_some()
         } else {
             SOURCES.contains(&event.source)
+                && event.window_change.is_none()
+                && event.anchor_kept.is_none()
         })
         && matches!(event.origin, "frontend" | "backend")
         && (event.event.starts_with("frontend.") == (event.origin == "frontend"))
@@ -1839,6 +1862,10 @@ mod tests {
             "event": "frontend.reading_changed", "source": "layout", "sessionId": RUN,
             "occurredAt": "2026-11-09T02:03:04Z", "before": 738, "after": 200, "following": false
         });
+        let mut enriched = reading.clone();
+        enriched["windowChange"] = serde_json::json!("top-trim");
+        enriched["anchorKept"] = serde_json::json!(false);
+        enriched["removedRows"] = serde_json::json!(17);
         let submit = |events: serde_json::Value| {
             let body = tauri::ipc::InvokeBody::Json(serde_json::json!({
                 "events": events, "droppedEvents": 0
@@ -1846,21 +1873,35 @@ mod tests {
             record_request_body(&body, true, &counters, emit)
         };
         tracing::dispatcher::with_default(&dispatch, || {
-            let batch = serde_json::json!([error, reading]);
-            assert_eq!(submit(batch.clone()).unwrap().accepted, 2);
+            let batch = serde_json::json!([error, reading, enriched]);
+            assert_eq!(submit(batch.clone()).unwrap().accepted, 3);
             for (index, field) in [
                 (0usize, "errorKind"),
                 (0, "sourceFile"),
                 (1, "source"),
                 (1, "before"),
+                (2, "windowChange"),
+                (2, "anchorKept"),
+                (2, "messageId"),
+                (2, "text"),
             ] {
                 let mut invalid = batch.clone();
                 invalid[index][field] = serde_json::json!("PAYLOAD_SECRET");
                 assert_eq!(submit(invalid).unwrap_err(), INVALID_BATCH);
             }
+            for (index, field, value) in [
+                (0usize, "windowChange", serde_json::json!("prepend")),
+                (0, "anchorKept", serde_json::json!(false)),
+                (2, "removedRows", serde_json::json!(-1)),
+                (2, "removedRows", serde_json::json!(u64::from(u32::MAX) + 1)),
+            ] {
+                let mut invalid = batch.clone();
+                invalid[index][field] = value;
+                assert_eq!(submit(invalid).unwrap_err(), INVALID_BATCH);
+            }
         });
         let rows = output.events();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["fields"]["errorKind"], "TypeError");
         assert_eq!(rows[0]["fields"]["appVersion"], env!("CARGO_PKG_VERSION"));
         assert_eq!(rows[0]["fields"]["frames"], error["frames"]);
@@ -1868,6 +1909,12 @@ mod tests {
         assert_eq!(rows[1]["fields"]["before"], 738);
         assert_eq!(rows[1]["fields"]["after"], 200);
         assert_eq!(rows[1]["fields"]["following"], false);
+        assert!(rows[1]["fields"].get("windowChange").is_none());
+        assert!(rows[1]["fields"].get("anchorKept").is_none());
+        assert!(rows[1]["fields"].get("removedRows").is_none());
+        assert_eq!(rows[2]["fields"]["windowChange"], "top-trim");
+        assert_eq!(rows[2]["fields"]["anchorKept"], false);
+        assert_eq!(rows[2]["fields"]["removedRows"], 17);
         assert!(!String::from_utf8(output.bytes())
             .unwrap()
             .contains("PAYLOAD_SECRET"));

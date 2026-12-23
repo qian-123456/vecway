@@ -35,6 +35,7 @@ import { vizBridgeSource } from "./bridge";
 import {
 	buildSrcDoc,
 	clampVizHeight,
+	INITIAL_VIZ_HEIGHT,
 	MAX_WIDGET_STATE_BYTES,
 	parseStoredWidgetState,
 	utf8Length,
@@ -378,7 +379,7 @@ function VisualizeFrame({
 							"block w-full border-0 bg-transparent",
 							fill && "min-h-0 flex-1",
 						)}
-						style={fill ? undefined : { height: height ?? 240 }}
+						style={fill ? undefined : { height: height ?? INITIAL_VIZ_HEIGHT }}
 					/>
 					{status === "loading" && (
 						<div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-[var(--well-bg)] text-[12px] text-[var(--text-40)]">
@@ -423,8 +424,9 @@ export const VisualizeBlock = React.memo(function VisualizeBlock({
 		const generatedLines = html ? html.split("\n").length : 0;
 		return (
 			<div
+				style={{ height: INITIAL_VIZ_HEIGHT }}
 				className={clsx(
-					"my-2 flex h-[240px] w-full items-center justify-center gap-2 rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] text-[12px] text-[var(--text-40)]",
+					"my-2 flex w-full items-center justify-center gap-2 rounded-[10px] border border-[var(--line)] bg-[var(--well-bg)] text-[12px] text-[var(--text-40)]",
 					mode === "wide" ? "max-w-[1024px]" : "max-w-[736px]",
 				)}
 			>

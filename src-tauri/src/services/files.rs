@@ -181,27 +181,86 @@ const MIN_THUMBNAIL_MAX_DIM: u32 = 64;
 const MAX_THUMBNAIL_MAX_DIM: u32 = 1024;
 const MAX_THUMBNAIL_CACHE_FILES: usize = 200;
 
-/// Validate the original before exposing it through the asset protocol.
-pub fn validate_local_image(path: &str) -> Result<PathBuf, String> {
-    let resolved = resolve(path)?;
-    ensure_not_protected(&resolved)?;
-    let canonical = resolved
-        .canonicalize()
-        .map_err(|e| format!("无法解析图片路径 {}：{e}", resolved.display()))?;
-    ensure_not_protected(&canonical)?;
-    let meta = std::fs::metadata(&canonical)
-        .map_err(|e| format!("无法读取图片 {}：{e}", canonical.display()))?;
-    if !meta.is_file() {
-        return Err(format!("不是文件：{}", canonical.display()));
+#[derive(Debug)]
+pub(crate) struct ImageReadError {
+    code: Option<&'static str>,
+    pub(crate) detail: String,
+}
+
+impl ImageReadError {
+    fn invalid(detail: String) -> Self {
+        Self { code: None, detail }
     }
 
-    let reader = image::ImageReader::open(&canonical).map_err(|e| format!("打开图片失败：{e}"))?;
-    if reader
-        .with_guessed_format()
-        .is_ok_and(|r| r.format().is_some() && r.into_dimensions().is_ok())
-    {
-        return Ok(canonical);
+    fn io(stage: &str, error: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        let code = match error.kind() {
+            ErrorKind::NotFound => "IO_NOT_FOUND",
+            ErrorKind::PermissionDenied => "IO_PERMISSION_DENIED",
+            _ => "IO_OTHER",
+        };
+        Self {
+            code: Some(code),
+            detail: format!("{stage}：{error}"),
+        }
     }
+
+    fn codec(code: &'static str, stage: &str, error: image::ImageError) -> Self {
+        match error {
+            image::ImageError::IoError(error)
+                if error.kind() != std::io::ErrorKind::UnexpectedEof =>
+            {
+                Self::io(stage, error)
+            }
+            error => Self {
+                code: Some(code),
+                detail: format!("{stage}：{error}"),
+            },
+        }
+    }
+
+    pub(crate) fn diagnostic_message(self) -> String {
+        match self.code {
+            Some(code) => format!("{code}: {}", self.detail),
+            None => self.detail,
+        }
+    }
+}
+
+fn open_local_image(
+    path: &Path,
+) -> Result<image::ImageReader<std::io::BufReader<std::fs::File>>, ImageReadError> {
+    let file = std::fs::File::open(path).map_err(|e| ImageReadError::io("打开图片失败", e))?;
+    image::ImageReader::new(std::io::BufReader::new(file))
+        .with_guessed_format()
+        .map_err(|e| ImageReadError::io("识别图片格式失败", e))
+}
+
+/// Validate the original before exposing it through the asset protocol.
+pub(crate) fn validate_local_image(path: &str) -> Result<PathBuf, ImageReadError> {
+    let resolved = resolve(path).map_err(ImageReadError::invalid)?;
+    ensure_not_protected(&resolved).map_err(ImageReadError::invalid)?;
+    let canonical = resolved
+        .canonicalize()
+        .map_err(|e| ImageReadError::io("无法解析图片路径", e))?;
+    ensure_not_protected(&canonical).map_err(ImageReadError::invalid)?;
+    let meta = std::fs::metadata(&canonical).map_err(|e| ImageReadError::io("无法读取图片", e))?;
+    if !meta.is_file() {
+        return Err(ImageReadError::invalid(format!(
+            "不是文件：{}",
+            canonical.display()
+        )));
+    }
+
+    let decode_error = match open_local_image(&canonical)?.into_dimensions() {
+        Ok(_) => return Ok(canonical),
+        Err(image::ImageError::Unsupported(_)) => None,
+        Err(e) => Some(ImageReadError::codec(
+            "IMAGE_DECODE_FAILED",
+            "读取图片尺寸失败",
+            e,
+        )),
+    };
 
     if meta.len() <= MAX_BYTES
         && canonical
@@ -218,7 +277,9 @@ pub fn validate_local_image(path: &str) -> Result<PathBuf, String> {
     if has_browser_image_header(&canonical, meta.len()) {
         return Ok(canonical);
     }
-    Err(format!("不支持的图片格式：{}", canonical.display()))
+    Err(decode_error.unwrap_or_else(|| {
+        ImageReadError::invalid(format!("不支持的图片格式：{}", canonical.display()))
+    }))
 }
 
 /// Check container headers for browser-native formats without a linked decoder.
@@ -268,43 +329,50 @@ pub fn get_image_thumbnail_for_path(
     thumbs_dir: &Path,
     max_dim: Option<u32>,
 ) -> Result<String, String> {
-    let canonical = validate_local_image(path)?;
+    let canonical = validate_local_image(path).map_err(ImageReadError::diagnostic_message)?;
     get_image_thumbnail_in(&canonical, thumbs_dir, max_dim)
+        .map_err(ImageReadError::diagnostic_message)
 }
 
 /// Downsample `src_path` into `thumbs_dir` when either dimension exceeds
 /// `max_dim` (clamped to `64..=1024`, default `320`). Returns `src_path`
 /// verbatim for small images and formats preserved in their original form.
-pub fn get_image_thumbnail_in(
+pub(crate) fn get_image_thumbnail_in(
     src_path: &Path,
     thumbs_dir: &Path,
     max_dim: Option<u32>,
-) -> Result<String, String> {
-    let meta = std::fs::metadata(src_path)
-        .map_err(|e| format!("无法读取图片 {}：{e}", src_path.display()))?;
+) -> Result<String, ImageReadError> {
+    let meta = std::fs::metadata(src_path).map_err(|e| ImageReadError::io("无法读取图片", e))?;
     if !meta.is_file() {
-        return Err(format!("不是文件：{}", src_path.display()));
+        return Err(ImageReadError::invalid(format!(
+            "不是文件：{}",
+            src_path.display()
+        )));
     }
     let max_dim = max_dim
         .unwrap_or(DEFAULT_THUMBNAIL_MAX_DIM)
         .clamp(MIN_THUMBNAIL_MAX_DIM, MAX_THUMBNAIL_MAX_DIM);
 
-    let reader = match image::ImageReader::open(src_path)
-        .map_err(|e| format!("打开图片失败：{e}"))?
-        .with_guessed_format()
-    {
-        Ok(r) => r,
-        Err(_) => return Ok(src_path.to_string_lossy().into_owned()),
-    };
+    let reader = open_local_image(src_path)?;
     if matches!(
         reader.format(),
         Some(image::ImageFormat::Gif | image::ImageFormat::WebP)
     ) {
         return Ok(src_path.to_string_lossy().into_owned());
     }
-    let Ok((width, height)) = reader.into_dimensions() else {
+    let (width, height) = match reader.into_dimensions() {
+        Ok(dimensions) => dimensions,
         // Browser-native images without a thumbnail decoder use the original.
-        return Ok(src_path.to_string_lossy().into_owned());
+        Err(image::ImageError::Unsupported(_)) => {
+            return Ok(src_path.to_string_lossy().into_owned())
+        }
+        Err(e) => {
+            return Err(ImageReadError::codec(
+                "IMAGE_DECODE_FAILED",
+                "读取图片尺寸失败",
+                e,
+            ))
+        }
     };
     if width <= max_dim && height <= max_dim {
         return Ok(src_path.to_string_lossy().into_owned());
@@ -330,6 +398,10 @@ pub fn get_image_thumbnail_in(
     }
 
     let cached_jpg = thumbs_dir.join(format!("{hex}.jpg"));
+    // Distinct path aliases can share the same thumbnail key after validation.
+    // Serialize generation for that key, not unrelated decodes.
+    let lock = write_lock(&cached_jpg);
+    let _guard = lock.lock();
     if cached_jpg.is_file() {
         return Ok(cached_jpg.to_string_lossy().into_owned());
     }
@@ -338,18 +410,15 @@ pub fn get_image_thumbnail_in(
         return Ok(cached_png.to_string_lossy().into_owned());
     }
 
-    std::fs::create_dir_all(thumbs_dir).map_err(|e| format!("创建缩略图目录失败：{e}"))?;
-    let mut decoder = image::ImageReader::open(src_path)
-        .map_err(|e| format!("打开图片失败：{e}"))?
-        .with_guessed_format()
-        .map_err(|e| format!("识别图片格式失败：{e}"))?
+    std::fs::create_dir_all(thumbs_dir).map_err(|e| ImageReadError::io("创建缩略图目录失败", e))?;
+    let mut decoder = open_local_image(src_path)?
         .into_decoder()
-        .map_err(|e| format!("解码图片失败：{e}"))?;
+        .map_err(|e| ImageReadError::codec("IMAGE_DECODE_FAILED", "解码图片失败", e))?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img =
-        image::DynamicImage::from_decoder(decoder).map_err(|e| format!("解码图片失败：{e}"))?;
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| ImageReadError::codec("IMAGE_DECODE_FAILED", "解码图片失败", e))?;
     img.apply_orientation(orientation);
     let thumb = img.thumbnail(max_dim, max_dim);
     let has_alpha = img.color().has_alpha();
@@ -361,21 +430,26 @@ pub fn get_image_thumbnail_in(
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|e| format!("写入缩略图失败：{e}"))?;
+            .map_err(|e| ImageReadError::io("写入缩略图失败", e))?;
         let mut writer = BufWriter::new(f);
         if has_alpha {
             thumb
                 .write_to(&mut writer, image::ImageFormat::Png)
-                .map_err(|e| format!("编码 PNG 缩略图失败：{e}"))?;
+                .map_err(|e| {
+                    ImageReadError::codec("IMAGE_ENCODE_FAILED", "编码 PNG 缩略图失败", e)
+                })?;
         } else {
             let rgb = image::DynamicImage::ImageRgb8(thumb.to_rgb8());
             let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 82);
-            rgb.write_with_encoder(encoder)
-                .map_err(|e| format!("编码 JPEG 缩略图失败：{e}"))?;
+            rgb.write_with_encoder(encoder).map_err(|e| {
+                ImageReadError::codec("IMAGE_ENCODE_FAILED", "编码 JPEG 缩略图失败", e)
+            })?;
         }
-        writer.flush().map_err(|e| format!("刷新缩略图失败：{e}"))?;
+        writer
+            .flush()
+            .map_err(|e| ImageReadError::io("刷新缩略图失败", e))?;
     }
-    std::fs::rename(&tmp.0, &dest).map_err(|e| format!("保存缩略图失败：{e}"))?;
+    std::fs::rename(&tmp.0, &dest).map_err(|e| ImageReadError::io("保存缩略图失败", e))?;
     prune_thumbnail_cache(thumbs_dir, MAX_THUMBNAIL_CACHE_FILES);
     Ok(dest.to_string_lossy().into_owned())
 }
@@ -602,12 +676,15 @@ mod tests {
         std::fs::write(&text, "not an image").unwrap();
         assert!(validate_local_image(text.to_str().unwrap())
             .unwrap_err()
+            .detail
             .starts_with("不支持的图片格式："));
         let protected = crate::paths::data_dir()
             .join("env")
             .join(format!("{}.png", uuid::Uuid::new_v4()));
         assert_eq!(
-            validate_local_image(protected.to_str().unwrap()).unwrap_err(),
+            validate_local_image(protected.to_str().unwrap())
+                .unwrap_err()
+                .detail,
             "该路径属于应用密钥库，禁止访问"
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -665,6 +742,62 @@ mod tests {
         assert_eq!(cached, thumb_out);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_thumbnail_does_not_serve_cached_copies_of_missing_sources() {
+        let dir = temp_dir();
+        let source = dir.join("source.png");
+        let thumbs = dir.join("thumbnails");
+        let path = source.to_str().unwrap();
+        image::RgbImage::from_pixel(160, 80, image::Rgb([40, 120, 200]))
+            .save(&source)
+            .unwrap();
+        let old = get_image_thumbnail_for_path(path, &thumbs, Some(64)).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        assert!(Path::new(&old).is_file());
+        // A historical reference must not silently render the cached copy.
+        assert!(get_image_thumbnail_for_path(path, &thumbs, Some(64))
+            .unwrap_err()
+            .starts_with("IO_NOT_FOUND:"));
+
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(get_image_thumbnail_for_path(path, &thumbs, Some(64))
+            .unwrap_err()
+            .starts_with("IMAGE_DECODE_FAILED:"));
+
+        image::RgbImage::from_pixel(80, 160, image::Rgb([200, 120, 40]))
+            .save(&source)
+            .unwrap();
+        let current = get_image_thumbnail_for_path(path, &thumbs, Some(64)).unwrap();
+        assert_eq!(image::image_dimensions(current).unwrap(), (32, 64));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn image_thumbnail_parallel_requests_return_readable_variants() {
+        let dir = temp_dir();
+        let source = dir.join("source.png");
+        let thumbs = dir.join("thumbnails");
+        image::RgbaImage::from_pixel(240, 120, image::Rgba([40, 120, 200, 100]))
+            .save(&source)
+            .unwrap();
+        let barrier = std::sync::Barrier::new(3);
+        let outputs = std::thread::scope(|scope| {
+            let jobs = [64, 64, 96].map(|size| {
+                let (source, thumbs, barrier) = (&source, &thumbs, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    get_image_thumbnail_for_path(source.to_str().unwrap(), thumbs, Some(size))
+                        .unwrap()
+                })
+            });
+            jobs.map(|job| job.join().unwrap())
+        });
+        assert_eq!(outputs[0], outputs[1]);
+        assert_eq!(image::image_dimensions(&outputs[0]).unwrap(), (64, 32));
+        assert_eq!(image::image_dimensions(&outputs[2]).unwrap(), (96, 48));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -48,9 +48,7 @@ import {
 	noticeLabel,
 	noticeSummary,
 	type ParallelRunMark,
-	type PlacedStep,
 	parallelToolRuns,
-	requestAnchors,
 } from "./turnGrouping";
 
 /**
@@ -110,18 +108,13 @@ export type StepShape =
 
 type ToolStep = Extract<StepShape, { kind: "tool" }>;
 
-/**
- * Per-request stats for one turn's step list: one model request per entry,
- * placed under the unit (standalone row or folded group) its last row is in.
- */
-export interface TurnStatsPlan {
-	requests: { id: string; stat: RequestStat; toolCallIds: string[] }[];
-	/** The answer request: its line is rendered by the caller, not here. */
-	answerRequestId?: string;
-}
+/** Indexed against the complete turn, never the currently mounted window. */
+export type StatsRows = ReadonlyMap<string, RequestStat>;
 
-/** Row id → the stats lines that render directly under it. */
-export type StatsRows = Map<string, RequestStat[]>;
+export function stepStats(rows: StatsRows | undefined, stepId: string) {
+	const stat = rows?.get(stepId);
+	return stat ? <RequestStatsLine stat={stat} className="ms-5" /> : null;
+}
 
 /**
  * Thin hairline on the right edge joining the rows one request issued in
@@ -134,31 +127,6 @@ function parallelBracketClass(mark: ParallelRunMark | undefined): string {
 		mark.first ? "after:top-1" : "after:-top-1",
 		mark.last ? "after:bottom-1" : "after:-bottom-1",
 	);
-}
-
-/**
- * Turns a turn's stats plan into "row id → the lines to render right under it".
- * The answer request is left out: its line renders above the answer footer, so
- * it stays visible even when the steps above stay collapsed.
- */
-function resolveStatsRows(
-	unitSteps: PlacedStep[][],
-	plan: TurnStatsPlan | undefined,
-): StatsRows {
-	const rows: StatsRows = new Map();
-	if (!plan) return rows;
-	const requests = plan.requests.filter((r) => r.id !== plan.answerRequestId);
-	const anchors = requestAnchors(unitSteps.flat(), requests);
-	for (const req of requests) {
-		const anchor = anchors.get(req.id);
-		// No tool row of its own (pure thinking / prose): the caller renders
-		// this request's line after the whole list.
-		if (!anchor) continue;
-		const list = rows.get(anchor);
-		if (list) list.push(req.stat);
-		else rows.set(anchor, [req.stat]);
-	}
-	return rows;
 }
 
 /** Shared Codex user-bubble visual (user rows and in-turn steers). */
@@ -416,7 +384,7 @@ function ToolGroupRow({
 	forceExpanded?: boolean | null;
 	renderTool: (step: ToolStep, mark?: ParallelRunMark) => ReactNode;
 	/** Stats lines to render under the group's own rows. */
-	statsRows: StatsRows;
+	statsRows?: StatsRows;
 	/** Parallel-run marks for the group's rows. */
 	parallel: Map<string, ParallelRunMark>;
 }) {
@@ -466,13 +434,7 @@ function ToolGroupRow({
 					{visibleSteps.map((step) => (
 						<Fragment key={step.id}>
 							{renderTool(step, open ? parallel.get(step.id) : undefined)}
-							{open && statsRows.get(step.id)?.map((stat, i) => (
-								<RequestStatsLine
-									key={`${step.id}-${i}`}
-									stat={stat}
-									className="ms-5"
-								/>
-							))}
+							{open && stepStats(statsRows, step.id)}
 						</Fragment>
 					))}
 				</div>
@@ -491,7 +453,7 @@ export function TurnSteps({
 	forceExpanded,
 	toolResultsByCallId,
 	highlightedStepId,
-	statsPlan,
+	statsRows,
 }: {
 	sessionId: string;
 	steps: StepShape[];
@@ -499,7 +461,7 @@ export function TurnSteps({
 	toolResultsByCallId?: Map<string, ToolResultInfo>;
 	highlightedStepId?: string | null;
 	/** Per-request stats, placed under the row each request ends on. */
-	statsPlan?: TurnStatsPlan;
+	statsRows?: StatsRows;
 }) {
 	const [windowSize, setWindowSize] = useState(25);
 	useEffect(() => setWindowSize(25), [sessionId]);
@@ -513,10 +475,6 @@ export function TurnSteps({
 	// Brackets are per unit: each unit is its own contiguous container, so a
 	// parallel run never appears to span a folded group or a text row.
 	const parallel = useMemo(() => parallelToolRuns(unitSteps), [unitSteps]);
-	const statsRows = useMemo(
-		() => resolveStatsRows(unitSteps, statsPlan),
-		[unitSteps, statsPlan],
-	);
 	const thinkingDurations = useLive(
 		(s) => s.sessions[sessionId]?.thinkingDurations,
 	);
@@ -612,25 +570,6 @@ export function TurnSteps({
 		);
 	};
 
-	const statsUnder = (step: StepShape) =>
-		statsRows.get(step.id)?.map((stat, i) => (
-			<RequestStatsLine key={`${step.id}-${i}`} stat={stat} className="ms-5" />
-		));
-
-	// Requests with no tool row of their own (pure thinking / prose) render
-	// after the list, in arrival order.
-	const failedRowRequests = new Set<string | undefined>();
-	for (const s of unitSteps.flat()) {
-		if (s.kind === "request-failed") failedRowRequests.add(s.requestId ?? s.item?.id);
-	}
-	const anchoredStats = new Set<RequestStat>();
-	for (const list of statsRows.values()) for (const stat of list) anchoredStats.add(stat);
-	const trailingStats = (statsPlan?.requests ?? [])
-		.filter((r) => r.id !== statsPlan?.answerRequestId)
-		.filter((r) => !r.toolCallIds.length)
-		.filter((r) => !failedRowRequests.has(r.id) && !anchoredStats.has(r.stat))
-		.map((r) => r.stat);
-
 	const renderStep = (step: StepShape) => {
 		switch (step.kind) {
 			case "thinking": {
@@ -682,16 +621,9 @@ export function TurnSteps({
 						fallback={step.fallback}
 					/>
 				);
-			case "request-failed": {
-				const id = step.requestId ?? step.item?.id;
-				const stat = statsPlan?.requests.find((r) => r.id === id)?.stat;
-				if (!stat) return null;
-				return (
-					<div key={step.id} id={`msg-${step.id}`}>
-						<RequestStatsLine stat={stat} className="ms-5" />
-					</div>
-				);
-			}
+			case "request-failed":
+				// The stats line is the entire step, not an extra trailing summary.
+				return null;
 			case "tool":
 				return renderTool(step, parallel.get(step.id));
 		}
@@ -726,15 +658,12 @@ export function TurnSteps({
 				}
 				const step = unit.step;
 				return (
-					<div key={step.id} className="flex flex-col gap-1">
+					<div key={step.id} id={step.kind === "request-failed" ? `msg-${step.id}` : undefined} className="flex flex-col gap-1">
 						{renderStep(step)}
-						{statsUnder(step)}
+						{stepStats(statsRows, step.id)}
 					</div>
 				);
 			})}
-			{trailingStats.map((stat, i) => (
-				<RequestStatsLine key={`trailing-${i}`} stat={stat} />
-			))}
 		</div>
 	);
 }
@@ -753,7 +682,7 @@ export function ExecutionDisclosure({
 	toolResultsByCallId,
 	highlightedStepId,
 	/** Per-request stats lines for the expanded steps. */
-	statsPlan,
+	statsRows,
 	/** Whole-turn totals shown as the first rows once expanded. */
 	turnStats,
 	liveDisclosure,
@@ -769,7 +698,7 @@ export function ExecutionDisclosure({
 	forceExpanded?: boolean | null;
 	toolResultsByCallId?: Map<string, ToolResultInfo>;
 	highlightedStepId?: string | null;
-	statsPlan?: TurnStatsPlan;
+	statsRows?: StatsRows;
 	turnStats?: RequestStat[];
 	/** The turn is still in progress: the body stays open and no divider is drawn. */
 	liveOpen?: boolean;
@@ -843,7 +772,7 @@ export function ExecutionDisclosure({
 						forceExpanded={forceExpanded}
 						toolResultsByCallId={toolResultsByCallId}
 						highlightedStepId={highlightedStepId}
-						statsPlan={statsPlan}
+						statsRows={statsRows}
 					/>
 				</div>
 			)}

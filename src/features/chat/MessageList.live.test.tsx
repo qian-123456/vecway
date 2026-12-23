@@ -488,6 +488,92 @@ describe("MessageList live turn", () => {
 		}
 	});
 
+	it("keeps a failed request in its original step through window growth, history catch-up and settlement", () => {
+		const sid = "windowed-failure";
+		const start = new Date(2026, 11, 23, 16, 13, 31).getTime();
+		const failure = "400 unsupported tool calls";
+		const early = { completedAt: start + 28_164, duration: 28_164, stopReason: "error", errorMessage: failure };
+		const store = useLive.getState();
+		const frame = (frame: Record<string, unknown>) => store.reduceFrame({ sessionId: sid, frame });
+		const user = item({ id: "u", kind: "user", text: "Run the checks", ts: new Date(start - 1).toISOString() });
+		store.setItems(sid, [user], 1);
+		frame({ type: "agent_start" });
+		frame({ type: "message_end", message: { role: "assistant", content: [], ...early } });
+		const { container } = mount(sid);
+		expect(screen.getByText(failure)).toBeTruthy();
+		const history = [item({ id: "old", kind: "assistant", text: failure, ...early })];
+		act(() => {
+			// 94 steps including the failure, ending with a newer request at 16:27:41.
+			for (let i = 0; i < 22; i++) {
+				const id = `later-${i}`;
+				const metrics = { completedAt: start + 850_000 - (21 - i) * 38_000 + 1000, duration: 1000, stopReason: "toolUse" };
+				const thinking = Array.from({ length: i === 21 ? 2 : 4 }, (_, j) => `${id}-plan-${j}`);
+				const toolCalls = Array.from({ length: i === 21 ? 7 : 0 }, (_, j) => ({
+					id: `read-${j}`, name: "read", args: { path: `source-${j}.ts` }, intent: null,
+				}));
+				const content = [
+					...thinking.map((text) => ({ type: "thinking", thinking: text })),
+					...toolCalls.map((call) => ({ type: "toolCall", id: call.id, name: call.name, arguments: call.args })),
+				];
+				frame({ type: "message_end", message: { role: "assistant", id, content, ...metrics } });
+				history.push(item({ id, kind: "assistant", ...metrics, toolCalls, assistantParts: [
+					...thinking.map((text) => ({ kind: "thinking" as const, text })),
+					...toolCalls.map((call) => ({ kind: "tool" as const, id: call.id })),
+				] }));
+				for (const call of toolCalls) {
+					frame({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.args });
+					frame({ type: "tool_execution_end", toolCallId: call.id, result: { content: [] }, isError: false });
+					history.push(item({ id: `result-${call.id}`, kind: "tool_result", toolResult: {
+						toolCallId: call.id, toolName: call.name, text: "ok", isError: false, details: null,
+					} }));
+				}
+			}
+		});
+		const checkWindow = () => {
+			const group = screen.getByRole("button", { name: /已浏览 7 个文件/ });
+			if (group.getAttribute("aria-expanded") !== "true") fireEvent.click(group);
+			expect(screen.getByText("16:27:41")).toBeTruthy();
+			expect(screen.queryByText(failure)).toBeNull();
+			expect(screen.queryByText("16:14:23")).toBeNull();
+			fireEvent.click(screen.getByText("展开更早 69 步"));
+			expect(screen.queryByText(failure)).toBeNull();
+			fireEvent.click(screen.getByText("展开更早 19 步"));
+			const earlier = screen.getByText(failure);
+			expect(screen.getByText("16:13:31")).toBeTruthy();
+			expect(screen.getByText("16:14:23")).toBeTruthy();
+			expect(earlier.compareDocumentPosition(screen.getByText("16:27:41")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		};
+		checkWindow();
+		act(() => store.appendItems(sid, history, 95));
+		expect(container.querySelector("#msg-live")?.textContent ?? "").not.toContain(failure);
+		checkWindow();
+		act(() => {
+			frame({ type: "agent_end" });
+			store.appendItems(sid, [item({ id: "answer", kind: "assistant", text: "Checks complete", stopReason: "stop" })], 96);
+		});
+		expect(screen.getByText("Checks complete")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: /已处理/ }));
+		checkWindow();
+	});
+
+	it("never replays a failure in a later disclosure separated by interim prose", () => {
+		const sid = "split-failure";
+		const errorMessage = "rejected before interim update";
+		useLive.getState().setItems(sid, [
+			item({ id: "u", kind: "user", text: "go" }),
+			item({ id: "old", kind: "assistant", stopReason: "error", errorMessage }),
+			item({ id: "update", kind: "assistant", text: "Resuming work" }),
+			...persisted().slice(1),
+			item({ id: "done", kind: "assistant", text: "Completed" }),
+		], 6);
+		mount(sid);
+		const groups = screen.getAllByRole("button", { name: /已处理/ });
+		fireEvent.click(groups[1]);
+		expect(screen.queryByText(errorMessage)).toBeNull();
+		fireEvent.click(groups[0]);
+		expect(screen.getByText(errorMessage).compareDocumentPosition(screen.getByText("Resuming work")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	});
+
 	it("does not replay committed prose or request errors below newer tool activity", () => {
 		const SID = "committed-live-requests";
 		const reduce = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: SID, frame });

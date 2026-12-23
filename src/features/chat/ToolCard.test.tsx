@@ -19,7 +19,7 @@ vi.mock("../../lib/events", async (importOriginal) => ({
 
 import { ToolCard, toolActivityLabel } from "./ToolCard";
 import { tNow, useLanguageStore } from "../../stores/language";
-import { getToolDetail } from "../../lib/ipc";
+import { getImageThumbnail, getToolDetail } from "../../lib/ipc";
 
 afterEach(cleanup);
 
@@ -96,6 +96,16 @@ describe("expanded image read results", () => {
 		expect(screen.getByText(tNow("components.imageLoadFailed"))).toBeTruthy();
 		expect(screen.getByText(/Read image file/).textContent).toContain(dimensions);
 		expect(screen.getByRole("button", { name: tNow("tools.file.open") })).toBeTruthy();
+	});
+
+	it("retains raw details when a missing thumbnail's result is refreshed with the same image", async () => {
+		vi.mocked(getImageThumbnail).mockRejectedValueOnce(new Error("source no longer exists"));
+		const view = render(<ToolCard {...props} images={[image]} />);
+		await screen.findByText(tNow("components.imageLoadFailed"));
+		expect(screen.getByText(/Read image file/).textContent).toContain(dimensions);
+		view.rerender(<ToolCard {...props} images={[{ ...image }]} />);
+		expect(screen.getByText(tNow("components.imageLoadFailed"))).toBeTruthy();
+		expect(screen.getByText(/Read image file/).textContent).toContain(dimensions);
 	});
 
 	it("keeps prose and diagnostics mixed with image metadata", async () => {

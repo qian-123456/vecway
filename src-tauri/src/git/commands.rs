@@ -1200,6 +1200,17 @@ pub fn parse_commit_draft(reply: &str) -> Result<String, String> {
     })
 }
 
+pub(super) fn commit_failure(out: &super::cmd::Output) -> String {
+    let stdout = out.text();
+    let stdout = stdout.trim();
+    let stderr = out.stderr.trim();
+    match (stderr.is_empty(), stdout.is_empty()) {
+        (true, false) => stdout.to_owned(),
+        (false, false) => format!("{stderr}\n{stdout}"),
+        _ => out.err_msg(),
+    }
+}
+
 /// Save every uncommitted change (new files included) as one commit.
 pub(crate) async fn commit_all_for_cwd(cwd: String, message: String) -> Result<String, String> {
     blocking(move || {
@@ -1212,8 +1223,14 @@ pub(crate) async fn commit_all_for_cwd(cwd: String, message: String) -> Result<S
         // index with only the paths Git could read.
         super::cmd::git_ok(&dir, &["add", "--no-ignore-errors", "-A"])
             .map_err(|e| format!("git add 失败: {e}"))?;
-        super::cmd::git_ok(&dir, &["commit", "-m", msg])
-            .map_err(|e| format!("git commit 失败: {e}"))
+        // Git (and commit hooks) can explain rejection on stdout, even with no stderr.
+        let out = super::cmd::git(&dir, &["commit", "-m", msg])
+            .map_err(|e| format!("git commit 失败: {e}"))?;
+        if out.ok() {
+            Ok(out.text())
+        } else {
+            Err(format!("git commit 失败: {}", commit_failure(&out)))
+        }
     })
     .await
 }

@@ -65,13 +65,26 @@ impl Drop for JobBridge {
     }
 }
 
+// Polls that race detachment quiesce until the next process start. An explicit
+// stop is a user action and must still explain why it could not complete.
+fn inactive_session(stop: bool) -> Result<Value, String> {
+    if stop {
+        Err("session is not live".into())
+    } else {
+        Ok(Value::Bool(false))
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn rpc_session_jobs(
     session_id: String,
     revision: Option<String>,
     stop: Option<StopJob>,
 ) -> Result<Value, String> {
-    let handle = super::get_handle(&session_id).ok_or("session is not live")?;
+    let stopping_job = stop.is_some();
+    let Some(handle) = super::get_handle(&session_id) else {
+        return inactive_session(stopping_job);
+    };
     let Some(bridge) = handle.jobs.as_ref() else {
         return if stop.is_none() {
             Ok(Value::Bool(false))
@@ -88,11 +101,25 @@ pub(crate) async fn rpc_session_jobs(
     } else {
         None
     };
-    if !handle.is_usable() || handle.session_id.read().as_str() != session_id {
-        return Err("session is not live".into());
+    let is_current = || {
+        super::get_handle(&session_id)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &handle))
+            && handle.session_id.read().as_str() == session_id
+    };
+    let mut shutdown = handle.shutdown.subscribe();
+    if !is_current() {
+        return inactive_session(stopping_job);
     }
     let request = json!({"sessionId": session_id, "revision": revision, "stop": stop});
-    let reply = match tokio::time::timeout(Duration::from_secs(2), bridge.request(request)).await {
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|closed| *closed) => return inactive_session(stopping_job),
+        result = tokio::time::timeout(Duration::from_secs(2), bridge.request(request)) => result,
+    };
+    if !is_current() {
+        return inactive_session(stopping_job);
+    }
+    let reply = match result {
         Ok(Ok(reply)) => reply,
         // Legacy hosts cannot expose snapshots. Don't keep retrying a missing
         // endpoint or report an error every time the user looks at the chat.
@@ -108,9 +135,6 @@ pub(crate) async fn rpc_session_jobs(
         Ok(Err(_)) => return Err("job bridge unavailable".into()),
         Err(_) => return Err("job request timed out".into()),
     };
-    if !handle.is_usable() || handle.session_id.read().as_str() != session_id {
-        return Err("session is not live".into());
-    }
     if stop.is_some() && reply == false {
         return Err("job is no longer running in this session".into());
     }
@@ -119,10 +143,54 @@ pub(crate) async fn rpc_session_jobs(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::{process::mark_shutting_down_and_detach, registry, SessionHandle};
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::UnixListener;
+
+    #[tokio::test]
+    async fn detaching_quiesces_polls_without_suppressing_stop_errors() {
+        let session_id = format!("jobs-detaching-{}", Uuid::new_v4());
+        let bridge = JobBridge::prepare(&mut Command::new("omp")).unwrap();
+        let listener = UnixListener::bind(&bridge.path).unwrap();
+        let handle = Arc::new(SessionHandle {
+            jobs: Some(bridge),
+            ..SessionHandle::for_test()
+        });
+        *handle.session_id.write() = session_id.clone();
+        registry()
+            .write()
+            .insert(session_id.clone(), handle.clone());
+
+        let detach_during_request = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(stream);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            mark_shutting_down_and_detach(&handle);
+            // Hold the incomplete reply open until the caller returns.
+            socket
+        };
+        let (poll, _socket) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                rpc_session_jobs(session_id.clone(), None, None),
+                detach_during_request,
+            )
+        })
+        .await
+        .expect("detaching should cancel the pending read without waiting for the socket");
+        assert_eq!(poll.unwrap(), Value::Bool(false));
+        let poll = rpc_session_jobs(session_id.clone(), None, None).await;
+        assert_eq!(poll.unwrap(), Value::Bool(false));
+        let stop = StopJob {
+            id: "build".into(),
+            started_at: 100,
+        };
+        let error = rpc_session_jobs(session_id, None, Some(stop)).await;
+        assert_eq!(error.unwrap_err(), "session is not live");
+    }
 
     #[tokio::test]
     async fn requests_are_bound_to_the_spawned_process_and_do_not_leave_socket_files() {

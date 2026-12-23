@@ -38,7 +38,7 @@ import { MermaidBlock } from "../features/chat/MermaidBlock";
 import { healStreamingMarkdown, maskMathAmbiguousSpans, splitStableBlocks } from "../features/chat/streamingMarkdown";
 import { useRevealText } from "../features/chat/useRevealText";
 import { tNow, useT } from "../stores/language";
-import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
+import { useImageThumbnail } from "../features/chat/useImageThumbnail";
 import { ImagePreviewModal } from "./ImagePreviewModal";
 import { chatLinkKind, MarkdownLinkMenu, type ChatLinkTarget } from "./MarkdownLinkMenu";
 
@@ -547,7 +547,8 @@ function MarkdownImage({ src, alt, chatLink }: React.ImgHTMLAttributes<HTMLImage
 			</button>
 		);
 	}
-	if (failedSrc === src || (localPath && thumbnail === "")) {
+	const resolved = remote || inlineData ? src : localPath && !useThumbnail ? convertFileSrc(localPath) : thumbnail;
+	if ((resolved && failedSrc === resolved) || (localPath && thumbnail === "")) {
 		// Unloadable (outside the asset scope, missing, offline): keep the path reachable.
 		const open = async (e: React.MouseEvent<HTMLButtonElement>) => {
 			if (chatLink && e.ctrlKey) return;
@@ -567,13 +568,12 @@ function MarkdownImage({ src, alt, chatLink }: React.ImgHTMLAttributes<HTMLImage
 				title={inlineData ? alt : src}
 				className="my-1 inline-flex max-w-full items-start gap-1.5 rounded-full border border-[var(--line)] bg-[var(--well-bg)] px-3 py-1 text-left text-[12px] text-[var(--link)] transition-colors hover:bg-[var(--ghost-hover)]"
 			>
-				<span className="shrink-0">{t("components.image")}</span>
+				<span className="shrink-0">{t("components.imageLoadFailed")}</span>
 				<span className="min-w-0 break-all">{alt || (inlineData ? t("components.cannotDisplay") : src)}</span>
 			</button>
 		);
 	}
 	if (localPath && useThumbnail && thumbnail === undefined) return null;
-	const resolved = remote || inlineData ? src : localPath && !useThumbnail ? convertFileSrc(localPath) : thumbnail;
 	const image = (
 		<img
 			src={resolved || undefined}
@@ -582,7 +582,7 @@ function MarkdownImage({ src, alt, chatLink }: React.ImgHTMLAttributes<HTMLImage
 			decoding="async"
 			draggable={false}
 			referrerPolicy={remote ? "no-referrer" : undefined}
-			onError={() => setFailedSrc(src)}
+			onError={() => setFailedSrc(resolved ?? null)}
 			className="max-h-80 max-w-full rounded-xl border border-[var(--line)] object-contain"
 		/>
 	);

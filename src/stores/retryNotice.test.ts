@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { emptySessionLive, useLive } from "./live";
-import type { RetryNotice } from "./retryNotice";
+import { type RetryNotice, retryNoticeFromFrame } from "./retryNotice";
 
 const SID = "s1";
 const frame = (f: Record<string, unknown>) =>
@@ -9,11 +9,20 @@ const notices = () => useLive.getState().sessions[SID].retryNotices ?? [];
 
 beforeEach(() => useLive.setState({ sessions: {} }));
 
+it("preserves diagnostic text past the old limit and removes only OMP dump lines", () => {
+	const context = "The provider rejected another request option. ".repeat(60).trim();
+	const detail = "Use the Responses API for gpt-6.3-astra.";
+	const error = `${context}\nraw-http-request-save-failed=permission denied\n${detail}`;
+	const notice = retryNoticeFromFrame({ type: "auto_retry_end", success: false, finalError: error });
+	expect(notice?.text).toContain(context);
+	expect(notice?.text).toContain(detail);
+	expect(notice?.text).not.toContain("raw-http-request-save-failed");
+});
+
 
 describe("live reducer retry notices", () => {
 	it("moves fallback recovery out of the live tail while preserving its history and undo metadata", () => {
-		frame({ type: "auto_retry_start", attempt: 1 });
-		frame({ type: "retry_fallback_applied", from: "a/x", to: "b/y" });
+		frame({ type: "retry_fallback_applied", from: "a/x", to: "b/y", reason: "Request failed: provider rejected it" });
 		frame({ type: "retry_fallback_succeeded", model: "b/y" });
 		expect(notices()).toEqual([]);
 		const episode = useLive.getState().sessions[SID].retryHistory?.[0];
@@ -25,6 +34,7 @@ describe("live reducer retry notices", () => {
 		frame({ type: "auto_retry_start", attempt: 1, errorMessage: "x".repeat(300) });
 		frame({ type: "retry_fallback_applied", from: "a/x", to: "b/y" });
 		frame({ type: "retry_fallback_succeeded", model: "b/y" });
+		frame({ type: "auto_retry_end", success: true, attempt: 1 });
 		frame({ type: "agent_end", timestamp: 1000 });
 		expect(notices()).toHaveLength(0);
 		const hist = useLive.getState().sessions[SID].retryHistory ?? [];

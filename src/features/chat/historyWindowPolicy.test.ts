@@ -100,6 +100,15 @@ function makeTurnRows(turnCount: number, rowHeight: number, splitIndex?: number)
 }
 
 describe("historyWindowPolicy", () => {
+	it.each([
+		{ scrollTop: 29000, following: true, first: 6, last: 7 },
+		{ scrollTop: 100, following: false, first: 23, last: 24 },
+	])("does not trim the visible turn when estimated positions are stale at $scrollTop", ({ scrollTop, following, first, last }) => {
+		const input = { ...makeTurnRows(30, 1000), scrollTop, clientHeight: 800, following };
+		expect(planWindowTrim(input)?.side).toBe(following ? "top" : "bottom");
+		expect(planWindowTrim({ ...input, visibleRows: { first, last } })).toBeNull();
+	});
+
 	it("computes adaptive preload row counts clamped to bounds", () => {
 		// Dense prose: ~2 items per screen -> 5 screens = 10 -> clamped up to PRELOAD_MIN_ROWS
 		expect(

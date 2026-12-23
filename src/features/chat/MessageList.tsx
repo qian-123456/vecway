@@ -87,7 +87,7 @@ import {
 	ExecutionDisclosure,
 	TurnSteps,
 	type StepShape,
-	type TurnStatsPlan,
+	stepStats,
 	USER_BUBBLE_CLASS,
 	UserMessageBubble,
 	LiveWaitingRow,
@@ -119,6 +119,7 @@ import {
 	liveAnswerCandidate,
 	noticeLabel,
 	noticeSummary,
+	requestAnchors,
 	splitAroundSteers,
 	splitInterimProseBySteer,
 	splitInterimProseSlices,
@@ -1159,24 +1160,17 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	// One model request per assistant message in the turn; the answer's own
 	// request renders under the answer body instead of inside the steps.
 	const requests = useMemo(() => {
-		const out: TurnStatsPlan["requests"] = [];
-		const push = (item: TranscriptItem | null | undefined) => {
-			const stat = item ? requestStatFromItem(item) : null;
-			if (!stat || !item) return;
-			out.push({
-				id: item.id,
-				stat,
-				toolCallIds: (item.toolCalls ?? []).map((c) => c.id),
-			});
-		};
-		for (const item of turnRequestItems(block.turn.intermediateSteps, block.turn.answerItem)) push(item);
+		const out: { id: string; stat: RequestStat }[] = [];
+		for (const item of turnRequestItems(block.turn.intermediateSteps, block.turn.answerItem)) {
+			const stat = requestStatFromItem(item);
+			if (stat) out.push({ id: item.id, stat });
+		}
 		return out;
 	}, [block.turn.intermediateSteps, block.turn.answerItem]);
 	const answerRequestId = block.turn.answerItem?.id;
-	const statsPlan = useMemo<TurnStatsPlan | undefined>(
-		() =>
-			requests.length > 0 ? { requests, answerRequestId } : undefined,
-		[requests, answerRequestId],
+	const statsRows = useMemo(
+		() => statsForSteps(block.turn.intermediateSteps, requests, answerRequestId),
+		[block.turn.intermediateSteps, requests, answerRequestId],
 	);
 	const turnStats = useMemo<RequestStat[]>(
 		() => requests.map((r) => r.stat),
@@ -1228,19 +1222,13 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 	);
 	const answerIsError = block.answerItem?.stopReason === "error";
 	const terminalErrorReason = useMemo(() => {
-		if (answerIsError && block.answerItem) {
-			return (
-				block.answerItem.errorMessage?.trim() ||
-				block.answerItem.text?.trim() ||
-				t("chatView.stats.fallbackError")
-			);
-		}
+		if (answerIsError && block.answerItem) return answerStat?.error ?? t("chatView.stats.fallbackError");
 		if (!block.answerItem && isTurnSettled) {
 			const tailReq = requests[requests.length - 1];
 			if (tailReq?.stat.error) return tailReq.stat.error;
 		}
 		return null;
-	}, [answerIsError, block.answerItem, isTurnSettled, requests, t]);
+	}, [answerIsError, block.answerItem, answerStat, isTurnSettled, requests, t]);
 	const turnErrorKey =
 		block.answerItem?.id ?? requests[requests.length - 1]?.id ?? block.turn.id;
 	const errorDismissed = useDismissedTurnErrors(
@@ -1382,7 +1370,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 								forceExpanded={hasHighlightedStep || forceOpenSteps ? true : null}
 								toolResultsByCallId={toolResultsByCallId}
 								highlightedStepId={hasHighlightedStep ? highlightedId : null}
-								statsPlan={statsPlan}
+								statsRows={statsRows}
 								turnStats={isFirst ? effectiveTurnStats : undefined}
 							/>
 						)}
@@ -1400,6 +1388,7 @@ const TurnBlockRow = React.memo(function TurnBlockRow({
 									className="py-1 text-[length:var(--chat-font-size)] text-[var(--text)]"
 								>
 									{brief ? <ClampedProse>{body}</ClampedProse> : body}
+									{stepStats(statsRows, step.id)}
 								</div>
 							);
 						})}
@@ -1710,6 +1699,24 @@ function ContextOverflowHint({ modelRef }: { modelRef: string | null | undefined
 type LivePseudoStep = StepShape;
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
+/** Resolve once across all segments. A hidden owner is not a missing row:
+ * only painting that step may paint the associated request line. */
+function statsForSteps(
+	steps: StepShape[],
+	requests: readonly { id: string; stat: RequestStat }[],
+	answerId?: string,
+) {
+	if (!requests.length || !steps.length) return undefined;
+	const anchors = requestAnchors(steps);
+	const rows = new Map<string, RequestStat>();
+	for (const request of requests) {
+		if (request.id === answerId) continue;
+		const anchor = anchors.get(request.id);
+		if (anchor) rows.set(anchor, request.stat);
+	}
+	return rows;
+}
+
 function makeLiveToolStep(
 	id: string,
 	args: unknown,
@@ -1817,16 +1824,6 @@ const StreamingRow = React.memo(function StreamingRow({
 		}
 		return { requestOfCall, requestById };
 	}, [liveRequests]);
-	const statsPlan = useMemo<TurnStatsPlan>(
-		() => ({
-			requests: liveRequests.map((r) => ({
-				id: r.id,
-				stat: r.stat,
-				toolCallIds: r.toolCallIds,
-			})),
-		}),
-		[liveRequests],
-	);
 	// Use the same clock as the persisted disclosure, including a steer
 	// which has already moved to the transcript.
 	const [mountedAt] = useState(() => Date.now());
@@ -2034,17 +2031,13 @@ const StreamingRow = React.memo(function StreamingRow({
 	// Coverage changes when a request finishes or history advances, not when
 	// another token arrives. Preserve request indices and steer anchors.
 	const coverage = useMemo(() => {
-		const plan = liveRequests.length > 0 ? statsPlan : undefined;
-		if (!persistedCallIds.size && !persistedRequestTimes.size) return { plan, covered: EMPTY_STRING_SET };
+		if (!persistedCallIds.size && !persistedRequestTimes.size) return { requests: liveRequests, covered: EMPTY_STRING_SET };
 		const uncovered = uncoveredLiveRequests(liveRequests, persistedCallIds, persistedRequestTimes);
-		if (uncovered.length === liveRequests.length) return { plan, covered: EMPTY_STRING_SET };
+		if (uncovered.length === liveRequests.length) return { requests: liveRequests, covered: EMPTY_STRING_SET };
 		const covered = new Set(requestById.keys());
 		for (const req of uncovered) covered.delete(req.id);
-		return {
-			plan: plan && { requests: plan.requests.filter((r) => !covered.has(r.id)) },
-			covered,
-		};
-	}, [statsPlan, persistedCallIds, persistedRequestTimes, liveRequests, requestById]);
+		return { requests: uncovered, covered };
+	}, [persistedCallIds, persistedRequestTimes, liveRequests, requestById]);
 	const filterCommitted = useCallback((rows: LivePseudoStep[]) => {
 		if (!coverage.covered.size && !persistedCallIds.size) return rows;
 		return rows.filter((s) => {
@@ -2088,7 +2081,7 @@ const StreamingRow = React.memo(function StreamingRow({
 		return filterCommitted(out);
 	}, [completedPrefix, tailSteps, pendingSteers, visiblePrefix, filterCommitted]);
 
-	const liveVisible = useMemo(() => ({ visibleSteps: steps, visiblePlan: coverage.plan }), [steps, coverage.plan]);
+	const liveVisible = useMemo(() => ({ visibleSteps: steps, requests: coverage.requests }), [steps, coverage.requests]);
 	useLayoutEffect(() => {
 		if (holding) return;
 		const evidence: LiveHandoffEvidence = [];
@@ -2120,8 +2113,8 @@ const StreamingRow = React.memo(function StreamingRow({
 	// repeat committed steps before the committed block replaces it.
 	const frozenRef = useRef(liveVisible);
 	if (!holding) frozenRef.current = liveVisible;
-	const { visibleSteps, visiblePlan } = holding ? frozenRef.current : liveVisible;
-	const liveTurnStats = useMemo(() => visiblePlan?.requests.map((r) => r.stat), [visiblePlan]);
+	const { visibleSteps, requests } = holding ? frozenRef.current : liveVisible;
+	const liveTurnStats = useMemo(() => requests.map((r) => r.stat), [requests]);
 	const frozenToolsRef = useRef(liveTools);
 	if (!holding) frozenToolsRef.current = liveTools;
 	const effectiveLiveTools = holding ? frozenToolsRef.current : liveTools;
@@ -2132,7 +2125,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	const reserveAnswerFooter = answer !== null && !selecting && !isForkDraftId(sessionId);
 	const candidateRequestId = answer?.kind === "text" ? answer.requestId : undefined;
 	const candidateStat = candidateRequestId
-		? visiblePlan?.requests.find((r) => r.id === candidateRequestId)?.stat
+		? requests.find((r) => r.id === candidateRequestId)?.stat
 		: undefined;
 	const answerStreaming = useValueFrozenWhileAnnotating(!holding && answer?.kind === "text" && Boolean(answer.streaming));
 	const folded = useValueFrozenWhileAnnotating(answer !== null);
@@ -2143,10 +2136,9 @@ const StreamingRow = React.memo(function StreamingRow({
 		() => answer ? visibleSteps.slice(0, -1) : visibleSteps,
 		[visibleSteps, answer],
 	);
-	const stepsPlan = useMemo<TurnStatsPlan | undefined>(
-		() =>
-			visiblePlan && candidateRequestId ? { ...visiblePlan, answerRequestId: candidateRequestId } : visiblePlan,
-		[visiblePlan, candidateRequestId],
+	const statsRows = useMemo(
+		() => statsForSteps(activity, requests, candidateRequestId),
+		[activity, requests, candidateRequestId],
 	);
 	// Until the run ends, its trailing prose can still become interim prose.
 	const heldAnswerSteps = useMemo(() => {
@@ -2202,7 +2194,7 @@ const StreamingRow = React.memo(function StreamingRow({
 						startedAt={startedAt}
 						durationMs={hasClock ? segmentDuration(startedAt, endedAt) : undefined}
 						toolResultsByCallId={toolResultsByCallId}
-						statsPlan={stepsPlan}
+						statsRows={statsRows}
 						turnStats={firstStretch && hasClock ? liveTurnStats : undefined}
 					/>,
 				);
@@ -2214,7 +2206,7 @@ const StreamingRow = React.memo(function StreamingRow({
 						sessionId={sessionId}
 						steps={steps}
 						toolResultsByCallId={toolResultsByCallId}
-						statsPlan={stepsPlan}
+						statsRows={statsRows}
 					/>,
 				);
 			}
@@ -2223,6 +2215,7 @@ const StreamingRow = React.memo(function StreamingRow({
 				nodes.push(
 					<div key={step.id} id={`msg-${step.id}`} className="py-1 text-[length:var(--chat-font-size)] text-[var(--text)]">
 						<Markdown text={stripImageMarkers(step.text)} sessionId={sessionId} />
+						{stepStats(statsRows, step.id)}
 					</div>,
 				);
 			}
@@ -2400,6 +2393,7 @@ export function MessageList({
 		viewportOffset: number;
 		visualTop: number | null;
 		mode: "prepend" | "top-trim";
+		itemCount: number;
 	} | null>(null);
 	const pendingDomSnapRef = useRef<{
 		sessionId: string;
@@ -2899,6 +2893,9 @@ export function MessageList({
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		paddingStart: olderHistoryHeight,
+		// A measured row changes the spacer sizes. Do not feed that layout
+		// change back into the same ResizeObserver delivery in WebKit.
+		useAnimationFrameWithResizeObserver: true,
 		getScrollElement: () => scrollRef.current,
 		estimateSize: (index) => estimateBlockHeight(rows[index]),
 		measureElement: (node, entry, instance) => {
@@ -3174,6 +3171,7 @@ export function MessageList({
 				viewportOffset,
 				visualTop,
 				mode,
+				itemCount: live.items.length,
 			};
 		},
 		[scrollRef, sessionId],
@@ -3405,7 +3403,24 @@ export function MessageList({
 			const curRows = rowsRef.current;
 			const curItems = rawItemsRef.current;
 			const cache = v.measurementsCache;
-			if (curRows.length < 3 || cache.length < curRows.length) return;
+			const viewportHeight = el.clientHeight;
+			if (curRows.length < 3 || cache.length < curRows.length || viewportHeight <= 0 ||
+				live.items !== curItems || v.getTotalSize() <= TRIM_TRIGGER_TOTAL_SCREENS * viewportHeight) return;
+			// After handoff a large frame can still be resizing, and the estimated
+			// cut can run right through the mounted passage. Wait for measurements
+			// instead of asking the anchor restorer to find a discarded turn.
+			const viewport = el.getBoundingClientRect();
+			let first = -1;
+			let last = -1;
+			for (const node of listBoxRef.current?.querySelectorAll<HTMLElement>(":scope > [data-row-key]") ?? []) {
+				const rect = node.getBoundingClientRect();
+				if (rect.height <= 0 || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+				const index = Number(node.dataset.index);
+				if (curRows[index]?.id !== node.dataset.rowKey) return;
+				if (first < 0) first = index;
+				last = index;
+			}
+			if (first < 0) return;
 			// The virtualizer already owns the spans. Only a stale trailing
 			// range needs slicing; never clone every row on an idle scroll.
 			const plan = planWindowTrim({
@@ -3413,7 +3428,8 @@ export function MessageList({
 				rowSpans: cache.length === curRows.length ? cache : cache.slice(0, curRows.length),
 				totalHeightPx: v.getTotalSize(),
 				scrollTop: el.scrollTop,
-				clientHeight: el.clientHeight || DEFAULT_VIEWPORT_PX,
+				clientHeight: viewportHeight,
+				visibleRows: { first, last },
 				following: shouldFollow(followRef.current),
 				rawItems: curItems,
 			});
@@ -4465,11 +4481,17 @@ export function MessageList({
 
 		if (el && !restoreSnap && !restoredPrepend && !isHandoffCommit && before === el.scrollTop) retainReading(el);
 		// WebKit may have clamped scrollTop before this effect ran.
-		const previousTop = restoredPrepend && prepend?.sessionId === sessionId ? prepend.scrollTop : before;
-		if (el && Math.abs(el.scrollTop - previousTop) >= 1) {
-			recordReadingChange(sessionId, restoredPrepend ? "history" : isHandoffCommit ? "stream" :
+		const windowChange = !holding && prepend?.sessionId === sessionId && prepend.version === prependVersion
+			? prepend : null;
+		const previousTop = windowChange?.scrollTop ?? before;
+		if (el && (windowChange || Math.abs(el.scrollTop - previousTop) >= 1)) {
+			recordReadingChange(sessionId, windowChange || restoredPrepend ? "history" : isHandoffCommit ? "stream" :
 				restoreSnap ? "restore" : shouldFollow(followRef.current) ? "follow" : "layout",
-				previousTop, el.scrollTop, shouldFollow(followRef.current));
+				previousTop, el.scrollTop, shouldFollow(followRef.current), windowChange ? {
+					windowChange: windowChange.version === 0 ? "full-read" : windowChange.mode,
+					anchorKept: restoredPrepend && !awaitingPrependMount,
+					removedRows: Math.max(0, windowChange.itemCount - rawItems.length),
+				} : undefined);
 		}
 		if (liveVisible) {
 			captureLiveViewport();

@@ -182,6 +182,58 @@ describe("mergeAgents failure + context", () => {
 		expect(rows[0].sharedContext).toBe("C");
 	});
 
+	it("does not leave an extra pending argument when omp prefixes a failed child's id", () => {
+		const { rows } = mergeAgents({
+			args: { tasks: [{ name: "Explore", task: "scan" }] }, toolCallId: "t1",
+			details: { results: [{ index: 0, id: "0-Explore", exitCode: 1, error: "denied" }] } as never,
+			fileList: [summary("0-Explore", "scan", "failed")],
+		});
+		expect(rows).toMatchObject([{ id: "0-Explore", status: "failed", error: "denied", task: "scan" }]);
+	});
+
+	it("keeps aborts and runner errors even with output, a completed file and stale progress", () => {
+		const { rows } = mergeAgents({
+			args, toolCallId: "t1", callStatus: "done",
+			details: {
+				results: [
+					{ id: "A", exitCode: 0, error: "patch not applied", output: "partial" },
+					{ id: "B", exitCode: 1, aborted: true, abortReason: "time limit" },
+					{ id: "C", exitCode: 1, stderr: "400 invalid_prompt\nraw-http-request=/private/log.json" },
+				],
+			} as never,
+			fileList: [summary("A", "do a"), summary("B", "do b")],
+			liveSubagents: {
+				A: { status: "completed", label: "A", parentToolCallId: "t1", progress: { status: "completed" } as never },
+			},
+		});
+		expect(rows[0]).toMatchObject({ status: "failed", error: "patch not applied", output: "partial" });
+		expect(rows[1]).toMatchObject({ status: "aborted", abortReason: "time limit" });
+		expect(rows[2]).toMatchObject({ status: "failed", error: "400 invalid_prompt" });
+	});
+
+	it("resolves the latest run rather than a stale success or a past failure", () => {
+		const endedAt = "2026-01-01T00:00:10Z";
+		const run = { startedAt: "2026-01-01T00:00:05Z", endedAt };
+		const input = {
+			args: { tasks: [{ id: "A", task: "do a" }] }, toolCallId: "t1",
+			details: { results: [{ id: "A", exitCode: 0 }] } as never,
+			fileList: [{ ...summary("A", "do a", "failed"), endedAt, runSegments: [run] }],
+		};
+		const lastUpdate = Date.parse(endedAt);
+		const frame = { status: "completed" as const, label: "A", parentToolCallId: "t1", lastUpdate };
+		expect(mergeAgents({ ...input, liveSubagents: { A: frame } }).rows[0].status).toBe("failed");
+		const reopened = { ...frame, status: "running" as const, lastUpdate: lastUpdate + 1 };
+		expect(mergeAgents({ ...input, liveSubagents: { A: reopened } }).rows[0].status).toBe("running");
+		const recovered = mergeAgents({
+			...input,
+			callEndedAt: Date.parse(run.startedAt) - 1,
+			details: { results: [{ id: "A", error: "previous failure" }] } as never,
+			fileList: [{ ...summary("A", "do a"), endedAt, runSegments: [run] }],
+		});
+		expect(recovered.rows[0].status).toBe("completed");
+		expect(recovered.rows[0].error).toBeUndefined();
+	});
+
 	it("live completed beats stale disk running", () => {
 		const { rows } = mergeAgents({
 			args,

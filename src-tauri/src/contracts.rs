@@ -740,6 +740,9 @@ pub struct SubagentTranscript {
     /// Absolute path of `<id>.jsonl`.
     pub file: String,
     pub summary: SubagentSummary,
+    /// Latest failed/aborted run's reason, without the provider's HTTP dump path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
     /// `session_init` entry, when the file carries one.
     pub system_prompt: Option<String>,
     /// First user message verbatim (the spawned assignment).
@@ -2545,6 +2548,10 @@ pub enum DiagnosticCode {
     IoOther,
     CwdMissing,
     SessionHeld,
+    GitStageFailed,
+    GitCommitFailed,
+    ImageDecodeFailed,
+    ImageEncodeFailed,
     UnexpectedError,
     JsError,
     PromiseRejection,
@@ -2567,6 +2574,14 @@ pub enum DiagnosticExitIntent {
     Stop,
     Restart,
     Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReadingWindowChange {
+    Prepend,
+    TopTrim,
+    FullRead,
 }
 
 /// Optional, whitelisted context; bounded strings are validated at ingestion.
@@ -2642,6 +2657,10 @@ pub struct FrontendDiagnosticInput {
     pub after: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_change: Option<ReadingWindowChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_kept: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alive: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

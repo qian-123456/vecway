@@ -46,6 +46,16 @@ describe("block height estimates", () => {
 		expect(estimateTextHeight(code)).toBeGreaterThan(estimateTextHeight(prose));
 	});
 
+	it.each(["```visualize wide", "~~~visualize"])("estimates the rendered frame rather than hundreds of HTML lines: %s", (opening) => {
+		const frame = (n: number) => `${opening}\n${"<div>content</div>\n".repeat(n)}${opening.slice(0, 3)}`;
+		const long = estimateTextHeight(frame(439));
+		expect(long).toBe(estimateTextHeight(frame(1)));
+		expect(long).toBeGreaterThanOrEqual(240);
+		expect(long).toBeLessThan(400);
+		expect(estimateTextHeight(`${frame(439)}\n\nAfter the diagram`)).toBeGreaterThan(long);
+		expect(estimateTextHeight(`\`\`\`\`md\n${frame(439)}\n\`\`\`\``)).toBeGreaterThan(8000);
+	});
+
 	it("tool steps add the collapsed-disclosure row", () => {
 		expect(estimateBlockHeight(turn("ok", 3))).toBeGreaterThan(
 			estimateBlockHeight(turn("ok", 0)),

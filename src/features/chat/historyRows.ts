@@ -29,6 +29,7 @@ import {
 	type TurnBlock,
 	type TurnStep,
 } from "./turnGrouping";
+import { FENCE_LINE_RE } from "./visualize/frame";
 
 /** Estimated height a part may reach before the next piece opens a new part. */
 export const PART_TARGET_PX = 700;
@@ -44,7 +45,6 @@ type Piece =
 
 /** Blocks that make top-level splitting unsafe (cross-paragraph syntax). */
 const NO_SPLIT_RE = /^\s{0,3}\[[^\]]+\]:\s|<\/?(?:details|summary|div|table|pre|blockquote)\b/im;
-const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})/;
 /** A line that may continue a list / quote across a blank line. */
 const CONTINUES_BLOCK_RE = /^(\s|[-*+]\s|\d+[.)]\s|>)/;
 

@@ -57,7 +57,11 @@ const ROLE_TINT = {
 	other: "bg-[var(--ghost-hover)] text-[var(--text-60)]",
 } as const;
 
-// Collapsed summary intentionally shows active running/queued segments while live and total count once finished.
+function FailureBadge({ count }: { count: number }) {
+	return count > 0 && <span className={clsx("inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium tabular-nums", TINT.failed)}>✕ {count}</span>;
+}
+
+// Active work and failures stay visible; successful work is summarized in the progress.
 function SummaryBadge({
 	counts,
 	showProgress = true,
@@ -85,6 +89,7 @@ function SummaryBadge({
 					</span>
 				)}
 				{showProgress && <span className="text-[11px] tabular-nums text-[var(--text-40)]">{s.progress}</span>}
+				<FailureBadge count={counts.failed} />
 			</>
 		);
 	}
@@ -99,7 +104,7 @@ function SummaryBadge({
 	return (
 		<>
 			<span className={clsx(seg, TINT.done)}>✓ {s.done}</span>
-			<span className={clsx(seg, TINT.failed)}>✕ {s.failed}</span>
+			<FailureBadge count={s.failed} />
 		</>
 	);
 }
@@ -467,6 +472,7 @@ export function TopCapsule() {
 									{labels[tab]} <span className="text-[11px] font-normal tabular-nums">{values[tab]}</span>
 								</button>
 							))}
+							{(tabs.length > 1 || active === "jobs") && <FailureBadge count={summary.failed} />}
 						</div>
 						<button
 							type="button"

@@ -236,7 +236,7 @@ describe("turnGrouping", () => {
 		expect(turn.intermediateSteps.map((s) => s.kind)).toEqual(["thinking", "tool"]);
 		expect(turn.intermediateSteps[0].id).toBe("thinking-a-1");
 		// Anchors a-1 to thinking-a-1 exactly once
-		const anchors = requestAnchors(turn.intermediateSteps, [{ id: "a-1", toolCallIds: [] }]);
+		const anchors = requestAnchors(turn.intermediateSteps);
 		expect(anchors.get("a-1")).toBe("thinking-a-1");
 	});
 
@@ -788,32 +788,29 @@ describe("per-request stats placement", () => {
 	];
 
 	it("hangs a parallel request's line under its LAST row", () => {
-		const anchors = requestAnchors(rows, [
-			{ id: "a1", toolCallIds: ["c1", "c2"] },
-			{ id: "a2", toolCallIds: ["c3"] },
-		]);
+		const anchors = requestAnchors(rows);
 		expect(anchors.get("a1")).toBe("r2");
 		expect(anchors.get("a2")).toBe("r3");
 	});
 
 	it("hangs a request with no tool call under its own thinking row", () => {
-		const anchors = requestAnchors(rows, [{ id: "a3", toolCallIds: [] }]);
+		const anchors = requestAnchors(rows);
 		expect(anchors.get("a3")).toBe("th");
 	});
 
-	it("maps a request with no row at all to null (trailing line)", () => {
-		expect(requestAnchors(rows, [{ id: "zz", toolCallIds: [] }]).get("zz")).toBeNull();
+	it("does not assign a row from a different request", () => {
+		expect(requestAnchors(rows).has("zz")).toBe(false);
 	});
 
-	it("never anchors a request under a failed-request row", () => {
-		const failedRow = { id: "failed-a0", kind: "request-failed", item: makeItem({ id: "a0", kind: "assistant" }) };
-		expect(requestAnchors([failedRow], [{ id: "a0", toolCallIds: [] }]).get("a0")).toBeNull();
+	it("places a live failure on its own row even without a transcript item", () => {
+		const failedRow = { id: "failed-a0", kind: "request-failed", requestId: "a0" };
+		expect(requestAnchors([failedRow]).get("a0")).toBe("failed-a0");
 	});
 
 	it("never anchors to thinking when request already has a failed-request row", () => {
 		const thinkingRow = { id: "th-a0", kind: "thinking", item: makeItem({ id: "a0", kind: "assistant" }) };
 		const failedRow = { id: "failed-a0", kind: "request-failed", item: makeItem({ id: "a0", kind: "assistant" }) };
-		expect(requestAnchors([thinkingRow, failedRow], [{ id: "a0", toolCallIds: [] }]).get("a0")).toBeNull();
+		expect(requestAnchors([thinkingRow, failedRow]).get("a0")).toBe("failed-a0");
 	});
 
 	it("orders request items by first appearance, answer last", () => {

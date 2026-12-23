@@ -324,7 +324,8 @@ pub async fn save_share_image(base64_png: String, path: String) -> Result<(), St
 pub async fn resolve_local_image(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let canonical = tokio::task::spawn_blocking(move || files::validate_local_image(&path))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.detail)?;
     let _ = app.asset_protocol_scope().allow_file(&canonical);
     Ok(canonical.to_string_lossy().into_owned())
 }
@@ -338,15 +339,18 @@ pub async fn get_image_thumbnail(
     max_dim: Option<u32>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        let canonical = files::validate_local_image(&path)?;
+        let canonical = files::validate_local_image(&path)
+            .map_err(files::ImageReadError::diagnostic_message)?;
         let thumbs_dir = crate::paths::data_dir().join("thumbnails");
-        let out = files::get_image_thumbnail_in(&canonical, &thumbs_dir, max_dim)?;
+        let out = files::get_image_thumbnail_in(&canonical, &thumbs_dir, max_dim)
+            .map_err(files::ImageReadError::diagnostic_message)?;
         let scope = app.asset_protocol_scope();
         if std::path::Path::new(&out) == canonical.as_path() {
-            let _ = scope.allow_file(&canonical);
+            scope.allow_file(&canonical)
         } else {
-            let _ = scope.allow_directory(&thumbs_dir, true);
+            scope.allow_directory(&thumbs_dir, true)
         }
+        .map_err(|e| format!("授权图片预览失败：{e}"))?;
         Ok(out)
     })
     .await

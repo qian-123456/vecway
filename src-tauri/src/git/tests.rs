@@ -77,6 +77,24 @@ async fn archive_does_not_stage_a_subset_when_git_add_fails() {
 }
 
 #[test]
+fn archive_reports_commit_failure_from_both_output_streams() {
+    let mut output = cmd::Output {
+        code: Some(1),
+        stdout: b"nothing to commit, working tree clean\n".to_vec(),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        commands::commit_failure(&output),
+        "nothing to commit, working tree clean"
+    );
+    output.stderr = "hint: commit rejected\n".into();
+    assert_eq!(
+        commands::commit_failure(&output),
+        "hint: commit rejected\nnothing to commit, working tree clean"
+    );
+}
+
+#[test]
 fn summary_log_diff_reset() {
     let repo = temp_repo("summary");
     // Unborn branch: summary works, log empty.

@@ -44,6 +44,7 @@ it("removes recovered failures from the live tail but keeps their full details e
 	fallbackTurn();
 	expect(screen.getByText(/自动重试/)).toBeTruthy();
 	r({ type: "retry_fallback_succeeded", model: "m/mimo" });
+	r({ type: "auto_retry_end", success: true, attempt: 1 });
 	expect(screen.queryByText(/自动重试/)).toBeNull();
 	const episode = useLive.getState().sessions[SID].retryHistory![0];
 	render(<RetryEpisodeRow sessionId={SID} episode={episode} />);
@@ -52,6 +53,29 @@ it("removes recovered failures from the live tail but keeps their full details e
 	fireEvent.click(screen.getByRole("button", { name: /本轮重试/ }));
 	expect(screen.getByText(/自动重试/)).toBeTruthy();
 	expect(screen.getByText(/备用模型 m\/mimo 请求成功/)).toBeTruthy();
+});
+
+it("reports fallback success only once OMP confirms the request, retaining the rejection", () => {
+	const refusal = "gpt-6.3-astra is not supported via Chat Completions";
+	const reason = `Request failed: 400 ${refusal}\nraw-http-request=/tmp/raw-request.json`;
+	r({ type: "retry_fallback_applied", from: "g/gpt-6.3-astra", to: "m/mimo", role: "default", reason });
+	const pending = useLive.getState().sessions[SID];
+	const episode = { id: "pending", endedAt: 0, notices: pending.retryNotices! };
+	const { rerender } = render(<RetryEpisodeRow sessionId={SID} episode={episode} />);
+	expect(screen.getByRole("button", { name: "本轮已切换备用模型" })).toBeTruthy();
+	r({ type: "retry_fallback_succeeded", model: "m/mimo", role: "default" });
+	const recovered = useLive.getState().sessions[SID].retryHistory![0];
+	rerender(<RetryEpisodeRow sessionId={SID} episode={{ ...recovered, notices: [
+		{ kind: "retry_end", tone: "error", id: -1, ts: 0, text: "Earlier request failed" },
+		...recovered.notices,
+	] }} />);
+	const chip = screen.getByRole("button", { name: "备用模型 请求成功" });
+	expect(chip.className).toContain("--ok");
+	expect(screen.queryByText(refusal, { exact: false })).toBeNull();
+	fireEvent.click(chip);
+	expect(screen.getByText("Earlier request failed")).toBeTruthy();
+	expect(screen.getByText(refusal, { exact: false })).toBeTruthy();
+	expect(screen.queryByText(/raw-http-request|raw-request.json/)).toBeNull();
 });
 
 

@@ -1,10 +1,11 @@
 import clsx from "clsx";
 import { CheckCircle2, ChevronRight, Circle, CircleDot, CircleSlash, LoaderCircle, XCircle } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
+import { toast } from "../../../lib/toast";
 import { useVisibleSecond } from "../../../lib/visibleClock";
 import { useT } from "../../../stores/language";
 import { formatElapsed } from "./subagentTree";
-import type { SessionJob, SessionJobs } from "./useSessionJobs";
+import type { SessionJobRow, SessionJobs } from "./useSessionJobs";
 import type { PlanPhase } from "./useSessionPlan";
 
 type Plan = readonly PlanPhase[];
@@ -66,11 +67,12 @@ const jobStates = {
 	cancelled: [CircleSlash, "subagents.statusAborted", "text-[var(--text-40)]"],
 } as const;
 
-function JobRow({ job, stop, now }: { job: SessionJob; stop: SessionJobs["stop"]; now: number }) {
+function JobRow({ job, stop, now }: { job: SessionJobRow; stop: SessionJobs["stop"]; now: number }) {
 	const { t } = useT();
 	const [open, setOpen] = useState(false);
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState("");
+	const details = useRef<HTMLDivElement>(null);
 	const [Icon, label, tone] = jobStates[job.status];
 	const running = job.status === "running";
 	const end = running ? now : job.endedAt;
@@ -78,9 +80,12 @@ function JobRow({ job, stop, now }: { job: SessionJob; stop: SessionJobs["stop"]
 		setStopping(true);
 		setError("");
 		try {
-			await stop(job.id);
+			await stop(job);
 		} catch (reason) {
-			setError(String(reason));
+			const message = String(reason);
+			// A detach can remove the row before its explicit stop finishes.
+			if (details.current) setError(message);
+			else toast.error(message);
 		} finally {
 			setStopping(false);
 		}
@@ -96,7 +101,7 @@ function JobRow({ job, stop, now }: { job: SessionJob; stop: SessionJobs["stop"]
 				</span>
 				<ChevronRight className={clsx("size-3 shrink-0 text-[var(--text-40)]", open && "rotate-90")} />
 			</button>
-			{open && <div className="px-2 pb-2 text-[11px]">
+			{open && <div ref={details} className="px-2 pb-2 text-[11px]">
 				{job.owner && <div className="text-[var(--text-60)]">{t("subagents.dispatchedByParent", { parent: job.owner })}</div>}
 				{job.command && <code className="block whitespace-pre-wrap py-1">{job.command}</code>}
 				<pre className="select-text whitespace-pre-wrap text-[var(--text-60)]">{job.output || t(running ? "subagents.noOutputYet" : "subagents.noOutput")}</pre>
@@ -112,5 +117,5 @@ function JobRow({ job, stop, now }: { job: SessionJob; stop: SessionJobs["stop"]
 
 export function JobList({ jobs, stop }: SessionJobs) {
 	const now = useVisibleSecond(jobs.some((job) => job.status === "running" && !job.observeOnly && !!job.startedAt));
-	return <ul>{jobs.map((job) => <JobRow key={job.id} job={job} stop={stop} now={now} />)}</ul>;
+	return <ul>{jobs.map((job) => <JobRow key={job.rowKey} job={job} stop={stop} now={now} />)}</ul>;
 }

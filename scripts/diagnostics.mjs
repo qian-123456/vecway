@@ -14,9 +14,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const COMMAND = /^[a-z][a-z0-9_]{0,63}$/;
 const EVENTS = new Set(`app.started app.exit app.startup_failed app.panic diagnostics.health backend.slow_phase rpc.lifecycle rpc.command_started rpc.command_finished rpc.invoke_started rpc.invoke_finished rpc.spawn_started rpc.spawn_ready rpc.spawn_failed rpc.io_failed rpc.protocol_invalid rpc.stdout_closed rpc.resume_started rpc.resume_finished frontend.ipc_started frontend.ipc_finished frontend.error frontend.reading_changed frontend.state_reconciled frontend.process_observed frontend.reconnect_started frontend.reconnect_finished`.split(' '));
-const CODES = new Set(`invalid_command not_live process_not_running stdin_closed command_timeout response_channel_closed upstream_rejected spawn_failed startup_timeout protocol_invalid io_permission_denied io_not_found io_other cwd_missing session_held unexpected_error js_error promise_rejection resource_load_error`.split(' '));
+const CODES = new Set(`invalid_command not_live process_not_running stdin_closed command_timeout response_channel_closed upstream_rejected spawn_failed startup_timeout protocol_invalid io_permission_denied io_not_found io_other cwd_missing session_held git_stage_failed git_commit_failed image_decode_failed image_encode_failed unexpected_error js_error promise_rejection resource_load_error`.split(' '));
 const SOURCES = new Set(`bootstrap root_boundary app_boundary aside_boundary window_error unhandled_rejection resource_error ipc state_reconcile process_observed reconnect startup rpc stdin stdout other explicit_stop app_shutdown startup_missing_session_id registration_replacement external_writer_conflict explicit_restart privacy_refresh idle_suspension unused_draft_release spawn_aborted process_exit`.split(' '));
 const READING_SOURCES = new Set('restore layout history follow jump stream compaction'.split(' '));
+const READING_WINDOW_CHANGES = new Set(['prepend', 'top-trim', 'full-read']);
 const ERROR_KINDS = new Set('TypeError ReferenceError RangeError SyntaxError URIError EvalError AggregateError DOMException AbortError ResizeObserverLoop ScriptError Error other'.split(' '));
 const RPC_COMMANDS = new Set(`prompt steer follow_up abort abort_and_prompt abort_and_restore_queue compact handoff get_state get_subagents get_entries get_tree get_available_commands get_messages set_session_name negotiate new_session other`.split(' '));
 const SLOW_COMMANDS = new Set('git_list_worktrees list_models omp_usage_report activity_usage'.split(' '));
@@ -31,8 +32,8 @@ const ENUMS = {
   exitIntent: new Set(['stop', 'restart', 'other']),
 };
 const BOOLEANS = ['alive', 'streaming', 'settled', 'asyncWork', 'shutdownRequested', 'debugBuild'];
-const NUMBERS = ['durationMs', 'subagents', 'pendingUi', 'pendingCommands', 'removedRows', 'droppedEvents', 'writeFailures', 'rejectedEvents'];
-const UINTS = ['childPid', 'sourceLine', 'sourceColumn'];
+const NUMBERS = ['durationMs', 'subagents', 'pendingUi', 'pendingCommands', 'droppedEvents', 'writeFailures', 'rejectedEvents'];
+const UINTS = ['childPid', 'sourceLine', 'sourceColumn', 'removedRows'];
 const CONTEXT = new Set(['rpc.lifecycle', 'rpc.stdout_closed', 'frontend.reading_changed', 'frontend.state_reconciled', 'frontend.process_observed', 'frontend.reconnect_started', 'frontend.reconnect_finished']);
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const uint = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 0xffffffff;
@@ -87,10 +88,14 @@ function project(raw) {
   }
   if (f.event === 'frontend.reading_changed') {
     if (!e.source || !e.sessionId || typeof f.following !== 'boolean'
-      || ![f.before, f.after].every((v) => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647)) return { error: 'invalidRecords' };
+      || ![f.before, f.after].every((v) => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647)
+      || !set('windowChange', (v) => READING_WINDOW_CHANGES.has(v))
+      || !set('anchorKept', (v) => typeof v === 'boolean')) return { error: 'invalidRecords' };
     e.before = f.before;
     e.after = f.after;
     e.following = f.following;
+  } else if (f.windowChange !== undefined || f.anchorKept !== undefined) {
+    return { error: 'invalidRecords' };
   }
   if (f.event === 'diagnostics.health' && !set('heartbeatSeconds', (v) => v === 300)) return { error: 'invalidRecords' };
   for (const [key, values] of Object.entries(ENUMS)) if (!set(key, (v) => values.has(v))) return { error: 'invalidRecords' };

@@ -40,19 +40,33 @@ export interface RetryEpisode {
 
 export const MAX_RETRY_EPISODES = 30;
 
-/** Chip text: 「本轮重试 2 次 · 已切换备用模型」. */
+/** Latest terminal outcome; an applied fallback does not confirm success. */
+export function retryOutcome(notices: readonly RetryNotice[]): RetryNotice | undefined {
+	for (let i = notices.length - 1; i >= 0; i--) {
+		const notice = notices[i];
+		if (notice.tone !== "warn") return notice;
+	}
+	return undefined;
+}
+
+/** Collapsed summary of the retry or fallback request outcome. */
 export function retrySummary(
 	notices: readonly RetryNotice[],
 	fallback?: FallbackInfo,
 ): string {
 	const retries = notices.filter((n) => n.kind === "retry").length;
-	const failed = notices.some((n) => n.tone === "error");
+	const outcome = retryOutcome(notices);
 	const parts: string[] = [];
 	if (retries > 0) parts.push(tNow("shell.retryRoundCount", { count: retries }));
-	if (fallback || notices.some((n) => n.kind === "fallback")) {
+	if (outcome?.kind === "fallback_ok") {
+		parts.push(tNow("shell.retryFallbackSuccessNotice", { model: "" }));
+	} else if (fallback || notices.some((n) => n.kind === "fallback")) {
 		parts.push(retries > 0 ? tNow("shell.retrySwitchedFallback") : tNow("shell.retrySwitchedFallbackThisRound"));
 	}
-	if (failed) parts.push(tNow("shell.retryFinalFailed"));
+	if (outcome?.tone === "error") parts.push(tNow("shell.retryFinalFailed"));
+	if (outcome?.kind === "retry_end" && outcome.tone === "ok") {
+		parts.push(tNow("shell.retrySuccessNotice", { count: "" }));
+	}
 	return parts.length > 0 ? parts.join(" · ") : tNow("shell.retryOccurred");
 }
 
@@ -98,11 +112,9 @@ export function modelLabel(v: unknown): string {
 	return "";
 }
 
-/** Collapse whitespace; long errors stay complete (rows wrap). */
-const oneLine = (s: string, max = 2000): string => {
-	const t = s.replace(/\s+/g, " ").trim();
-	return t.length > max ? `${t.slice(0, max)} ${tNow("shell.retryTruncated")}` : t;
-};
+/** Drop OMP request-dump diagnostics, not the provider's rejection. */
+export const stripRawHttpRequestDiagnostics = (s: string): string =>
+	s.replace(/^raw-http-request(?:-save-failed)?=[^\r\n]*(?:\r?\n|$)/gm, "");
 
 /** Returns the notice (sans id) for a retry/fallback frame, else null. */
 export function retryNoticeFromFrame(
@@ -114,7 +126,7 @@ export function retryNoticeFromFrame(
 			const attempt = num(frame.attempt);
 			const max = num(frame.maxAttempts);
 			const delay = num(frame.delayMs);
-			const err = oneLine(str(frame.errorMessage));
+			const err = stripRawHttpRequestDiagnostics(str(frame.errorMessage)).trim();
 			const count = attempt != null
 				? (max != null ? tNow("shell.retryAttemptOfMax", { attempt, max }) : tNow("shell.retryAttemptCount", { attempt }))
 				: "";
@@ -140,7 +152,7 @@ export function retryNoticeFromFrame(
 					ts: now,
 				};
 			}
-			const err = oneLine(str(frame.finalError));
+			const err = stripRawHttpRequestDiagnostics(str(frame.finalError)).trim();
 			const count = attempt != null ? tNow("shell.retryTotalCount", { count: attempt }) : "";
 			const isEn = useLanguageStore.getState().locale === "en-US";
 			const errFmt = err ? (isEn ? `: ${err}` : `：${err}`) : "";
@@ -154,10 +166,11 @@ export function retryNoticeFromFrame(
 		case "retry_fallback_applied": {
 			const from = modelLabel(frame.from) || tNow("shell.retryCurrentModel");
 			const to = modelLabel(frame.to) || tNow("shell.retryUnknown");
+			const reason = stripRawHttpRequestDiagnostics(str(frame.reason)).trim();
 			return {
 				kind: "fallback",
 				tone: "warn",
-				text: tNow("shell.retrySwitchedFallbackNotice", { from, to }),
+				text: tNow("shell.retrySwitchedFallbackNotice", { from, to }) + (reason ? `\n${reason}` : ""),
 				ts: now,
 			};
 		}

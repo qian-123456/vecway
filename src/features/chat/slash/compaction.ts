@@ -8,6 +8,8 @@ import { create } from "zustand";
 import { useLive } from "../../../stores/live";
 import { tNow } from "../../../stores/language";
 import { rpcSend as defaultRpcSend } from "../../../lib/ipc";
+import { errMsg } from "../../../lib/dialogs";
+import { toast } from "../../../lib/toast";
 import { isCompactionCancellation } from "../localRows";
 import { formatTokens } from "../sessionStats";
 import { formatDurationCompact } from "../turnGrouping";
@@ -29,7 +31,7 @@ export function deferred<T>(): {
 	});
 	return { promise, resolve, reject };
 }
-const compactionControllers = new Map<string, AbortController>();
+const compactionControllers = new Map<string, { controller: AbortController; dispatched: boolean }>();
 /** Sessions with a compaction currently running. */
 export const useCompaction = create<{ active: Record<string, true> }>(() => ({ active: {} }));
 
@@ -49,23 +51,32 @@ export async function cancelCompaction(
 	sessionId: string,
 	deps?: { rpcSend?: (cmd: Record<string, unknown>) => Promise<unknown> },
 ): Promise<void> {
-	const live = useLive.getState();
-	const running = live.sessions[sessionId]?.flowNotices.find(
-		(n) => n.kind === "compaction" && n.status === "running",
-	);
-	if (running) live.dismissFlowNotice(sessionId, running.id);
-	const ctl = compactionControllers.get(sessionId);
-	if (ctl) {
-		ctl.abort();
-		compactionControllers.delete(sessionId);
-	}
-	setActive(sessionId, false);
-	try {
+	const live = useLive.getState().sessions[sessionId];
+	const running = live?.flowNotices.find((n) => n.status === "running");
+	const task = compactionControllers.get(sessionId);
+	if (!task && !running && !live?.state?.isCompacting) return;
+	// Startup is entirely local. Once dispatched, an abort request is not
+	// evidence of cancellation until the host acknowledges it.
+	if (!task || task.dispatched) {
 		const send = deps?.rpcSend ?? ((cmd) => defaultRpcSend(sessionId, cmd));
-		await send({ type: "abort" });
-	} catch {
-		// Ignore abort failure (e.g. process not running)
+		try {
+			await send({ type: "abort" });
+		} catch (error) {
+			toast.error(tNow("chatView.sessionView.abortFailed", { error: errMsg(error) }));
+			return;
+		}
 	}
+	// Never dismiss a settled failure or a replacement run on a late reply.
+	const current = useLive.getState().sessions[sessionId];
+	if (!current || current.processGeneration !== live?.processGeneration ||
+		compactionControllers.get(sessionId) !== task ||
+		current.flowNotices.find((n) => n.status === "running") !== running) return;
+	if (task) {
+		task.controller.abort();
+		compactionControllers.delete(sessionId);
+		setActive(sessionId, false);
+	}
+	useLive.getState().acknowledgeCompactionAbort(sessionId, running?.id);
 }
 
 /** omp refuses to compact when there is nothing (left) to summarise. */
@@ -160,7 +171,8 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 	if (isCompacting(sessionId)) return "busy";
 	setActive(sessionId, true);
 	const controller = new AbortController();
-	compactionControllers.set(sessionId, controller);
+	const task = { controller, dispatched: false };
+	compactionControllers.set(sessionId, task);
 	const instructions = deps.instructions?.trim() || undefined;
 	const readTokens = deps.tokens ?? (() => liveTokens(sessionId));
 	const initialTokens = readTokens();
@@ -206,6 +218,7 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 		if (before === null) before = readTokens();
 		const command: Record<string, unknown> = { type: "compact" };
 		if (instructions) command.customInstructions = instructions;
+		task.dispatched = true;
 		await Promise.race([deps.rpcSend(command), timeoutGate.promise, abortGate.promise]);
 		clearTimeout(timer);
 		await Promise.race([deps.rpcSend({ type: "get_state" }).catch(() => {}), abortGate.promise]);
@@ -273,7 +286,7 @@ export async function runCompaction(deps: CompactDeps): Promise<CompactOutcome> 
 		return "failed";
 	} finally {
 		clearTimeout(timer);
-		if (compactionControllers.get(sessionId) === controller) {
+		if (compactionControllers.get(sessionId) === task) {
 			compactionControllers.delete(sessionId);
 			setActive(sessionId, false);
 		}

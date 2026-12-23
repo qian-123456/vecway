@@ -184,6 +184,13 @@ describe("requestStats", () => {
 		expect(requestStatFromMessage({ ...FAILED_MSG, stopReason: "stop" }, 0).error).toBeNull();
 	});
 
+	it("retains the same provider reason live and after persistence, without local dump metadata", () => {
+		const reason = "400 unsupported tool calls\nraw-http-request=/private/example.json\ntype=invalid_request_error";
+		const expected = "400 unsupported tool calls\ntype=invalid_request_error";
+		expect(requestStatFromMessage({ ...FAILED_MSG, errorMessage: reason }, 0).error).toBe(expected);
+		expect(requestStatFromItem(assistant({ stopReason: "error", text: reason }))?.error).toBe(expected);
+	});
+
 	it("marks an error transcript item as failed with its text as the reason", () => {
 		const failed = requestStatFromItem(
 			assistant({ stopReason: "error", text: "Request was aborted", duration: 61200 }),

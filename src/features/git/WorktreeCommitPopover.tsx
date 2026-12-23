@@ -33,6 +33,7 @@ export function WorktreeCommitPopover({
 	const [message, setMessage] = useState("");
 	const [custom, setCustom] = useState(false);
 	const [phase, setPhase] = useState<"idle" | "naming" | "saving">("idle");
+	const [failure, setFailure] = useState<string | null>(null);
 	const busy = phase !== "idle";
 	// An agent still editing this worktree would get committed mid-change.
 	const working = useSessions((s) =>
@@ -67,8 +68,9 @@ export function WorktreeCommitPopover({
 			onCommitted();
 			onDismiss();
 		} catch (e) {
-			toast.error(t("worktree.commit.commitFailed", { error: errMsg(e) }));
-			if (!msg) setCustom(true);
+			setFailure(errMsg(e));
+			if (!message && msg) setMessage(msg);
+			setCustom(true);
 		} finally {
 			setPhase("idle");
 		}
@@ -126,6 +128,12 @@ export function WorktreeCommitPopover({
 					<PenLine size={12} />
 				</button>
 			</div>
+			{failure && (
+				<div role="alert" className="min-w-0 space-y-1 rounded border border-rose-700/50 bg-rose-950/30 px-2 py-1.5 text-[11px] text-rose-200">
+					<code className="block select-text [overflow-wrap:anywhere]">{cwd}</code>
+					<pre className="max-h-32 overflow-auto whitespace-pre-wrap select-text [overflow-wrap:anywhere]">{t("worktree.commit.commitFailed", { error: failure })}</pre>
+				</div>
+			)}
 			{custom && (
 				<div className="space-y-1">
 					<textarea

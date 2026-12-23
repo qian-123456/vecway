@@ -9,6 +9,7 @@
  */
 import type { TranscriptItem } from "../../lib/contracts";
 import { hasTurnEditedFiles } from "./turnDiffs";
+import { FENCE_LINE_RE, INITIAL_VIZ_HEIGHT, VISUALIZE_FENCE_RE } from "./visualize/frame";
 import {
 	type DisplayBlock,
 	type HistoryRow,
@@ -62,17 +63,26 @@ const LIST_ITEM_RE = /^([-*+]|\d+[.)])\s/;
 export function estimateTextHeight(text: string | null | undefined): number {
 	if (!text) return 0;
 	let h = 0;
-	let inFence = false;
+	let fence: string | null = null;
+	let visualization = false;
 	let prevBlank = true;
 	for (const line of text.split("\n")) {
-		if (line.trimStart().startsWith("```")) {
-			inFence = !inFence;
-			// The opening fence pays for the block chrome; the closing one only a gap.
-			h += inFence ? CODE_BLOCK_CHROME : PARAGRAPH_GAP;
+		const marker = FENCE_LINE_RE.exec(line);
+		if (fence) {
+			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !line.slice(marker[0].length).trim()) {
+				fence = null;
+				h += PARAGRAPH_GAP;
+			} else if (!visualization) {
+				h += CODE_LINE;
+			}
 			continue;
 		}
-		if (inFence) {
-			h += CODE_LINE;
+		if (marker && (marker[1][0] !== "`" || !line.slice(marker[0].length).includes("`"))) {
+			fence = marker[1];
+			// HTML source lines never appear in the collapsed frame. Counting them
+			// would move the virtual fold by thousands of pixels on first mount.
+			visualization = VISUALIZE_FENCE_RE.test(line);
+			h += CODE_BLOCK_CHROME + (visualization ? INITIAL_VIZ_HEIGHT : 0);
 			continue;
 		}
 		const t = line.trim();

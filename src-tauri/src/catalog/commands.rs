@@ -49,6 +49,15 @@ pub async fn get_session_meta(
     Ok(crate::catalog::get(&state, &session_id).await)
 }
 
+fn transcript_read_error(operation: &str, session_id: &str, error: std::io::Error) -> String {
+    let code = match error.kind() {
+        std::io::ErrorKind::NotFound => "IO_NOT_FOUND",
+        std::io::ErrorKind::PermissionDenied => "IO_PERMISSION_DENIED",
+        _ => "IO_OTHER",
+    };
+    format!("{code}: {operation} {session_id}: {error}")
+}
+
 #[tauri::command]
 pub async fn get_transcript(
     _state: tauri::State<'_, AppState>,
@@ -68,7 +77,7 @@ pub async fn get_transcript(
         } else {
             transcript::read_page(&file, &sid, offset, tail_id.as_deref())
         };
-        read.map_err(|e| format!("read transcript {sid}: {e}"))
+        read.map_err(|e| transcript_read_error("read transcript", &sid, e))
     })
     .await
     .map_err(|e| format!("read transcript {session_id}: {e}"))?
@@ -116,7 +125,7 @@ pub async fn get_transcript_window(
                 mode,
             )
         };
-        read.map_err(|e| format!("read transcript window {session_id}: {e}"))
+        read.map_err(|e| transcript_read_error("read transcript window", &session_id, e))
     })
     .await
     .map_err(|e| format!("read transcript window {error_session}: {e}"))??;
@@ -1259,6 +1268,19 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use tokio::process::Command;
+
+    #[test]
+    fn transcript_errors_distinguish_missing_and_denied_files_without_losing_context() {
+        use std::io::{Error, ErrorKind};
+        for (kind, code) in [
+            (ErrorKind::NotFound, "IO_NOT_FOUND"),
+            (ErrorKind::PermissionDenied, "IO_PERMISSION_DENIED"),
+            (ErrorKind::InvalidData, "IO_OTHER"),
+        ] {
+            let error = transcript_read_error("read transcript", "s1", Error::new(kind, "detail"));
+            assert_eq!(error, format!("{code}: read transcript s1: detail"));
+        }
+    }
 
     /// Group-assignment validation: chat space + global-workspace sessions only.
     #[test]

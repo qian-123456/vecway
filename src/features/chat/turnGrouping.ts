@@ -980,39 +980,20 @@ export type PlacedStep = {
 	requestId?: string;
 };
 
-/**
- * The row each request's stats line hangs under: the LAST of that request's
- * tool rows, so parallel tool calls (one request, several rows) collapse into
- * a single line under the last one. A request without tool calls hangs under
- * its last own thinking/prose row, so it keeps its chronological place. A
- * request with no row at all maps to null — the caller renders its line after
- * the whole list. A failed-request row renders its own line and is no anchor.
- */
-export function requestAnchors(
-	rows: PlacedStep[],
-	requests: { id: string; toolCallIds: string[] }[],
-): Map<string, string | null> {
-	const out = new Map<string, string | null>();
-	for (const req of requests) {
-		const ids = new Set(req.toolCallIds);
-		let anchor: string | null = null;
-		for (const row of rows) {
-			if (row.kind === "tool" && row.call && ids.has(row.call.id)) anchor = row.id;
-		}
-		if (!anchor && ids.size === 0) {
-			const hasFailedRow = rows.some(
-				(r) => r.kind === "request-failed" && (r.requestId ?? r.item?.id) === req.id,
-			);
-			if (!hasFailedRow) {
-				for (const row of rows) {
-					if (row.kind === "tool" || row.kind === "request-failed") continue;
-					if ((row.requestId ?? row.item?.id) === req.id) anchor = row.id;
-				}
-			}
-		}
-		out.set(req.id, anchor);
+/** Assign one owner before folding, splitting around steers or windowing. A
+ * dedicated failure owns its line; otherwise prefer the last parallel tool,
+ * then the last reasoning/prose part. A request without a row has no anchor. */
+export function requestAnchors(rows: readonly PlacedStep[]): Map<string, string> {
+	const anchors = new Map<string, string>();
+	const tools = new Set<string>();
+	for (const row of rows) {
+		const id = row.requestId ?? row.item?.id;
+		if (!id) continue;
+		if (row.kind === "tool") tools.add(id);
+		else if (row.kind !== "request-failed" && tools.has(id)) continue;
+		anchors.set(id, row.id);
 	}
-	return out;
+	return anchors;
 }
 
 /** Where a row sits inside its parallel run (the thin right-hand bracket). */

@@ -300,6 +300,89 @@ describe("abortTurn", () => {
 		expect(store.draftIdeas[SID].map((idea) => store.drafts[SID].slice(idea.start, idea.end))).toEqual(["idea", "idea"]);
 		expect(echoes()).toEqual([]);
 	});
+	it.each(["RPC first", "queue update first", "terminal after update", "terminal before update", "prompt result first"])(
+		"restores the last acknowledged steer with its attachments exactly once: %s", async (order) => {
+			vi.stubGlobal("window", globalThis);
+			const frame = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: SID, frame });
+			frame({ type: "agent_start" });
+			rpcSend.mockResolvedValueOnce({ id: "older" }).mockResolvedValueOnce({ id: "last" });
+			await sendPrompt(SID, "older steer", { steer: true });
+			const text = "inspect [Image #1: /last.png]";
+			await sendPrompt(SID, text, {
+				steer: true,
+				images: [{ id: "last-img", path: "/last.png", marker: "[Image #1]" }],
+				ideaRanges: [{ id: "last-idea", start: 0, end: 7 }],
+			});
+			const [older] = echoes();
+			useLive.getState().appendItems(SID, [{ ...older, id: "recorded", userSubmittedAt: older.dispatchedAt }], 100);
+			frame({ type: "queue_update", steering: [text], followUp: [], liveSteered: 1 });
+			const composer = useComposer.getState();
+			composer.setDraft(SID, "keep 🖼️#1 📎#1", [{ id: "draft-idea", start: 0, end: 4 }]);
+			composer.setImages(SID, [{ id: "draft-img", path: "/draft.png" }]);
+			composer.setFiles(SID, [{ id: "draft-file", path: "/draft.txt" }]);
+			const reply = deferred<unknown>();
+			rpcSend.mockReturnValueOnce(reply.promise);
+			const stopping = abortTurn(SID);
+			const update = () => frame({ type: "queue_update", steering: [], followUp: [], liveSteered: 0 });
+			const terminal = () => frame({ type: "agent_end", isTerminal: true, aborted: true });
+			const result = () => frame({ type: "prompt_result", id: "last", status: "aborted" });
+			if (order === "terminal before update") terminal();
+			if (order !== "RPC first") update();
+			if (order === "terminal after update") terminal();
+			if (order === "prompt result first") result();
+			reply.resolve({ type: "response", command: "abort_and_restore_queue", success: true, data: { steering: [{ text }], followUp: [] } });
+			await stopping;
+			if (order === "RPC first") update();
+			if (order !== "terminal after update" && order !== "terminal before update") terminal();
+			if (order !== "prompt result first") result();
+			const next = useComposer.getState();
+			expect(next.drafts[SID]).toBe("keep 🖼️#1 📎#1\n\ninspect 🖼️#2");
+			expect(next.images[SID].map((img) => img.path)).toEqual(["/draft.png", "/last.png"]);
+			expect(next.files[SID]).toEqual([{ id: "draft-file", path: "/draft.txt" }]);
+			expect(next.draftIdeas[SID].map(({ id, start, end }) => [id, next.drafts[SID].slice(start, end)])).toEqual([
+				["draft-idea", "keep"], ["last-idea", "inspect"],
+			]);
+			expect(echoes()).toEqual([]);
+		},
+	);
+
+	it.each(["live delivery first", "history first", "withdrawal first", "response first"])(
+		"recovers the undelivered copy of equal-text steers: %s", async (order) => {
+			vi.stubGlobal("window", globalThis);
+			const frame = (frame: Record<string, unknown>) => useLive.getState().reduceFrame({ sessionId: SID, frame });
+			frame({ type: "agent_start" });
+			const text = "inspect the attachment";
+			rpcSend.mockResolvedValueOnce({ id: "older" }).mockResolvedValueOnce({ id: "last" });
+			await sendPrompt(SID, text, { steer: true, images: [{ id: "older-img", path: "/older.png" }] });
+			await sendPrompt(SID, text, { steer: true, images: [{ id: "last-img", path: "/last.png" }] });
+			const [older] = echoes();
+			frame({ type: "queue_update", steering: [text, text], followUp: [] });
+			const reply = deferred<unknown>();
+			rpcSend.mockReturnValueOnce(reply.promise);
+			const stopping = abortTurn(SID);
+			const deliverOlder = () => frame({ type: "message_start", messageId: "older-wire", message: {
+				role: "user", content: text, timestamp: older.dispatchedAt,
+			} });
+			const recordOlder = () => useLive.getState().appendItems(SID, [{ ...older, id: "recorded", userSubmittedAt: older.dispatchedAt }], 100);
+			const withdrawLast = () => frame({ type: "prompt_result", id: "last", status: "aborted" });
+			if (order === "live delivery first") deliverOlder();
+			if (order === "history first" || order === "withdrawal first") recordOlder();
+			if (order === "withdrawal first") withdrawLast();
+			reply.resolve({ data: { steering: [{ text }], followUp: [] } });
+			await stopping;
+			if (order === "response first") {
+				expect(useComposer.getState().drafts[SID]).toBeUndefined();
+				deliverOlder();
+			}
+			if (order === "live delivery first" || order === "response first") recordOlder();
+			frame({ type: "queue_update", steering: [], followUp: [] });
+			frame({ type: "agent_end", isTerminal: true, aborted: true });
+			if (order !== "withdrawal first") withdrawLast();
+			expect(useComposer.getState().drafts[SID]).toBe(`${text} 🖼️#1`);
+			expect(useComposer.getState().images[SID].map((img) => img.path)).toEqual(["/last.png"]);
+			expect(echoes()).toEqual([]);
+		},
+	);
 	it("shows the persistent stop-timeout hint after 10s without an answer, and retires it when a later stop answers", async () => {
 		vi.useFakeTimers();
 		try {

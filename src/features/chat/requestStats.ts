@@ -5,6 +5,7 @@ import {
 	type RequestStatFieldPrefs,
 } from "../../stores/displayPrefs";
 import { tNow } from "../../stores/language";
+import { stripRawHttpRequestDiagnostics } from "../../stores/retryNotice";
 
 /** Stats of one model request (= one assistant message), as recorded by omp. */
 export interface RequestStat {
@@ -160,9 +161,9 @@ function buildStat(
 			completedAt != null && durationMs != null ? completedAt - durationMs : completedAt,
 		completedAt,
 		durationMs,
-		ttftMs: error ? null : ttftMs,
+		ttftMs: error !== null ? null : ttftMs,
 		usage,
-		error,
+		error: error === null ? null : stripRawHttpRequestDiagnostics(error).trim() || tNow("chatView.stats.fallbackError"),
 	};
 }
 
@@ -178,7 +179,7 @@ export function requestStatFromItem(
 		item.ttft ?? null,
 		item.usage ?? null,
 		item.stopReason === "error"
-			? item.errorMessage?.trim() || item.text?.trim() || tNow("chatView.stats.fallbackError")
+			? item.errorMessage?.trim() || item.text || ""
 			: null,
 	);
 }
@@ -209,7 +210,7 @@ export function requestStatFromMessage(
 		finiteOrNull(msg.duration),
 		finiteOrNull(msg.ttft),
 		usage,
-		msg.stopReason === "error" ? errText || tNow("chatView.stats.fallbackError") : null,
+		msg.stopReason === "error" ? errText : null,
 	);
 }
 

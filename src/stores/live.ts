@@ -361,6 +361,8 @@ export interface SessionLive {
 	tailId?: string | null;
 	/** rpc:process liveness. */
 	alive: boolean;
+	/** Each process start supersedes pending reads, even without an intervening exit. */
+	processGeneration?: number;
 	/** Explicit transport exit; unlike initial alive=false, rejects late frames. */
 	processExited?: boolean;
 	/** Why an active turn lost its process, when the client initiated it. */
@@ -1086,6 +1088,19 @@ function clearCompactedContext(live: SessionLive): SessionLive {
 	return live.state?.contextUsage == null ? live : { ...live, state: { ...live.state, contextUsage: undefined } };
 }
 
+function clearCompacting(live: SessionLive): SessionLive {
+	return live.state?.isCompacting === true ? { ...live, state: { ...live.state, isCompacting: false } } : live;
+}
+
+/** A departed host cannot deliver the terminal frame of an automatic flow. */
+function closeProcessFlow(live: SessionLive): SessionLive {
+	const next = clearCompacting(live);
+	const running = live.flowNotices.find((n) => !n.manual && n.status === "running");
+	return running ? finishFlowNotice(next, running.id, {
+		status: "error", detail: tNow("chat.flow.processDisconnected"),
+	}, Date.now()) : next;
+}
+
 /** Add a running compaction/handoff divider anchored after the last transcript item. */
 export function beginFlowNotice(
 	live: SessionLive,
@@ -1508,6 +1523,7 @@ function reduce(
 			return beginFlowNotice(live, kind, nextOutputId++, Date.now());
 		}
 		case "auto_compaction_end": {
+			live = clearCompacting(live);
 			const error = str(frame.errorMessage);
 			const successful = frame.skipped !== true && frame.aborted !== true && !error && frame.result != null;
 			const next = successful ? clearCompactedContext(live) : live;
@@ -1590,16 +1606,24 @@ function reduce(
 		case "retry_fallback_succeeded": {
 			const n = retryNoticeFromFrame(frame);
 			if (!n) return live;
+			const notices = live.retryNotices ?? [];
+			// OMP confirms the fallback first, then closes the retry saga with the
+			// same success. Keep a single recovery entry with the precise outcome.
+			if (frame.type === "auto_retry_end" && frame.success === true &&
+				notices[notices.length - 1]?.kind === "fallback_ok") {
+				return { ...live, ...archiveRetry(live, n.ts) };
+			}
 			// The retry saga's end closes this episode even when a local
 			// continuation failed before it could emit another agent_end.
 			const next: SessionLive = {
 				...live,
 				retryNotices: [
-					...(live.retryNotices ?? []),
+					...notices,
 					{ ...n, id: nextOutputId++, anchor: live.liveRequests.length },
 				].slice(-20),
 			};
-			if (frame.type === "auto_retry_end" || frame.type === "retry_fallback_succeeded") {
+			if (frame.type === "auto_retry_end" ||
+				(frame.type === "retry_fallback_succeeded" && !notices.some((notice) => notice.kind === "retry"))) {
 				return { ...next, ...archiveRetry(next, n.ts) };
 			}
 			if (frame.type !== "retry_fallback_applied") return next;
@@ -2054,6 +2078,8 @@ export interface LiveState {
 	finishFlowNotice(sessionId: string, id: number, patch: FlowNoticeFinishPatch): void;
 	/** Remove a divider (cancelled before anything happened). */
 	dismissFlowNotice(sessionId: string, id: number): void;
+	/** Clear an acknowledged abort, including state-only reattachments. */
+	acknowledgeCompactionAbort(sessionId: string, noticeId: number | undefined): void;
 	/** Load this session's persisted retry history (once). */
 	hydrateRetryHistory(sessionId: string): void;
 	/** Load this session's persisted local rows (once). */
@@ -2090,12 +2116,29 @@ function stampTurnStart(prev: SessionLive, next: SessionLive, frame: Frame): Ses
 	return agentStarted && continued ? { ...next, continuingTurnClock: undefined } : next;
 }
 
-/** Put unsent user texts back into the composer draft (after any text already
- * typed there), so a withdrawn queued message is never lost. */
-export function restoreTextsToDraft(sessionId: string, texts: readonly string[], echoes?: readonly (UserEcho | null)[]): void {
-	for (let i = 0; i < texts.length; i++) {
-		restoreQueuedMessageToComposer(sessionId, { ...echoes?.[i], text: texts[i] });
-	}
+// A Stop response may race prompt_result or agent_end. Remember only actual
+// restorations during that request, not echoes removed by persisted history.
+const queueRestorationObservers = new Map<string, Set<(echoId: string) => void>>();
+
+export function trackQueueRestorations(sessionId: string, echoes: readonly UserEcho[]): {
+	restored: ReadonlySet<string>;
+	stop: () => void;
+} {
+	const restored = new Set<string>();
+	let observers = queueRestorationObservers.get(sessionId);
+	if (!observers) queueRestorationObservers.set(sessionId, observers = new Set());
+	const observe = (id: string) => { if (echoes.some((echo) => echo.id === id)) restored.add(id); };
+	observers.add(observe);
+	return { restored, stop: () => {
+		observers.delete(observe);
+		if (!observers.size) queueRestorationObservers.delete(sessionId);
+	} };
+}
+
+export function restoreUserEchoToDraft(sessionId: string, echo: UserEcho): void {
+	const observers = queueRestorationObservers.get(sessionId);
+	if (observers) for (const observe of observers) observe(echo.id);
+	restoreQueuedMessageToComposer(sessionId, echo);
 }
 
 /** Match queue entries one-to-one in their actual lane, including legacy echoes
@@ -2233,7 +2276,7 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		// A transport acknowledgement isn't delivery. An aborted preflight
 		// (e.g. cancelled compaction) may never produce a user message.
-		for (const echo of dropped) restoreQueuedMessageToComposer(sessionId, echo);
+		for (const echo of dropped) restoreUserEchoToDraft(sessionId, echo);
 		const messageBoundary = f.type === "message_start" || f.type === "message_end";
 		const role = messageBoundary ? str(asFrame(f.message).role) : "";
 		const nextRequest = f.type === "message_start" && role === "assistant";
@@ -2292,10 +2335,20 @@ export const useLive = create<LiveState>((set) => ({
 		});
 		if (!running && current?.streaming) pauseHeldAutoSend(sessionId);
 		set((s) => {
-			const live = s.sessions[sessionId] ?? emptySessionLive();
+			const prior = s.sessions[sessionId] ?? emptySessionLive();
+			// Replacement can publish a start without a separate exit for the old host.
+			const live = !running || prior.alive ? closeProcessFlow(prior) : prior;
 			const snapshot = !running && live.streaming ? snapshotFromLive(live, Date.now()) : null;
 			const next = running
-				? { ...live, alive: true, processExited: false, exitIntent: undefined, startedInputMessages: [], inputReceipts: undefined }
+				? {
+						...live,
+						alive: true,
+						processGeneration: (live.processGeneration ?? 0) + 1,
+						processExited: false,
+						exitIntent: undefined,
+						startedInputMessages: [],
+						inputReceipts: undefined,
+					}
 				: {
 						...live,
 						alive: false,
@@ -2494,7 +2547,7 @@ export const useLive = create<LiveState>((set) => ({
 					: undefined,
 			} } };
 		});
-		if (rejected) restoreQueuedMessageToComposer(sessionId, rejected);
+		if (rejected) restoreUserEchoToDraft(sessionId, rejected);
 	},
 	scrollToItem: (sessionId, itemId, quote) => {
 		set((s) => {
@@ -2633,6 +2686,15 @@ export const useLive = create<LiveState>((set) => ({
 					[sessionId]: finishFlowNotice(live, id, patch, Date.now()),
 				},
 			};
+		}),
+	acknowledgeCompactionAbort: (sessionId, noticeId) =>
+		set((s) => {
+			const live = s.sessions[sessionId];
+			if (!live || live.flowNotices.find((n) => n.status === "running")?.id !== noticeId) return s;
+			const next = clearCompacting(live);
+			return { sessions: { ...s.sessions, [sessionId]: noticeId === undefined ? next : {
+				...next, flowNotices: next.flowNotices.filter((n) => n.id !== noticeId),
+			} } };
 		}),
 	dismissFlowNotice: (sessionId, id) =>
 		set((s) => {

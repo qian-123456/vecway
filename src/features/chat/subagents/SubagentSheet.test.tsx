@@ -189,6 +189,48 @@ describe("SubagentSheet", () => {
 		expect(screen.getByText("CTX-TEXT")).toBeTruthy();
 	});
 
+	it("loads a disk-only failure using the matched transcript id, without discarding partial output", async () => {
+		const reason = "400 invalid_prompt";
+		subagentTranscript.mockResolvedValue({
+			...transcript("partial output"), summary: { status: "failed" }, failureReason: reason,
+			items: [{
+				kind: "assistant", id: "a", text: "partial reply", stopReason: "error",
+				errorMessage: `${reason}\nraw-http-request=/private/logs/request.json`,
+			}],
+		});
+		render(<SubagentSheet row={{ ...row("Explore"), transcriptId: "0-Explore" }} onClose={() => {}} />);
+		expect((await screen.findByRole("alert")).textContent).toContain(reason);
+		expect(subagentTranscript).toHaveBeenCalledWith("/s/parent.jsonl", "0-Explore", 0, {
+			includeItems: false, includeOutput: false, includeSystemPrompt: false,
+		});
+		fireEvent.click(screen.getByRole("button", { name: "过程" }));
+		expect(await screen.findByText("partial reply")).toBeTruthy();
+		expect(screen.getByText(reason)).toBeTruthy();
+		expect(screen.queryByText(/private\/logs/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "输出" }));
+		expect(await screen.findByText("partial output")).toBeTruthy();
+	});
+
+	it("reopens a failed run in an already open sheet and drops the stale error", async () => {
+		vi.useFakeTimers();
+		const endedAt = "2026-01-01T00:00:05Z";
+		const failed = { ...row("retry"), status: "failed" as const, endedAt };
+		const first = { ...transcript(""), summary: { status: "failed", endedAt }, failureReason: "bad prompt" };
+		subagentTranscript.mockResolvedValueOnce(first).mockResolvedValueOnce(first).mockResolvedValue({
+			...transcript("ok"), summary: { status: "completed", endedAt: "2026-01-01T00:01:05Z" },
+		});
+		const { rerender } = render(<SubagentSheet row={failed} onClose={() => {}} />);
+		await advance(0);
+		expect(screen.getByText("bad prompt")).toBeTruthy();
+		const running = { ...failed, status: "running" as const, lastUpdate: Date.parse(endedAt) + 1000 };
+		rerender(<SubagentSheet row={running} onClose={() => {}} />);
+		await advance(0);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getAllByText(/运行中/).length).toBeGreaterThan(0);
+		await advance(1500);
+		expect(screen.getAllByText(/已完成/).length).toBeGreaterThan(0);
+	});
+
 	it("explicit context prop is used when passed (stream entry point)", async () => {
 		subagentTranscript.mockRejectedValueOnce(new Error("n/a"));
 		render(<SubagentSheet parentFile="/s/parent.jsonl" onClose={() => {}} row={row("y")} context="PROP-CTX" />);

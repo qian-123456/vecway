@@ -507,6 +507,8 @@ export interface SubagentTranscript {
 	agentId: string;
 	file: string;
 	summary: SubagentSummary;
+	/** Latest failed/aborted run's reason, independent of any partial output. */
+	failureReason?: string;
 	systemPrompt: string | null;
 	prompt: string | null;
 	items: TranscriptItem[];
@@ -2475,6 +2477,10 @@ export type DiagnosticCode =
 	| "io_other"
 	| "cwd_missing"
 	| "session_held"
+	| "git_stage_failed"
+	| "git_commit_failed"
+	| "image_decode_failed"
+	| "image_encode_failed"
 	| "unexpected_error"
 	| "js_error"
 	| "promise_rejection"
@@ -2518,6 +2524,10 @@ export interface FrontendDiagnosticInput extends DiagnosticContext {
 	before?: number;
 	after?: number;
 	following?: boolean;
+	/** Only for frontend.reading_changed. */
+	windowChange?: "prepend" | "top-trim" | "full-read";
+	/** Only for frontend.reading_changed. */
+	anchorKept?: boolean;
 }
 
 export type DiagnosticAckStatus = "accepted" | "disabled";

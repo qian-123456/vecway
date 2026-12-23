@@ -15,7 +15,7 @@ import { useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
 import { useT } from "../../../stores/language";
 import { ActivityHeader, ToolPrivacyRestored } from "../ActivityHeader";
-import { asTaskDetails, mergeAgents, type AgentRow } from "./merge";
+import { asTaskDetails, cleanFailureText, mergeAgents, type AgentRow } from "./merge";
 import { SubagentSheet } from "./SubagentSheet";
 import type { AgentProgress, SubagentStatus } from "./types";
 import { countStatuses } from "./counts";
@@ -164,6 +164,7 @@ function AgentRowView({
 					formatTaskId(row.id),
 					showBadge ? `⟦${row.agent}⟧` : "",
 					row.line ?? "",
+					row.abortReason ?? row.error,
 					meta.join(" · "),
 					row.startedAt ? `${t("subagents.statStartedAt")}: ${formatClockTime(row.startedAt)}` : "",
 					row.endedAt ? `${t("subagents.statCompletedAt")}: ${formatClockTime(row.endedAt)}` : "",
@@ -218,10 +219,11 @@ export function TaskToolBlock({
 	status,
 	details,
 	resultText,
+	endedAt,
 	expanded,
 }: TaskToolBlockProps) {
 	const { t } = useT();
-	const errorText = status === "error" ? resultText?.trim() || undefined : undefined;
+	const errorText = status === "error" ? cleanFailureText(resultText) : undefined;
 	// Collapsed by default like every activity row, but a failed dispatch opens
 	// so its error text is visible at once.
 	const [open, setOpen] = useState(expanded === true || Boolean(errorText));
@@ -293,9 +295,10 @@ export function TaskToolBlock({
 				liveSubagents,
 				toolCallId,
 				callStatus: status,
+				callEndedAt: endedAt,
 				resultText,
 			}),
-		[args, hydratedArgs, taskDetails, fileList, liveSubagents, toolCallId, status, resultText],
+		[args, hydratedArgs, taskDetails, fileList, liveSubagents, toolCallId, status, resultText, endedAt],
 	);
 
 	const counts = countStatuses(rows.map((r) => r.status));
@@ -324,7 +327,7 @@ export function TaskToolBlock({
 				icon={Bot}
 				label={header}
 				running={isActive}
-				error={status === "error"}
+				error={status === "error" || failed > 0}
 				expandable
 				open={open}
 				onToggle={() => setOpen(!open)}
@@ -346,11 +349,12 @@ export function TaskToolBlock({
 							>
 								{errorText.split("\n").find((l) => l.trim())}
 							</span>
-						) : !isActive && failed > 0 ? (
+						) : null}
+						{failed > 0 && (!errorText || open) && (
 							<span className="shrink-0 text-[12px] text-[var(--status-error)]">
 								{t("subagents.failedCount", { count: failed })}
 							</span>
-						) : null}
+						)}
 						{status === "done" && hasToolPrivacyRestored(details) && <ToolPrivacyRestored />}
 					</>
 				}

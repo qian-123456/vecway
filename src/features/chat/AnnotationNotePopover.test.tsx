@@ -6,7 +6,7 @@ import { type Annotation, useComposer } from "../../stores/composer";
 import { AnnotationHoverCard, AnnotationNotePopover } from "./AnnotationNotePopover";
 const attachments = vi.hoisted(() => ({ pick: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: attachments.pick }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path, isTauri: () => false }));
 vi.mock("../../lib/ipc", () => ({ importImageFile: vi.fn(async (path: string) => path), clipboardFilePaths: vi.fn(async () => []), saveClipboardImage: vi.fn(), validatePath: vi.fn(async () => ({ exists: false })) }));
 vi.mock("../../features/privacy/SecretChip", () => ({ PrivacyText: ({ text }: { text: string }) => text }));
 

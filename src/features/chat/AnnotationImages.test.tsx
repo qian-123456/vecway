@@ -6,17 +6,23 @@ const m = vi.hoisted(() => ({
  open: vi.fn(), saveClipboardImage: vi.fn(async () => "/clip/pasted.png"),
  importImageFile: vi.fn(async (p: string) => `/clip/${p.split("/").pop()}`),
  clipboardFilePaths: vi.fn(async () => [] as string[]),
+ getImageThumbnail: vi.fn(async (path: string, _maxDim: number) => path),
+ isTauri: vi.fn(() => false),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: m.open }));
-vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p, isTauri: () => false }));
+vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (p: string) => p, isTauri: m.isTauri }));
 vi.mock("../../lib/ipc", () => ({ ...m, validatePath: vi.fn(async () => ({ exists: false })) }));
 vi.mock("../../lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 import { AnnotationAttachmentStrip, useAnnotationAttachments } from "./AnnotationImages";
+import { tNow } from "../../stores/language";
 const pasteEvent = (files: File[], types = ["Files"]) => {
  const preventDefault = vi.fn();
  return { preventDefault, event: { preventDefault, clipboardData: { types, items: files.map((f) => ({ kind: "file", getAsFile: () => f })) } } as unknown as ClipboardEvent<HTMLElement> };
 };
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+ vi.clearAllMocks();
+ m.isTauri.mockReturnValue(false);
+});
 afterEach(cleanup);
 describe("useAnnotationAttachments", () => {
  it("saves screenshot data without spawning clipboardFilePaths and leaves plain text untouched", async () => {
@@ -64,5 +70,29 @@ describe("AnnotationAttachmentStrip", () => {
   fireEvent.click(screen.getAllByRole("button", { name: "移除图片" })[0]); expect(remove).toHaveBeenCalledWith(2);
   fireEvent.click(screen.getAllByRole("button", { name: "批注图片" })[0]);
   expect(document.querySelector('[data-layer="lightbox"]')).toBeTruthy();
+ });
+ it("shares overlapping reads but rechecks the source when an annotation remounts", async () => {
+  m.isTauri.mockReturnValue(true);
+  const path = "/clip/shared.png";
+  const thumbnails = <AnnotationAttachmentStrip images={[{ path, index: 2 }, { path, index: 4 }]} />;
+  m.getImageThumbnail.mockResolvedValueOnce("/cache/previous.png");
+  const initial = render(thumbnails);
+  const imgs = await initial.findAllByRole("img", { name: "批注图片" });
+  expect(imgs.map((img) => img.getAttribute("src"))).toEqual(["/cache/previous.png", "/cache/previous.png"]);
+  expect(m.getImageThumbnail).toHaveBeenCalledTimes(1);
+  expect(m.getImageThumbnail).toHaveBeenCalledWith(path, 96);
+  initial.unmount();
+
+  m.getImageThumbnail.mockRejectedValueOnce(new Error("source no longer exists"));
+  const missing = render(thumbnails);
+  await waitFor(() => expect(missing.getAllByTitle(`${tNow("components.imageLoadFailed")}: ${path}`)).toHaveLength(2));
+  expect(missing.queryAllByRole("img")).toHaveLength(0);
+  expect(m.getImageThumbnail).toHaveBeenCalledTimes(2);
+  missing.unmount();
+
+  m.getImageThumbnail.mockResolvedValueOnce("/cache/current.png");
+  const restored = render(thumbnails);
+  expect((await restored.findAllByRole("img")).map((img) => img.getAttribute("src")))
+   .toEqual(["/cache/current.png", "/cache/current.png"]);
  });
 });

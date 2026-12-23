@@ -1,10 +1,10 @@
 /** Image attach controls shared by the annotation comment inputs: paste handler,
  * file-picker button and the removable thumbnail strip. */
 
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Image as ImageIcon, ImageOff, Plus, X } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type DragEvent, useCallback, useRef, useState } from "react";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
 import { errMsg } from "../../lib/dialogs";
 import * as ipc from "../../lib/ipc";
@@ -14,6 +14,7 @@ import { tNow, useT } from "../../stores/language";
 
 import { FileChip } from "./ImageChips";
 import { getImageTokenPalette } from "./imageTokens";
+import { useImageThumbnail } from "./useImageThumbnail";
 /** Formats the canonical image converter accepts (bmp/avif/heic are rejected there). */
 const SUPPORTED_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp"];
 const SUPPORTED_PATH_RE = new RegExp(`\\.(?:${SUPPORTED_EXTENSIONS.join("|")})$`, "iu");
@@ -186,24 +187,6 @@ export function AnnotationAddButton({ onClick, busy }: { onClick: () => void; bu
 }
 
 const THUMB_MAX_DIM = 96;
-const THUMB_CACHE_LIMIT = 200;
-const thumbSrcCache = new Map<string, string>();
-
-function cacheThumbSrc(path: string, src: string): void {
-	if (thumbSrcCache.size >= THUMB_CACHE_LIMIT) {
-		const oldest = thumbSrcCache.keys().next().value;
-		if (oldest !== undefined) thumbSrcCache.delete(oldest);
-	}
-	thumbSrcCache.set(path, src);
-}
-
-function resolveThumbnailApi(): ((path: string, maxDim?: number) => Promise<string>) | null {
-	try {
-		return typeof ipc.getImageThumbnail === "function" ? ipc.getImageThumbnail : null;
-	} catch {
-		return null;
-	}
-}
 
 function AnnotationThumbTile({
 	path,
@@ -222,40 +205,11 @@ function AnnotationThumbTile({
 	onOpen: () => void;
 	onRemove?: () => void;
 }) {
-	const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
-	const [imgSrc, setImgSrc] = useState<string | null>(() => {
-		const cached = thumbSrcCache.get(path);
-		if (cached) return cached;
-		return resolveThumbnailApi() ? null : convertFileSrc(path);
-	});
-	useEffect(() => {
-		setStatus("loading");
-		const cached = thumbSrcCache.get(path);
-		if (cached) {
-			setImgSrc(cached);
-			return;
-		}
-		const getThumb = resolveThumbnailApi();
-		if (!getThumb) {
-			setImgSrc(convertFileSrc(path));
-			return;
-		}
-		let cancelled = false;
-		setImgSrc(null);
-		getThumb(path, THUMB_MAX_DIM)
-			.then((thumbPath) => {
-				if (cancelled) return;
-				const src = convertFileSrc(thumbPath);
-				cacheThumbSrc(path, src);
-				setImgSrc(src);
-			})
-			.catch(() => {
-				if (!cancelled) setImgSrc(convertFileSrc(path));
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
+	const desktop = isTauri();
+	const thumbnail = useImageThumbnail(desktop ? path : undefined, THUMB_MAX_DIM);
+	const imgSrc = desktop ? thumbnail : convertFileSrc(path);
+	const [load, setLoad] = useState<{ src: string; status: "loaded" | "error" }>();
+	const status = imgSrc === "" ? "error" : load && load.src === imgSrc ? load.status : "loading";
 
 	return (
 		<div
@@ -285,8 +239,8 @@ function AnnotationThumbTile({
 								alt={alt}
 								loading="lazy"
 								decoding="async"
-								onLoad={() => setStatus("loaded")}
-								onError={() => setStatus("error")}
+								onLoad={() => setLoad({ src: imgSrc, status: "loaded" })}
+								onError={() => setLoad({ src: imgSrc, status: "error" })}
 								className={`h-full w-full object-cover transition-opacity duration-150 ${status === "loaded" ? "opacity-100" : "opacity-0"}`}
 								draggable={false}
 							/>
@@ -339,7 +293,7 @@ export function AnnotationAttachmentStrip({
 						index={index}
 						alt={t("chat.annotation.imageAlt")}
 						removeLabel={t("chat.annotation.removeImage")}
-						cannotPreviewTitle={t("chat.cannotPreview", { path: p })}
+						cannotPreviewTitle={`${t("components.imageLoadFailed")}: ${p}`}
 						onOpen={() => setPreviewIndex(i)}
 						onRemove={onRemoveImage ? () => onRemoveImage(index) : undefined}
 					/>

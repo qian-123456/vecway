@@ -256,7 +256,9 @@ export function SessionView({
 			// Settlement reads the leaf after the transcript, not twice in parallel.
 			if (prev?.streaming && !live.streaming) {
 				if (!live.alive) void useTree.getState().refreshLeaf(sessionId);
-				void refreshTranscript(true, !live.historyWindow && pagedAtOpen.current).then(() => {
+				// Only a cold session needs a latest-page open. A complete journal
+				// also has an append cursor, even though it has no paging metadata.
+				void refreshTranscript(true, !live.historyWindow && !live.nextOffset && pagedAtOpen.current).then(() => {
 					if (!cancelled) loadTurns();
 				});
 			} else if (live.alive !== prev?.alive || live.streaming !== prev?.streaming) {

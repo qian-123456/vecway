@@ -11,6 +11,7 @@ import {
 	type FallbackInfo,
 	type RetryEpisode,
 	type RetryNotice,
+	retryOutcome,
 	retrySummary,
 } from "../../stores/retryNotice";
 import { canUndoFallback, undoFallback } from "./fallbackUndo";
@@ -125,7 +126,7 @@ export function RetryEpisodeRow({
 	episode: RetryEpisode;
 }): JSX.Element {
 	const [open, setOpen] = useState(false);
-	const failed = episode.notices.some((n) => n.tone === "error");
+	const tone = retryOutcome(episode.notices)?.tone ?? "warn";
 	return (
 		<div className="my-1 flex flex-col gap-1" data-retry-episode>
 			<div className="flex flex-wrap items-center gap-2">
@@ -135,7 +136,7 @@ export function RetryEpisodeRow({
 					onClick={() => setOpen((v) => !v)}
 					className={clsx(
 						"inline-flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--ghost-hover)]",
-						failed ? TONE.error : TONE.warn,
+						TONE[tone],
 					)}
 				>
 					<ChevronRight size={11} className={clsx("transition-transform", open && "rotate-90")} />

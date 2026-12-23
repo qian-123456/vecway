@@ -146,6 +146,28 @@ describe("SessionView open", () => {
 		expect(useLive.getState().sessions[SID]?.historyWindow?.olderCursor).toEqual(olderCursor);
 	});
 
+	it("keeps an expanded history through reopen, wake and streaming settlement", async () => {
+		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/reopened.jsonl", status: "idle" } as never } });
+		const first = userItem("first", "Keep this visible");
+		const recent = userItem("recent", "Last question", "first");
+		const next = userItem("next", "Follow-up", "recent");
+		useLive.getState().setItems(SID, [first, recent], 100, "recent");
+		h.getTranscriptWindow.mockResolvedValue({ items: [recent], nextOffset: 100, tailId: "recent" });
+		h.getTranscript.mockResolvedValueOnce({ items: [], nextOffset: 100, tailId: "recent" })
+			.mockResolvedValueOnce({ items: [next], nextOffset: 140, tailId: "next" });
+		h.getEntryIds.mockResolvedValue({ entries: [first, recent, next], leafId: "next" });
+		render(<SessionView sessionId={SID} />);
+		await waitFor(() => expect(h.getTranscript).toHaveBeenCalledWith(SID, 100, "recent"));
+		act(() => {
+			const store = useLive.getState();
+			store.reduceProcess({ sessionId: SID, running: true, exitCode: null });
+			store.reduceFrame({ sessionId: SID, frame: { type: "agent_start" } });
+			store.reduceFrame({ sessionId: SID, frame: { type: "agent_end" } });
+		});
+		await waitFor(() => expect(useLive.getState().sessions[SID].items).toEqual([first, recent, next]));
+		expect(h.getTranscriptWindow).not.toHaveBeenCalled();
+	});
+
 	it.each(["latest", "oldest"])("handles live leaf %s after trimming the journal tail", async (leafId) => {
 		const oldest = userItem("oldest", "older than the resident window");
 		const recent = userItem("recent", "still in the resident window", "oldest");

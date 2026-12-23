@@ -30,6 +30,21 @@ it("shows restoration at the dispatch header only when that dispatch succeeds", 
 });
 
 describe("TaskToolBlock failed dispatch", () => {
+	it("keeps failed children visible beside running siblings even when the dispatch succeeds", () => {
+		const details = {
+			progress: [{ id: "B", status: "running" }],
+			results: [{ id: "A", exitCode: 1, error: "invalid_prompt" }, { id: "C", aborted: true }],
+		};
+		const props = { sessionId: "s", toolCallId: "t", args, details };
+		const { rerender } = render(<TaskToolBlock {...props} status="running" />);
+		expect(screen.getByText("2 失败")).toBeTruthy();
+		expect(screen.getByText("1 运行中")).toBeTruthy();
+		rerender(<TaskToolBlock {...props} expanded status="done" />);
+		expect(screen.getByLabelText("失败")).toBeTruthy();
+		expect(screen.getByLabelText("已中止")).toBeTruthy();
+		expect(screen.getByTitle(/invalid_prompt/)).toBeTruthy();
+	});
+
 	it("opens by default with the full error, and keeps a summary when collapsed", () => {
 		const { container } = render(
 			<TaskToolBlock sessionId="s" toolCallId="t" args={args} status="error" details={null} resultText={ERR} />,

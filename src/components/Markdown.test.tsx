@@ -19,7 +19,7 @@ import { pendingMarkdownAssets } from "../features/chat/markdownAssets";
 import { suppressWebViewContextMenu } from "../lib/webviewContextMenu";
 import { tNow } from "../stores/language";
 import { isTauri } from "@tauri-apps/api/core";
-import { useImageThumbnail } from "../features/chat/ToolOutputGallery";
+import { useImageThumbnail } from "../features/chat/useImageThumbnail";
 import { resolveLocalImage } from "../lib/ipc";
 import type * as Ipc from "../lib/ipc";
 import { ImagePreviewModal } from "./ImagePreviewModal";
@@ -27,7 +27,7 @@ vi.mock("../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof Ipc>()),
 	resolveLocalImage: vi.fn(),
 }));
-vi.mock("../features/chat/ToolOutputGallery", () => ({ useImageThumbnail: vi.fn((): string | undefined => undefined) }));
+vi.mock("../features/chat/useImageThumbnail", () => ({ useImageThumbnail: vi.fn((): string | undefined => undefined) }));
 
 afterEach(() => {
 	cleanup();
@@ -486,6 +486,20 @@ describe("Markdown images", () => {
 		vi.mocked(useImageThumbnail).mockReturnValue("/cache/thumb.webp");
 		view.rerender(<Markdown text="![p](/Users/me/pic.png)" streaming />);
 		expect(view.getByRole("img").getAttribute("src")).toBe("/cache/thumb.webp");
+	});
+
+	it("shows a replacement thumbnail for the same relative image in a new directory", () => {
+		vi.mocked(isTauri).mockReturnValue(true);
+		vi.mocked(useImageThumbnail).mockReturnValue("/cache/old.png");
+		const text = "![photo](photo.png)";
+		const view = render(<Markdown text={text} cwd="/old" />);
+		fireEvent.error(view.getByRole("img", { name: "photo" }));
+		expect(view.queryByRole("img", { name: "photo" })).toBeNull();
+		expect(view.getByText(tNow("components.imageLoadFailed"))).toBeTruthy();
+
+		vi.mocked(useImageThumbnail).mockReturnValue("/cache/current.png");
+		view.rerender(<Markdown text={text} cwd="/current" />);
+		expect(view.getByRole("img", { name: "photo" }).getAttribute("src")).toBe("/cache/current.png");
 	});
 
 	it("renders export images synchronously even inside Tauri", () => {

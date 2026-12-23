@@ -133,8 +133,6 @@ function RepoView({ cwd, tick }: { cwd: string; tick: string }) {
 	const revealCommit = useTurnNav((s) => s.revealCommit);
 	const handledReveal = useRef(0);
 	const short = useShortPath();
-	// A response applies only while it is still the newest request.
-	const reqSeq = useRef(0);
 	const lastTick = useRef(0);
 	const dragCleanupRef = useRef<(() => void) | null>(null);
 	useEffect(() => () => {
@@ -144,38 +142,28 @@ function RepoView({ cwd, tick }: { cwd: string; tick: string }) {
 		if (worktrees.length <= 1) dragCleanupRef.current?.();
 	}, [worktrees.length]);
 
-	const load = useCallback(
-		async (spinner: boolean) => {
-			const seq = ++reqSeq.current;
-			if (spinner) setLoading(true);
-			try {
-				const root = await gitRepoRoot(cwd);
-				if (seq !== reqSeq.current) return;
-				setIsRepo(root != null);
-				setError(null);
-				if (root == null) return;
-				const [wts, tms] = await Promise.all([
-					gitListWorktrees(cwd).catch(() => null),
-					tmList().catch(() => [] as TmRun[]),
-				]);
-				if (seq !== reqSeq.current) return;
-				setWorktrees((p) => keepIfEqual(p, wts ?? []));
-				setRuns((p) => keepIfEqual(p, tms));
-				// Adaptive default, applied once: a lone checkout has nothing to map, so start on
-				// branches; multiple worktrees start on the map. Failed lists fall back to worktrees.
-				setMode((m) => m ?? (wts?.length === 1 ? "branches" : "worktrees"));
-			} catch (e) {
-				// Background polls fail quietly; visible loads surface the error.
-				if (spinner && seq === reqSeq.current) {
-					setIsRepo(null);
-					setError(errMsg(e));
-				}
-			} finally {
-				if (spinner && seq === reqSeq.current) setLoading(false);
-			}
-		},
-		[cwd],
-	);
+	const load = useAutoRefresh(async (spinner) => {
+		if (spinner) setLoading(true);
+		try {
+			const root = await gitRepoRoot(cwd);
+			setIsRepo(root != null);
+			setError(null);
+			if (root == null) return;
+			const [wts, tms] = await Promise.all([
+				gitListWorktrees(cwd).catch(() => null),
+				tmList().catch(() => [] as TmRun[]),
+			]);
+			setWorktrees((p) => keepIfEqual(p, wts ?? []));
+			setRuns((p) => keepIfEqual(p, tms));
+			// Adaptive default, applied once: a lone checkout has nothing to map.
+			setMode((m) => m ?? (wts?.length === 1 ? "branches" : "worktrees"));
+		} catch (e) {
+			// Keep an already loaded pane mounted so a failed refresh cannot discard edits.
+			if (spinner) setError(errMsg(e));
+		} finally {
+			if (spinner) setLoading(false);
+		}
+	}, POLL_MS);
 
 	const reloadAll = useCallback(() => {
 		void load(true);
@@ -198,8 +186,6 @@ function RepoView({ cwd, tick }: { cwd: string; tick: string }) {
 		const timer = window.setTimeout(run, wait);
 		return () => window.clearTimeout(timer);
 	}, [reloadAll, tick]);
-
-	useAutoRefresh(() => void load(false), POLL_MS);
 
 	const top = toplevelFor(
 		cwd,
@@ -574,48 +560,51 @@ function FocusPane({
 	const [hasMore, setHasMore] = useState(false);
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const reqSeq = useRef(0);
+	const pendingPage = useRef(false);
 	const limit = useRef(LOG_PAGE);
 
-	const load = useCallback(async () => {
-		const seq = ++reqSeq.current;
+	const load = useAutoRefresh(async (refresh) => {
+		const page = pendingPage.current;
+		pendingPage.current = false;
+		const pageLimit = limit.current + (page ? LOG_PAGE : 0);
 		try {
-			const [s, log] = await Promise.all([gitSummary(path), gitLog(path, limit.current)]);
-			if (seq !== reqSeq.current) return;
-			setSummary((p) => keepIfEqual(p, s));
-			setCommits((p) => keepIfEqual(p, log.commits));
-			setForkPoint(log.forkPoint);
-			setBaseBranch(log.base);
-			setHasMore(log.commits.length >= limit.current);
-			setError(null);
-		} catch (e) {
-			if (seq === reqSeq.current) setError(errMsg(e));
+			// Even when one IPC rejects, wait for its sibling before starting a new load.
+			const [status, history] = await Promise.allSettled([
+				refresh || !page ? gitSummary(path) : null,
+				gitLog(path, pageLimit),
+			]);
+			if (status.status === "fulfilled" && status.value) {
+				const next = status.value;
+				setSummary((p) => keepIfEqual(p, next));
+			}
+			if (history.status === "fulfilled") {
+				const log = history.value;
+				limit.current = pageLimit;
+				setCommits((p) => keepIfEqual(p, log.commits));
+				setForkPoint(log.forkPoint);
+				setBaseBranch(log.base);
+				setHasMore(log.commits.length >= pageLimit);
+			} else if (page) {
+				toast.error(errMsg(history.reason));
+			}
+			if (refresh || !page) {
+				setError(status.status === "rejected" ? errMsg(status.reason) : history.status === "rejected" ? errMsg(history.reason) : null);
+			}
+		} finally {
+			if (page) setLoadingMore(false);
 		}
-	}, [path]);
+	}, POLL_MS);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: nonce is a reload signal
 	useEffect(() => {
 		void load();
 	}, [load, nonce]);
 
-	useAutoRefresh(() => void load(), POLL_MS);
-
-	const loadMore = async () => {
+	const loadMore = () => {
 		if (loadingMore) return;
-		const seq = ++reqSeq.current;
-		limit.current += LOG_PAGE;
+		pendingPage.current = true;
 		setLoadingMore(true);
-		try {
-			const log = await gitLog(path, limit.current);
-			setCommits(log.commits);
-			setForkPoint(log.forkPoint);
-			setBaseBranch(log.base);
-			setHasMore(log.commits.length >= limit.current);
-		} catch (e) {
-			if (seq === reqSeq.current) toast.error(errMsg(e));
-		} finally {
-			setLoadingMore(false);
-		}
+		void load(false);
 	};
 
 	/** A mutation here also changes the map (change counts, heads). */

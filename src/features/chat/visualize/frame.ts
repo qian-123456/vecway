@@ -12,6 +12,8 @@ export interface VisualizeInfo {
 
 /** Max iframe height the host will apply (matches the ChatGPT host cap). */
 export const MAX_VIZ_HEIGHT = 10_000;
+/** Host height before the first document measurement, including during generation. */
+export const INITIAL_VIZ_HEIGHT = 240;
 
 /** Widget-state payloads larger than this are rejected (16 KiB, UTF-8). */
 export const MAX_WIDGET_STATE_BYTES = 16 * 1024;
@@ -97,8 +99,8 @@ export function isFenceClosed(
 	return close[1][0] === open[1][0] && close[1].length >= open[1].length;
 }
 
-const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})/;
-const VISUALIZE_FENCE_RE = /^ {0,3}(?:`{3,}|~{3,})[ \t]*visualize(?=[\s]|$)/;
+export const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})/;
+export const VISUALIZE_FENCE_RE = /^ {0,3}(?:`{3,}|~{3,})[ \t]*visualize(?=[\s]|$)/;
 
 /**
  * Offset of the first top-level ```visualize fence in `text`, or -1. Fences

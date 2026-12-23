@@ -55,6 +55,10 @@ export interface AgentRow {
 	outputPath?: string;
 	/** Absolute path of the `<id>.jsonl` session file (for the transcript tab). */
 	filePath?: string;
+	/** The disk id may include a numeric prefix absent from the dispatch args. */
+	transcriptId?: string;
+	/** Latest lifecycle/progress frame, for comparing with a stale disk snapshot. */
+	lastUpdate?: number;
 	error?: string;
 	abortReason?: string;
 	/** Nested task details (sub-subagents) from live progress. */
@@ -144,6 +148,12 @@ export const normStatus = (s: unknown): SubagentStatus | undefined => {
 			return s;
 		case "started":
 			return "running";
+		case "error":
+			return "failed";
+		case "abort":
+		case "cancelled":
+		case "canceled":
+			return "aborted";
 		default:
 			return undefined;
 	}
@@ -195,15 +205,43 @@ export function runningElapsedMs(
 	return Number.isFinite(start) ? Math.max(0, now - start) : undefined;
 }
 
-/** Terminal results are final: a later non-terminal source cannot revive them. */
-function setStatus(row: AgentRow, next: SubagentStatus | undefined) {
-	if (!next) return;
-	if (isTerminalStatus(row.status) && !isTerminalStatus(next)) return;
-	row.status = next;
+export const isFailure = (status: SubagentStatus): boolean => status === "failed" || status === "aborted";
+
+/** Terminal evidence is scoped to one run. Without evidence of a newer run,
+ * a success heuristic must never erase an explicit failure or cancellation. */
+export function statusForRun(
+	recorded: SubagentSummary | AgentRow | undefined,
+	{ status, lastUpdate, endedAt }: { status: SubagentStatus; lastUpdate?: number; endedAt?: string },
+): SubagentStatus {
+	if (!recorded || recorded.status === status) return status;
+	lastUpdate ??= endedAt ? Date.parse(endedAt) : undefined;
+	if (lastUpdate !== undefined) {
+		const segments = recorded.runSegments;
+		const start = segments?.[segments.length - 1]?.startedAt ?? recorded.startedAt;
+		if (start && Date.parse(start) > lastUpdate) return recorded.status;
+		if (status !== "pending" && recorded.endedAt && lastUpdate > Date.parse(recorded.endedAt)) return status;
+	}
+	if (isFailure(status)) return status;
+	if (isTerminalStatus(recorded.status)) return recorded.status;
+	return status === "pending" ? recorded.status : status;
+}
+
+export function cleanFailureText(value: unknown): string | undefined {
+	const text = asStr(value);
+	return text?.replace(/^[\t ]*raw-http-request(?:-save-failed)?=.*(?:\r?\n)?/gm, "").trim() || undefined;
+}
+
+/** omp SingleResult can omit status entirely; exitCode=0 plus an explicit
+ * runner error is still a failure, and aborts can have a nonzero exit. */
+function resultStatus(result: SingleResult): SubagentStatus | undefined {
+	const status = normStatus(result.status);
+	if (status === "aborted" || result.aborted || asStr(result.abortReason)) return "aborted";
+	const exit = asNum(result.exitCode);
+	if (asStr(result.error) || (exit !== undefined && exit !== 0)) return "failed";
+	return status ?? (exit === 0 ? "completed" : undefined);
 }
 
 function applyProgress(row: AgentRow, p: AgentProgress | SingleResult) {
-	setStatus(row, normStatus(p.status));
 	row.agent ??= asStr(p.agent);
 	row.agentSource ??= asStr(p.agentSource);
 	row.assignment ??= asStr(p.assignment);
@@ -232,17 +270,24 @@ function applyProgress(row: AgentRow, p: AgentProgress | SingleResult) {
 	const r = p as SingleResult;
 	row.output ??= asStr(r.output);
 	row.outputPath ??= asStr(r.outputPath);
-	row.error ??= asStr(r.error);
-	row.abortReason ??= asStr(r.abortReason);
+	if (isFailure(row.status)) {
+		row.error = cleanFailureText(r.error) ?? cleanFailureText(r.stderr) ?? row.error ?? cleanFailureText(p.retryFailure?.errorMessage);
+		row.abortReason ??= cleanFailureText(r.abortReason);
+	}
 }
 
-function applySummary(row: AgentRow, s: SubagentSummary) {
-	// File summaries win only when they add information: pending rows get the
-	// real status, terminal file results resolve stale pending/running rows.
-	// A stale file must NOT downgrade a live/details "running" to "pending".
-	if (row.status === "pending" || s.status !== "pending") {
-		setStatus(row, s.status);
+function applySummary(row: AgentRow, s: SubagentSummary, callEndedAt?: number | null) {
+	// The parent end time is an upper bound on this result, never the
+	// child's duration or proof that this result is newer than the disk.
+	const segment = s.runSegments?.[s.runSegments.length - 1];
+	const newerRun = segment && (callEndedAt != null
+		? Date.parse(segment.startedAt) > callEndedAt
+		: (s.runSegments?.length ?? 0) > 1);
+	row.status = newerRun ? s.status : statusForRun(s, row);
+	if (newerRun) {
+		row.error = row.abortReason = row.output = undefined;
 	}
+	row.transcriptId = s.id;
 	row.model ??= s.model ?? undefined;
 	row.thinkingLevel ??= s.thinkingLevel ?? undefined;
 	row.line ??= firstLine(s.prompt ?? undefined);
@@ -282,18 +327,14 @@ function promptMatches(row: AgentRow, prompt: string | null): boolean {
 }
 
 function applyLive(row: AgentRow, s: SubagentInfo) {
-	if (!isTerminalStatus(row.status)) {
-		setStatus(row, normStatus(s.status));
-	}
+	row.status = statusForRun(row, s);
+	row.lastUpdate = s.lastUpdate;
 	row.agent ??= s.agent;
 	row.agentSource ??= s.agentSource;
 	row.assignment ??= s.assignment;
 	row.task ??= s.task;
 	row.line ??= s.description ?? firstLine(s.task);
 	if (s.progress) applyProgress(row, s.progress);
-	if (!isTerminalStatus(row.status)) {
-		setStatus(row, normStatus(s.status));
-	}
 	row.filePath ??= s.sessionFile;
 }
 
@@ -314,6 +355,7 @@ export function mergeAgents(input: {
 	 * its rows, and rows nothing confirms as running end up failed.
 	 */
 	callStatus?: "running" | "done" | "error" | "called";
+	callEndedAt?: number | null;
 	/** Tool result text, used as the failure reason of settled rows. */
 	resultText?: string;
 }): { context?: string; rows: AgentRow[] } {
@@ -323,10 +365,10 @@ export function mergeAgents(input: {
 	const get = (id: string, index?: number): AgentRow => {
 		let r = rows.get(id);
 		if (!r && index !== undefined && byIndex.has(index)) {
-			// Positional placeholder (#1, #2) re-keyed by the real omp agent id
-			// that arrived with matching index.
+			// Positional placeholders and named args may acquire an omp numeric
+			// prefix when the actual child id arrives for this index.
 			const placeholder = byIndex.get(index)!;
-			if (placeholder.id.startsWith("#")) {
+			if (placeholder.id.startsWith("#") || id.replace(/^\d+-/, "") === placeholder.id) {
 				rows.delete(placeholder.id);
 				placeholder.id = id;
 				rows.set(id, placeholder);
@@ -363,6 +405,7 @@ export function mergeAgents(input: {
 			const r = get(id, idx);
 			owned.add(r.id);
 			if (idx !== undefined) r.index = idx;
+			r.status = normStatus(p.status) ?? r.status;
 			applyProgress(r, p);
 		}
 	}
@@ -375,9 +418,16 @@ export function mergeAgents(input: {
 			const r = get(id, idx);
 			owned.add(r.id);
 			if (idx !== undefined) r.index = idx;
+			const outcome = resultStatus(res);
+			if (outcome && (isTerminalStatus(outcome) || !isTerminalStatus(r.status))) {
+				r.status = outcome;
+			}
 			applyProgress(r, res);
 		}
 	}
+	// A lifecycle frame can be the only source of the child's real id.
+	const live = Object.entries(input.liveSubagents ?? {}).filter(([, s]) => s.parentToolCallId === input.toolCallId);
+	for (const [id, s] of live) owned.add(get(id, s.index).id);
 	// The file list holds every subagent of the whole session; it only enriches
 	// rows that already belong to this tool call, never adds rows.
 	const failedCall = input.callStatus === "error";
@@ -389,11 +439,10 @@ export function mergeAgents(input: {
 		const target =
 			(byId && (!failedCall || owned.has(s.id)) ? byId : undefined) ??
 			unmatched.find((r) => !r.filePath && promptMatches(r, s.prompt));
-		if (target) applySummary(target, s);
+		if (target) applySummary(target, s, input.callEndedAt);
 	}
 	const confirmedLive = new Set<string>();
-	for (const [id, s] of Object.entries(input.liveSubagents ?? {})) {
-		if (s.parentToolCallId !== input.toolCallId) continue;
+	for (const [id, s] of live) {
 		const r = get(id, s.index);
 		applyLive(r, s);
 		if (!isTerminalStatus(normStatus(s.status))) confirmedLive.add(r.id);
@@ -402,6 +451,10 @@ export function mergeAgents(input: {
 	// start/end spans the whole batch and must not be used as a per-agent time;
 	// unknown stays unknown.
 	for (const r of rows.values()) {
+		if (!isFailure(r.status)) {
+			r.error = undefined;
+			r.abortReason = undefined;
+		}
 		if (!isTerminalStatus(r.status)) continue;
 		const segMs = segmentsDurationMs(r.runSegments);
 		if (segMs !== undefined) {
@@ -412,8 +465,9 @@ export function mergeAgents(input: {
 		}
 	}
 	if (failedCall) {
-		const why = asStr(input.resultText);
+		const why = cleanFailureText(input.resultText);
 		for (const r of rows.values()) {
+			if (isFailure(r.status)) r.error ??= why;
 			if (isTerminalStatus(r.status) || confirmedLive.has(r.id)) continue;
 			r.status = "failed";
 			r.error ??= why;

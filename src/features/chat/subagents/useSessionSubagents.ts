@@ -12,7 +12,10 @@ import type { SubagentSummary } from "../../../lib/contracts";
 import { type AgentMessage, type LiveTool, type SubagentInfo, useLive } from "../../../stores/live";
 import { useSessions } from "../../../stores/sessions";
 import { type DiskSubscription, DISK_POLL_MS, subscribeDiskSubagents } from "./diskPoller";
-import { type AgentRow, asTaskDetails, isTerminalStatus, mergeAgents, segmentsDurationMs } from "./merge";
+import {
+	type AgentRow, asTaskDetails, cleanFailureText, isFailure, isTerminalStatus,
+	mergeAgents, segmentsDurationMs, statusForRun,
+} from "./merge";
 
 export { DISK_POLL_MS };
 
@@ -77,21 +80,8 @@ export function mergeDiskAndLive(
 	});
 	Object.entries(live).forEach(([id, info]) => {
 		const prevRow = rows[id];
-		const diskStatus = prevRow?.status;
-		const diskTerminal = isTerminalStatus(diskStatus);
-		const liveUpdated = info.lastUpdate;
-		const diskEnded = prevRow?.endedAt ? Date.parse(prevRow.endedAt) : NaN;
-		const segments = prevRow?.runSegments;
-		const diskStart = segments?.[segments.length - 1]?.startedAt;
-		// A result is terminal for its run, not for the subagent's entire lifetime.
-		const liveReopened = info.status === "running" && liveUpdated !== undefined &&
-			liveUpdated > diskEnded;
-		const newerDiskRun = liveUpdated !== undefined && diskStart !== undefined &&
-			Date.parse(diskStart) > liveUpdated;
-		const useDiskTerminal = diskTerminal && !liveReopened;
-		const nextStatus = newerDiskRun || (!isTerminalStatus(info.status) && useDiskTerminal)
-			? diskStatus ?? info.status
-			: info.status;
+		const nextStatus = statusForRun(prevRow, info);
+		const useDiskTerminal = isTerminalStatus(prevRow?.status) && nextStatus === prevRow.status;
 		subagents[id] = {
 			...subagents[id],
 			...info,
@@ -102,6 +92,10 @@ export function mergeDiskAndLive(
 		rows[id] = {
 			...(prevRow ?? { id, index: info.index ?? Object.keys(rows).length }),
 			status: nextStatus,
+			lastUpdate: info.lastUpdate,
+			error: isFailure(nextStatus) && info.status === nextStatus
+				? cleanFailureText(p?.retryFailure?.errorMessage)
+				: undefined,
 			agent: info.agent ?? prevRow?.agent ?? p?.agent,
 			agentSource: info.agentSource ?? prevRow?.agentSource ?? p?.agentSource,
 			assignment: info.assignment ?? prevRow?.assignment ?? p?.assignment,
@@ -135,44 +129,53 @@ export function mergeDiskAndLive(
 			recentTools: p?.recentTools,
 		};
 	});
-	// Queued agents exist only in the dispatching task call's args/progress
-	// until omp starts them: surface those not yet tracked as pending.
-	const addPending = (
-		toolCallId: string,
-		args: unknown,
-		details: unknown,
-		allowPending: boolean,
-	) => {
+	// Dispatch results can be the only evidence of a failed start. A rejected
+	// call's unconfirmed arguments alone, on the other hand, are not children.
+	const addDispatch = (toolCallId: string, args: unknown, tool?: LiveTool) => {
+		const taskDetails = asTaskDetails(tool?.details);
 		const merged = mergeAgents({
 			args,
-			details: asTaskDetails(details),
+			details: taskDetails,
 			fileList: disk,
 			liveSubagents: live,
 			toolCallId,
+			callStatus: tool?.status,
+			callEndedAt: tool?.endedAt,
+			resultText: tool?.text,
 		});
 		for (const r of merged.rows) {
-			const existing = rows[r.id];
+			const key = r.transcriptId ?? r.id;
+			const existing = rows[key];
+			const failedChild = isFailure(r.status) && (
+				taskDetails?.results?.some((result) => result.id === r.id) ||
+				taskDetails?.progress?.some((progress) => progress.id === r.id)
+			);
 			if (existing) {
 				// Carry the parent task call's context / solutionSpace onto rows
 				// tracked from disk or live frames.
 				if (r.sharedContext && !existing.sharedContext) existing.sharedContext = r.sharedContext;
 				if (r.solutionSpace && !existing.solutionSpace) existing.solutionSpace = r.solutionSpace;
+				if (failedChild && (!live[key]?.parentToolCallId || live[key].parentToolCallId === toolCallId)) {
+					existing.status = subagents[key].status = r.status;
+					existing.error = r.error ?? existing.error;
+					existing.abortReason = r.abortReason ?? existing.abortReason;
+				}
+				continue;
 			}
-			if (!allowPending || r.status !== "pending" || subagents[r.id]) continue;
-			const key = existing ? `${toolCallId}:${r.id}` : r.id;
+			if (!failedChild && (r.status !== "pending" || (tool && tool.status !== "running"))) continue;
 			subagents[key] = {
-				status: "pending",
+				status: r.status,
 				agent: r.agent,
 				label: r.line ?? r.id,
 				index: r.index,
 				task: r.task,
 			};
-			rows[key] = { ...r, id: key };
+			rows[key] = r;
 		}
 	};
 	for (const tool of Object.values(tools ?? {})) {
 		if (tool.toolName !== "task" && tool.toolName !== "agent") continue;
-		addPending(tool.toolCallId, tool.args, tool.details, tool.status === "running");
+		addDispatch(tool.toolCallId, tool.args, tool);
 	}
 	// A task call still being streamed by the model has no tool entry yet
 	// (its args can take minutes to arrive): its queued agents already count.
@@ -183,7 +186,7 @@ export function mergeDiskAndLive(
 			if (o.name !== "task" && o.name !== "agent") continue;
 			const id = String(o.id ?? "");
 			if (!id || tools?.[id]) continue;
-			addPending(id, o.input ?? o.arguments, null, true);
+			addDispatch(id, o.input ?? o.arguments);
 		}
 	}
 	return { subagents, rows };

@@ -20,7 +20,7 @@ import {
 	Undo2,
 	Waypoints,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { type Anchor, FloatingLayer } from "../../components/FloatingLayer";
 import { InfoTip } from "../../components/InfoTip";
@@ -150,19 +150,18 @@ export function WorktreeSection({
 	});
 
 	// Poll running dev services to extract live listening ports per worktree
-	const loadServices = useCallback(async () => {
+	const loadServices = useAutoRefresh(async () => {
 		try {
 			const list = await servicesList(false);
 			setServices((p) => keepIfEqual(p, list));
 		} catch {
 			// ignore polling errors
 		}
-	}, []);
+	}, 6000);
 
 	useEffect(() => {
 		void loadServices();
 	}, [loadServices]);
-	useAutoRefresh(loadServices, 6000);
 
 	const dismissHover = () => {
 		if (hoverTimer.current !== null) {

@@ -154,6 +154,7 @@ export function FileExplorer() {
 		async (opts?: { silent?: boolean }) => {
 			const root = rootPathRef.current;
 			if (!root) {
+				setIsRootLoading(false);
 				setLoadError(null);
 				setRootEntries((prev) => (prev.length === 0 ? prev : []));
 				return;
@@ -222,7 +223,7 @@ export function FileExplorer() {
 	);
 
 	// Auto-refresh on window focus, tab visibility restore, and calm interval while visible
-	useAutoRefresh(() => void refreshTree({ silent: true }), 10_000);
+	const requestTreeRefresh = useAutoRefresh((visible) => refreshTree({ silent: !visible }), 10_000);
 
 	// Auto-refresh shortly after the active session's status/updatedAt changes (e.g. AI edits files)
 	useEffect(() => {
@@ -230,40 +231,19 @@ export function FileExplorer() {
 		prevSessionActivityRef.current = sessionActivityKey;
 		if (!effectiveRootPath || !sessionActivityKey) return;
 		const timer = window.setTimeout(() => {
-			void refreshTree({ silent: true });
+			void requestTreeRefresh(false);
 		}, 250);
 		return () => window.clearTimeout(timer);
-	}, [sessionActivityKey, effectiveRootPath, refreshTree]);
+	}, [sessionActivityKey, effectiveRootPath, requestTreeRefresh]);
 
 	// Reset tree expansion and cache on root change, then load new root
 	useEffect(() => {
-		let cancelled = false;
 		setExpandedPaths(new Set());
 		setChildrenMap({});
 		setLoadError(null);
 		setRootEntries([]);
-		if (!effectiveRootPath) {
-			return;
-		}
-		setIsRootLoading(true);
-		fsReadDir(effectiveRootPath)
-			.then((entries) => {
-				if (cancelled) return;
-				setLoadError(null);
-				setRootEntries(entries);
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				const msg = errMsg(err);
-				setLoadError(msg);
-				toast.error(t("explorer.loadWorkspaceFilesFailed", { error: msg }));
-			})
-			.finally(() => {
-				if (cancelled) return;
-				setIsRootLoading(false);
-			});
-		return () => { cancelled = true; };
-	}, [effectiveRootPath, setLoadError]);
+		void requestTreeRefresh();
+	}, [effectiveRootPath, requestTreeRefresh, setLoadError]);
 
 	// Reveal/expand a directory requested from chat links or external callers
 	useEffect(() => {
@@ -688,7 +668,7 @@ export function FileExplorer() {
 					disabled={!effectiveRootPath}
 					onClick={() => {
 						setMoreMenuOpen(false);
-						void refreshTree({ silent: false });
+						void requestTreeRefresh();
 					}}
 					className="flex w-full items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40"
 				>
@@ -773,7 +753,7 @@ export function FileExplorer() {
 								<button
 									type="button"
 									disabled={isRootLoading}
-									onClick={() => void refreshTree()}
+									onClick={() => void requestTreeRefresh()}
 									className="shrink-0 whitespace-nowrap rounded border border-rose-500/40 bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
 								>
 									{t("common.retry")}

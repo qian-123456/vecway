@@ -49,7 +49,10 @@ import { RequestStatsLine } from "../RequestStatsLine";
 import { ToolOutputGallery } from "../ToolOutputGallery";
 import { requestStatFromItem } from "../requestStats";
 import { formatDurationCompact, formatShortModel } from "../turnGrouping";
-import { type AgentRow, isTerminalStatus, normStatus, runningElapsedMs, segmentsDurationMs } from "./merge";
+import {
+	type AgentRow, cleanFailureText, isFailure, isTerminalStatus,
+	runningElapsedMs, segmentsDurationMs, statusForRun,
+} from "./merge";
 import { formatClockTime } from "./subagentTree";
 import type { SubagentStatus } from "./types";
 const ICON: Record<
@@ -375,13 +378,11 @@ export function SubagentSheet({
 	useEscapeKey(onClose, open);
 
 	const summary = data?.summary;
-	const summaryStatus = summary?.status ? normStatus(summary.status) : undefined;
-	const rowStatus = normStatus(row.status);
-	const effectiveStatus: SubagentStatus = isTerminalStatus(summaryStatus)
-		? summaryStatus!
-		: isTerminalStatus(rowStatus)
-			? rowStatus!
-			: (summaryStatus ?? rowStatus ?? "pending");
+	const effectiveStatus = statusForRun(summary, row);
+	const agentId = row.transcriptId ?? row.id;
+	const runStart = row.runSegments?.[row.runSegments.length - 1]?.startedAt;
+	const rowRef = useRef(row);
+	rowRef.current = row;
 
 	const isLive = effectiveStatus === "running" || effectiveStatus === "pending";
 
@@ -438,7 +439,9 @@ export function SubagentSheet({
 
 	const duration = durationMs && Math.round(durationMs / 1000) >= 1 ? formatDurationCompact(durationMs) : undefined;
 	const effectiveContext = context ?? row.sharedContext;
-	const failureText = row.error || row.abortReason;
+	const failureText = isFailure(effectiveStatus)
+		? (summary?.status === effectiveStatus ? data?.failureReason : undefined) ?? row.abortReason ?? row.error
+		: undefined;
 	const statusText = t(STATUS_TEXT_KEYS[effectiveStatus] ?? STATUS_TEXT_KEYS.pending);
 
 	const effectiveModel = summary?.model ?? row.model;
@@ -497,7 +500,17 @@ export function SubagentSheet({
 		overviewDoneRef.current = false;
 		processDoneRef.current = false;
 		outputDoneRef.current = false;
-	}, [present, open, file, row.id]);
+	}, [present, open, file, agentId]);
+
+	// An open sheet may outlive a whole run. Reopen settled tabs, retaining
+	// the process cursor so the next page only appends the new turn.
+	useEffect(() => {
+		overviewDoneRef.current = false;
+		processDoneRef.current = false;
+		outputDoneRef.current = false;
+		setLoadedOutput(null);
+		setData(null);
+	}, [row.status, runStart]);
 
 	// Lazily load only the active tab's data (`overview` -> summary/prompt only,
 	// `process` -> incremental items + byte cursor, `output` -> final output).
@@ -524,7 +537,7 @@ export function SubagentSheet({
 			inflight = true;
 			refreshPending = false;
 			try {
-				const t = await subagentTranscript(file, row.id, nextByteRef.current, {
+				const t = await subagentTranscript(file, agentId, nextByteRef.current, {
 					includeItems,
 					includeOutput,
 					includeSystemPrompt: false,
@@ -532,9 +545,7 @@ export function SubagentSheet({
 				if (cancelled || refreshPending) return;
 				setData(t);
 				setError(null);
-				if (t.output != null) {
-					setLoadedOutput(t.output);
-				}
+				if (includeOutput) setLoadedOutput(t.output);
 				if (t.systemPrompt != null) {
 					setLoadedSystemPrompt(t.systemPrompt);
 					setSystemPromptLoaded(true);
@@ -549,10 +560,9 @@ export function SubagentSheet({
 					}
 					nextByteRef.current = t.nextByte;
 				}
-				const terminal =
-					isTerminalStatus(t?.summary?.status) ||
-					(!t?.summary?.status && !isLiveRef.current);
-				done.current = terminal;
+				done.current = t.summary?.status
+					? isTerminalStatus(t.summary.status) && isTerminalStatus(statusForRun(t.summary, rowRef.current))
+					: !isLiveRef.current;
 				// The live row can finish before the final transcript is on disk.
 				retry = t?.summary?.status === "running";
 			} catch (e) {
@@ -584,7 +594,7 @@ export function SubagentSheet({
 			document.removeEventListener("visibilitychange", onVisibilityChange);
 			clearTimeout(timer);
 		};
-	}, [open, file, row.id, tab]);
+	}, [open, file, agentId, tab, row.status, runStart]);
 
 	// Fetch bulky `systemPrompt` lazily only when the user expands that section.
 	useEffect(() => {
@@ -592,7 +602,7 @@ export function SubagentSheet({
 		let cancelled = false;
 		setSystemPromptLoading(true);
 		setSystemPromptError(null);
-		subagentTranscript(file, row.id, nextByteRef.current, {
+		subagentTranscript(file, agentId, nextByteRef.current, {
 			includeItems: false,
 			includeOutput: false,
 			includeSystemPrompt: true,
@@ -613,7 +623,7 @@ export function SubagentSheet({
 		return () => {
 			cancelled = true;
 		};
-	}, [open, file, row.id, systemOpen, systemPromptLoaded]);
+	}, [open, file, agentId, systemOpen, systemPromptLoaded]);
 
 	// Map toolCallId -> toolResult item for compact process rows.
 	const callIds = useMemo(() => {
@@ -645,13 +655,17 @@ export function SubagentSheet({
 						output: resultsByCallId.get(c.id),
 					});
 				}
-				if (it.text || requestStatFromItem(it)) {
-					out.push({
-						kind: "assistant_text",
-						key: `${it.id}:text`,
-						item: it,
-					});
-				}
+				// The normalizer falls back to the error as text when no reply
+				// streamed. Show it once, without the provider dump annotation.
+				out.push({
+					kind: "assistant_text",
+					key: `${it.id}:text`,
+					item: it.errorMessage ? {
+						...it,
+						errorMessage: cleanFailureText(it.errorMessage),
+						text: it.text === it.errorMessage ? null : it.text,
+					} : it,
+				});
 			} else if (it.kind === "tool_result") {
 				if (!callIds.has(it.toolResult?.toolCallId ?? "")) {
 					out.push({
@@ -1213,7 +1227,7 @@ export function SubagentSheet({
 												{pRow.kind === "tool" && (
 													<ToolRow
 														parentFile={file}
-														agentId={row.id}
+														agentId={agentId}
 														sessionId={selectedSessionId ?? row.id}
 														call={pRow.call}
 														output={pRow.output}
@@ -1222,6 +1236,11 @@ export function SubagentSheet({
 												{pRow.kind === "assistant_text" && (
 													<>
 														{pRow.item.text && <Markdown text={pRow.item.text} />}
+														{pRow.item.stopReason !== "error" && pRow.item.errorMessage && (
+															<p className="whitespace-pre-wrap break-words text-[var(--status-error)] select-text">
+																{pRow.item.errorMessage}
+															</p>
+														)}
 														<RequestStatsLine
 															stat={requestStatFromItem(pRow.item)!}
 															className="mt-0.5"

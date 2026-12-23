@@ -336,5 +336,6 @@ export function errMsg(err: unknown): string {
 		const pid = raw.slice(SESSION_HELD_PREFIX.length);
 		return tNow("shell.sessionLockedByPid", { pid });
 	}
-	return raw;
+	// The transport prefix is for diagnostics, not part of the readable error.
+	return raw.replace(/^(?:IO_NOT_FOUND|IO_PERMISSION_DENIED|IO_OTHER|IMAGE_DECODE_FAILED|IMAGE_ENCODE_FAILED):\s*/, "");
 }

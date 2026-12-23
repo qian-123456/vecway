@@ -351,6 +351,34 @@ describe("desktop history window", () => {
 		expect(h.getTranscript).not.toHaveBeenCalled();
 	});
 
+	it("catches up once when a full navigation read overlaps multiple settlement frames", async () => {
+		await open();
+		const snapshot = deferred<TranscriptPage>();
+		h.getTranscript.mockReturnValueOnce(snapshot.promise)
+			.mockResolvedValueOnce(page(sid, [item("last-answer")], 150));
+		const jump = loadCompleteTranscript(sid, "message");
+		const boundary = refreshTranscriptCache(sid, true);
+		const settlement = refreshTranscriptCache(sid, true);
+		snapshot.resolve(page(sid, [item("earlier"), item("recent")], 100));
+		expect(await Promise.all([jump, boundary, settlement])).toEqual([true, true, true]);
+		expect(h.getTranscript).toHaveBeenCalledTimes(2);
+		expect(h.getTranscript).toHaveBeenLastCalledWith(sid, 100, "recent");
+		expect(ids()).toEqual(["earlier", "recent", "last-answer"]);
+	});
+
+	it("does not start a follow-up read after a session is removed during a jump", async () => {
+		await open();
+		const snapshot = deferred<TranscriptPage>();
+		h.getTranscript.mockReturnValueOnce(snapshot.promise);
+		const jump = loadCompleteTranscript(sid);
+		const settlement = refreshTranscriptCache(sid, true);
+		pruneRemovedSessions([sid]);
+		snapshot.resolve(page(sid, [item("earlier"), item("recent")], 100));
+		expect(await Promise.all([jump, settlement])).toEqual([false, false]);
+		expect(current()).toBeUndefined();
+		expect(h.getTranscript).toHaveBeenCalledOnce();
+	});
+
 	it.each([false, true])("does not replace the reader's page for an interrupted jump (shared refresh: %s)", async (shared) => {
 		await open();
 		const pending = deferred<TranscriptPage>();

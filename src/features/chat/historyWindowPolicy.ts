@@ -120,6 +120,8 @@ export function planWindowTrim(input: {
 	scrollTop: number;
 	clientHeight: number;
 	following: boolean;
+	/** Real visible rows can differ from virtual spans while the DOM is settling. */
+	visibleRows?: { first: number; last: number };
 	rawItems: readonly TranscriptItem[];
 }): TrimPlan | null {
 	const { rows, rowSpans, totalHeightPx, clientHeight, following, rawItems } = input;
@@ -163,6 +165,7 @@ export function planWindowTrim(input: {
 			keepRow--;
 		}
 		if (keepRow <= 0 || keepRow >= rows.length) return null;
+		if (input.visibleRows && keepRow > input.visibleRows.first) return null;
 		const trimmedPx = rowSpans[keepRow].start;
 		if (trimmedPx < minShedPx) return null;
 		const keepItemStart = minPersistedIndex(rows, keepRow, idToIndex);
@@ -187,6 +190,7 @@ export function planWindowTrim(input: {
 			keepLastRow++;
 		}
 		if (keepLastRow < 0 || keepLastRow >= rows.length - 1) return null;
+		if (input.visibleRows && keepLastRow < input.visibleRows.last) return null;
 		const trimmedPx = Math.max(0, totalHeightPx - rowSpans[keepLastRow].end);
 		if (trimmedPx < minShedPx) return null;
 		const keepItemEnd = minPersistedIndex(rows, keepLastRow + 1, idToIndex);

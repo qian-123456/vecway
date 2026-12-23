@@ -5,7 +5,7 @@ import { confirmDialog } from "../../lib/dialogs";
 import { ensureLive, ResumeCancelledError } from "../../lib/ensureLive";
 import { imageContentsFromPaths, privacyClassify, privacyMark, rpcSend, takeoverExternal } from "../../lib/ipc";
 import { useSessions } from "../../stores/sessions";
-import { queuedEchoSlots, restoreTextsToDraft, setExitIntent, useLive } from "../../stores/live";
+import { queuedEchoSlots, restoreUserEchoToDraft, setExitIntent, trackQueueRestorations, useLive } from "../../stores/live";
 import { useUi } from "../../stores/ui";
 import { createSession } from "../../lib/createSession";
 import { errMsg } from "../../lib/dialogs";
@@ -23,6 +23,7 @@ import type { DraftIdea } from "../../stores/composer";
 import { copyPromptIdeas } from "./promptIdeaRanges";
 import { needsImageSessionRefresh, prepareSessionForModelSelection } from "../sessions/modelRegistrySync";
 import { serializeOmpQueueMutation } from "./ompQueueMutation";
+import { restoreQueuedMessageToComposer } from "./restoreQueuedMessage";
 
 export interface AbortState {
 	aborting: Record<string, boolean>;
@@ -323,21 +324,40 @@ async function abortAndRestoreQueue(sessionId: string): Promise<void> {
 			const live = useLive.getState().sessions[sessionId];
 			const before = live?.pendingUserEchoes ?? [];
 			const slots = live ? queuedEchoSlots(live) : undefined;
-			const resp = await rpcSend(sessionId, { type: "abort_and_restore_queue" });
-			const queue = restoredQueueLanes(resp);
-			for (const lane of ["steering", "followUp"] as const) {
-				const candidates = before.filter((echo) => !echo.delivered &&
-					(slots?.get(echo.id) ?? echo.queueLane ?? (echo.steer ? "steering" : "followUp")) === lane);
-				for (let i = 0; i < queue[lane].length; i++) {
-					const text = queue[lane][i];
-					const index = candidates.findIndex((echo) => echo.text === text);
-					const previous = index >= 0 ? candidates.splice(index, 1)[0] : undefined;
-					// A terminal frame may have already restored the exact entry; never
-					// substitute a later identical echo when it disappears during the RPC.
-					const target = previous && useLive.getState().sessions[sessionId]?.pendingUserEchoes.find((echo) => echo.id === previous.id && !echo.delivered);
-					if (target) useLive.getState().removeUserEcho(sessionId, target.id);
-					if (target || !previous) restoreTextsToDraft(sessionId, [text], [target ?? null]);
+			const recovery = trackQueueRestorations(sessionId, before);
+			try {
+				const resp = await rpcSend(sessionId, { type: "abort_and_restore_queue" });
+				const queue = restoredQueueLanes(resp);
+				const pending = new Set(useLive.getState().sessions[sessionId]?.pendingUserEchoes
+					.filter((echo) => !echo.delivered).map((echo) => echo.id));
+				for (const lane of ["steering", "followUp"] as const) {
+					if (!queue[lane].length) continue;
+					const candidates = before.filter((echo) => !echo.delivered && (pending.has(echo.id) || recovery.restored.has(echo.id)) &&
+						(slots?.get(echo.id) ?? echo.queueLane ?? (echo.steer ? "steering" : "followUp")) === lane);
+					const returnedCounts = new Map<string, number>();
+					for (const text of queue[lane]) returnedCounts.set(text, (returnedCounts.get(text) ?? 0) + 1);
+					for (const echo of candidates) {
+						if (echo.text != null && returnedCounts.has(echo.text)) {
+							returnedCounts.set(echo.text, returnedCounts.get(echo.text)! - 1);
+						}
+					}
+					for (const text of queue[lane]) {
+						// The response carries text, not identity. When delivery frames
+						// haven't caught up, leave ambiguous copies for those frames to settle.
+						if (returnedCounts.get(text)! < 0) continue;
+						const index = candidates.findIndex((echo) => echo.text === text);
+						const target = index >= 0 ? candidates.splice(index, 1)[0] : undefined;
+						if (target) {
+							if (recovery.restored.has(target.id)) continue;
+							useLive.getState().removeUserEcho(sessionId, target.id);
+							restoreUserEchoToDraft(sessionId, target);
+						} else {
+							restoreQueuedMessageToComposer(sessionId, { text });
+						}
+					}
 				}
+			} finally {
+				recovery.stop();
 			}
 		}, queueTimeout);
 		// Backend acknowledged: no Composer may be mounted to clear the flag, so do it here.
