@@ -4,6 +4,12 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.9] - 2026-12-24
+
+### 修复与性能 / Fixes & Performance
+- **对话阅读位置 / Chat Reading Position**：输入唤醒会话时保留可见回复，消息行高连续变化时保持阅读位置。 / Preserve the visible reply when typing wakes a session and keep the reading position stable through repeated row resizes.
+- **请求与会话状态 / Request and Session Status**：保持请求详情的显示顺序，并保留会话结果。 / Keep request details in order and preserve session outcomes.
+
 ## [v0.4.8] - 2026-12-22
 
 ### 修复与性能 / Fixes & Performance
