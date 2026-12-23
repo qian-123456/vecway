@@ -2591,7 +2591,10 @@ export function MessageList({
 	});
 	const previewViewportRef = useRef<Bookmark | null>(null);
 	const pendingRestoreAnchorRef = useRef<Bookmark | null>(null);
-	const readingRef = useRef<Bookmark | null>(null);
+	const readingRef = useRef<(Bookmark & {
+		// The moving row anchor never becomes part of the saved position.
+		successor?: { node: Element; contentTop: number; adjustedTop?: number };
+	}) | null>(null);
 	// React can clear the parent ref before the child's layout cleanup.
 	const boundScrollerRef = useRef<HTMLDivElement | null>(null);
 	const readingTimer = useRef(0);
@@ -2620,31 +2623,41 @@ export function MessageList({
 			setTailScrollAnchor(sessionId, bookmark ? { ...bookmark.position, savedAt: Date.now() } : null);
 		}, 160);
 	}, [sessionId, scrollRef]);
-	const retainReading = useCallback((el: HTMLDivElement) => {
+	const readingOwner = useCallback((el: HTMLDivElement) => {
 		const bookmark = readingRef.current;
-		const point = bookmark?.position.point;
+		if (!bookmark?.position.point && !bookmark?.successor) return;
 		const snap = pendingDomSnapRef.current;
 		if (snap && Date.now() > snap.expiresAt) pendingDomSnapRef.current = null;
-		if (!point || shouldFollow(followRef.current) || paneReadingRef.current || pendingRestoreAnchorRef.current ||
+		if (shouldFollow(followRef.current) || paneReadingRef.current || pendingRestoreAnchorRef.current ||
 			pendingDomSnapRef.current || pointerDownRef.current || isAnnotating(el)) return;
-		if (bookmark.anchor && el.contains(bookmark.anchor.node)) {
-			const before = el.scrollTop;
-			restoreReadingAnchor(el, bookmark.anchor);
-			if (before !== el.scrollTop) {
-				markProgrammaticScroll(Date.now());
-				if (virtualizerRef.current) virtualizerRef.current.scrollOffset = el.scrollTop;
-				recordReadingChange(sessionId, "layout", before, el.scrollTop, false);
-			}
-			return;
-		}
+		return bookmark;
+	}, []);
+	const retainReading = useCallback((el: HTMLDivElement) => {
+		const bookmark = readingOwner(el);
+		if (!bookmark) return;
+		const { successor, position: { point } } = bookmark;
 		const before = el.scrollTop;
-		const top = bookmarkTop(el, point);
-		if (top === undefined || Math.abs(top - before) < 1) return;
-		markProgrammaticScroll(Date.now());
-		el.scrollTop = top;
+		if (successor) {
+			if (!el.contains(successor.node)) return;
+			// A content coordinate changes with layout, not wheel momentum.
+			const top = before + successor.node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+			const delta = top - successor.contentTop;
+			if (Math.abs(delta) < 1) return;
+			successor.contentTop = top;
+			el.scrollTop = before + delta;
+			successor.adjustedTop = el.scrollTop;
+		} else if (bookmark.anchor && el.contains(bookmark.anchor.node)) {
+			restoreReadingAnchor(el, bookmark.anchor);
+		} else if (point) {
+			const top = bookmarkTop(el, point);
+			if (top === undefined || Math.abs(top - before) < 1) return;
+			el.scrollTop = top;
+		}
+		if (before === el.scrollTop) return;
+		if (!successor) markProgrammaticScroll(Date.now());
 		if (virtualizerRef.current) virtualizerRef.current.scrollOffset = el.scrollTop;
 		recordReadingChange(sessionId, "layout", before, el.scrollTop, false);
-	}, [markProgrammaticScroll, sessionId]);
+	}, [markProgrammaticScroll, readingOwner, sessionId]);
 	const prevTailRef = useRef<{
 		sessionId: string;
 		rowsLen: number;
@@ -2705,7 +2718,7 @@ export function MessageList({
 		updatePaneWindow((version) => version + 1);
 	}, [scrollRef]);
 	useScrollRetention(scrollRef, sessionId, () => !paneReadingRef.current && !pendingRestoreAnchorRef.current &&
-		!readingRef.current?.position.point && !shouldFollow(followRef.current));
+		!readingRef.current?.position.point && !readingRef.current?.successor && !shouldFollow(followRef.current));
 
 	// Throttled scroll to bottom. Deliberately NOT requestAnimationFrame: an
 	// off-screen/occluded WKWebView suspends rAF indefinitely, and a single
@@ -3536,6 +3549,14 @@ export function MessageList({
 		if (snap?.sessionId === sessionId && snap.textAnchor?.node.isConnected && Date.now() <= snap.expiresAt) {
 			return false;
 		}
+		// The container observer restores this DOM position before the deferred
+		// row measurement. Applying the cached size delta again would overshoot.
+		const el = instance.scrollElement;
+		if (el) {
+			const reading = readingOwner(el);
+			const anchor = reading?.successor ?? reading?.anchor;
+			if (anchor && el.contains(anchor.node)) return false;
+		}
 		const viewportTop = (instance.scrollOffset ?? 0) + instance.scrollAdjustments;
 		const firstMeasure = !instance.itemSizeCache.has(item.key);
 		const row = rows[item.index];
@@ -3675,7 +3696,10 @@ export function MessageList({
 		const handleScroll = () => {
 			const now = Date.now();
 			const hasFreshInput = inputSeqRef.current > suppressedInputSeqRef.current;
-			const userActive = pointerDown || (hasFreshInput && now - lastInputAt < USER_INPUT_WINDOW_MS);
+			// Ignore only our own correction, not the next inertial scroll event.
+			const adjustedTop = readingRef.current?.successor?.adjustedTop;
+			const userActive = pointerDown || (hasFreshInput && now - lastInputAt < USER_INPUT_WINDOW_MS &&
+				el.scrollTop !== adjustedTop);
 			if (userActive) readingRef.current = null;
 			if (!userActive && Math.abs(el.scrollTop - prevTop) >= el.clientHeight && el.clientHeight > 0) {
 				recordReadingChange(sessionId, shouldFollow(followRef.current) ? "follow" : "jump",
@@ -3694,7 +3718,7 @@ export function MessageList({
 				pendingDomSnapRef.current = null;
 			}
 			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-			const movedUp = el.scrollTop < prevTop;
+			const movedUp = el.scrollTop < (adjustedTop ?? prevTop);
 			prevTop = el.scrollTop;
 			if (!userActive && now < suppressInvoluntaryScrollUntilRef.current) {
 				captureLiveViewport();
@@ -3725,6 +3749,20 @@ export function MessageList({
 				if (userActive && !shouldFollow(followRef.current)) {
 					// A session can switch before the idle capture runs.
 					readingRef.current = { position: { atBottom: false, distanceFromBottom: Math.max(0, dist) } };
+					const v = virtualizerRef.current;
+					const first = movedUp && v?.getVirtualItemForOffset(el.scrollTop);
+					const next = first && v?.measurementsCache[first.index + 1];
+					const node = next && v?.elementsCache.get(next.key);
+					if (first && node && el.contains(node)) {
+						// A just-mounted row may already have displaced its successor.
+						// Until its first measurement use the previous spacer's bottom.
+						const entering = first.key === enteringRowKey.current && node.previousElementSibling;
+						const top = entering ? entering.getBoundingClientRect().top + first.size : node.getBoundingClientRect().top;
+						const inset = top - el.getBoundingClientRect().top;
+						if (inset >= 0 && inset <= el.clientHeight / 2) {
+							readingRef.current.successor = { node, contentTop: el.scrollTop + inset };
+						}
+					}
 				}
 				scheduleReadingCapture();
 			}

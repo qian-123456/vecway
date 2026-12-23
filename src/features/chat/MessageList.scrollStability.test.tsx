@@ -1289,6 +1289,155 @@ describe("MessageList streaming scroll stability", () => {
 		expect({ positions, writes }).toEqual({ positions: [120, 155, 190, 225, 260], writes: [] });
 	});
 
+	function mountReadingGrowth(sid: string, firstAnswer?: TranscriptItem) {
+		vi.useFakeTimers();
+		const observers = new Set<TestResizeObserver>();
+		class TestResizeObserver {
+			private targets = new Set<Element>();
+			constructor(private callback: ResizeObserverCallback) { observers.add(this); }
+			observe(target: Element) { this.targets.add(target); }
+			unobserve(target: Element) { this.targets.delete(target); }
+			disconnect() { this.targets.clear(); observers.delete(this); }
+			deliver(entry: ResizeObserverEntry) {
+				if (this.targets.has(entry.target)) this.callback([entry], this);
+			}
+		}
+		vi.stubGlobal("ResizeObserver", TestResizeObserver);
+		let precedingHeight = 600;
+		const rowHeight = 800;
+		const viewportHeight = 600;
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+			return this.dataset.index === "0" ? precedingHeight : this.dataset.index !== undefined ? rowHeight : 600;
+		});
+		const items = Array.from({ length: 5 }, (_, index) =>
+			makeItem({ id: `question-${index}`, kind: "user", text: `Question ${index}` }),
+		);
+		if (firstAnswer) items.splice(1, 0, firstAnswer);
+		useLive.getState().setItems(sid, items, 1);
+		const el = document.body.appendChild(document.createElement("div"));
+		const initialHeight = precedingHeight + 4 * rowHeight;
+		const ctl = attachScrollMetrics(el, { scrollHeight: initialHeight, clientHeight: viewportHeight });
+		el.getBoundingClientRect = () => new DOMRect(0, 0, 800, viewportHeight);
+		const scrollTop = Object.getOwnPropertyDescriptor(el, "scrollTop")!;
+		const writes: number[] = [];
+		Object.defineProperties(el, {
+			scrollTop: { ...scrollTop, set: (top: number) => {
+				scrollTop.set!.call(el, top);
+				writes.push(el.scrollTop);
+			} },
+			scrollTo: { value: ({ top }: ScrollToOptions) => { if (top !== undefined) el.scrollTop = top; } },
+		});
+		const rect = HTMLElement.prototype.getBoundingClientRect;
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this.dataset.index === undefined || !el.contains(this)) return rect.call(this);
+			const index = Number(this.dataset.index);
+			return new DOMRect(0, (index === 0 ? 0 : precedingHeight + (index - 1) * rowHeight) - el.scrollTop, 800, this.offsetHeight);
+		});
+		const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+		Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (_x: number, y: number) =>
+			Array.from(el.querySelectorAll("[data-index]")).find((row) => {
+				const { top, bottom } = row.getBoundingClientRect();
+				return top <= y && y < bottom;
+			}) ?? null,
+		});
+		const view = render(<MessageList sessionId={sid} scrollRef={{ current: el }} />, { container: el });
+		act(() => { vi.advanceTimersByTime(1000); });
+		const list = el.querySelector(`[data-reading-session="${sid}"]`)!;
+		const row = (index: number) => el.querySelector<HTMLElement>(`[data-index="${index}"]`)!;
+		const deliver = (target: Element, blockSize: number) => {
+			const size = [{ inlineSize: 800, blockSize }];
+			const entry: ResizeObserverEntry = {
+				target, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size,
+				contentRect: new DOMRect(0, 0, 800, blockSize),
+			};
+			for (const observer of [...observers]) observer.deliver(entry);
+		};
+		return {
+			el, row, writes,
+			scrollUpTo(top: number) {
+				act(() => {
+					fireEvent.wheel(el, { deltaY: top - el.scrollTop });
+					el.scrollTop = top;
+					fireEvent.scroll(el);
+				});
+			},
+			measurePreceding() { deliver(row(0), precedingHeight); },
+			resizePreceding(delta: number) {
+				precedingHeight += delta;
+				ctl.setScrollHeight(el.scrollHeight + delta);
+				deliver(list, el.scrollHeight);
+				deliver(row(0), precedingHeight);
+			},
+			cleanup() {
+				view.unmount();
+				if (originalHitTest) Object.defineProperty(document, "elementFromPoint", originalHitTest);
+				else Reflect.deleteProperty(document, "elementFromPoint");
+			},
+		};
+	}
+
+	it("does not compensate twice when an idle reader's preceding row grows", () => {
+		const sid = "idle-reading-growth";
+		const fixture = mountReadingGrowth(sid);
+		try {
+			const readAt = 950;
+			const growth = 333;
+			fixture.scrollUpTo(readAt);
+			act(() => { vi.advanceTimersByTime(200); });
+			const anchor = fixture.row(1);
+			const anchorTop = anchor.getBoundingClientRect().top;
+			expect(useLive.getState().sessions[sid].tailScrollAnchor?.point?.rowKey).toBe(anchor.dataset.rowKey);
+			fixture.writes.length = 0;
+			act(() => fixture.resizePreceding(growth));
+			expect(fixture.row(0).getBoundingClientRect().bottom).toBeLessThan(0);
+			expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+			act(() => { vi.advanceTimersToNextFrame(); });
+			expect({ anchorTop: anchor.getBoundingClientRect().top, writes: fixture.writes }).toEqual({
+				anchorTop, writes: [readAt + growth],
+			});
+			fixture.writes.length = 0;
+			act(() => fixture.resizePreceding(-growth));
+			act(() => { vi.advanceTimersToNextFrame(); });
+			expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+			expect(fixture.writes).toEqual([readAt]);
+		} finally { fixture.cleanup(); }
+	});
+
+	it("keeps the visible successor steady through successive image measurements while scrolling up", () => {
+		const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+		const images = [1, 2, 3].map((index) => `![Diagram ${index}](${pixel})`).join("\n\n");
+		const fixture = mountReadingGrowth("active-image-growth", makeItem({
+			id: "diagrams", kind: "assistant", text: images, stopReason: "stop",
+		}));
+		try {
+			fixture.scrollUpTo(582);
+			expect(fixture.row(0).querySelectorAll('img[alt^="Diagram"]')).toHaveLength(3);
+			const successorTop = () => fixture.row(1).getBoundingClientRect().top;
+			expect(successorTop()).toBe(18);
+			act(() => fixture.measurePreceding());
+			act(() => { vi.advanceTimersToNextFrame(); });
+			const positions = [successorTop()];
+			for (const growth of [333, 666]) {
+				act(() => fixture.resizePreceding(growth));
+				act(() => { vi.advanceTimersToNextFrame(); });
+				positions.push(successorTop());
+				fireEvent.scroll(fixture.el);
+			}
+			fixture.scrollUpTo(fixture.el.scrollTop - 48);
+			act(() => fixture.resizePreceding(-333));
+			act(() => { vi.advanceTimersToNextFrame(); });
+			expect(successorTop()).toBe(66);
+			fixture.scrollUpTo(250);
+			expect(fixture.row(0).getBoundingClientRect().bottom).toBeGreaterThan(fixture.el.clientHeight);
+			fixture.writes.length = 0;
+			act(() => fixture.resizePreceding(333));
+			act(() => { vi.advanceTimersToNextFrame(); });
+			expect({ positions, deepScrollTop: fixture.el.scrollTop, deepWrites: fixture.writes }).toEqual({
+				positions: [18, 18, 18], deepScrollTop: 250, deepWrites: [],
+			});
+		} finally { fixture.cleanup(); }
+	});
+
 	it("does not replay the saved anchor while the user scrolls a still-loading preview", () => {
 		const items = [
 			makeItem({ id: "preview-u", kind: "user", text: "Question" }),
