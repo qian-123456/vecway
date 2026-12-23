@@ -62,6 +62,58 @@ afterEach(() => {
 });
 
 describe("MessageList with a paged transcript", () => {
+	it.each([true, false])("keeps the latest reply in view when a full read replaces a page (following=%s)", (following) => {
+		vi.useFakeTimers();
+		const turns = Array.from({ length: 180 }, (_, i) => [
+			item(`u${i}`, "user", `Question ${i}`), item(`a${i}`, "assistant", `Answer ${i}`),
+		]).flat();
+		const answer = Array.from({ length: 200 }, (_, i) => `Line ${i}: ${"latest answer ".repeat(5)}`).join("\n\n");
+		const recent = [tail[0], { ...tail[1], text: answer }];
+		const store = useLive.getState();
+		store.setItems(sid, recent, 80, "now-a", { ...windowPage, prependVersion: 3 });
+		const el = document.createElement("div");
+		document.body.append(el);
+		let topPx = 0;
+		Object.defineProperties(el, {
+			scrollTop: {
+				get: () => topPx,
+				set: (value: number) => { topPx = Math.max(0, Math.min(value, el.scrollHeight - el.clientHeight)); },
+			},
+			clientHeight: { value: 600 },
+			scrollHeight: { get: () => capture.current?.getTotalSize() ?? 0 },
+		});
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === el) return new DOMRect(0, 0, 800, 600);
+			const row = this.closest<HTMLElement>("[data-row-key]");
+			const span = row && capture.current!.measurementsCache[Number(row.dataset.index)];
+			return span ? new DOMRect(0, span.start - el.scrollTop, 800, span.size) : new DOMRect();
+		});
+		render(<MessageList sessionId={sid} scrollRef={{ current: el }} />, { container: el });
+		const v = capture.current!;
+		act(() => vi.advanceTimersByTime(1000));
+		el.scrollTop = el.scrollHeight - el.clientHeight;
+		if (!following) {
+			fireEvent.wheel(el, { deltaY: -120 });
+			el.scrollTop = v.measurementsCache[Math.floor(v.measurementsCache.length / 2)].start + 25;
+		}
+		fireEvent.scroll(el);
+		const paragraph = Array.from(el.querySelectorAll("p")).find((p) => {
+			const rect = p.getBoundingClientRect();
+			return rect.top < 600 && rect.bottom > 0 && p.textContent?.includes("latest answer");
+		})!;
+		expect(paragraph).toBeDefined();
+		const top = paragraph.getBoundingClientRect().top;
+		act(() => store.setItems(sid, [...turns, ...recent], 90, "now-a"));
+		expect(el.contains(paragraph)).toBe(true);
+		if (following) {
+			expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
+		} else {
+			expect(paragraph.getBoundingClientRect().top).toBe(top);
+			act(() => vi.advanceTimersByTime(1000));
+			expect(paragraph.getBoundingClientRect().top).toBe(top);
+		}
+	});
+
 	it("keeps the same long-answer paragraph mounted at the same height through an idle trim", async () => {
 		vi.useFakeTimers();
 		const paragraphs = Array.from({ length: 250 }, (_, i) =>

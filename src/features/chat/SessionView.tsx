@@ -57,6 +57,15 @@ const EMPTY_PENDING_UI: PendingUiRequest[] = [];
 const EMPTY_TURNS: TurnCheckpoint[] = [];
 const NO_REF = { current: null };
 
+function missingWindowLeaf(sessionId: string, leaf: string | null | undefined) {
+	if (!leaf) return null;
+	const live = useLive.getState().sessions[sessionId];
+	if (!live || !isPartialHistoryWindow(live.historyWindow)) return null;
+	// A bottom-trimmed window already has a cursor for the journal tail.
+	if (live.historyWindow?.newerCursor && leaf === live.tailId) return null;
+	return live.items.some((item) => item.id === leaf) ? null : leaf;
+}
+
 export function SessionView({
 	sessionId,
 	compact,
@@ -186,19 +195,24 @@ export function SessionView({
 		void refreshTranscript(useLive.getState().sessions[sessionId]?.historyWindow != null);
 	}, [refreshTranscript, sessionId]);
 
-	// A live leaf can have been rewound without appending a sibling. The disk
-	// proof still sees a linear journal; the live leaf is authoritative.
-	const leafOutsideWindow = useTree((s) => {
-		const leaf = s.leaf[sessionId];
-		const live = useLive.getState().sessions[sessionId];
-		if (!leaf || !live || !isPartialHistoryWindow(live.historyWindow)) return false;
-		// A bottom-trimmed window already has a cursor for the journal tail.
-		if (live.historyWindow?.newerCursor && leaf === live.tailId) return false;
-		return !live.items.some((item) => item.id === leaf);
-	});
+	// Waking a session can append invisible entries before the first prompt.
+	// A leaf outside the page is not necessarily a rewind into older history.
+	const missingLeaf = useTree((s) => missingWindowLeaf(sessionId, s.leaf[sessionId]));
 	useEffect(() => {
-		if (leafOutsideWindow) void loadAllHistory();
-	}, [leafOutsideWindow, loadAllHistory]);
+		if (!missingLeaf) return;
+		if (useLive.getState().sessions[sessionId]?.historyWindow?.newerCursor) {
+			void loadAllHistory();
+			return;
+		}
+		let cancelled = false;
+		void refreshTranscriptCache(sessionId, true).then((applied) => {
+			if (!applied || cancelled) return;
+			// Only a still-missing, still-authoritative leaf needs the full branch.
+			const leaf = useTree.getState().leaf[sessionId];
+			if (leaf === missingLeaf && missingWindowLeaf(sessionId, leaf)) void loadAllHistory();
+		}).catch(handleHistoryLoadError);
+		return () => { cancelled = true; };
+	}, [sessionId, missingLeaf, loadAllHistory, handleHistoryLoadError]);
 
 	useEffect(() => {
 		void loadTranscript();

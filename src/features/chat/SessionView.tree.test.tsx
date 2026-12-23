@@ -10,11 +10,14 @@ import { useSessions } from "../../stores/sessions";
 import { useTree } from "../../stores/tree";
 
 const SID = "tree-session";
-const h = vi.hoisted(() => ({ getTranscript: vi.fn(), getEntries: vi.fn(), treeNavigate: vi.fn(), ensureLive: vi.fn() }));
+const h = vi.hoisted(() => ({
+	getTranscript: vi.fn(), getTranscriptWindow: vi.fn(), getEntries: vi.fn(), treeNavigate: vi.fn(), ensureLive: vi.fn(),
+}));
 
 vi.mock("../../lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof IpcModule>()),
 	getTranscript: h.getTranscript,
+	getTranscriptWindow: h.getTranscriptWindow,
 	treeNavigate: h.treeNavigate,
 	gitSessionTurns: vi.fn(async () => []),
 	rpcPendingUi: vi.fn(async () => []),
@@ -81,6 +84,7 @@ beforeEach(() => {
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(800);
 	vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
 	h.getTranscript.mockReset();
+	h.getTranscriptWindow.mockReset();
 	h.getEntries.mockReset();
 	h.treeNavigate.mockReset();
 	h.ensureLive.mockReset();
@@ -98,6 +102,38 @@ afterEach(() => {
 });
 
 describe("SessionView conversation tree history", () => {
+	it.each(["activation", "rewind"])("reconciles an off-page leaf on wake: %s", async (scenario) => {
+		const earlier = item("earlier", model.id, "user", "Earlier question");
+		const recent = [{ ...user, parentId: earlier.id }, answer];
+		const context = { ...item("context", answer.id, "custom"), hidden: true };
+		const activation = { ...item("activation", context.id, "custom"), hidden: true };
+		const appended = scenario === "activation" ? [context, activation] : [];
+		const journal = [root, model, earlier, ...recent, ...appended];
+		const leafId = scenario === "activation" ? activation.id : earlier.id;
+		useSessions.setState({ sessions: { [SID]: { id: SID, file: "/tmp/wake.jsonl", status: "idle" } as never } });
+		h.getTranscriptWindow.mockResolvedValueOnce({
+			...page(recent, 40), olderCursor: { beforeOffset: 20, snapshotOffset: 40, stamp: "wake" },
+			snapshot: { offset: 40, stamp: "wake" }, statsItems: [],
+		}).mockResolvedValue({
+			...page(appended, appended.length ? 60 : 40), delta: true, tailId: appended.length ? activation.id : answer.id,
+		});
+		h.getTranscript.mockResolvedValue(page(journal));
+		h.getEntries.mockResolvedValue({ entries: journal, leafId });
+		render(<SessionView sessionId={SID} />);
+		expect(await screen.findByText(answer.text!)).toBeTruthy();
+		await act(async () => { setLive({ alive: true }); });
+
+		if (scenario === "activation") {
+			expect(useLive.getState().sessions[SID].tailId).toBe(activation.id);
+			expect(screen.getByText(answer.text!)).toBeTruthy();
+			expect(screen.queryByText(earlier.text!)).toBeNull();
+			expect(h.getTranscript).not.toHaveBeenCalled();
+		} else {
+			expect(await screen.findByText(earlier.text!)).toBeTruthy();
+			expect(screen.queryByText(answer.text!)).toBeNull();
+		}
+	});
+
 	it("does not let a live tree older than disk hide the newest turn after reopening", async () => {
 		h.getTranscript.mockResolvedValue(page([root, model, user, answer]));
 		h.getEntries.mockResolvedValue({ entries: entries([root, model]), leafId: model.id });

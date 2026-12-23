@@ -53,7 +53,7 @@ import {
 import { formatTokens } from "./sessionStats";
 import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
-import { collectUserImages, holdTranscript, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type UserEcho } from "../../stores/live";
+import { collectUserImages, holdTranscript, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type SessionLive, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
 import { useComposer } from "../../stores/composer";
 import { useTurnNav } from "../../stores/turnNav";
@@ -2934,6 +2934,9 @@ export function MessageList({
 			const pinTailRange =
 				shouldFollow(followRef.current) &&
 				(followRef.current.phase === "opening" ||
+					// A replaced page can already have a much taller virtual range
+					// before the layout effect below writes its new bottom offset.
+					prevTailRef.current.rowsLen !== rows.length ||
 					liveVisible ||
 					liveVisibleRef.current ||
 					Date.now() < recentTailFollowUntilRef.current ||
@@ -2976,10 +2979,10 @@ export function MessageList({
 	}, [virtualizer]);
 
 	const captureWindowShiftAnchor = useCallback(
-		(mode: "prepend" | "top-trim") => {
+		(mode: "prepend" | "top-trim", replacedPage?: SessionLive) => {
 			const el = scrollRef.current;
 			const currentVirtualizer = virtualizerRef.current;
-			const live = useLive.getState().sessions[sessionId];
+			const live = replacedPage ?? useLive.getState().sessions[sessionId];
 			const history = live?.historyWindow;
 			const firstItemId = live?.items[0]?.id;
 			if (!el || !currentVirtualizer || !history || !firstItemId) return;
@@ -3158,7 +3161,7 @@ export function MessageList({
 
 			prependAnchorRef.current = {
 				sessionId,
-				version: history.prependVersion + 1,
+				version: replacedPage ? 0 : history.prependVersion + 1,
 				firstItemId,
 				window: shouldFollow(followRef.current) ? null : mountedWindow(box),
 				scrollTop: el.scrollTop,
@@ -3175,6 +3178,22 @@ export function MessageList({
 		},
 		[scrollRef, sessionId],
 	);
+
+	// A full read can replace a partial page without going through loadOlderHistory.
+	// Snapshot the old DOM synchronously, before the virtualizer uses the old pixel
+	// offset to mount unrelated rows in the expanded history. Full reads drop the
+	// paging metadata, so their destination version is zero.
+	useLayoutEffect(() => {
+		if (!hasOlderHistory) return;
+		return useLive.subscribe((state, previous) => {
+			const next = state.sessions[sessionId];
+			if (!next || next.historyWindow || !next.items.length || next.scrollRequest || shouldFollow(followRef.current) ||
+				pendingRestoreAnchorRef.current || paneReadingRef.current) return;
+			const page = previous.sessions[sessionId];
+			if (!page?.historyWindow?.olderCursor || next.items[0].id === page.items[0]?.id) return;
+			captureWindowShiftAnchor("prepend", page);
+		});
+	}, [captureWindowShiftAnchor, hasOlderHistory, sessionId]);
 
 	const snapToPendingDomAnchor = useCallback(
 		(el: HTMLDivElement, v: Virtualizer<HTMLDivElement, Element>): boolean => {
