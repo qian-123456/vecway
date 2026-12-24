@@ -90,6 +90,29 @@ describe("sendPrompt rollback", () => {
 		expect(echoes()).toHaveLength(0);
 	});
 
+	it("recovers a stale live flag only before delivery, preserving one echo and the original idea", async () => {
+		useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive: true } } });
+		rpcSend.mockRejectedValueOnce("session is not live");
+		const onEchoed = vi.fn();
+		await sendPrompt(SID, "idea", { onEchoed, ideaRanges: [{ id: "a", start: 0, end: 4 }] });
+		expect(ensureLive).toHaveBeenCalledExactlyOnceWith(SID);
+		expect(rpcSend).toHaveBeenCalledTimes(2);
+		expect(rpcSend).toHaveBeenLastCalledWith(SID, { type: "prompt", message: "idea" }, ["a"]);
+		expect(onEchoed).toHaveBeenCalledOnce();
+		expect(echoes()).toHaveLength(1);
+	});
+
+	it("does not reopen a freshly resumed session or replay an uncertain delivery", async () => {
+		for (const [alive, error] of [[false, "session is not live"], [true, "connection closed"]] as const) {
+			useLive.setState({ sessions: { [SID]: { ...emptySessionLive(), alive } } });
+			rpcSend.mockClear().mockRejectedValueOnce(error);
+			await expect(sendPrompt(SID, "message")).rejects.toBe(error);
+			expect(rpcSend).toHaveBeenCalledOnce();
+			expect(echoes()).toHaveLength(0);
+		}
+		expect(ensureLive).toHaveBeenCalledOnce();
+	});
+
 	it("removes its echo when the resume dialog is cancelled", async () => {
 		ensureLive.mockRejectedValueOnce(new ResumeCancelledError());
 		const onEchoed = vi.fn();

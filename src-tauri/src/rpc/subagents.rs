@@ -143,6 +143,7 @@ struct AgentMeta {
 enum ScanMode {
     Summary,
     Detail,
+    Outcomes,
 }
 
 /// omp appends the local request dump location (or a dump write error) to
@@ -244,6 +245,9 @@ fn accumulate(meta: &mut AgentMeta, v: &Value, mode: ScanMode) {
                                 ),
                             },
                             ScanMode::Detail => cat_parse::content_text(content),
+                            ScanMode::Outcomes => {
+                                unreachable!("outcome scans only parse parent task receipts")
+                            }
                         });
                     }
                 }
@@ -306,6 +310,7 @@ struct AgentState {
     closed_segments: Vec<SubagentRunSegment>,
     current_segment: Option<(String, String)>,
     next_byte: u64,
+    outcomes: HashMap<String, (SystemTime, SubagentStatus)>,
 }
 
 impl AgentState {
@@ -340,6 +345,11 @@ impl AgentState {
                 .current_segment
                 .as_ref()
                 .map_or(0, |(s, e)| s.len() + e.len())
+            + self
+                .outcomes
+                .keys()
+                .map(|id| id.len() + std::mem::size_of::<(String, (SystemTime, SubagentStatus))>())
+                .sum::<usize>()
     }
 
     fn all_segments(&self) -> Vec<SubagentRunSegment> {
@@ -365,6 +375,77 @@ impl AgentState {
             .as_ref()
             .map(|(_, e)| e.clone())
             .or_else(|| self.closed_segments.last().map(|seg| seg.ended_at.clone()))
+    }
+}
+
+/// OMP writes structured completion receipts in the owning parent's transcript.
+fn record_task_outcomes(state: &mut AgentState, entry: &Value) {
+    if entry.get("type").and_then(Value::as_str) != Some("custom_message")
+        || entry.get("customType").and_then(Value::as_str) != Some("async-result")
+    {
+        return;
+    }
+    let Some(at) = entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|ts| {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .ok()
+                .map(SystemTime::from)
+        })
+    else {
+        return;
+    };
+    let Some(jobs) = entry.pointer("/details/jobs").and_then(Value::as_array) else {
+        return;
+    };
+    for job in jobs {
+        if job.get("type").and_then(Value::as_str) != Some("task") {
+            continue;
+        }
+        let Some(id) = job
+            .get("agentId")
+            .or_else(|| job.get("jobId"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let status = match job.get("status").and_then(Value::as_str) {
+            Some("completed") => SubagentStatus::Completed,
+            Some("failed") => SubagentStatus::Failed,
+            Some("cancelled" | "canceled" | "aborted") => SubagentStatus::Aborted,
+            _ => continue,
+        };
+        if let Some(previous) = state.outcomes.get_mut(id) {
+            if at >= previous.0 {
+                *previous = (at, status);
+            }
+        } else {
+            state.outcomes.insert(id.to_owned(), (at, status));
+        }
+    }
+}
+
+fn latest_outcome(
+    scan: &AgentState,
+    receipt: Option<&(SystemTime, SubagentStatus)>,
+    inferred: SubagentStatus,
+) -> SubagentStatus {
+    let Some(&(at, status)) = receipt else {
+        return inferred;
+    };
+    let last_activity = scan
+        .current_segment
+        .as_ref()
+        .map(|(_, end)| end)
+        .or_else(|| scan.closed_segments.last().map(|segment| &segment.ended_at));
+    if last_activity
+        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+        .is_some_and(|ts| SystemTime::from(ts) <= at)
+    {
+        status
+    } else {
+        inferred
     }
 }
 
@@ -770,6 +851,42 @@ fn fold_lines(state: &mut AgentState, bytes: &[u8], mode: ScanMode) {
     state.next_byte += complete as u64;
 }
 
+fn fold_summary_file(
+    mut file: fs::File,
+    mode: ScanMode,
+    state: &mut AgentState,
+) -> std::io::Result<u64> {
+    file.seek(SeekFrom::Start(state.next_byte))?;
+    if mode != ScanMode::Outcomes {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        fold_lines(state, &bytes, mode);
+        return Ok(bytes.len() as u64);
+    }
+
+    // Parent transcripts can be far larger than children. Keep one reusable
+    // line buffer and parse only candidate receipts on the cold scan.
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut bytes_read = 0;
+    const RECEIPT: &[u8] = b"\"async-result\"";
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)? as u64;
+        bytes_read += read;
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        state.next_byte += read;
+        if line.windows(RECEIPT.len()).any(|part| part == RECEIPT) {
+            if let Ok(entry) = serde_json::from_slice::<Value>(&line) {
+                record_task_outcomes(state, &entry);
+            }
+        }
+    }
+    Ok(bytes_read)
+}
+
 struct SummaryScanResult {
     state: AgentState,
     updated_cache: Option<(CachedAgent, bool)>,
@@ -780,6 +897,7 @@ struct SummaryScanResult {
 fn scan_summary_file(
     path: &Path,
     cached: Option<&CachedAgent>,
+    mode: ScanMode,
 ) -> std::io::Result<SummaryScanResult> {
     let md = fs::metadata(path)?;
     let size = md.len();
@@ -798,13 +916,8 @@ fn scan_summary_file(
             }
             if size > c.size && snapshot.next_byte <= size {
                 let start = snapshot.next_byte;
-                let mut f = fs::File::open(path)?;
-                f.seek(SeekFrom::Start(start))?;
-                let mut tail = Vec::new();
-                f.read_to_end(&mut tail)?;
-                let bytes_read = tail.len() as u64;
                 let mut state = snapshot.clone();
-                fold_lines(&mut state, &tail, ScanMode::Summary);
+                let bytes_read = fold_summary_file(fs::File::open(path)?, mode, &mut state)?;
                 let actual_size = start + bytes_read;
                 let updated = CachedAgent::new(identity, actual_size, modified, &state);
                 return Ok(SummaryScanResult {
@@ -817,12 +930,8 @@ fn scan_summary_file(
         }
     }
 
-    let mut f = fs::File::open(path)?;
-    let mut bytes = Vec::with_capacity(size as usize);
-    f.read_to_end(&mut bytes)?;
-    let bytes_read = bytes.len() as u64;
     let mut state = AgentState::default();
-    fold_lines(&mut state, &bytes, ScanMode::Summary);
+    let bytes_read = fold_summary_file(fs::File::open(path)?, mode, &mut state)?;
     let updated = CachedAgent::new(identity, bytes_read, modified, &state);
     let force_replace = cached.is_some_and(|c| c.identity != identity || bytes_read < c.size);
     Ok(SummaryScanResult {
@@ -1077,6 +1186,25 @@ fn scan_detail_file(
 
 static SUMMARY_CACHE: LazyLock<Mutex<ScanCache>> =
     LazyLock::new(|| Mutex::new(ScanCache::with_capacity(MAX_SUMMARY_CACHE_ENTRIES)));
+static OUTCOME_CACHE: LazyLock<Mutex<ScanCache>> =
+    LazyLock::new(|| Mutex::new(ScanCache::with_capacity(MAX_DETAIL_CACHE_ENTRIES)));
+
+fn parent_outcomes(parent: &Path) -> HashMap<String, (SystemTime, SubagentStatus)> {
+    let cached = OUTCOME_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_cloned(parent);
+    let Ok(res) = scan_summary_file(parent, cached.as_ref(), ScanMode::Outcomes) else {
+        return HashMap::new();
+    };
+    if let Some((updated, force_replace)) = res.updated_cache {
+        OUTCOME_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upsert(parent.to_owned(), updated, force_replace);
+    }
+    res.state.outcomes
+}
 static DETAIL_CACHE: LazyLock<Mutex<ScanCache>> = LazyLock::new(|| {
     Mutex::new(ScanCache::with_capacity_and_ttl(
         MAX_DETAIL_CACHE_ENTRIES,
@@ -1177,13 +1305,14 @@ fn collect_valid_agent_files(dir: &Path) -> Vec<(String, PathBuf)> {
 fn compute_list_entries(
     dir: &Path,
     entries: Vec<(String, PathBuf, Option<CachedAgent>)>,
+    outcomes: &HashMap<String, (SystemTime, SubagentStatus)>,
 ) -> ListComputeOutput {
     let mut summaries = Vec::new();
     let mut seen = HashSet::new();
     let mut updates = Vec::new();
     let mut bytes_read = 0u64;
     for (id, path, cached) in entries {
-        let Ok(res) = scan_summary_file(&path, cached.as_ref()) else {
+        let Ok(res) = scan_summary_file(&path, cached.as_ref(), ScanMode::Summary) else {
             continue;
         };
         bytes_read += res.bytes_read;
@@ -1196,6 +1325,7 @@ fn compute_list_entries(
         }
         let agent_dir = path.parent().unwrap_or(dir);
         let (status, output) = infer_status(agent_dir, &id, &res.state.meta, res.mtime);
+        let status = latest_outcome(&res.state, outcomes.get(&id), status);
         summaries.push(summary_from(&id, &path, &res.state, status, output));
     }
     summaries.sort_by(|a, b| a.started_at.cmp(&b.started_at));
@@ -1230,7 +1360,12 @@ fn list_with_mutex(
     };
 
     // File reads, JSON parsing, and status inference run completely lock-free.
-    let computed = compute_list_entries(&dir, entries);
+    let outcomes = if entries.is_empty() {
+        HashMap::new()
+    } else {
+        parent_outcomes(&parent)
+    };
+    let computed = compute_list_entries(&dir, entries, &outcomes);
 
     {
         let mut cache = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1263,7 +1398,7 @@ fn list_with(
             (id, path, snap)
         })
         .collect();
-    let computed = compute_list_entries(&dir, entries);
+    let computed = compute_list_entries(&dir, entries, &parent_outcomes(&parent));
     cache.bytes_read += computed.bytes_read;
     for (path, updated, force_replace) in computed.updates {
         cache.upsert(path, updated, force_replace);
@@ -1304,7 +1439,7 @@ fn resolve_agent_file_in(
     if !canon_file.starts_with(&canon_root) {
         return Err("subagent session file is outside the sessions directory".into());
     }
-    Ok((dir, canon_file))
+    Ok((parent, canon_file))
 }
 
 fn transcript_with_mutex_opts(
@@ -1315,8 +1450,9 @@ fn transcript_with_mutex_opts(
     root: &Path,
     cache_lock: &Mutex<ScanCache>,
 ) -> Result<SubagentTranscript, String> {
-    let (dir, file) = resolve_agent_file_in(parent_file, agent_id, root)?;
-    let agent_dir = file.parent().unwrap_or(&dir).to_path_buf();
+    let (parent, file) = resolve_agent_file_in(parent_file, agent_id, root)?;
+    let dir = subagent_dir(&parent);
+    let agent_dir = file.parent().unwrap_or(&dir);
 
     let cached = {
         let mut cache = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1338,7 +1474,9 @@ fn transcript_with_mutex_opts(
     if !res.state.meta.has_session_header {
         return Err(format!("subagent session not found: {agent_id}"));
     }
-    let (status, output_path) = infer_status(&agent_dir, agent_id, &res.state.meta, res.mtime);
+    let (status, output_path) = infer_status(agent_dir, agent_id, &res.state.meta, res.mtime);
+    let outcomes = parent_outcomes(&parent);
+    let status = latest_outcome(&res.state, outcomes.get(agent_id), status);
     let summary = summary_from(agent_id, &file, &res.state, status, output_path.clone());
     // Load bulky output & systemPrompt only when requested.
     let output = if opts.include_output {
@@ -1994,6 +2132,51 @@ mod tests {
             r#"{"type":"message","timestamp":"1970-01-01T00:00:06Z","message":{"role":"assistant","stopReason":"stop"}}"#,
         );
         assert_eq!(summary().status, SubagentStatus::Completed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parent_task_receipt_updates_resumed_child_list_and_detail() {
+        use std::io::Write;
+
+        let (root, parent, dir) = setup();
+        let parent_path = parent.to_str().unwrap();
+        fs::write(dir.join("Materials.jsonl"), concat!(
+            "{\"type\":\"session\",\"id\":\"Materials\",\"timestamp\":\"2026-12-22T14:18:38Z\"}\n",
+            "{\"type\":\"message\",\"timestamp\":\"2026-12-22T14:18:47Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\"}}\n",
+            "{\"type\":\"custom\",\"customType\":\"session_exit\",\"timestamp\":\"2026-12-22T14:20:46Z\"}\n",
+            "{\"type\":\"session_init\",\"timestamp\":\"2026-12-22T14:21:16Z\"}\n",
+            "{\"type\":\"message\",\"timestamp\":\"2026-12-22T14:39:10Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}\n",
+            "{\"type\":\"custom\",\"customType\":\"session_exit\",\"timestamp\":\"2026-12-22T14:41:10Z\"}\n",
+        )).unwrap();
+        let mut parent_log = fs::OpenOptions::new().append(true).open(&parent).unwrap();
+        let mut receipt = |at, status| {
+            let entry = serde_json::json!({
+                "type": "custom_message", "customType": "async-result", "timestamp": at,
+                "details": { "jobs": [
+                    { "type": "task", "agentId": "Materials", "jobId": "Materials-2", "status": status },
+                    { "type": "bash", "jobId": "Materials", "status": "failed" },
+                ] },
+            });
+            writeln!(parent_log, "\n{entry}").unwrap();
+        };
+        let mut list_cache = ScanCache::default();
+        let detail_cache = Mutex::new(ScanCache::default());
+        let mut assert_status = |expected| {
+            let list = list_with(parent_path, &root, &mut list_cache).unwrap();
+            let detail =
+                transcript_with_mutex(parent_path, "Materials", 0, &root, &detail_cache).unwrap();
+            assert_eq!(list[0].status, expected);
+            assert_eq!(detail.summary.status, expected);
+            assert_eq!(detail.summary.run_segments, list[0].run_segments);
+            assert_eq!(list[0].run_segments.len(), 2);
+        };
+        receipt("2026-12-22T14:19:31Z", "failed");
+        assert_status(SubagentStatus::Completed);
+        receipt("2026-12-22T14:39:40Z", "failed");
+        assert_status(SubagentStatus::Failed);
+        receipt("2026-12-22T14:39:52Z", "completed");
+        assert_status(SubagentStatus::Completed);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -159,6 +159,13 @@ pub fn apply(rt: &mut Runtime, pending: Option<PendingKind>, ev: &LiveEvent) -> 
                     new_pending = after_dialog_closed(rt, pending);
                 }
             }
+            Some("session_settled") if rt.phase == Phase::Working => {
+                // A cancelled continuation can settle without another agent_end.
+                // Do not synthesize an unread reply or override a prior outcome.
+                rt.phase = Phase::Settled;
+                rt.dialogs.clear();
+                new_pending = after_dialog_closed(rt, pending);
+            }
             Some("agent_end") if agent_end_settles(frame) => {
                 let stop = last_assistant_stop(frame).or_else(|| rt.last_stop_reason.clone());
                 rt.phase = Phase::Settled;
@@ -573,6 +580,18 @@ mod tests {
         silence_settle(&mut err);
         assert_eq!(err.pending, Some(Some(P::Error)));
         assert_eq!(err.unread, None);
+    }
+
+    #[test]
+    fn session_settled_ends_work_without_creating_a_second_review() {
+        let start = frame(json!({"type":"agent_start"}));
+        let settled = frame(json!({"type":"session_settled"}));
+        let (rt, pending, unread) = run(&[start.clone(), settled.clone()]);
+        assert_ne!(live(&rt, pending).0, S::Working);
+        assert_eq!(pending, None);
+        assert!(!unread);
+        let (_, pending, _) = run(&[start, frame(json!({"type":"agent_end"})), settled]);
+        assert_eq!(pending, Some(P::Review));
     }
 
     #[test]

@@ -155,6 +155,10 @@ export const deleteCustomSpace = (spaceId: string) =>
 	invoke<Settings>("delete_custom_space_cmd", { spaceId });
 
 export const appPaths = () => invoke<AppPaths>("app_paths");
+export const appUpdatePrepare = (relaunch: boolean) =>
+	invoke<{ blocked: boolean; sessionIds: string[] }>("app_update_prepare", { relaunch });
+export const appUpdateRelease = () => invoke<void>("app_update_release");
+export const appUpdateReconnect = () => invoke<string[]>("app_update_reconnect");
 export const appRelaunch = () => invoke<void>("app_relaunch");
 export const currentWorktreeIdentity = () =>
 	invoke<string | null>("current_worktree_identity");

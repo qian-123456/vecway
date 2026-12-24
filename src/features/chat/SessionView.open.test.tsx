@@ -168,6 +168,29 @@ describe("SessionView open", () => {
 		expect(h.getTranscriptWindow).not.toHaveBeenCalled();
 	});
 
+	it.each(["follow-up", "steer", "no local echo"] as const)("loads the previous reply at queued delivery before settlement (%s)", async (delivery) => {
+		const first = userItem("first", "Initial question");
+		const answer = { ...first as object, id: "answer", kind: "assistant", text: "Completed report" } as never;
+		const followUp = { ...userItem("follow-up", "Next question") as object, userSubmittedAt: Date.now() } as never;
+		h.getTranscript.mockResolvedValueOnce({ items: [first], nextOffset: 32, tailId: "first" })
+			.mockResolvedValueOnce({ items: [answer, followUp], nextOffset: 128, tailId: "follow-up" });
+		render(<SessionView sessionId={SID} />);
+		await waitFor(() => expect(useLive.getState().sessions[SID]?.items).toEqual([first]));
+		const store = useLive.getState();
+		act(() => {
+			store.reduceFrame({ sessionId: SID, frame: { type: "agent_start" } });
+			if (delivery !== "no local echo") store.addUserEcho(SID, "Next question", undefined, delivery === "steer");
+			else store.reduceFrame({ sessionId: SID, frame: { type: "message_end", message: {
+				role: "assistant", id: "answer", stopReason: "stop", content: [{ type: "text", text: "Completed report" }],
+			} } });
+			store.reduceFrame({ sessionId: SID, frame: { type: "message_start", message: {
+				role: "user", content: "Next question", timestamp: Date.now(),
+			} } });
+		});
+		await waitFor(() => expect(useLive.getState().sessions[SID]?.items).toEqual([first, answer, followUp]));
+		expect(useLive.getState().sessions[SID]?.streaming).toBe(true);
+	});
+
 	it.each(["latest", "oldest"])("handles live leaf %s after trimming the journal tail", async (leafId) => {
 		const oldest = userItem("oldest", "older than the resident window");
 		const recent = userItem("recent", "still in the resident window", "oldest");

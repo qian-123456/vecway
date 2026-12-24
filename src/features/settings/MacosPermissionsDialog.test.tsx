@@ -129,6 +129,7 @@ describe("MacosPermissionsDialog", () => {
 			openedSettings: true,
 		});
 		const revealSpy = vi.spyOn(ipc, "macosRevealCurrentApp").mockResolvedValue(undefined);
+		vi.spyOn(ipc, "appUpdatePrepare").mockResolvedValue({ blocked: false, sessionIds: [] });
 		const relaunchSpy = vi.spyOn(ipc, "appRelaunch").mockResolvedValue(undefined);
 
 		render(<MacosPermissionsDialog onClose={() => {}} />);

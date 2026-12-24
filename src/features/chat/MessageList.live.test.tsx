@@ -97,6 +97,58 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("live action at the tail", () => {
+	it("yields the model wait to compaction until the operation ends", () => {
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, streaming: true, items: persisted() } } });
+		mount("s1");
+		const waiting = tNow("chat.execution.waitingResponse");
+		expect(screen.getByText(waiting)).toBeTruthy();
+		act(() => useLive.getState().reduceFrame({ sessionId: "s1", frame: { type: "auto_compaction_start" } }));
+		expect(screen.queryByText(waiting)).toBeNull();
+		expect(screen.queryByText(/正在压缩上下文/)).toBeNull();
+		act(() => useLive.getState().reduceFrame({ sessionId: "s1", frame: { type: "auto_compaction_end", aborted: true } }));
+		expect(screen.getByText(waiting)).toBeTruthy();
+	});
+
+	it("checks an ambiguous persisted tail once, and stops when OMP confirms idle", async () => {
+		vi.useFakeTimers();
+		try {
+			useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, streaming: true, items: [
+				item({ id: "u", kind: "user", text: "question" }),
+				item({ id: "a", kind: "assistant", text: "Persisted answer", stopReason: "stop" }),
+			] } } });
+			const { container } = mount("s1");
+			vi.mocked(rpcSend).mockClear();
+			expect(container.querySelector("#msg-live [role=status]")?.textContent).toBe(tNow("chat.execution.processing"));
+			await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+			expect(rpcSend).toHaveBeenCalledTimes(1);
+			expect(rpcSend).toHaveBeenCalledWith("s1", { type: "get_state", eventOnly: true });
+			act(() => useLive.getState().reduceFrame({ sessionId: "s1", frame: {
+				type: "response", command: "get_state", success: true, data: { isStreaming: false },
+			} }));
+			expect(container.querySelector("#msg-live [role=status]")).toBeNull();
+			expect(screen.getByText("Persisted answer")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps a live status after assistant text until session settlement, even without a terminal agent_end", () => {
+		useLive.setState({ sessions: { s1: { ...emptySessionLive(), alive: true, streaming: true } } });
+		const { container } = mount("s1");
+		const emit = (frame: Record<string, unknown>) => act(() => useLive.getState().reduceFrame({ sessionId: "s1", frame }));
+		emit({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Progress report" }] } });
+		emit({ type: "agent_end", isTerminal: false });
+		const reply = screen.getByText("Progress report");
+		const status = screen.getByText(tNow("chat.execution.processing"));
+		expect(reply.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(screen.queryByText(tNow("chat.execution.waitingResponse"))).toBeNull();
+		emit({ type: "session_settled" });
+		expect(useLive.getState().sessions.s1.streaming).toBe(false);
+		expect(container.contains(status)).toBe(false);
+	});
+});
+
 describe("live turn request summaries", () => {
 	const usage = (input: number, output: number, cacheRead = 0) => ({
 		input, output, cacheRead, cacheWrite: 0, totalTokens: input + output + cacheRead, cost: null,
@@ -834,7 +886,9 @@ describe("MessageList live turn", () => {
 			const headers = screen.getAllByRole("button", { name: /正在处理|已处理/ });
 			expect(headers).toHaveLength(1);
 			expect(headers[0].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-			expect(container.querySelector("#msg-live")).toBeNull();
+			const status = container.querySelector("#msg-live [role=status]")!;
+			expect(reply.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(status.textContent).toBe(tNow("chat.execution.waitingSubagents"));
 		});
 
 		it("settles on a duration covering the subagents once they finish", () => {

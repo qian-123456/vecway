@@ -506,22 +506,26 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 		return false;
 	};
 
-	// A user item at index i is a mid-run steer when the agent was executing
-	// tools right before it and continues working after it.
+	// Submission clocks can precede the prior reply by minutes for queued
+	// inputs. Use journal order and the preceding assistant's outcome.
 	const isSteer = (i: number): boolean => {
-		let prev: TranscriptItem | undefined;
+		const submittedAt = items[i].userSubmittedAt;
+		const delivered = submittedAt !== undefined && steerDeliveryTimes?.has(submittedAt) === true;
+		let afterTool = false;
 		for (let j = i - 1; j >= 0; j--) {
-			const p = items[j];
-			if (p.hidden || isProtocolKind(p.kind)) continue;
-			prev = p;
+			const prev = items[j];
+			if (prev.hidden || isProtocolKind(prev.kind)) continue;
+			if (prev.kind === "tool_result" || prev.toolResult) {
+				afterTool = true;
+				continue;
+			}
+			if (prev.kind !== "assistant") break;
+			const hasTools = (prev.toolCalls?.length ?? 0) > 0;
+			if (!hasTools && prev.stopReason === "stop") return false;
+			if (afterTool || hasTools) return delivered || hasAgentActivityAfter(i);
 			break;
 		}
-		if (!prev) return false;
-		const midTools =
-			prev.kind === "tool_result" ||
-			Boolean(prev.toolResult) ||
-			(prev.kind === "assistant" && (prev.toolCalls?.length ?? 0) > 0);
-		return midTools && hasAgentActivityAfter(i);
+		return delivered || (afterTool && hasAgentActivityAfter(i));
 	};
 
 	for (let i = 0; i < items.length; i++) {
@@ -543,8 +547,7 @@ export function groupTurnBlocks(rawItems: TranscriptItem[], steerDeliveryTimes?:
 
 		// User message starts a turn
 		if (item.kind === "user") {
-			const deliveredSteer = item.userSubmittedAt !== undefined && steerDeliveryTimes?.has(item.userSubmittedAt);
-			if (currentTurn && (deliveredSteer || isSteer(i))) {
+			if (currentTurn && isSteer(i)) {
 				currentTurn.intermediateSteps.push({
 					id: `steer-${item.id}`,
 					kind: "steer",

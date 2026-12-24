@@ -290,6 +290,25 @@ describe("turnGrouping", () => {
 		expect(turn.answerItem?.id).toBe("a-2");
 	});
 
+	it("keeps a completed answer before a queued input with an earlier submission clock", () => {
+		const submittedAt = Date.parse("2026-10-01T12:01:00Z");
+		const deliveredAt = Date.parse("2026-10-01T12:04:00.047Z");
+		const longAnswer = "Full report with all twelve sections.\n\n".repeat(275);
+		const input = [
+			makeItem({ id: "u-1", kind: "user", text: "Prepare a report" }),
+			makeItem({ id: "a-1", kind: "assistant", text: longAnswer, stopReason: "stop", ts: new Date(deliveredAt - 47).toISOString() }),
+			makeItem({ id: "u-2", kind: "user", text: "Add a short summary", ts: new Date(deliveredAt).toISOString(), userSubmittedAt: submittedAt }),
+			makeItem({ id: "a-2", kind: "assistant", text: "The summary", stopReason: "stop" }),
+		];
+		for (const deliveryTimes of [undefined, new Map([[submittedAt, deliveredAt]])]) {
+			const blocks = groupTurnBlocks(input, deliveryTimes);
+			expect(blocks).toMatchObject([
+				{ userItem: { id: "u-1" }, answerItem: { id: "a-1", text: longAnswer } },
+				{ userItem: { id: "u-2" }, answerItem: { id: "a-2", text: "The summary" } },
+			]);
+		}
+	});
+
 	it("splitAroundSteers pulls steers out of the folded group, keeping order", () => {
 		const segs = splitAroundSteers([
 			{ kind: "tool", id: "t1" },

@@ -7,6 +7,10 @@ fn main() {
     // before anything else is initialised.
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        #[cfg(target_os = "macos")]
+        Some(vecway_lib::UPDATE_KEEPER_FLAG) => {
+            std::process::exit(vecway_lib::run_update_keeper());
+        }
         Some(vecway_lib::KEY_FLAG) => {
             std::process::exit(vecway_lib::run_key_cli(args.next()));
         }

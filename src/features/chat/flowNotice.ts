@@ -118,7 +118,8 @@ export function withFlowNotices(
 	let enriched: FlowItem[] | undefined;
 	const seen = new Set<string>();
 	for (const n of [...notices].sort((a, b) => a.startedAt - b.startedAt)) {
-		if (n.kind === "compaction" && n.status === "error" && isCompactionCancellation(n.detail)) continue;
+		if (n.kind === "compaction" && (n.status === "running" ||
+			(n.status === "error" && isCompactionCancellation(n.detail)))) continue;
 		const key = `${n.kind}:${n.startedAt}:${n.endedAt}:${n.status}:${n.anchorId}`;
 		if (seen.has(key)) continue;
 		seen.add(key);

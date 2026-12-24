@@ -51,7 +51,7 @@ import {
 	withFlowNotices,
 } from "./flowNotice";
 import { formatTokens } from "./sessionStats";
-import { cancelCompaction, liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
+import { liveModelLabel, runCompaction, useCompaction } from "./slash/compaction";
 import { QueuedBubbles } from "./QueuedBubbles";
 import { collectUserImages, holdTranscript, imageMarkerPath, normalizedStreamingContent, queuedEchoIds, setTailScrollAnchor, useLive, type CommandOutputEntry, type FlowNotice, type LiveRequest, type LiveTool, type SessionLive, type UserEcho } from "../../stores/live";
 import { useSessions } from "../../stores/sessions";
@@ -93,7 +93,6 @@ import {
 	LiveWaitingRow,
 } from "./ExecutionDisclosure";
 import type { ImageAttachment } from "../../lib/contracts";
-import { useVisibleSecond } from "../../lib/visibleClock";
 import { parseInlineFiles } from "./fileAttach";
 import { Markdown } from "../../components/Markdown";
 import { isContextOverflowError, splitModelRef } from "./contextOverflow";
@@ -153,6 +152,7 @@ import {
 	type TrimPlan,
 } from "./historyWindowPolicy";
 import { useThreadFind } from "./find/threadFindStore";
+import { resolveAnchor } from "./find/findCore";
 import {
 	calculateBlockCost,
 	rowStaticMetrics,
@@ -661,17 +661,6 @@ function waitForIdle(sessionId: string, timeoutMs = 5000): Promise<void> {
 
 const LONG_INSTRUCTIONS_CHARS = 90;
 
-function formatElapsedShort(ms: number): string {
-	const totalSec = Math.max(0, Math.floor(ms / 1000));
-	if (totalSec < 60) return `${totalSec}s`;
-	const mins = Math.floor(totalSec / 60);
-	const secs = totalSec % 60;
-	if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
-	const hours = Math.floor(mins / 60);
-	const remMins = mins % 60;
-	return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
-}
-
 function CompactionInstructionsPreview({ instructions }: { instructions: string }) {
 	const { t } = useT();
 	const isLong = instructions.includes("\n") || instructions.length > LONG_INSTRUCTIONS_CHARS;
@@ -714,8 +703,6 @@ function CompactionProtocolRow({
 }) {
 	const { t } = useT();
 	const status = isFlowItem(item) ? meta.status : "done";
-	const now = useVisibleSecond(status === "running");
-	const [cancelling, setCancelling] = useState(false);
 	const [showDoneInstructions, setShowDoneInstructions] = useState(false);
 	const [showError, setShowError] = useState(false);
 
@@ -730,57 +717,6 @@ function CompactionProtocolRow({
 				false),
 	);
 	const retryDisabled = streaming || manualCompacting || autoCompacting;
-
-	if (status === "running") {
-		const elapsedMs = Math.max(0, now - meta.startedAt);
-		const isSlow = elapsedMs >= 60_000;
-		const baseLabel = flowNoticeText(meta);
-		const elapsedLabel = t("chat.flow.elapsed", { time: formatElapsedShort(elapsedMs) });
-		const headerText = `${baseLabel} · ${elapsedLabel}`;
-		return (
-			<div id={`msg-${item.id}`} className="my-1.5 py-0.5">
-				<div className="flex items-center gap-2">
-					<div className="h-px flex-1 bg-[var(--line)]" />
-					<span
-						className="flex min-w-0 max-w-[85%] flex-wrap items-center justify-center gap-1.5 px-1 text-center text-[11px] text-[var(--text-30)]"
-						title={headerText}
-					>
-						<span className="whitespace-pre-wrap break-words">{headerText}</span>
-						<Loader2
-							size={11}
-							className="shrink-0 animate-spin"
-							aria-label={t("chat.message.inProgress")}
-						/>
-						{isSlow && (
-							<>
-								<span className="whitespace-nowrap text-[var(--status-warning,#d97706)]">
-									· {t("chat.flow.slowHint")}
-								</span>
-								<button
-									type="button"
-									disabled={cancelling}
-									onClick={() => {
-										setCancelling(true);
-										void cancelCompaction(sessionId).finally(() => setCancelling(false));
-									}}
-									className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] leading-[14px] text-rose-500 transition-colors hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-								>
-									<X size={10} />
-									<span>{t("chat.flow.cancel")}</span>
-								</button>
-							</>
-						)}
-					</span>
-					<div className="h-px flex-1 bg-[var(--line)]" />
-				</div>
-				{meta.instructions && (
-					<div className="mx-auto mt-1.5 w-full max-w-[640px] rounded-lg border border-[var(--line)] bg-[var(--well-bg)]/70 px-3 py-1.5 text-[11px] text-[var(--text-60)]">
-						<CompactionInstructionsPreview instructions={meta.instructions} />
-					</div>
-				)}
-			</div>
-		);
-	}
 
 	if (status === "error") {
 		const prefix = meta.timedOut
@@ -1755,6 +1691,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	traceGutter,
 	annotationTurnId,
 	canWaitForModel,
+	subagentsRunning,
 	persistedCallIds,
 	persistedSteps = EMPTY_STEPS,
 	persistedRequestTimes,
@@ -1775,6 +1712,7 @@ const StreamingRow = React.memo(function StreamingRow({
 	traceGutter?: boolean;
 	annotationTurnId?: string;
 	canWaitForModel: boolean;
+	subagentsRunning: boolean;
 	/** The stream ended; the row paints its last snapshot until the committed
 	 * turn replaces it. */
 	holding: boolean;
@@ -1813,6 +1751,11 @@ const StreamingRow = React.memo(function StreamingRow({
 	);
 	const retryNotices = useLive((s) => s.sessions[sessionId]?.retryNotices);
 	const retryFallback = useLive((s) => s.sessions[sessionId]?.retryFallback);
+	const flowBusy = useLive((s) => {
+		const live = s.sessions[sessionId];
+		return live?.state?.isCompacting === true || live?.flowNotices?.some((n) => n.status === "running");
+	});
+	const awaitingInput = useLive((s) => Boolean(s.sessions[sessionId]?.pendingUi?.length));
 	// Index requests once at a message boundary. Streaming tokens must not
 	// rescan every prior request once for each paragraph in the handoff.
 	const { requestOfCall, requestById } = useMemo(() => {
@@ -2221,29 +2164,6 @@ const StreamingRow = React.memo(function StreamingRow({
 			}
 		}
 	}
-	if (!folded) {
-		// Between model moves nothing is running: keep a 「正在思考」 row at the
-		// bottom, like Codex, so the turn never looks stalled.
-		// A tool counts as running when omp says so, or when it is the trailing
-		// call still being written (no live entry, no result yet). Older
-		// result-less rows are finished history and must not hide the wait row.
-		const tail = stretches[stretches.length - 1];
-		const currentSteps = tail?.type === "steps" ? tail.steps : EMPTY_STEPS;
-		const busy =
-			Object.values(liveTools).some((t) => t.status === "running") ||
-			currentSteps.some(
-				(s, i) =>
-					(s.kind === "thinking" && s.running) ||
-					((s.kind === "text" || s.kind === "narration") && s.streaming) ||
-					(s.kind === "tool" &&
-						!s.result &&
-						(liveTools[s.call.id]?.status === "running" ||
-							(i === currentSteps.length - 1 && !liveTools[s.call.id]))),
-			);
-		if (liveDisclosure.open && !busy && !holding && !answer && (canWaitForModel || activity.length > 0)) {
-			nodes.push(<LiveWaitingRow key="live-waiting" />);
-		}
-	}
 	if (answer?.kind === "text") {
 		const answerText = stripImageMarkers(answer.text);
 		nodes.push(
@@ -2274,6 +2194,23 @@ const StreamingRow = React.memo(function StreamingRow({
 				{reserveAnswerFooter && <AnswerFooterPlaceholder />}
 			</div>,
 		);
+	}
+	// An answer can arrive (and even be persisted) before the run ends.
+	// Never infer another model request just from an open run.
+	if (!holding && !flowBusy && !awaitingInput && !answerStreaming) {
+		const tail = stretches[stretches.length - 1];
+		const last = tail?.type === "steps" ? tail.steps[tail.steps.length - 1] : undefined;
+		const thinking = !folded && last?.kind === "thinking" && last.running;
+		const tool = Object.values(liveTools).find((tool) => tool.status === "running");
+		const visibleWork = !folded && liveDisclosure.open && (
+			thinking || (last?.kind === "narration" && last.streaming) ||
+			(last?.kind === "tool" && !last.result && (!liveTools[last.call.id] || liveTools[last.call.id].status === "running"))
+		);
+		if (!visibleWork) {
+			const action = tool ? "tool" : thinking ? "thinking" : subagentsRunning ? "subagents"
+				: answer || !canWaitForModel ? "unknown" : "model";
+			nodes.push(<LiveWaitingRow key="live-waiting" sessionId={sessionId} action={action} tool={tool?.toolName} />);
+		}
 	}
 
 	if (nodes.length === 0) return null;
@@ -2477,8 +2414,9 @@ export function MessageList({
 	);
 	// A new page alone is not completion evidence: a short read may carry only
 	// the beginning of the answer. Reuse snapshot coverage for every painted part.
-	const historyReady = hold !== null && hold.page !== rawItems &&
-		liveEvidenceRef.current.every((evidence) => snapshotInItems(evidence, candidateItems));
+	const evidence = liveEvidenceRef.current;
+	const historyReady = hold !== null && (hold.page !== rawItems || evidence.length > 0) &&
+		evidence.every((part) => snapshotInItems(part, candidateItems));
 	const handoffCovered = useValueFrozenWhileAnnotating(historyReady);
 	const holding = holdSessionId === sessionId && !isStreamingActive && hold !== null && !handoffCovered;
 	useEffect(() => {
@@ -2506,9 +2444,15 @@ export function MessageList({
 			window.clearTimeout(t2);
 		};
 	}, [holding, historyReady, transcriptError, onHoldTimeout]);
-	// Keep the previous committed page while its last visible live frame is held,
-	// avoiding a partial new answer beside a second, complete copy of that answer.
-	const visibleItems = holding && hold ? hold.page : rawItems;
+	// Hold only the tail that may overlap the retained live frame. Older pages
+	// must stay navigable even if an unrelated tail request is still missing.
+	const visibleItems = useMemo(() => {
+		if (!holding || !hold || hasNewerHistory || hold.page === rawItems) return rawItems;
+		if (!hold.page.length) return hold.page;
+		const seam = rawItems.findIndex((item) => item.id === hold.page[0].id);
+		return seam > 0 ? [...rawItems.slice(0, seam), ...hold.page] : seam === 0 ? hold.page : rawItems;
+	}, [holding, hold, hasNewerHistory, rawItems]);
+	const holdingOldPage = holding && visibleItems === hold?.page;
 	const items = useMemo(
 		() =>
 			visibleItems === rawItems
@@ -3544,7 +3488,7 @@ export function MessageList({
 		// A history shift is settled once against the still-mounted DOM below.
 		// The pre-shift scroll offset is not a valid origin for size corrections.
 		const shift = prependAnchorRef.current;
-		if (shift?.sessionId === sessionId && shift.version === prependVersion && !holding) return false;
+		if (shift?.sessionId === sessionId && shift.version === prependVersion && !holdingOldPage) return false;
 		const snap = pendingDomSnapRef.current;
 		if (snap?.sessionId === sessionId && snap.textAnchor?.node.isConnected && Date.now() <= snap.expiresAt) {
 			return false;
@@ -4167,8 +4111,9 @@ export function MessageList({
 	// between the old tail and a newly loaded, unmeasured prefix.
 	const questionIndex = scrollRequest && !scrollRequest.quote && !usingTailPreview &&
 		scrollRequest.timestamp !== lastHandledScrollReq.current
-		? rows.findIndex((row) => row.type === "turn" && row.isFirstTurnPart &&
-			row.turn.userItem?.id === scrollRequest.itemId)
+		? rows.findIndex((row) => row.type === "turn" && (
+			row.userItem?.id === scrollRequest.itemId || row.intermediateSteps.some((step) =>
+				step.kind === "steer" && step.item.id === scrollRequest.itemId)))
 		: -1;
 	const mountQuestion = questionIndex >= 0 && !virtualizer.getVirtualItems().some((row) => row.index === questionIndex);
 	const restoreIndex = restoreTarget?.index ?? handoffTarget?.index;
@@ -4177,7 +4122,7 @@ export function MessageList({
 	// Keep them in the same commit so the old offset cannot first select a
 	// different part of a long reply and tear down the reader's paragraph.
 	const shift = prependAnchorRef.current;
-	const shiftWindow = shift?.sessionId === sessionId && shift.version === prependVersion && !holding
+	const shiftWindow = shift?.sessionId === sessionId && shift.version === prependVersion && !holdingOldPage
 		? shift.window : null;
 	const retained = resize?.window ?? shiftWindow;
 	const retainedFirst = retained ? rowIndexByKey.get(retained.first) : undefined;
@@ -4243,7 +4188,8 @@ export function MessageList({
 		const el = scrollRef.current;
 		const before = el?.scrollTop ?? 0;
 		if (el && mountQuestion && scrollRequest && lastHandledScrollReq.current !== scrollRequest.timestamp) {
-			const target = listBoxRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`msg-${scrollRequest.itemId}`)}`);
+			const root = listBoxRef.current;
+			const target = root && resolveAnchor(root, scrollRequest.itemId);
 			if (target) {
 				interruptPaneReading();
 				followRef.current = detach(followRef.current);
@@ -4282,7 +4228,7 @@ export function MessageList({
 		const prepend = prependAnchorRef.current;
 		let restoredPrepend = false;
 		let awaitingPrependMount = false;
-		if (el && !holding && prepend?.sessionId === sessionId && prepend.version === prependVersion) {
+		if (el && !holdingOldPage && prepend?.sessionId === sessionId && prepend.version === prependVersion) {
 			prependAnchorRef.current = null;
 			const shifted =
 				prepend.mode === "prepend"
@@ -4519,7 +4465,7 @@ export function MessageList({
 
 		if (el && !restoreSnap && !restoredPrepend && !isHandoffCommit && before === el.scrollTop) retainReading(el);
 		// WebKit may have clamped scrollTop before this effect ran.
-		const windowChange = !holding && prepend?.sessionId === sessionId && prepend.version === prependVersion
+		const windowChange = !holdingOldPage && prepend?.sessionId === sessionId && prepend.version === prependVersion
 			? prepend : null;
 		const previousTop = windowChange?.scrollTop ?? before;
 		if (el && (windowChange || Math.abs(el.scrollTop - previousTop) >= 1)) {
@@ -4564,6 +4510,7 @@ export function MessageList({
 		prependVersion,
 		prependRenderTick,
 		holding,
+		holdingOldPage,
 		virtualizer,
 		scrollRef,
 		captureLiveViewport,
@@ -4688,7 +4635,8 @@ export function MessageList({
 			const generation = inputSeqRef.current;
 			const scrollToMessage = () => {
 				if (generation !== inputSeqRef.current) return;
-				const el = containerRef.current?.querySelector(`#${CSS.escape(`msg-${targetId}`)}, [data-tool-id="${CSS.escape(targetId)}"]`);
+				const root = containerRef.current;
+				const el = root && (resolveAnchor(root, targetId) ?? root.querySelector(`[data-tool-id="${CSS.escape(targetId)}"]`));
 				if (el) {
 					el.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
 				}
@@ -4711,7 +4659,8 @@ export function MessageList({
 		} else {
 			// Trace entries can point at an optimistic user echo, which is rendered
 			// below the virtualized rows and therefore has no row index.
-			const el = containerRef.current?.querySelector(`#${CSS.escape(`msg-${targetId}`)}, [data-tool-id="${CSS.escape(targetId)}"]`);
+			const root = containerRef.current;
+			const el = root && (resolveAnchor(root, targetId) ?? root.querySelector(`[data-tool-id="${CSS.escape(targetId)}"]`));
 			if (!el) {
 				deferHistoryJump("message", scrollRequest.timestamp);
 				return;
@@ -4990,6 +4939,7 @@ export function MessageList({
 							traceGutter={traceGutter}
 							annotationTurnId={liveTurnOwnsTail ? lastTurnBlock.userItem?.id : undefined}
 							canWaitForModel={!lastTurnBlock?.answerItem || bottomEchoes.length > 0}
+							subagentsRunning={bottomEchoes.length === 0 && !!lastTurnBlock && !!subagentSpans.get(lastTurnBlock.id)?.running}
 							persistedCallIds={persistedCallIds}
 							persistedSteps={latestPersistedSteps}
 							persistedRequestTimes={persistedRequestTimes}

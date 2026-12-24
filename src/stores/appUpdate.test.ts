@@ -10,6 +10,16 @@ vi.mock("@tauri-apps/api/app", () => ({
 
 const mockCheck = vi.fn();
 const mockRelaunch = vi.fn();
+const mockPrepare = vi.fn();
+const mockRelease = vi.fn();
+const mockConfirm = vi.fn();
+const blocked = { blocked: true, sessionIds: ["running"] };
+const safe = { blocked: false, sessionIds: [] };
+
+vi.mock("../lib/dialogs", async (importOriginal) => ({
+	...await importOriginal<Record<string, unknown>>(),
+	confirmDialog: (...args: unknown[]) => mockConfirm(...args),
+}));
 
 vi.mock("@tauri-apps/plugin-updater", () => ({
 	check: () => mockCheck(),
@@ -17,11 +27,15 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 
 vi.mock("../lib/ipc", () => ({
 	appRelaunch: () => mockRelaunch(),
+	appUpdatePrepare: (relaunch: boolean) => mockPrepare(relaunch),
+	appUpdateRelease: () => mockRelease(),
 }));
 
 describe("useAppUpdate store", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockPrepare.mockResolvedValue(safe);
+		mockRelease.mockResolvedValue(undefined);
 		mockGetVersion.mockResolvedValue("0.1.0");
 		localStorage.clear();
 		useAppUpdate.setState({
@@ -32,6 +46,7 @@ describe("useAppUpdate store", () => {
 			downloadProgress: null,
 			readyToRestart: false,
 			restarting: false,
+			cancelWait: null,
 			error: null,
 			updateHandle: null,
 			lastUpdate: null,
@@ -109,6 +124,67 @@ describe("useAppUpdate store", () => {
 		expect(state.downloadProgress?.percent).toBe(100);
 	});
 
+	it("asks before installation and leaves the update available when declined", async () => {
+		const downloadAndInstall = vi.fn();
+		useAppUpdate.setState({ updateHandle: { downloadAndInstall } as unknown as Update });
+		mockPrepare.mockResolvedValueOnce(blocked);
+		mockConfirm.mockResolvedValueOnce(false);
+		await useAppUpdate.getState().downloadAndInstall();
+		expect(mockConfirm).toHaveBeenCalledOnce();
+		expect(downloadAndInstall).not.toHaveBeenCalled();
+		expect(mockRelease).not.toHaveBeenCalled();
+		expect(useAppUpdate.getState().downloading).toBe(false);
+	});
+
+	it("installs only when safe, then independently checks for tasks added before restart", async () => {
+		const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+		useAppUpdate.setState({ updateHandle: { downloadAndInstall } as unknown as Update });
+		mockPrepare.mockResolvedValueOnce(blocked).mockResolvedValueOnce({ blocked: false, sessionIds: ["survivor"] });
+		mockConfirm.mockResolvedValueOnce(true);
+		await useAppUpdate.getState().downloadAndInstall();
+		expect(downloadAndInstall).toHaveBeenCalledOnce();
+		expect(mockRelease).toHaveBeenCalledOnce();
+		expect(mockRelaunch).not.toHaveBeenCalled();
+		mockPrepare.mockResolvedValueOnce(blocked);
+		mockConfirm.mockResolvedValueOnce(false);
+		await useAppUpdate.getState().relaunchApp();
+		expect(mockPrepare.mock.calls).toEqual([[false], [false], [true]]);
+		expect(mockRelaunch).not.toHaveBeenCalled();
+		expect(useAppUpdate.getState().readyToRestart).toBe(true);
+	});
+
+	it("releases a restart gate acquired concurrently with cancellation", async () => {
+		useAppUpdate.setState({ readyToRestart: true });
+		mockPrepare.mockResolvedValueOnce(blocked).mockImplementationOnce(async () => {
+			useAppUpdate.getState().cancelWait?.();
+			return safe;
+		});
+		mockConfirm.mockResolvedValueOnce(true);
+		await useAppUpdate.getState().relaunchApp();
+		expect(mockRelaunch).not.toHaveBeenCalled();
+		expect(mockRelease).toHaveBeenCalledOnce();
+		expect(useAppUpdate.getState()).toMatchObject({ cancelWait: null, restarting: false, readyToRestart: true });
+	});
+
+	it("does not offer another install if the task gate fails to release after success", async () => {
+		const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+		useAppUpdate.setState({ updateHandle: { downloadAndInstall } as unknown as Update });
+		mockRelease.mockRejectedValueOnce(new Error("Failed to release gate"));
+		await useAppUpdate.getState().downloadAndInstall();
+		await useAppUpdate.getState().downloadAndInstall();
+		expect(downloadAndInstall).toHaveBeenCalledOnce();
+		expect(useAppUpdate.getState()).toMatchObject({ readyToRestart: true, downloading: false, error: "Failed to release gate" });
+	});
+
+	it("fails closed when the task check is unavailable", async () => {
+		const downloadAndInstall = vi.fn();
+		useAppUpdate.setState({ updateHandle: { downloadAndInstall } as unknown as Update });
+		mockPrepare.mockRejectedValueOnce(new Error("Task status unavailable"));
+		await useAppUpdate.getState().downloadAndInstall();
+		expect(downloadAndInstall).not.toHaveBeenCalled();
+		expect(useAppUpdate.getState().error).toContain("Task status unavailable");
+	});
+
 	it("keeps installation exclusive after download finishes until install succeeds", async () => {
 		// The project's ES2021 library target does not expose Promise.withResolvers.
 		let finishInstall!: () => void;
@@ -123,6 +199,7 @@ describe("useAppUpdate store", () => {
 		useAppUpdate.setState({ updateHandle: update });
 
 		const installing = useAppUpdate.getState().downloadAndInstall();
+		await vi.waitFor(() => expect(downloadAndInstall).toHaveBeenCalledOnce());
 		expect(useAppUpdate.getState().downloadProgress?.percent).toBe(100);
 		expect(useAppUpdate.getState().readyToRestart).toBe(false);
 		expect(useAppUpdate.getState().downloading).toBe(true);
@@ -189,10 +266,11 @@ describe("useAppUpdate store", () => {
 
 		const restarting = useAppUpdate.getState().relaunchApp();
 		await useAppUpdate.getState().relaunchApp();
-		expect(mockRelaunch).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(mockRelaunch).toHaveBeenCalledOnce());
 		expect(useAppUpdate.getState().restarting).toBe(true);
 		failRestart(new Error("Unable to relaunch"));
 		await restarting;
+		expect(mockRelease).toHaveBeenCalledOnce();
 		expect(useAppUpdate.getState().restarting).toBe(false);
 		expect(useAppUpdate.getState().readyToRestart).toBe(true);
 		mockRelaunch.mockResolvedValueOnce(undefined);

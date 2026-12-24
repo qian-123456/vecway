@@ -12,6 +12,7 @@ import {
 	DISK_POLL_MS,
 	diskSubagentCacheSize,
 	MAX_DISK_POLLER_ENTRIES,
+	refreshDiskSubagents,
 	subscribeDiskSubagents,
 } from "./diskPoller";
 
@@ -76,6 +77,26 @@ describe("subscribeDiskSubagents", () => {
 		expect(subagentList).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
 		s.unsubscribe();
+	});
+
+	it("updates both idle list consumers when detail sees another completed segment", async () => {
+		const failed = { ...agent("failed"), endedAt: "2026-12-22T14:20:46Z" };
+		const completed = { ...agent("completed"), endedAt: "2026-12-22T14:39:10Z" };
+		subagentList.mockResolvedValueOnce([failed]).mockResolvedValue([completed]);
+		const parentFile = "/materials.jsonl";
+		const list = vi.fn();
+		const dispatch = vi.fn();
+		subscribeDiskSubagents(parentFile, list, false);
+		subscribeDiskSubagents(parentFile, dispatch, false);
+		await flush();
+		expect(list).toHaveBeenLastCalledWith([failed]);
+
+		refreshDiskSubagents(parentFile, completed);
+		await flush();
+		expect(list).toHaveBeenLastCalledWith([completed]);
+		expect(dispatch).toHaveBeenLastCalledWith([completed]);
+		await tick();
+		expect(subagentList).toHaveBeenCalledTimes(2);
 	});
 
 	it("polls while the parent is working, then stops once it ends and subagents finish", async () => {

@@ -63,11 +63,20 @@ const TERMINAL_INIT_TEMPLATE: &str = r#"# Vecway terminal init — generated fil
 # Bypass a wrapper with a leading backslash (\omp) or `command omp`.
 
 _ompws_omp() {
+    # An explicit session choice always wins, even after model or UI flags.
+    for _ompws_arg in "$@"; do
+        case "$_ompws_arg" in
+            --) break ;;
+            --fork|--fork=*|--resume|--resume=*|-r|--continue|-c|--session-id|--session-id=*|--no-session|--restore)
+                command omp "$@"
+                return ;;
+        esac
+    done
     if [ "${OMP_WORKSPACE_SESSION_FILE+x}" = x ]; then
         _ompws_f="$OMP_WORKSPACE_SESSION_FILE"
         if [ -n "$_ompws_f" ] && [ ! -f "$_ompws_f" ]; then
             case "$1" in
-                -p|--prompt|-h|--help|-V|--version|--resume|-r) ;;
+                -p|--prompt|-h|--help|-V|--version) ;;
                 ""|-*) printf 'Vecway: session transcript not found: %s\n' "$_ompws_f" >&2; return 1 ;;
             esac
         fi
@@ -84,7 +93,7 @@ _ompws_omp() {
         return
     fi
     case "$1" in
-        -p|--prompt|-h|--help|-V|--version|--resume|-r)
+        -p|--prompt|-h|--help|-V|--version)
             command omp "$@" ;;
         ""|-*)
             command omp --resume "$_ompws_f" "$@" ;;
@@ -320,6 +329,20 @@ mod tests {
         );
         assert_eq!(run(Some("")), "\n");
         assert_eq!(run(None), format!("--resume\n{}\n", b.display()));
+        let explicit = Command::new("/bin/bash")
+            .arg("-c")
+            .arg("source \"$INIT\"; _ompws_omp --model selected --fork \"$SOURCE\"")
+            .env("PATH", &bin)
+            .env("INIT", &init)
+            .env("SOURCE", &b)
+            .env("OMP_WORKSPACE_SESSION_FILE", &a)
+            .output()
+            .unwrap();
+        assert!(explicit.status.success());
+        assert_eq!(
+            String::from_utf8(explicit.stdout).unwrap(),
+            format!("--model\nselected\n--fork\n{}\n", b.display())
+        );
         let missing = dir.join("missing.jsonl");
         let output = Command::new("/bin/bash")
             .arg("-c")

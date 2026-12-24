@@ -136,6 +136,15 @@ function request(file: string, e: Entry): void {
 	else fetchNow(file, e);
 }
 
+/** A detail read can discover a changed outcome after the parent has gone idle. */
+export function refreshDiskSubagents(file: string, summary: SubagentSummary): void {
+	const entry = entries.get(file);
+	const previous = entry?.last?.find(({ id }) => id === summary.id);
+	if (entry && previous && previous.status !== summary.status) {
+		request(file, entry);
+	}
+}
+
 export interface DiskSubscription {
 	/** Report whether the parent turn is active; a change triggers one refresh. */
 	setParentActive(active: boolean): void;

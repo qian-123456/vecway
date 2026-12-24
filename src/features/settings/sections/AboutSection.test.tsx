@@ -91,6 +91,7 @@ describe("AboutSection changelog & markdown notes", () => {
 			downloadProgress: null,
 			readyToRestart: false,
 			restarting: false,
+			cancelWait: null,
 			lastCheckedAt: null,
 			error: null,
 			autoCheck: true,
@@ -103,6 +104,15 @@ describe("AboutSection changelog & markdown notes", () => {
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
+	});
+
+	it("allows cancelling a deferred restart without exposing an immediate restart", () => {
+		const cancelWait = vi.fn();
+		useAppUpdate.setState({ readyToRestart: true, restarting: true, cancelWait });
+		render(<AboutSection />);
+		expect(screen.queryByRole("button", { name: "重启应用" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "取消等待" }));
+		expect(cancelWait).toHaveBeenCalledOnce();
 	});
 
 	it("renders pre-update release notes as Markdown instead of raw markdown text", () => {

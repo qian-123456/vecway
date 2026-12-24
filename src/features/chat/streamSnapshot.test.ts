@@ -248,6 +248,12 @@ describe("snapshotInItems (dedup against the transcript)", () => {
 		expect(snapshotInItems(snap, [item({ text, completedAt: NOW + 1 })], true)).toBe(false);
 	});
 
+	it("hands off prose after the transcript strips attachment markers and separates thinking", () => {
+		const text = "A completed report that should stay in the visible history.";
+		const snap = { answerText: `[Image: preview.png]\n${text}`, toolIds: [], streamingMessage: { completedAt: NOW } };
+		expect(snapshotInItems(snap, [item({ text: `<think>Internal reasoning</think>${text}`, completedAt: NOW })])).toBe(true);
+	});
+
 	it("does not use an eighty-character opening as proof that a longer active reply is committed", () => {
 		const opening = "This is a shared introductory sentence in two distinct responses. ".repeat(2);
 		const snap = { answerText: `${opening}The current response continues differently.`, toolIds: [], streamingMessage: {

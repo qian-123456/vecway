@@ -158,10 +158,11 @@ async function sendToSession(
 	emitPromptSend("echoed", sessionId, trimmed);
 	if (!retrying) opts?.onEchoed?.(sessionId);
 	try {
+		const wasLive = !external && useLive.getState().sessions[sessionId]?.alive;
 		if (external) {
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "waking");
 			await takeoverExternal(sessionId);
-		} else if (!useLive.getState().sessions[sessionId]?.alive) {
+		} else if (!wasLive) {
 			if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "waking");
 			await ensureLive(sessionId);
 		}
@@ -174,9 +175,22 @@ async function sendToSession(
 		const dispatch = (payload: Record<string, unknown>) => ideaIds.length
 			? rpcSend(sessionId, payload, ideaIds)
 			: rpcSend(sessionId, payload);
+		const send = async () => {
+			try {
+				return await dispatch(command);
+			} catch (err) {
+				// The native handle lookup failed before writing to OMP. Never
+				// replay an ambiguous transport failure or a failed fresh resume.
+				if (!wasLive || errMsg(err) !== "session is not live") throw err;
+				if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "waking");
+				await ensureLive(sessionId);
+				if (echoId) useLive.getState().setUserEchoPhase?.(sessionId, echoId, "sending", streaming ? behavior : undefined);
+				return dispatch(command);
+			}
+		};
 		let response: unknown;
 		try {
-			response = await dispatch(command);
+			response = await send();
 		} catch (err) {
 			// Live state said idle but omp is mid-turn (e.g. waiting on subagents,
 			// or a stale `streaming` flag): reconcile state and resend as steer/followUp.

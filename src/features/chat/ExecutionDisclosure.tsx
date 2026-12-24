@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ImageAttachment, ToolResultInfo, TranscriptItem } from "../../lib/contracts";
+import { rpcSend } from "../../lib/ipc";
 import { useVisibleSecond } from "../../lib/visibleClock";
 import { hasToolPrivacyRestored } from "../../lib/privacy";
 import { ImagePreviewModal } from "../../components/ImagePreviewModal";
@@ -245,14 +246,39 @@ function ProcessingTitle({ startedAt }: { startedAt: number | undefined }) {
 	return <>{processingLabel(useElapsedMs(startedAt, true))}</>;
 }
 
-/** Shimmering 「正在等待模型回复」 row shown while the live turn waits for the
- * model's next move (no tool, reasoning or reply is running right now). It is
- * deliberately not 「正在思考」: the model may emit no reasoning at all. */
-export function LiveWaitingRow() {
+/** A reply can precede settlement. Recheck an ambiguous tail once, never on every token. */
+export function LiveWaitingRow({ sessionId, action, tool }: {
+	sessionId: string;
+	action: "model" | "thinking" | "tool" | "subagents" | "unknown";
+	tool?: string;
+}) {
 	const { t } = useT();
+	const [checking, setChecking] = useState(false);
+	useEffect(() => {
+		if (action !== "unknown") return;
+		let active = true;
+		const timer = window.setTimeout(() => {
+			const live = useLive.getState().sessions[sessionId];
+			if (!live?.alive || !live.streaming) return;
+			setChecking(true);
+			void rpcSend(sessionId, { type: "get_state", eventOnly: true })
+				.catch(() => { /* A failed probe is not proof the run ended. */ })
+				.finally(() => { if (active) setChecking(false); });
+		}, 1500);
+		return () => {
+			active = false;
+			window.clearTimeout(timer);
+			setChecking(false);
+		};
+	}, [action, sessionId]);
+	const label = action === "thinking" ? t("chat.execution.thinkingRunning")
+		: action === "subagents" ? t("chat.execution.waitingSubagents")
+		: action === "model" ? t("chat.execution.waitingResponse")
+		: action === "tool" && tool ? t("sessions.hoverLiveTool", { tool })
+		: checking ? t("chat.execution.checkingStatus") : t("chat.execution.processing");
 	return (
-		<div className="px-1 py-0.5 text-[length:var(--chat-font-size)] leading-6">
-			<span className="shimmer-text">{t("chat.execution.waitingResponse")}</span>
+		<div role="status" className="px-1 py-0.5 text-[length:var(--chat-font-size)] leading-6">
+			<span className="shimmer-text break-words">{label}</span>
 		</div>
 	);
 }

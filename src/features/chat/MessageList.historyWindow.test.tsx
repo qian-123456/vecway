@@ -175,7 +175,7 @@ describe("MessageList with a paged transcript", () => {
 		expect(useLive.getState().sessions[sid].scrollRequest).toBeFalsy();
 	});
 
-	it("lands on the first indexed question from a cold window containing only question 16", async () => {
+	it.each([false, true])("lands on an unloaded question with a retained live reply (%s)", async (retainingReply) => {
 		const items = Array.from({ length: 16 }, (_, i) => [
 			item(`u${i + 1}`, "user", `Question ${i + 1}`),
 			item(`a${i + 1}`, "assistant", `Answer ${i + 1}`),
@@ -196,6 +196,17 @@ describe("MessageList with a paged transcript", () => {
 			<ChatTrace sessionId={sid} scrollRef={scrollRef} />
 			<div ref={scrollRef}><MessageList sessionId={sid} scrollRef={scrollRef} onLoadAllHistory={loadAll} /></div>
 		</>);
+		if (retainingReply) {
+			act(() => {
+				const store = useLive.getState();
+				store.reduceFrame({ sessionId: sid, frame: { type: "agent_start" } });
+				store.reduceFrame({ sessionId: sid, frame: { type: "message_update", message: {
+					role: "assistant", content: [{ type: "text", text: "Uncommitted text from the current reply" }],
+				} } });
+			});
+			act(() => useLive.getState().reduceFrame({ sessionId: sid, frame: { type: "agent_end" } }));
+			expect(screen.getByText("Uncommitted text from the current reply")).toBeTruthy();
+		}
 		const el = scrollRef.current!;
 		el.scrollTop = 9000;
 		fireEvent.scroll(el);

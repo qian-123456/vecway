@@ -2,7 +2,8 @@
 /** Composer keyed by sessionId keeps attachment chips per session. */
 
 import { act } from "@testing-library/react";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { tNow } from "../../stores/language";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadChip, saveChip } from "./slash/chip";
 import type * as IpcModule from "../../lib/ipc";
@@ -79,6 +80,24 @@ const chipPaths = () =>
 		.filter((t) => t.startsWith("/tmp/"));
 
 describe("Composer keyed by sessionId", () => {
+	it("shows elapsed time, a delayed hint and one cancel action only for the compacting session", async () => {
+		useLive.setState(({ sessions }) => ({ sessions: {
+			...sessions,
+			s1: { ...sessions.s1, flowNotices: [{
+				id: 1, kind: "compaction", status: "running", startedAt: Date.now() - 61_000, anchorId: null,
+			}] },
+		} }));
+		const view = render(<Composer sessionId="s1" />);
+		expect(view.getByText(/已耗时/)).toBeTruthy();
+		expect(view.getByText(tNow("chat.flow.slowHint"))).toBeTruthy();
+		view.rerender(<Composer sessionId="s2" />);
+		expect(view.queryByText(tNow("chat.context.compactingBanner"))).toBeNull();
+		view.rerender(<Composer sessionId="s1" />);
+		const cancel = view.getByRole("button", { name: tNow("chat.context.cancelCompaction") });
+		await act(async () => { fireEvent.click(cancel); });
+		expect(view.queryByText(tNow("chat.context.compactingBanner"))).toBeNull();
+	});
+
 	it("shows each session's own file chip when switching", () => {
 		useComposer.getState().addFile("s1", "/tmp/one.txt", "one.txt");
 		useComposer.getState().addFile("s2", "/tmp/two.txt", "two.txt");

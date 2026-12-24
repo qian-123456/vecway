@@ -11,8 +11,8 @@ import {
 	parseChangelog,
 	selectChangelogRange,
 } from "../lib/changelog";
-import { errMsg } from "../lib/dialogs";
-import { appRelaunch } from "../lib/ipc";
+import { confirmDialog, errMsg } from "../lib/dialogs";
+import { appRelaunch, appUpdatePrepare, appUpdateRelease } from "../lib/ipc";
 import { toast } from "../lib/toast";
 import { tNow } from "./language";
 
@@ -63,6 +63,7 @@ interface AppUpdateState {
 	downloadProgress: AppDownloadProgress | null;
 	readyToRestart: boolean;
 	restarting: boolean;
+	cancelWait: (() => void) | null;
 	lastCheckedAt: number | null;
 	error: string | null;
 	updateHandle: Update | null;
@@ -78,7 +79,7 @@ interface AppUpdateState {
 	loadVersion: () => Promise<void>;
 	check: (silent?: boolean) => Promise<void>;
 	downloadAndInstall: () => Promise<void>;
-	relaunchApp: () => Promise<void>;
+	relaunchApp: (source?: "permissions") => Promise<void>;
 	dismissUpdate: () => Promise<void>;
 }
 
@@ -193,6 +194,40 @@ async function fetchRemoteChangelogRange(fromVersion: string, toVersion: string)
 		clearTimeout(timer);
 	}
 }
+/** The backend holds the task gate only on success. Never hold it while asking or waiting. */
+async function prepareUpdate(relaunch: boolean): Promise<boolean> {
+	let status = await appUpdatePrepare(relaunch);
+	if (status.blocked) {
+		const action = tNow(relaunch ? "settingsSections.about.appWaitRestart" : "settingsSections.about.appWaitInstall");
+		if (!await confirmDialog(tNow("settingsSections.about.appTasksBlocked"), {
+			title: tNow(relaunch ? "settingsSections.about.appRestartNow" : "settingsSections.about.appDownloadAndInstall"),
+			okLabel: action,
+		})) return false;
+		let cancelled = false;
+		let wake: (() => void) | undefined;
+		useAppUpdate.setState({ cancelWait: () => { cancelled = true; wake?.(); } });
+		try {
+			while (!cancelled) {
+				status = await appUpdatePrepare(relaunch);
+				if (!status.blocked) {
+					if (cancelled) await appUpdateRelease();
+					break;
+				}
+				if (cancelled) break;
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, 5000);
+					wake = () => { clearTimeout(timer); resolve(); };
+				});
+			}
+		} finally {
+			useAppUpdate.setState({ cancelWait: null });
+		}
+		if (cancelled) return false;
+	}
+	if (status.sessionIds.length) toast.info(tNow("settingsSections.about.appTaskWarning"));
+	return true;
+}
+
 export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 	appVersion: null,
 	updateInfo: null,
@@ -201,6 +236,7 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 	downloadProgress: null,
 	readyToRestart: false,
 	restarting: false,
+	cancelWait: null,
 	lastCheckedAt: storedLastCheck(),
 	error: null,
 	updateHandle: null,
@@ -308,12 +344,16 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 		const update = get().updateHandle;
 		if (!update || get().checking || get().downloading || get().readyToRestart || get().restarting) return;
 
-		set({ downloading: true, error: null, readyToRestart: false });
+		set({ downloading: true, downloadProgress: null, error: null, readyToRestart: false });
 		let total = 0;
 		let downloaded = 0;
 
 		try {
-			await update.downloadAndInstall((event) => {
+			if (!await prepareUpdate(false)) {
+				set({ downloading: false });
+				return;
+			}
+			const onProgress: Parameters<Update["downloadAndInstall"]>[0] = (event) => {
 				if (event.event === "Started") {
 					total = event.data.contentLength ?? 0;
 					set({
@@ -343,7 +383,13 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 						},
 					});
 				}
-			});
+			};
+			try {
+				await update.downloadAndInstall(onProgress);
+				set({ readyToRestart: true });
+			} finally {
+				await appUpdateRelease();
+			}
 			const info = get().updateInfo;
 			const fromVersion = info?.currentVersion ?? get().appVersion;
 			if (typeof localStorage !== "undefined" && fromVersion && info?.version) {
@@ -354,7 +400,7 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 				};
 				localStorage.setItem(APP_UPDATE_PENDING_KEY, JSON.stringify(pending));
 			}
-			set({ readyToRestart: true, downloading: false });
+			set({ downloading: false });
 			toast.success(tNow("settingsSections.about.appReadyToRestart"));
 		} catch (e) {
 			const msg = errMsg(e);
@@ -363,11 +409,20 @@ export const useAppUpdate = create<AppUpdateState>((set, get) => ({
 		}
 	},
 
-	relaunchApp: async () => {
-		if (!get().readyToRestart || get().downloading || get().restarting) return;
+	relaunchApp: async (source) => {
+		if ((!get().readyToRestart && source !== "permissions") || get().downloading || get().restarting) return;
 		set({ restarting: true, error: null });
 		try {
-			await appRelaunch();
+			if (!await prepareUpdate(true)) {
+				set({ restarting: false });
+				return;
+			}
+			try {
+				await appRelaunch();
+			} catch (error) {
+				await appUpdateRelease();
+				throw error;
+			}
 		} catch (e) {
 			const msg = errMsg(e);
 			set({ restarting: false, error: msg });

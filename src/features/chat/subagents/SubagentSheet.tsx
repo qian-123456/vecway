@@ -49,6 +49,7 @@ import { RequestStatsLine } from "../RequestStatsLine";
 import { ToolOutputGallery } from "../ToolOutputGallery";
 import { requestStatFromItem } from "../requestStats";
 import { formatDurationCompact, formatShortModel } from "../turnGrouping";
+import { refreshDiskSubagents } from "./diskPoller";
 import {
 	type AgentRow, cleanFailureText, isFailure, isTerminalStatus,
 	runningElapsedMs, segmentsDurationMs, statusForRun,
@@ -544,6 +545,7 @@ export function SubagentSheet({
 				});
 				if (cancelled || refreshPending) return;
 				setData(t);
+				if (t.summary) refreshDiskSubagents(file, t.summary);
 				setError(null);
 				if (includeOutput) setLoadedOutput(t.output);
 				if (t.systemPrompt != null) {

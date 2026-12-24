@@ -24,6 +24,8 @@ mod prompt_composition;
 mod prompts;
 mod providers;
 mod rpc;
+#[cfg(target_os = "macos")]
+pub use rpc::handoff::{run_update_keeper, UPDATE_KEEPER_FLAG};
 mod schedules;
 mod services;
 mod settings;
@@ -425,6 +427,7 @@ fn spawn_macos_relaunch_helper(
 
 #[tauri::command]
 async fn app_relaunch(app: tauri::AppHandle) -> Result<(), String> {
+    rpc::handoff::check_keeper()?;
     #[cfg(target_os = "macos")]
     {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -440,12 +443,14 @@ async fn app_relaunch(app: tauri::AppHandle) -> Result<(), String> {
                     RELAUNCHING.store(false, Ordering::SeqCst);
                     return Err(err);
                 }
+                rpc::handoff::commit_relaunch();
                 app.exit(0);
                 return Ok(());
             }
         }
     }
 
+    rpc::handoff::commit_relaunch();
     app.request_restart();
     Ok(())
 }
@@ -553,6 +558,7 @@ pub fn run() {
         std::process::exit(1);
     }
     paths::ensure_dirs().unwrap_or_else(|e| fatal_startup("无法创建数据目录 ~/.omp-workspace", &e));
+    rpc::handoff::init();
     schedules::daemon::hold_gui_lock();
     let conn = db::open().unwrap_or_else(|e| fatal_startup("无法打开应用数据库", &e));
     let settings = db::load_settings(&conn);
@@ -629,6 +635,9 @@ pub fn run() {
             spaces::delete_custom_space_cmd,
             app_paths,
             app_relaunch,
+            rpc::handoff::app_update_prepare,
+            rpc::handoff::app_update_release,
+            rpc::handoff::app_update_reconnect,
             current_worktree_identity,
             allowed_tools_list,
             ime::ime_active,
@@ -973,7 +982,10 @@ pub fn run() {
                         });
                     }
                 });
-                tauri::async_runtime::block_on(rpc::shutdown());
+                if !rpc::handoff::committed() {
+                    rpc::handoff::app_update_release();
+                    tauri::async_runtime::block_on(rpc::shutdown());
+                }
                 diagnostics::emit(diagnostics::DiagnosticEvent::new("app.exit", "startup"));
                 diagnostics::shutdown();
             }

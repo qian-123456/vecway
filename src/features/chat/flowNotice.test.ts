@@ -78,8 +78,14 @@ describe("flowNoticeText", () => {
 describe("withFlowNotices", () => {
 	const items = [item("a", "assistant"), item("b", "user")];
 
-	it("splices the divider right after its anchor so later items append below", () => {
-		const out = withFlowNotices(items, [notice()]);
+	it("leaves live compaction to the composer without hiding handoff progress", () => {
+		expect(withFlowNotices(items, [notice()])).toBe(items);
+		expect(withFlowNotices(items, [notice({ kind: "handoff" })]).map((i) => i.id))
+			.toEqual(["a", "flow-notice-1", "b"]);
+	});
+
+	it("splices the settled divider right after its anchor so later items append below", () => {
+		const out = withFlowNotices(items, [notice({ status: "done" })]);
 		expect(out.map((i) => i.id)).toEqual(["a", "flow-notice-1", "b"]);
 		expect(isFlowItem(out[1])).toBe(true);
 		expect(out[1].kind).toBe("compaction");
@@ -92,7 +98,7 @@ describe("withFlowNotices", () => {
 		const done = notice({ anchorId: "gone", status: "done", startedAt: start, endedAt: start + 60_000 });
 		const history = [before, after, item("late", "system", before.ts)];
 		const visible = withFlowNotices(history, [
-			notice({ id: 2, anchorId: null, startedAt: start + 80_000 }),
+			notice({ id: 2, status: "done", anchorId: null, startedAt: start + 80_000 }),
 			done, { ...done, id: 3 },
 		]);
 		expect(visible.map((it) => it.id)).toEqual(["u", "flow-notice-1", "flow-notice-2", "a", "late"]);
@@ -106,7 +112,7 @@ describe("withFlowNotices", () => {
 		const base = notice().startedAt;
 		const history = [item("a", "assistant"), item("reply", "assistant", "2026-10-18T03:10:00Z")];
 		const models = withModelNotices(history, [{ id: 2, model: "p/new", ts: base - 500, anchorId: "gone" }]);
-		const flows = withFlowNotices(models, [notice()]);
+		const flows = withFlowNotices(models, [notice({ status: "done" })]);
 		const retry = { id: "r", endedAt: base + 2_000, notices: [] };
 		const retries = withRetryEpisodes(flows, [{ ...retry, id: "s", endedAt: base + 3_000 }, retry, retry]);
 		const rows = withLocalRows(retries, [], [{ id: 3, ts: base + 1_000, anchorId: "a", text: "ok", kind: "app" }]);
@@ -150,7 +156,7 @@ describe("withFlowNotices", () => {
 		expect(withFlowNotices(persisted, [notice({ status: "error" })])).toHaveLength(4);
 		// An older compaction entry does not hide a newer notice.
 		const old = [...items, item("o", "compaction", "2026-10-18T02:00:00.000Z")];
-		expect(withFlowNotices(old, [notice()])).toHaveLength(4);
+		expect(withFlowNotices(old, [notice({ status: "done" })])).toHaveLength(4);
 
 		// Custom instructions & metadata survive onto the persisted compaction item.
 		const withMeta = withFlowNotices(persisted, [

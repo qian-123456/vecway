@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { hasLiveUserActivity, isPartialHistoryWindow, useLive } from "../../stores/live";
-import { ArchiveRestore, ChevronRight, Loader2, X } from "lucide-react";
+import { ArchiveRestore, ChevronRight, Loader2 } from "lucide-react";
 import { compactTokens } from "./contextOverflow";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FloatingLayer } from "../../components/FloatingLayer";
@@ -214,7 +214,6 @@ interface ContextRingProps {
 	totalTokensStr?: string | null;
 	onCompact?: () => Promise<void>;
 	/** Disables the compact button (e.g. while a turn is streaming). */
-	onCancelCompact?: () => Promise<void>;
 	compactDisabled?: boolean;
 	/** A compaction is running for this session (shared state, survives popover close). */
 	compacting?: boolean;
@@ -232,7 +231,6 @@ export function ContextRing({
 	onCompact,
 	compactDisabled,
 	compacting = false,
-	onCancelCompact,
 	open: openProp,
 	onOpenChange,
 	className,
@@ -431,28 +429,18 @@ export function ContextRing({
 								{typeof rawWindow === "number" ? compactTokens(rawWindow) : t("chat.context.windowUnknown")}
 							</span>
 						)}
-						{compacting && onCancelCompact ? (
+						{onCompact && !compacting && (
 							<button
 								type="button"
-								onClick={() => void onCancelCompact()}
-								title={t("chat.context.cancelCompaction")}
-								className="ml-auto flex items-center gap-1 whitespace-nowrap rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[12px] leading-[15px] text-rose-500 transition-colors hover:bg-rose-500/20"
-							>
-								<X size={11} />
-								<span>{t("chat.context.cancelCompaction")}</span>
-							</button>
-						) : onCompact ? (
-							<button
-								type="button"
-								disabled={compacting || compactDisabled}
+								disabled={compactDisabled}
 								onClick={() => void onCompact()}
 								title={compactDisabled ? t("chat.context.cannotCompactInTurn") : t("chat.context.compact")}
 								className="ml-auto flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--line)] px-2.5 py-0.5 text-[12px] leading-[15px] text-[var(--text-60)] transition-colors hover:border-[var(--text-30)] hover:bg-[var(--ghost-hover)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-40"
 							>
-								{compacting ? <Loader2 size={11} className="animate-spin" /> : <ArchiveRestore size={11} />}
-								<span>{compacting ? t("chat.context.compacting") : t("chat.context.compactAction")}</span>
+								<ArchiveRestore size={11} />
+								<span>{t("chat.context.compactAction")}</span>
 							</button>
-						) : null}
+						)}
 					</div>
 
 					{/* Donut + legend: chat, the system-prompt group (expands into its parts), free space. */}

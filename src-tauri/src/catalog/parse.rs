@@ -32,6 +32,7 @@ pub struct HeadInfo {
     pub slot_title: Option<String>,
     pub header_title: Option<String>,
     pub parent_session: Option<String>,
+    pub continuation_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +74,8 @@ pub enum TailState {
 /// Everything listing needs from the tail window.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TailInfo {
+    /// Last conversation entry, excluding activation, exit and other bookkeeping.
+    pub conversation_tip: Option<String>,
     pub last_msg: Option<LastMsg>,
     pub last_assistant: Option<String>,
     pub model: Option<String>,
@@ -130,6 +133,7 @@ pub fn parse_head(bytes: &[u8]) -> Option<HeadInfo> {
                 info.created_at = str_of(&v, "timestamp");
                 info.header_title = non_empty(v.get("title"));
                 info.parent_session = non_empty(v.get("parentSession"));
+                info.continuation_of = non_empty(v.get("continuationOf"));
                 return Some(info);
             }
             _ => {}
@@ -337,10 +341,11 @@ impl<'de> DeserializeSeed<'de> for ListingShape {
                         (self.0, key.as_str()),
                         (
                             ListingShape::Entry,
-                            "type" | "timestamp" | "title" | "model" | "customType"
+                            "type" | "id" | "timestamp" | "title" | "model" | "customType"
                         ) | (
                             ListingShape::Message,
                             "role"
+                                | "customType"
                                 | "toolCallId"
                                 | "toolName"
                                 | "model"
@@ -424,6 +429,17 @@ fn parse_entries(entries: impl IntoIterator<Item = Value>) -> TailInfo {
     let mut bash_calls: Vec<(String, String)> = Vec::new();
     for v in entries {
         let ts = str_of(&v, "timestamp");
+        if matches!(
+            v.get("type").and_then(Value::as_str),
+            Some("message" | "custom_message" | "branch_summary" | "reset_boundary")
+        ) && v
+            .get("customType")
+            .or_else(|| v.pointer("/message/customType"))
+            .and_then(Value::as_str)
+            != Some("eval-state-context")
+        {
+            info.conversation_tip = non_empty(v.get("id"));
+        }
         match v.get("type").and_then(Value::as_str) {
             Some("message") => {
                 let Some(msg) = v.get("message") else {

@@ -57,6 +57,8 @@ import {
 	snapshotContinues,
 } from "../features/chat/streamSnapshot";
 import { tNow } from "./language";
+import { appUpdateReconnect, rpcPendingUi } from "../lib/ipc";
+import { toast } from "../lib/toast";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type {
@@ -588,6 +590,7 @@ function slimSubagent(info: SubagentInfo): SubagentInfo {
 		...(info.parentToolCallId ? { parentToolCallId: info.parentToolCallId } : {}),
 		...(progress ? { progress } : {}),
 		...(info.lastUpdate !== undefined ? { lastUpdate: info.lastUpdate } : {}),
+		...(info.asyncResultAt !== undefined ? { asyncResultAt: info.asyncResultAt } : {}),
 	};
 }
 
@@ -1314,6 +1317,32 @@ function reduce(
 			// The completed message carries the real per-request metrics
 			// (duration / ttft / usage / completedAt).
 			const ended = asFrame(frame.message) as AgentMessage;
+			if (ended.role === "custom" && ended.customType === "async-result") {
+				const jobs = asFrame(ended.details).jobs;
+				if (!Array.isArray(jobs)) return live;
+				const receivedAt = ended.timestamp ?? ts;
+				let subagents = live.subagents;
+				for (const job of jobs) {
+					const row = asFrame(job);
+					if (row.type !== "task") continue;
+					const id = str(row.agentId) || str(row.jobId);
+					const status = row.status === "cancelled" ? "aborted" : subStatus(row.status, "pending");
+					if (!id || !isTerminalSubagentStatus(status)) continue;
+					const previous = subagents[id];
+					if (previous?.lastUpdate !== undefined && previous.lastUpdate > receivedAt && !isTerminalSubagentStatus(previous.status)) continue;
+					if (previous?.asyncResultAt !== undefined && previous.asyncResultAt >= receivedAt) continue;
+					if (subagents === live.subagents) subagents = { ...subagents };
+					subagents[id] = {
+						...previous,
+						label: previous?.label ?? (str(row.label) || id),
+						status,
+						progress: previous?.status === status ? previous.progress : undefined,
+						lastUpdate: receivedAt,
+						asyncResultAt: receivedAt,
+					};
+				}
+				return subagents === live.subagents ? live : { ...live, subagents };
+			}
 			const isAssistant = !ended.role || ended.role === "assistant";
 			const deliveredText = deliveredInputText(ended as Frame);
 			if (deliveredText !== null) {
@@ -1474,6 +1503,7 @@ function reduce(
 			// never ends the run.
 			return { ...live, thinkingEndedAt };
 		}
+		case "session_settled":
 		case "agent_end": {
 			if (frame.isTerminal === false) {
 				// Finished turn that only a background-job result can resume:
@@ -1754,7 +1784,11 @@ function reduce(
 			const id = typeof p.id === "string" ? p.id : "";
 			if (!id) return live;
 			const prev = live.subagents[id];
-			const status = subStatus(p.status, prev?.status ?? "pending");
+			const at = typeof frame.timestamp === "number" ? frame.timestamp : Date.now();
+			const opensNewRun = p.status === "started" && prev?.lastUpdate !== undefined &&
+				typeof frame.timestamp === "number" && at > prev.lastUpdate;
+			if (prev?.asyncResultAt !== undefined && !opensNewRun) return live;
+			const status = opensNewRun ? "running" : subStatus(p.status, prev?.status ?? "pending");
 			return {
 				...live,
 				subagents: {
@@ -1773,7 +1807,9 @@ function reduce(
 							prev && isTerminalSubagentStatus(prev.status) && !p.description && prev.label
 								? prev.label
 								: subagentLabel(id, { ...prev, description: p.description ?? prev?.description, agent: p.agent ?? prev?.agent, task: prev?.task }),
-						lastUpdate: Date.now(),
+						progress: opensNewRun ? undefined : prev?.progress,
+						lastUpdate: at,
+						asyncResultAt: undefined,
 					}),
 				},
 			};
@@ -1792,6 +1828,7 @@ function reduce(
 			if (!id) return live;
 			const prev = live.subagents[id];
 			const status = subStatus(prog.status, prev?.status ?? "running");
+			if (prev?.asyncResultAt !== undefined) return live;
 			const desc = prog.description ?? p.description ?? prev?.description;
 			return {
 				...live,
@@ -3742,6 +3779,24 @@ export function startLiveEvents(): void {
 			? [onTreeNavigated((payload) => markTreeNavigated(payload.sessionId))]
 			: []),
 	];
+	// Reconnect emits process (which requests state/subagents above), then missed frames.
+	void Promise.all(unlisteners).then(async () => {
+		const recovered = await appUpdateReconnect();
+		await Promise.all(recovered.map(async (sessionId) => {
+			const pending = useLive.getState().sessions[sessionId]?.pendingUi;
+			const [list] = await Promise.all([
+				rpcPendingUi(sessionId),
+				shownTranscripts.has(sessionId) ? refreshTranscriptCache(sessionId, true) : undefined,
+			]);
+			// Never overwrite a newer request or resurrect one answered during the read.
+			const live = useLive.getState().sessions[sessionId];
+			if (live?.alive && live.pendingUi === pending && (list.length || pending?.length)) {
+				useLive.getState().setPendingUi(sessionId, list);
+			}
+		}));
+	}).catch((error) => {
+		toast.error(`${tNow("settingsSections.about.appReconnectFailed")} ${String(error)}`);
+	});
 }
 
 /** Reset module-level transcript retention bookkeeping (unit tests only). */

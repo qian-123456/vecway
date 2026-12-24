@@ -21,6 +21,8 @@
  */
 
 import type { TranscriptItem } from "../../lib/contracts";
+import { splitThinkTags } from "../../lib/thinkTags";
+import { stripImageMarkers } from "../../lib/transcriptPreview";
 import type {
 	AgentMessage,
 	LiveRequest,
@@ -281,6 +283,9 @@ export function clearSnapshot(sessionId: string): void {
 // ---- Dedup against real data sources ----
 
 const norm = (t: string): string => t.replace(/\s+/g, " ").trim();
+// Persistence removes transport-only image markers and the grouped history
+// moves think tags out of prose. Compare the words the reader could see.
+const visibleProse = (text: string): string => norm(stripImageMarkers(splitThinkTags(text).text));
 
 /** Short legacy snapshots without timing need an exact match, not a common opening. */
 const MIN_PREFIX_LEN = 16;
@@ -299,7 +304,7 @@ export function snapshotInItems(
 	items: readonly TranscriptItem[],
 	active = false,
 ): boolean {
-	const prefix = norm(snap.answerText);
+	const prefix = visibleProse(snap.answerText);
 	if (prefix) {
 		const completedAt = snap.streamingMessage?.completedAt;
 		const startedAt = snap.streamingMessage?.timestamp;
@@ -307,7 +312,7 @@ export function snapshotInItems(
 		const hasStart = typeof startedAt === "number" && Number.isFinite(startedAt);
 		if (active && !hasCompletion && !hasStart) return false;
 		for (const item of items) {
-			if (item.kind !== "assistant") continue;
+			if (item.kind !== "assistant" || item.hidden) continue;
 			// A committed tool call or a shared opening cannot prove that every
 			// saved word reached disk. Keep the remainder until the full text lands.
 			if (hasCompletion) {
@@ -319,7 +324,7 @@ export function snapshotInItems(
 			}
 			// Most older replies fail the timing test. Don't copy and normalize
 			// their prose for every request in a long turn.
-			const text = norm(item.text ?? "");
+			const text = visibleProse(item.text ?? "");
 			if (!hasCompletion && !hasStart && prefix.length < MIN_PREFIX_LEN && text !== prefix) continue;
 			if (text.startsWith(prefix)) return true;
 		}
@@ -327,6 +332,7 @@ export function snapshotInItems(
 	if (!prefix && snap.toolIds.length > 0) {
 		const ids = snap.toolIds.length > 1 ? new Set(snap.toolIds) : null;
 		for (const item of items) {
+			if (item.hidden) continue;
 			for (const call of item.toolCalls ?? []) {
 				if (ids ? ids.has(call.id) : call.id === snap.toolIds[0]) return true;
 			}

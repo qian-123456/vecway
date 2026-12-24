@@ -115,6 +115,7 @@ export function AboutSection() {
 		downloadProgress: appProgress,
 		readyToRestart,
 		restarting: appRestarting,
+		cancelWait,
 		lastCheckedAt: appLastCheckedAt,
 		error: appError,
 		autoCheck: appAutoCheck,
@@ -256,7 +257,12 @@ export function AboutSection() {
 	}
 	let appUpdateHint: React.ReactNode;
 	let appUpdateControl: React.ReactNode = null;
-	if (readyToRestart) {
+	if (cancelWait) {
+		appUpdateHint = <span role="status" className="text-xs text-[var(--text-muted)]">
+			{t(appRestarting ? "settingsSections.about.appWaitRestart" : "settingsSections.about.appWaitInstall")}
+		</span>;
+		appUpdateControl = <Button onClick={cancelWait}>{t("settingsSections.about.appWaitCancel")}</Button>;
+	} else if (readyToRestart && !appDownloading) {
 		appUpdateHint = <Chip tone="success" icon={CheckCircle2}>{t("settingsSections.about.appReadyToRestart")}</Chip>;
 		appUpdateControl = (
 			<Button variant="primary" icon={RotateCw} loading={appRestarting} disabled={appRestarting} onClick={() => void relaunchApp()}>
@@ -330,12 +336,15 @@ export function AboutSection() {
 						</div>
 					}
 					control={
-						<div className="flex items-center gap-3">
+						<div className="flex flex-wrap items-center gap-3">
 							{appUpdateHint}
 							{appUpdateControl}
 						</div>
 					}
 				>
+					{(appUpdateInfo || readyToRestart) && !cancelWait && (
+						<div className="mt-2 text-xs text-[var(--text-muted)]">{t("settingsSections.about.appTaskWarning")}</div>
+					)}
 					{appUpdateInfo?.notes ? (
 						<div className="mt-2 max-h-80 overflow-y-auto rounded-md bg-[var(--well-bg)] p-3 text-xs text-[var(--text-muted)]">
 							<div className="mb-1 font-semibold text-[var(--text-normal)]">

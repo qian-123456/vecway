@@ -43,6 +43,10 @@ impl ChunkReassembler {
         self.max_reassembled
     }
 
+    pub(super) fn at_boundary(&self) -> bool {
+        self.active.is_none()
+    }
+
     /// Drop any in-progress chunk sequence (e.g. after an oversized line).
     pub fn reset(&mut self) {
         self.active = None;

@@ -686,6 +686,20 @@ struct SkillPrompt<'a> {
     prompt: &'a str,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AsyncTaskOutcome<'a> {
+    r#type: &'static str,
+    agent_id: &'a str,
+    status: &'a str,
+    label: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct AsyncTaskOutcomes<'a> {
+    jobs: Vec<AsyncTaskOutcome<'a>>,
+}
+
 struct DesktopMessage<'a> {
     message: &'a Value,
     event: &'a str,
@@ -699,6 +713,9 @@ impl serde::Serialize for DesktopMessage<'_> {
         };
         let role = self.message["role"].as_str().unwrap_or("assistant");
         let assistant = role == "assistant" && self.event != "message_start";
+        let async_result = role == "custom"
+            && self.event == "message_end"
+            && self.message["customType"].as_str() == Some("async-result");
         let mut message = serializer.serialize_map(None)?;
         for (key, value) in fields {
             match key.as_str() {
@@ -717,6 +734,28 @@ impl serde::Serialize for DesktopMessage<'_> {
                     } else {
                         message.serialize_entry(key, value)?;
                     }
+                }
+                "customType" if async_result => message.serialize_entry(key, value)?,
+                "details" if async_result => {
+                    let jobs = value["jobs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|job| {
+                            if job["type"].as_str() != Some("task") {
+                                return None;
+                            }
+                            let agent_id =
+                                job["agentId"].as_str().or_else(|| job["jobId"].as_str())?;
+                            Some(AsyncTaskOutcome {
+                                r#type: "task",
+                                agent_id,
+                                status: job["status"].as_str()?,
+                                label: job["label"].as_str(),
+                            })
+                        })
+                        .collect();
+                    message.serialize_entry(key, &AsyncTaskOutcomes { jobs })?;
                 }
                 "details" if role == "custom" => {
                     if let Some(prompt) = value["prompt"].as_str() {
@@ -1216,6 +1255,21 @@ mod tests {
         assert_eq!(
             tool_result_msg["message"],
             json!({"role":"toolResult","toolName":"edit"})
+        );
+
+        let receipt = desktop(json!({"type":"message_end","message":{
+            "role":"custom", "customType":"async-result", "timestamp":100,
+            "content":"full output", "details":{"jobs":[
+                {"type":"task", "jobId":"Materials-2", "agentId":"Materials", "status":"completed", "schema":{"data":"large"}},
+                {"type":"bash", "jobId":"shell", "status":"failed"}
+            ]}
+        }}));
+        assert_eq!(
+            receipt["message"],
+            json!({
+                "role":"custom", "customType":"async-result", "timestamp":100,
+                "details":{"jobs":[{"type":"task","agentId":"Materials","status":"completed","label":null}]}
+            })
         );
         let task_end = desktop(json!({
             "type": "tool_execution_end",

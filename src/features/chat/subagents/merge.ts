@@ -211,15 +211,22 @@ export const isFailure = (status: SubagentStatus): boolean => status === "failed
  * a success heuristic must never erase an explicit failure or cancellation. */
 export function statusForRun(
 	recorded: SubagentSummary | AgentRow | undefined,
-	{ status, lastUpdate, endedAt }: { status: SubagentStatus; lastUpdate?: number; endedAt?: string },
+	{ status, lastUpdate, startedAt, endedAt, runSegments }: Pick<AgentRow, "status" | "lastUpdate" | "startedAt" | "endedAt" | "runSegments">,
 ): SubagentStatus {
 	if (!recorded || recorded.status === status) return status;
+	const segments = recorded.runSegments;
+	const recordedStart = segments?.[segments.length - 1]?.startedAt ?? recorded.startedAt;
+	const incomingStart = runSegments?.[runSegments.length - 1]?.startedAt ?? startedAt;
+	if (recordedStart && incomingStart) {
+		const order = Date.parse(incomingStart) - Date.parse(recordedStart);
+		if (order < 0) return recorded.status;
+		if (order > 0) return status;
+	}
 	lastUpdate ??= endedAt ? Date.parse(endedAt) : undefined;
 	if (lastUpdate !== undefined) {
-		const segments = recorded.runSegments;
-		const start = segments?.[segments.length - 1]?.startedAt ?? recorded.startedAt;
-		if (start && Date.parse(start) > lastUpdate) return recorded.status;
-		if (status !== "pending" && recorded.endedAt && lastUpdate > Date.parse(recorded.endedAt)) return status;
+		if (recordedStart && Date.parse(recordedStart) > lastUpdate) return recorded.status;
+		const recordedEnd = recorded.endedAt ? Date.parse(recorded.endedAt) : Number.NaN;
+		if (status !== "pending" && lastUpdate > recordedEnd) return status;
 	}
 	if (isFailure(status)) return status;
 	if (isTerminalStatus(recorded.status)) return recorded.status;
@@ -328,7 +335,7 @@ function promptMatches(row: AgentRow, prompt: string | null): boolean {
 
 function applyLive(row: AgentRow, s: SubagentInfo) {
 	row.status = statusForRun(row, s);
-	row.lastUpdate = s.lastUpdate;
+	if (row.status === s.status) row.lastUpdate = s.lastUpdate;
 	row.agent ??= s.agent;
 	row.agentSource ??= s.agentSource;
 	row.assignment ??= s.assignment;

@@ -92,7 +92,7 @@ export function mergeDiskAndLive(
 		rows[id] = {
 			...(prevRow ?? { id, index: info.index ?? Object.keys(rows).length }),
 			status: nextStatus,
-			lastUpdate: info.lastUpdate,
+			lastUpdate: nextStatus === info.status ? info.lastUpdate : undefined,
 			error: isFailure(nextStatus) && info.status === nextStatus
 				? cleanFailureText(p?.retryFailure?.errorMessage)
 				: undefined,

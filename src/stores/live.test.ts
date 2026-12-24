@@ -525,6 +525,34 @@ describe("live reducer — subagents + commands + tools", () => {
 		expect(live().subagents.sa1.progress?.toolCount).toBe(7);
 	});
 
+	it("uses the resumed Materials completion receipt after an interruption", () => {
+		const lifecycle = (status: string, timestamp: number) => frame({
+			type: "subagent_lifecycle", timestamp, payload: { id: "Materials", status },
+		});
+		const receipt = (status: string, timestamp: number) => frame({
+			type: "message_end", message: { role: "custom", customType: "async-result", timestamp,
+				details: { jobs: [
+					{ type: "task", agentId: "Materials", jobId: "Materials-2", status },
+					{ type: "bash", jobId: "other", status: "failed" },
+				] },
+			},
+		});
+		lifecycle("started", 100);
+		lifecycle("failed", 200);
+		receipt("failed", 210);
+		expect(live().subagents.Materials.status).toBe("failed");
+		lifecycle("started", 300);
+		expect(live().subagents.Materials.status).toBe("running");
+		receipt("completed", 400);
+		receipt("failed", 210);
+		lifecycle("failed", 200);
+		expect(live().subagents.Materials.status).toBe("completed");
+		expect(live().subagents.other).toBeUndefined();
+		lifecycle("started", 500);
+		receipt("failed", 600);
+		expect(live().subagents.Materials.status).toBe("failed");
+	});
+
 	it("get_subagents response seeds running agents", () => {
 		frame({
 			type: "response",

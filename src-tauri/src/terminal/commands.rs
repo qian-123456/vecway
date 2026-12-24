@@ -74,6 +74,15 @@ pub fn omp_terminal_open(session_id: &str) -> bool {
         .is_some_and(|(_, omp)| *omp)
 }
 
+pub(crate) fn omp_terminal_ids() -> Vec<String> {
+    session_terms()
+        .lock()
+        .iter()
+        .filter(|(_, (_, omp))| *omp)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 /// Sink that forwards PTY output as `terminal:data` / `terminal:exit` events.
 fn app_sink(state: &AppState) -> Sink {
     let app = state.app.clone();
@@ -212,6 +221,7 @@ pub async fn term_open_session(
     rows: u16,
 ) -> Result<String, String> {
     let agent = TerminalAgent::parse(&agent)?;
+    let _transition = crate::rpc::handoff::enter()?;
     let lock = crate::rpc::session_resume_lock(&session_id);
     let _guard = lock.lock().await;
     let _mutation = crate::catalog::session_mutation_lock().lock().await;
@@ -229,10 +239,14 @@ pub async fn term_open_session(
                 argv[0]
             ));
         }
-    } else if let Some(handle) = crate::rpc::get_handle(&session_id) {
-        if let Err(e) = crate::rpc::stop(&handle).await {
-            if e != "session is not live" && e != "session process is not running" {
-                return Err(format!("停止结构化通道失败: {e}"));
+    } else {
+        crate::catalog::resume_target(&meta.file)?;
+        crate::rpc::ensure_not_held(&meta.file).await?;
+        if let Some(handle) = crate::rpc::get_handle(&session_id) {
+            if let Err(e) = crate::rpc::stop(&handle).await {
+                if e != "session is not live" && e != "session process is not running" {
+                    return Err(format!("停止结构化通道失败: {e}"));
+                }
             }
         }
     }
@@ -339,6 +353,7 @@ pub async fn session_resume_command(
     let meta = crate::catalog::get(&state, &session_id)
         .await
         .ok_or_else(|| format!("找不到会话 {session_id}"))?;
+    crate::catalog::resume_target(&meta.file)?;
     let _ = extension::install_to(&crate::paths::extension_path());
     let settings = state.settings.read().clone();
     let shape = crate::rpc::prompt_shape_args(

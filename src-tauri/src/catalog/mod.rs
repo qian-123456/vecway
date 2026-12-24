@@ -7,6 +7,7 @@
 
 pub(crate) mod activity;
 pub mod commands;
+mod continuation;
 pub(crate) mod external;
 pub(crate) mod fs_id;
 pub(crate) mod parse;
@@ -47,6 +48,7 @@ struct Catalog {
     files: FileMap,
     /// Newest scanned file per session id, kept in sync with `files`.
     by_id: HashMap<String, Arc<Scanned>>,
+    continuations: continuation::Continuations,
     runtime: HashMap<String, Runtime>,
     /// Session file path -> external omp pid.
     external: HashMap<String, u32>,
@@ -87,6 +89,41 @@ impl Catalog {
         }
     }
 }
+
+/// `--resume` follows continuationOf, so gate on the actual writer's file and
+/// publish events under the original Vecway id. A stale path must not be used
+/// to bypass the same-session startup lock or an external terminal's lease.
+pub(crate) struct ResumeTarget {
+    pub id: String,
+    pub file: String,
+    pub physical_id: String,
+}
+
+pub(crate) fn resume_target(file: &str) -> Result<Option<ResumeTarget>, String> {
+    let c = cat().lock();
+    let Some(scan) = c.files.get(std::path::Path::new(file)) else {
+        return Ok(None);
+    };
+    let id = c
+        .continuations
+        .roots
+        .get(&scan.head.id)
+        .unwrap_or(&scan.head.id);
+    if c.continuations.ambiguous.contains(id) {
+        return Err("该会话有不同的续存记录，请打开要继续的那一条会话".into());
+    }
+    let target = c.by_id.get(id).ok_or("会话文件已更改，请重新打开会话")?;
+    let physical = c
+        .files
+        .get(&target.path)
+        .ok_or("会话文件已更改，请重新打开会话")?;
+    Ok(Some(ResumeTarget {
+        id: id.clone(),
+        file: target.path.to_string_lossy().into_owned(),
+        physical_id: physical.head.id.clone(),
+    }))
+}
+
 /// Max remembered deleted ids; only recent ones can race a late exit event.
 const DELETED_CAP: usize = 512;
 
@@ -821,6 +858,8 @@ fn rebuild_blocking(state: &AppState) {
     let files = scan::list_files(&dir);
     let listed = files.len();
     let (map, changed) = scan::scan_files(files, &prev);
+    let mut by_id = index_by_id(&map);
+    let continuations = continuation::collapse(&map, &mut by_id);
     let t_scan = t0.elapsed();
     // Git facts key on the *effective* cwd (a persisted cwd_override or
     // workspace path alias wins over the transcript header's cwd).
@@ -858,11 +897,21 @@ fn rebuild_blocking(state: &AppState) {
     drop(aliases);
     let parsed_count = changed.len();
     if !changed.is_empty() {
+        let note = |db: &rusqlite::Connection, path: &PathBuf| {
+            let s = &map[path];
+            let logical = continuations.roots.get(&s.head.id).unwrap_or(&s.head.id);
+            let Some(current) = by_id.get(logical) else {
+                return;
+            };
+            if current.path == *path {
+                note_changed(db, current, prev.get(path).map(AsRef::as_ref), ready);
+            }
+        };
         let db = state.db.lock();
         match db.unchecked_transaction() {
             Ok(tx) => {
                 for path in &changed {
-                    note_changed(&tx, &map[path], prev.get(path).map(|p| &**p), ready);
+                    note(&tx, path);
                 }
                 if let Err(e) = tx.commit() {
                     tracing::warn!("catalog note_changed commit: {e}");
@@ -871,18 +920,27 @@ fn rebuild_blocking(state: &AppState) {
             Err(e) => {
                 tracing::warn!("catalog note_changed tx: {e}");
                 for path in &changed {
-                    note_changed(&db, &map[path], prev.get(path).map(|p| &**p), ready);
+                    note(&db, path);
                 }
             }
         };
     }
     drop(changed);
     drop(prev);
-    let by_id = index_by_id(&map);
+    // Keep the persistent path in sync even if only a predecessor was removed.
+    if !continuations.roots.is_empty() {
+        let db = state.db.lock();
+        for id in continuations.roots.values().collect::<HashSet<_>>() {
+            if let Some(s) = by_id.get(id) {
+                let _ = store::ensure_row(&db, id, &s.path.to_string_lossy());
+            }
+        }
+    }
     {
         let mut c = cat().lock();
         c.files = map;
         c.by_id = by_id;
+        c.continuations = continuations;
     }
     recompute_inner(state, None, false);
     cat().lock().ready = true;
@@ -945,7 +1003,7 @@ fn refresh_paths_blocking(state: &AppState, paths: &[PathBuf]) -> bool {
     if !ready {
         return false;
     }
-    let mut updated: Vec<(Arc<Scanned>, Arc<Scanned>)> = Vec::new();
+    let mut updated = Vec::new();
     for (path, prev) in known {
         let Some(prev) = prev else { return false };
         let Ok(md) = std::fs::metadata(&path) else {
@@ -958,8 +1016,37 @@ fn refresh_paths_blocking(state: &AppState, paths: &[PathBuf]) -> bool {
         if md.len() == prev.size && mtime == prev.mtime {
             continue;
         }
+        let logical = {
+            let c = cat().lock();
+            let id = &prev.head.id;
+            let root = c.continuations.roots.get(id).unwrap_or(id);
+            if c.continuations.ambiguous.contains(root) {
+                return false;
+            }
+            let projected = c.by_id.get(root);
+            if projected.is_some_and(|s| s.path != prev.path)
+                && (id != root || c.continuations.roots.values().any(|r| r == root))
+            {
+                // A predecessor may now have its own independent turns.
+                return false;
+            }
+            projected.filter(|_| id != root).cloned()
+        };
         match scan::parse_file(&path, md.len(), mtime, Some(&prev)) {
-            Some(s) if s.head.id == prev.head.id => updated.push((prev, Arc::new(s))),
+            Some(s)
+                if s.head.id == prev.head.id
+                    && s.head.continuation_of == prev.head.continuation_of =>
+            {
+                if logical.is_some() && (s.size < prev.size || s.head_hash != prev.head_hash) {
+                    return false;
+                }
+                let physical = Arc::new(s);
+                let current = logical.map_or_else(
+                    || physical.clone(),
+                    |root| continuation::project(&root, &physical),
+                );
+                updated.push((prev, physical, current));
+            }
             _ => return false,
         }
     }
@@ -970,7 +1057,7 @@ fn refresh_paths_blocking(state: &AppState, paths: &[PathBuf]) -> bool {
         let db = state.db.lock();
         match db.unchecked_transaction() {
             Ok(tx) => {
-                for (prev, s) in &updated {
+                for (prev, _, s) in &updated {
                     note_changed(&tx, s, Some(prev), ready);
                 }
                 if let Err(e) = tx.commit() {
@@ -979,7 +1066,7 @@ fn refresh_paths_blocking(state: &AppState, paths: &[PathBuf]) -> bool {
             }
             Err(e) => {
                 tracing::warn!("catalog refresh note_changed tx: {e}");
-                for (prev, s) in &updated {
+                for (prev, _, s) in &updated {
                     note_changed(&db, s, Some(prev), ready);
                 }
             }
@@ -988,9 +1075,14 @@ fn refresh_paths_blocking(state: &AppState, paths: &[PathBuf]) -> bool {
     let mut ids: Vec<String> = Vec::with_capacity(updated.len());
     {
         let mut c = cat().lock();
-        for (_, s) in updated {
-            ids.push(s.head.id.clone());
-            c.upsert_file(s);
+        for (_, physical, current) in updated {
+            ids.push(current.head.id.clone());
+            if physical.head.id == current.head.id {
+                c.upsert_file(physical);
+            } else {
+                c.files.insert(physical.path.clone(), physical);
+                c.by_id.insert(current.head.id.clone(), current);
+            }
         }
     }
     ids.sort();
@@ -1289,11 +1381,18 @@ fn recompute_inner(state: &AppState, ids: Option<Vec<String>>, refresh: bool) {
             }
             let row = rows.remove(id).unwrap_or_default();
             let parent_id = row.parent_session_id.clone().or_else(|| {
+                if s.head.continuation_of.is_some() {
+                    return None;
+                }
                 let p = s.head.parent_session.as_deref()?;
+                if let Some(id) = c.continuations.roots.get(p) {
+                    return Some(id.clone());
+                }
                 if c.by_id.contains_key(p) {
                     return Some(p.to_string());
                 }
-                c.files.get(&PathBuf::from(p)).map(|ps| ps.head.id.clone())
+                let id = &c.files.get(&PathBuf::from(p))?.head.id;
+                Some(c.continuations.roots.get(id).unwrap_or(id).clone())
             });
             let eff_cwd = scan::effective_cwd_with_aliases_in(
                 &s.head,
@@ -1531,8 +1630,15 @@ pub(crate) async fn delete_with(
     // Run slow external ownership probes off the async worker and outside
     // `session_mutation_lock` / `scan_lock` so other catalog & session ops are
     // never blocked while `lsof` runs.
+    let is_chain = {
+        let c = cat().lock();
+        if c.continuations.roots.contains_key(session_id) {
+            return Err("该记录已续存到原会话，请刷新后再操作".into());
+        }
+        c.continuations.roots.values().any(|id| id == session_id)
+    };
     let external_probe: Option<(HashMap<String, external::Holder>, Vec<external::StatusFile>)> =
-        if disposal == Disposal::Trash {
+        if disposal == Disposal::Trash || is_chain {
             if crate::rpc::get_handle(session_id)
                 .is_some_and(|h| h.alive.load(std::sync::atomic::Ordering::SeqCst))
             {
@@ -1604,16 +1710,29 @@ pub(crate) async fn delete_with(
     let scan_guard = scan_lock().lock().await;
 
     // Collect every transcript file for this session id.
-    let (paths, meta_file) = {
+    let (paths, meta_file, members) = {
         let c = cat().lock();
+        let members: HashSet<_> = c
+            .continuations
+            .roots
+            .iter()
+            .filter(|(_, root)| *root == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if is_chain == members.is_empty()
+            || c.continuations.roots.contains_key(session_id)
+            || (is_chain && c.continuations.ambiguous.contains(session_id))
+        {
+            return Err("会话记录已变化，请刷新后再操作".into());
+        }
         let files: Vec<PathBuf> = c
             .files
             .values()
-            .filter(|s| s.head.id == session_id)
+            .filter(|s| s.head.id == session_id || members.contains(&s.head.id))
             .map(|s| s.path.clone())
             .collect();
         let meta_file = c.metas.get(session_id).map(|m| m.file_path().to_path_buf());
-        (files, meta_file)
+        (files, meta_file, members)
     };
     if paths.is_empty() && meta_file.is_none() && !was_live {
         return Err(format!("session not found: {session_id}"));
@@ -1622,17 +1741,25 @@ pub(crate) async fn delete_with(
     let st = state.clone();
     let sid = session_id.to_string();
     let gone = tokio::task::spawn_blocking(move || -> Result<HashSet<String>, String> {
-        let cleanup_facts = if disposal == Disposal::Trash {
-            // Recheck pinned & app-live state under the mutation/scan gates.
-            let pinned: bool = st
-                .db
-                .lock()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_meta WHERE session_id = ?1 AND pinned != 0)",
-                    [&sid],
-                    |row| row.get(0),
-                )
-                .map_err(|e| format!("读取置顶状态失败: {e}"))?;
+        let cleanup_facts = if disposal == Disposal::Trash || is_chain {
+            // Check every member before removing the first file. A hidden
+            // continuation can still have a pin from before it was indexed.
+            let mut pinned = false;
+            {
+                let db = st.db.lock();
+                let mut query = db
+                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM session_meta WHERE session_id = ?1 AND pinned != 0)")
+                    .map_err(|e| format!("读取置顶状态失败: {e}"))?;
+                for id in members.iter().chain(std::iter::once(&sid)) {
+                    pinned |= query.query_row([id], |row| row.get::<_, bool>(0))
+                        .map_err(|e| format!("读取置顶状态失败: {e}"))?;
+                    if crate::rpc::get_handle(id).is_some()
+                        || crate::terminal::commands::omp_terminal_open(id)
+                    {
+                        return Err("会话仍在运行，请先关闭会话进程和终端".into());
+                    }
+                }
+            }
             let (holders, status) = external_probe.unwrap_or_default();
             let external_pid = paths.iter().chain(meta_file.iter()).find_map(|path| {
                 let file = path.to_string_lossy();
@@ -1676,6 +1803,10 @@ pub(crate) async fn delete_with(
             let db = st.db.lock();
             store::delete_row(&db, &sid)
                 .map_err(|e| format!("delete session_meta {sid}: {e}"))?;
+            for id in &members {
+                store::delete_row(&db, id)
+                    .map_err(|e| format!("delete session_meta {id}: {e}"))?;
+            }
         }
         Ok(gone)
     })
@@ -1687,6 +1818,8 @@ pub(crate) async fn delete_with(
         c.files
             .retain(|p, _| !gone.contains(&p.to_string_lossy().to_string()));
         c.by_id.remove(session_id);
+        c.continuations.roots.retain(|_, id| id != session_id);
+        c.continuations.ambiguous.remove(session_id);
         c.metas.remove(session_id);
         c.runtime.remove(session_id);
         c.external.retain(|p, _| !gone.contains(p));

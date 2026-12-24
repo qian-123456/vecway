@@ -68,6 +68,25 @@ describe("mergeDiskAndLive", () => {
 		expect(abort.subagents[id].status).toBe("aborted");
 	});
 
+	it("agrees on the completed Materials run with a prior live failure and in replay", () => {
+		const id = "Materials";
+		const interrupted = { startedAt: "2026-12-22T14:18:38Z", endedAt: "2026-12-22T14:20:46Z" };
+		const resumed = { startedAt: "2026-12-22T14:21:16Z", endedAt: "2026-12-22T14:39:10Z" };
+		const summary = disk({ id, status: "completed", startedAt: interrupted.startedAt, endedAt: resumed.endedAt, runSegments: [interrupted, resumed] });
+		const failure = { status: "failed" as const, label: id, lastUpdate: Date.parse("2026-12-22T14:19:31Z") };
+		const snapshots: Record<string, typeof failure>[] = [{ [id]: failure }, {}];
+		for (const live of snapshots) {
+			const { rows, subagents } = mergeDiskAndLive([summary], live);
+			expect(rows[id]).toMatchObject({ status: "completed", runSegments: [interrupted, resumed] });
+			expect(subagents[id].status).toBe("completed");
+			expect(subagentCounts(subagents)).toEqual({ running: 0, queued: 0, done: 1, failed: 0 });
+		}
+		const currentFailure = { ...failure, lastUpdate: Date.parse("2026-12-22T14:39:52Z") };
+		const { rows, subagents } = mergeDiskAndLive([summary], { [id]: currentFailure });
+		expect(rows[id].status).toBe("failed");
+		expect(subagentCounts(subagents).failed).toBe(1);
+	});
+
 	it("live running status wins over disk pending status", () => {
 		const { rows } = mergeDiskAndLive([disk({ status: "pending" })], {
 			"0-Explore": { status: "running", label: "x", agent: "explore" },

@@ -186,6 +186,8 @@ export interface SubagentInfo {
 	sessionFile?: string;
 	parentToolCallId?: string;
 	progress?: AgentProgress;
-	/** Epoch ms of the last lifecycle/progress frame. */
+	/** Epoch ms of the latest lifecycle, progress frame, or async task receipt. */
 	lastUpdate?: number;
+	/** Terminal async-result remains authoritative until the next lifecycle start. */
+	asyncResultAt?: number;
 }

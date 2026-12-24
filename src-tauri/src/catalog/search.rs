@@ -923,6 +923,23 @@ fn search_db_bounded(
     let mut stmt = conn.prepare(&sql).map_err(err)?;
     let mut rows = stmt.query(params_from_iter(args.iter())).map_err(err)?;
     let mut best: HashMap<String, Best> = HashMap::new();
+    // The index retains physical file ids. Only the leaf contains the full
+    // conversation; count its hits once and navigate to the stable root id.
+    let continuations = {
+        let c = super::cat().lock();
+        let mut ids = HashMap::new();
+        for (id, root) in &c.continuations.roots {
+            let Some(logical) = c.by_id.get(root) else {
+                continue;
+            };
+            let Some(leaf) = c.files.get(&logical.path) else {
+                continue;
+            };
+            ids.entry(root.clone()).or_insert(None);
+            ids.insert(id.clone(), (leaf.head.id == *id).then(|| root.clone()));
+        }
+        ids
+    };
     let mut matched_rows = 0usize;
     let mut folded = String::new();
     while let Some(r) = rows.next().map_err(err)? {
@@ -934,8 +951,13 @@ fn search_db_bounded(
         let Some(score) = relevance(&folded, &tokens, &phrase) else {
             continue;
         };
-        matched_rows += 1;
         let session_id: String = r.get(0).map_err(err)?;
+        let session_id = match continuations.get(&session_id) {
+            Some(None) => continue,
+            Some(Some(root)) => root.clone(),
+            None => session_id,
+        };
+        matched_rows += 1;
         let ts: String = r.get(3).map_err(err)?;
         match best.get_mut(&session_id) {
             Some(b) => {

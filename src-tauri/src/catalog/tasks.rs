@@ -407,7 +407,13 @@ async fn run_bus_loop(state: AppState, mut bus: tokio::sync::broadcast::Receiver
                 let kind = frame.get("type").and_then(serde_json::Value::as_str);
                 if !matches!(
                     kind,
-                    Some("agent_start" | "message_end" | "extension_ui_request" | "agent_end")
+                    Some(
+                        "agent_start"
+                            | "message_end"
+                            | "extension_ui_request"
+                            | "agent_end"
+                            | "session_settled"
+                    )
                 ) {
                     continue;
                 }

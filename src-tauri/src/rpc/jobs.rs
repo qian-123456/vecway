@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use uuid::Uuid;
 
+#[derive(Serialize, Deserialize)]
 pub(crate) struct JobBridge {
     path: PathBuf,
     key: String,
@@ -57,6 +58,9 @@ impl JobBridge {
 #[cfg(unix)]
 impl Drop for JobBridge {
     fn drop(&mut self) {
+        if super::handoff::committed() {
+            return;
+        }
         // The extension normally unlinks the socket itself. Also clean up on crash.
         let _ = std::fs::remove_file(&self.path);
         if let Some(parent) = self.path.parent() {

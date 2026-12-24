@@ -9,6 +9,7 @@ pub(crate) mod fork;
 mod forkcut;
 pub(crate) mod frame;
 pub(crate) mod frame_batch;
+pub(crate) mod handoff;
 pub(crate) mod jobs;
 mod lifecycle;
 #[cfg(test)]
@@ -540,6 +541,9 @@ async fn maintenance_shutdown(
     respect_retention: bool,
     source: &str,
 ) -> bool {
+    let Ok(_transition) = handoff::enter() else {
+        return false;
+    };
     if !maintenance_quiescent_probes(handle, version, respect_retention).await {
         return false;
     }
@@ -648,12 +652,30 @@ pub async fn shutdown() {
 /// `opts.mode`/`opts.group_id` (new sessions) are persisted to `session_meta`
 /// after the child reports its sessionId; a group requires the 通用对话 (`chat`) mode.
 pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo, String> {
+    let _transition = handoff::enter()?;
     let mut normalized = opts.clone();
     normalized.cwd = crate::services::files::resolve(&opts.cwd)?
         .to_string_lossy()
         .into_owned();
+    let target = if let Some(file) = normalized.resume_file.as_deref() {
+        catalog::ensure_ready(state).await;
+        catalog::resume_target(file)?
+    } else {
+        None
+    };
+    if let Some(target) = &target {
+        normalized.resume_file = Some(target.file.clone());
+    }
     let opts = &normalized;
     let _startup_guard = acquire_startup_lock(startup_lock_key(opts.resume_file.as_deref())).await;
+    if let Some(target) = &target {
+        omp_terminal_guard(&target.id)?;
+        if let Some(handle) = get_handle(&target.id) {
+            handle.touch();
+            return Ok(handle.info());
+        }
+        wait_for_teardown(&target.id).await?;
+    }
     let mode = opts.mode.clone().unwrap_or_default();
     // Brief mutation gate for fast pre-checks and global workspace init only;
     // never hold the global mutation lock across lsof or 30s-120s child handshakes.
@@ -688,7 +710,7 @@ pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo
     if let Some(file) = &opts.resume_file {
         ensure_not_held(file).await?;
     }
-    let handle = process::spawn(state, opts).await?;
+    let handle = process::spawn(state, opts, target).await?;
     let session_id = handle.session_id.read().clone();
     if session_id.is_empty() {
         let _ = process::stop_handle_with_source(&handle, "startup_missing_session_id").await;
@@ -824,7 +846,7 @@ fn session_held_err(
 
 /// Refuses to spawn `--resume <file>` while another app instance / terminal
 /// omp writes the same JSONL (two writers corrupt it). lsof runs off the runtime.
-async fn ensure_not_held(file: &str) -> Result<(), String> {
+pub(crate) async fn ensure_not_held(file: &str) -> Result<(), String> {
     let file = file.to_string();
     let err = tokio::task::spawn_blocking(move || {
         let holders = catalog::external::lsof_holders(&paths::omp_sessions_dir());

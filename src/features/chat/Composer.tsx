@@ -156,6 +156,8 @@ import { tNow, useT } from "../../stores/language";
 import { useRestoreComposerFocus } from "./useRestoreComposerFocus";
 import { mergeFailedDraft, NativeAttachmentHistory, remainingDraft, syncAttachmentTokens } from "./composerRelease";
 import { formatTokens } from "./sessionStats";
+import { useVisibleSecond } from "../../lib/visibleClock";
+import { formatDurationCompact } from "./turnGrouping";
 import {
 	argHintLabel,
 	chipLiteral,
@@ -257,6 +259,44 @@ function chipHintText(chip: CommandChip): string {
 	if (chip.sub) return chip.argHint ?? "";
 	const hint = chip.argHint ?? findSlashCommand(chip.name)?.argHint;
 	return hint === undefined ? tNow("composer.defaultArgHint") : argHintLabel(chip.name, hint);
+}
+
+function CompactionBanner({ sessionId, startedAt, tokensBefore }: {
+	sessionId: string;
+	startedAt?: number;
+	tokensBefore?: number;
+}) {
+	const { t } = useT();
+	const [cancelling, setCancelling] = useState(false);
+	const now = useVisibleSecond(startedAt !== undefined);
+	const elapsed = startedAt === undefined ? undefined : Math.max(0, now - startedAt);
+	return (
+		<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--line)] bg-[var(--bg-card)] px-3.5 py-1.5 text-xs text-[var(--text-60)]">
+			<span role="status" className="flex items-center gap-2 whitespace-nowrap">
+				<Loader2 size={13} className="animate-spin text-amber-500" />
+				{t("chat.context.compactingBanner")}
+			</span>
+			{tokensBefore !== undefined && <span className="tabular-nums">{formatTokens(tokensBefore)}</span>}
+			{elapsed !== undefined && (
+				<span className="whitespace-nowrap tabular-nums">{t("chat.flow.elapsed", { time: formatDurationCompact(elapsed) })}</span>
+			)}
+			{elapsed !== undefined && elapsed >= 60_000 && (
+				<span className="text-[var(--status-warning,#d97706)]">{t("chat.flow.slowHint")}</span>
+			)}
+			<button
+				type="button"
+				disabled={cancelling}
+				onClick={() => {
+					setCancelling(true);
+					void cancelCompaction(sessionId).finally(() => setCancelling(false));
+				}}
+				className="ml-auto flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs text-rose-500 transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-rose-500/10 active:scale-[0.97] disabled:opacity-40"
+			>
+				<X size={12} />
+				{t("chat.context.cancelCompaction")}
+			</button>
+		</div>
+	);
 }
 
 export function Composer({
@@ -1254,10 +1294,8 @@ export function Composer({
 		extra: (planMode ? 24 : 0) + (held.length > 0 && !streaming ? 64 : 0),
 	});
 	const isManualCompacting = useCompaction((s) => s.active[sessionId] === true);
-	const isAutoCompacting =
-		live?.state?.isCompacting === true ||
-		(live?.flowNotices?.some((n) => n.kind === "compaction" && n.status === "running") ?? false);
-	const compacting = isManualCompacting || isAutoCompacting;
+	const compactNotice = live?.flowNotices?.find((n) => n.kind === "compaction" && n.status === "running");
+	const compacting = isManualCompacting || live?.state?.isCompacting === true || !!compactNotice;
 	const compactModelLabel = current.value ? current.label : undefined;
 	const compactContext = (overrideModelLabel?: string) =>
 		runCompaction({
@@ -3082,20 +3120,12 @@ export function Composer({
 					</Suspense>
 				)}
 				{compacting && (
-					<div className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-card)] px-3.5 py-1.5 text-xs text-[var(--text-60)]">
-						<div className="flex items-center gap-2">
-							<Loader2 size={13} className="animate-spin text-amber-500" />
-							<span>{t("chat.context.compactingBanner")}</span>
-						</div>
-						<button
-							type="button"
-							onClick={() => void cancelCompaction(sessionId)}
-							className="flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5 text-xs text-rose-500 transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-rose-500/10 active:scale-[0.97]"
-						>
-							<X size={12} />
-							<span>{t("chat.context.cancelCompaction")}</span>
-						</button>
-					</div>
+					<CompactionBanner
+						key={`${sessionId}:${compactNotice?.id}`}
+						sessionId={sessionId}
+						startedAt={compactNotice?.startedAt}
+						tokensBefore={compactNotice?.tokensBefore}
+					/>
 				)}
 				{!isCollapsed && isOverflow && !compacting && typeof currentTokens === "number" && typeof contextWindow === "number" && (
 					<ContextOverflowBanner
@@ -3477,7 +3507,6 @@ export function Composer({
 							usageObj={contextUsageObj}
 							totalTokensStr={totalTokensStr}
 							onCompact={compactCurrent}
-							onCancelCompact={() => cancelCompaction(sessionId)}
 							compactDisabled={streaming || readonly}
 							compacting={compacting}
 							open={contextOpen}

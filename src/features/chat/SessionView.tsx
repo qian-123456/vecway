@@ -253,8 +253,18 @@ export function SessionView({
 			const live = state.sessions[sessionId];
 			const prev = previous.sessions[sessionId];
 			if (!live || live === prev) return;
-			// Settlement reads the leaf after the transcript, not twice in parallel.
-			if (prev?.streaming && !live.streaming) {
+			const settled = prev?.streaming && !live.streaming;
+			// The preceding reply may already be journaled when OMP delivers a
+			// queued input, including a steer, without settling the run.
+			const lastRequest = live.liveRequests[live.liveRequests.length - 1];
+			const followUpDelivered = live.streaming && (
+				((live.startedInputMessages?.length ?? 0) > (prev?.startedInputMessages?.length ?? 0) &&
+					lastRequest?.hasText && lastRequest.toolCallIds.length === 0 && !lastRequest.stat.error) ||
+				(prev?.pendingUserEchoes !== live.pendingUserEchoes &&
+					live.pendingUserEchoes.some((echo) => echo.held && echo.delivered &&
+						prev?.pendingUserEchoes.some((old) => old.id === echo.id && !old.delivered)))
+			);
+			if (settled || followUpDelivered) {
 				if (!live.alive) void useTree.getState().refreshLeaf(sessionId);
 				// Only a cold session needs a latest-page open. A complete journal
 				// also has an append cursor, even though it has no paging metadata.

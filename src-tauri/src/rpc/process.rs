@@ -47,7 +47,7 @@ const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 const MAX_PENDING_FRAMES: usize = 256;
 /// Maximum estimated bytes buffered in `pending_frames`.
 const MAX_PENDING_FRAME_BYTES: usize = 4 * 1024 * 1024;
-static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
+pub(super) static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Request-id → routed reply. Responses echo the command `id`.
 #[derive(Default)]
@@ -251,6 +251,8 @@ pub(crate) struct StdinMessage {
     /// them late.
     pub(crate) cancelled: Option<Arc<AtomicBool>>,
     compaction_id: Option<String>,
+    #[cfg(target_os = "macos")]
+    flushed: Option<oneshot::Sender<()>>,
 }
 
 impl StdinMessage {
@@ -259,6 +261,8 @@ impl StdinMessage {
             line,
             cancelled,
             compaction_id: None,
+            #[cfg(target_os = "macos")]
+            flushed: None,
         }
     }
 
@@ -407,6 +411,8 @@ pub struct SessionHandle {
     pub session_file: parking_lot::RwLock<String>,
     pub cwd: String,
     pub pid: u32,
+    #[cfg(target_os = "macos")]
+    pub(crate) transfer: super::handoff::Transfer,
     /// Bounded outbound JSONL command channel (one command per line).
     #[cfg(not(test))]
     pub(crate) stdin_queue: mpsc::Sender<StdinMessage>,
@@ -475,6 +481,8 @@ impl SessionHandle {
             session_file: parking_lot::RwLock::new("/tmp/s1.jsonl".to_string()),
             cwd: "/tmp".to_string(),
             pid: 0,
+            #[cfg(target_os = "macos")]
+            transfer: Default::default(),
             stdin_queue: None,
             stdin_tx,
             shutdown,
@@ -548,6 +556,15 @@ impl SessionHandle {
         let (cancel, cancelled) = oneshot::channel();
         *timer = Some((version, cancel));
         Some((version, cancelled))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) async fn flush_for_update(&self) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        let mut barrier = StdinMessage::new(String::new(), None);
+        barrier.flushed = Some(tx);
+        self.enqueue_stdin(barrier)?;
+        rx.await.map_err(|_| "session stdin closed".to_owned())
     }
 
     fn enqueue_stdin(&self, msg: StdinMessage) -> Result<(), String> {
@@ -1173,7 +1190,6 @@ fn build_command(opts: &StartOpts, settings: &Settings) -> Result<tokio::process
         .or_else(|| space_cfg.and_then(|s| s.default_approval_mode.clone()))
         .unwrap_or_else(|| settings.default_approval_mode.clone());
     let mut cmd = tokio::process::Command::new(&settings.omp_binary);
-    cmd.kill_on_drop(true);
     cmd.arg("--mode")
         .arg("rpc-ui")
         .arg("--approval-mode")
@@ -1302,6 +1318,7 @@ impl<'a> CommandObservation<'a> {
         mode: ReplyMode,
         timeout_override: Option<Duration>,
     ) -> Result<(oneshot::Receiver<Value>, ResponseDeadline), String> {
+        let _transition = super::handoff::dispatch()?;
         let id = format!("req_{}", REQ_COUNTER.fetch_add(1, Ordering::Relaxed));
         command["id"] = json!(id);
         if matches!(mode, ReplyMode::IdeaPrompt) {
@@ -1680,6 +1697,7 @@ pub(crate) async fn send_command_locked(
 /// Write a fire-and-forget frame (extension_ui_response etc.).
 pub async fn send_raw(handle: &Arc<SessionHandle>, frame: Value) -> Result<(), String> {
     let _dispatch = handle.dispatch_lock.lock().await;
+    let _transition = super::handoff::dispatch()?;
     if !handle.is_usable() {
         return Err("session process is not running".into());
     }
@@ -1706,12 +1724,16 @@ pub async fn send_raw(handle: &Arc<SessionHandle>, frame: Value) -> Result<(), S
 /// Spawn + handshake (ready → negotiate v2 → get_state → subagent sub →
 /// optional new_session{parentSession} + get_state). Returns a handle that is
 /// NOT yet in the registry — `rpc::start` registers it.
-pub async fn spawn(state: &AppState, opts: &StartOpts) -> Result<Arc<SessionHandle>, String> {
+pub async fn spawn(
+    state: &AppState,
+    opts: &StartOpts,
+    target: Option<crate::catalog::ResumeTarget>,
+) -> Result<Arc<SessionHandle>, String> {
     if crate::git::commands::is_worktree_reserved(&opts.cwd) {
         return Err("该工作树正在合并或清理，请稍后再试".to_string());
     }
     let settings = state.settings.read().clone();
-    spawn_with_sink(opts, &settings, sink_from_state(state)).await
+    spawn_bound(opts, &settings, sink_from_state(state), target).await
 }
 
 fn stdin_closed(handle: &SessionHandle) -> String {
@@ -1769,11 +1791,20 @@ fn startup_failure(reason: &str, exit: &str, cwd: &str, stderr: &str) -> String 
     format!("{prefix}{reason}; {exit}; cwd: {cwd}\n{stderr}")
 }
 
-/// Inner spawn used by tests (custom sink) and by `spawn`.
+#[cfg(test)]
 pub async fn spawn_with_sink(
     opts: &StartOpts,
     settings: &Settings,
     sink: OutSink,
+) -> Result<Arc<SessionHandle>, String> {
+    spawn_bound(opts, settings, sink, None).await
+}
+
+async fn spawn_bound(
+    opts: &StartOpts,
+    settings: &Settings,
+    sink: OutSink,
+    target: Option<crate::catalog::ResumeTarget>,
 ) -> Result<Arc<SessionHandle>, String> {
     let started = Instant::now();
     let mut phase = "spawn";
@@ -1800,10 +1831,11 @@ pub async fn spawn_with_sink(
         }
         let jobs = super::jobs::JobBridge::prepare(&mut cmd);
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut owner = ChildOwner(cmd.spawn().map_err(|e| {
             failure_code = Some(io_code(&e));
             format!("spawn omp failed ({path}): {e}")
-        })?;
+        })?);
+        let child = &mut owner.0;
         let pid = child.id().unwrap_or(0);
         child_pid = Some(pid);
         let stdout = child
@@ -1814,6 +1846,8 @@ pub async fn spawn_with_sink(
             .stdin
             .take()
             .ok_or_else(|| "omp stdin not piped".to_string())?;
+        #[cfg(target_os = "macos")]
+        let transfer = super::handoff::Transfer::capture(&stdin, &stdout, child.stderr.as_ref());
         let startup_stderr = Arc::new(parking_lot::Mutex::new(BoundedStderr::new(
             MAX_STARTUP_STDERR_BYTES,
         )));
@@ -1842,48 +1876,19 @@ pub async fn spawn_with_sink(
             );
         }
 
-        let (stdin_queue_tx, stdin_rx) = mpsc::channel::<StdinMessage>(STDIN_QUEUE_CAPACITY);
-        #[cfg(test)]
-        let (test_stdin_tx, _test_stdin_rx) = mpsc::unbounded_channel::<String>();
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (stdout_closed_tx, _) = watch::channel(false);
-        let (exited_tx, _) = watch::channel(false);
-        let (ready_tx, ready_rx) = oneshot::channel::<Value>();
-
-        let handle = Arc::new(SessionHandle {
-            session_id: parking_lot::RwLock::new(String::new()),
-            session_file: parking_lot::RwLock::new(String::new()),
-            cwd: opts.cwd.clone(),
-            pid,
-            #[cfg(not(test))]
-            stdin_queue: stdin_queue_tx,
-            #[cfg(test)]
-            stdin_queue: Some(stdin_queue_tx),
-            #[cfg(test)]
-            stdin_tx: test_stdin_tx,
-            shutdown: shutdown_tx,
-            pending: PendingMap::default(),
-            prompt_results: PendingMap::default(),
-            pending_ui: parking_lot::Mutex::new(Vec::new()),
-            plan_status: parking_lot::Mutex::new(None),
-            automation_status: parking_lot::Mutex::new(None),
-            jobs,
-            pending_frames: parking_lot::Mutex::new(PendingFrameBuffer::default()),
-            stdout_closed: stdout_closed_tx,
-            exited: exited_tx,
-            output_closed: parking_lot::Mutex::new(false),
-            streaming: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
-            last_activity: parking_lot::Mutex::new(Instant::now()),
-            activity_version: AtomicU64::new(1),
-            idle_timer: Default::default(),
-            dispatch_lock: tokio::sync::Mutex::new(()),
-            awaiting_async_work: AtomicBool::new(false),
-            settled: AtomicBool::new(false),
-            active_subagents: parking_lot::Mutex::new(HashSet::new()),
+        let (handle, stdin_rx, shutdown_rx) = session_channels(
+            LiveSessionInfo {
+                pid,
+                cwd: opts.cwd.clone(),
+                ..Default::default()
+            },
             omp_fingerprint,
             native_hash,
-        });
+            jobs,
+            #[cfg(target_os = "macos")]
+            transfer,
+        );
+        let (ready_tx, ready_rx) = oneshot::channel::<Value>();
 
         // stdin writer task: drains the bounded channel, skips timed-out items,
         // and exits on shutdown/close.
@@ -1911,7 +1916,7 @@ pub async fn spawn_with_sink(
             monitor(
                 monitor_sink,
                 monitor_handle,
-                child,
+                owner,
                 exit_tx,
                 exit_status.clone(),
             )
@@ -2000,6 +2005,9 @@ pub async fn spawn_with_sink(
         phase = "get_state";
         let state_resp = send_command(&handle, json!({"type": "get_state"})).await?;
         let state_resp = if opts.resume_file.is_some() && opts.model.is_some() {
+            if let Some(target) = &target {
+                validate_resume(target, &state_resp)?;
+            }
             // --model bypasses restore validation, but a concrete CLI override
             // alone is not persisted. Let omp record its resolved model through
             // the official RPC before this handle can be registered or prompted.
@@ -2025,6 +2033,10 @@ pub async fn spawn_with_sink(
         } else {
             state_resp
         };
+        if let Some(target) = target {
+            validate_resume(&target, &state_resp)?;
+            *handle.session_id.write() = target.id;
+        }
         apply_state(&handle, &state_resp);
         drain_pending_frames(&sink, &handle);
         phase = "subscription";
@@ -2047,6 +2059,8 @@ pub async fn spawn_with_sink(
             }
             phase = "get_state";
             let state_resp = send_command(&handle, json!({"type": "get_state"})).await?;
+            // An explicit new_session changes identity; maintenance probes do not.
+            handle.session_id.write().clear();
             apply_state(&handle, &state_resp);
             drain_pending_frames(&sink, &handle);
         }
@@ -2086,10 +2100,24 @@ pub async fn spawn_with_sink(
     diagnostics::emit(event);
     result
 }
+
+fn validate_resume(target: &crate::catalog::ResumeTarget, resp: &Value) -> Result<(), String> {
+    let data = resp.get("data").unwrap_or(resp);
+    if data.get("sessionId").and_then(Value::as_str) != Some(target.physical_id.as_str())
+        || data.get("sessionFile").and_then(Value::as_str) != Some(target.file.as_str())
+    {
+        return Err("OMP 已切换到另一份会话记录，请关闭占用它的终端后重新打开会话".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_state(handle: &SessionHandle, resp: &Value) {
     let data = resp.get("data").unwrap_or(resp);
     if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
-        *handle.session_id.write() = id.to_string();
+        let mut logical = handle.session_id.write();
+        if logical.is_empty() {
+            id.clone_into(&mut logical);
+        }
     }
     if let Some(file) = data.get("sessionFile").and_then(Value::as_str) {
         *handle.session_file.write() = file.to_string();
@@ -2103,6 +2131,133 @@ pub(crate) fn apply_state(handle: &SessionHandle, resp: &Value) {
     if let Some(settled) = data.get("isSettled").and_then(Value::as_bool) {
         handle.settled.store(settled, Ordering::SeqCst);
     }
+}
+
+fn session_channels(
+    info: LiveSessionInfo,
+    omp_fingerprint: Option<String>,
+    native_hash: String,
+    jobs: Option<super::jobs::JobBridge>,
+    #[cfg(target_os = "macos")] transfer: super::handoff::Transfer,
+) -> (
+    Arc<SessionHandle>,
+    mpsc::Receiver<StdinMessage>,
+    watch::Receiver<bool>,
+) {
+    let (stdin_queue, stdin_rx) = mpsc::channel(STDIN_QUEUE_CAPACITY);
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let handle = Arc::new(SessionHandle {
+        session_id: parking_lot::RwLock::new(info.session_id),
+        session_file: parking_lot::RwLock::new(info.session_file),
+        cwd: info.cwd,
+        pid: info.pid,
+        #[cfg(target_os = "macos")]
+        transfer,
+        #[cfg(not(test))]
+        stdin_queue,
+        #[cfg(test)]
+        stdin_queue: Some(stdin_queue),
+        #[cfg(test)]
+        stdin_tx: mpsc::unbounded_channel().0,
+        shutdown,
+        pending: PendingMap::default(),
+        prompt_results: PendingMap::default(),
+        pending_ui: Default::default(),
+        plan_status: Default::default(),
+        automation_status: Default::default(),
+        jobs,
+        pending_frames: Default::default(),
+        stdout_closed: watch::channel(false).0,
+        exited: watch::channel(false).0,
+        output_closed: Default::default(),
+        streaming: AtomicBool::new(false),
+        alive: AtomicBool::new(true),
+        last_activity: parking_lot::Mutex::new(Instant::now()),
+        activity_version: AtomicU64::new(1),
+        idle_timer: Default::default(),
+        dispatch_lock: Default::default(),
+        awaiting_async_work: AtomicBool::new(false),
+        settled: AtomicBool::new(false),
+        active_subagents: Default::default(),
+        omp_fingerprint,
+        native_hash,
+    });
+    (handle, stdin_rx, shutdown_rx)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn reattach(
+    sink: OutSink,
+    snapshot: super::handoff::Snapshot,
+    replay: Vec<u8>,
+    pipes: [std::os::fd::OwnedFd; 3],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::unix::pipe::{Receiver, Sender};
+    let [stdin, stdout, stderr] = pipes;
+    // Tokio's own nonblocking child descriptors may be socketpairs on Darwin.
+    let stdin = Sender::from_owned_fd_unchecked(stdin)?;
+    let stdout = Receiver::from_owned_fd_unchecked(stdout)?;
+    let mut stderr = Receiver::from_owned_fd_unchecked(stderr)?;
+    let mut transfer = super::handoff::Transfer::capture(&stdin, &stdout, Some(&stderr));
+    transfer.initial_limit = snapshot.limit;
+    REQ_COUNTER.fetch_max(snapshot.next_request, Ordering::AcqRel);
+    let id = snapshot.info.session_id.clone();
+    let (handle, stdin_rx, shutdown_rx) = session_channels(
+        snapshot.info,
+        snapshot.omp_fingerprint,
+        snapshot.native_hash,
+        snapshot.jobs.map(serde_json::from_value).transpose()?,
+        transfer,
+    );
+    *handle.pending_ui.lock() = snapshot.pending_ui;
+    *handle.plan_status.lock() = snapshot.plan;
+    *handle.automation_status.lock() = snapshot.automation;
+    *handle.active_subagents.lock() = snapshot.subagents;
+    handle
+        .streaming
+        .store(snapshot.streaming, Ordering::Release);
+    handle
+        .awaiting_async_work
+        .store(snapshot.waiting, Ordering::Release);
+    handle.settled.store(snapshot.settled, Ordering::Release);
+    super::register_started(&handle, || {
+        sink(OutEvent::Process {
+            session_id: id,
+            running: true,
+            exit_code: None,
+        })
+    })
+    .map_err(std::io::Error::other)?;
+    tokio::spawn(write_stdin_loop(
+        stdin,
+        stdin_rx,
+        shutdown_rx,
+        handle.clone(),
+    ));
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+    });
+    tokio::spawn(async move {
+        let stream = std::io::Cursor::new(replay).chain(stdout);
+        read_loop_with_limit(
+            sink.clone(),
+            handle.clone(),
+            stream,
+            oneshot::channel().0,
+            None,
+        )
+        .await;
+        // The reparented child is no longer waitable by this GUI. The original
+        // stdout pipe signals its exit; never invent an exit code.
+        handle.alive.store(false, Ordering::SeqCst);
+        crate::mobile::work::process_exited(&handle);
+        handle.streaming.store(false, Ordering::SeqCst);
+        handle.pending_ui.lock().clear();
+        publish_exit(&sink, &handle, None);
+        handle.exited.send_replace(true);
+    });
+    Ok(())
 }
 
 async fn write_stdin_loop<W: AsyncWrite + Unpin>(
@@ -2123,6 +2278,11 @@ async fn write_stdin_loop<W: AsyncWrite + Unpin>(
                 }
                 item = stdin_rx.recv() => match item {
                     Some(msg) => {
+                        #[cfg(target_os = "macos")]
+                        if let Some(flushed) = msg.flushed {
+                            let _ = flushed.send(());
+                            continue;
+                        }
                         if msg.is_cancelled() {
                             if let Some(id) = &msg.compaction_id {
                                 writer_handle.pending.finish_compaction(id);
@@ -2151,6 +2311,8 @@ async fn write_stdin_loop<W: AsyncWrite + Unpin>(
     }
     // Dropping ChildStdin closes stdin → omp exits gracefully. Do it before
     // waiting for stdout so the child is never kept alive by the wait.
+    #[cfg(target_os = "macos")]
+    writer_handle.transfer.close();
     drop(stdin);
     // The child may still flush a final response on stdout; let the reader
     // drain before failing anything, then fail whatever is left.
@@ -2315,7 +2477,29 @@ async fn read_loop_with_limit<R: AsyncRead + Unpin>(
     let mut line_buf = Vec::new();
     let mut reasm = ChunkReassembler::default();
     let mut ready_tx = Some(ready_tx);
+    #[cfg(target_os = "macos")]
+    let mut pause = handle.transfer.pause.subscribe();
+    #[cfg(target_os = "macos")]
+    reasm.set_max_reassembled(handle.transfer.initial_limit);
     loop {
+        // Pause only between complete logical frames, with no read-ahead held
+        // by this process. The keeper can then drain bytes without a gap.
+        #[cfg(target_os = "macos")]
+        if reasm.at_boundary() && reader.buffer().is_empty() {
+            if *pause.borrow_and_update() {
+                handle
+                    .transfer
+                    .paused
+                    .send_replace(Some(reasm.max_reassembled()));
+                let _ = pause.wait_for(|paused| !*paused).await;
+                handle.transfer.paused.send_replace(None);
+            }
+            tokio::select! {
+                biased;
+                _ = pause.changed() => continue,
+                _ = reader.fill_buf() => {}
+            }
+        }
         let max_line_bytes = max_line_override.unwrap_or_else(|| {
             reasm
                 .max_reassembled()
@@ -2395,14 +2579,26 @@ async fn read_loop_with_limit<R: AsyncRead + Unpin>(
 
 type ExitObservation = Arc<parking_lot::Mutex<(Option<i32>, Option<i32>)>>;
 
+// Tokio's unconditional kill_on_drop cannot be disarmed on a running child.
+// Keep that protection unless the replacement keeper owns all three pipes.
+struct ChildOwner(Child);
+
+impl Drop for ChildOwner {
+    fn drop(&mut self) {
+        if !super::handoff::committed() && self.0.id().is_some() {
+            let _ = self.0.start_kill();
+        }
+    }
+}
+
 async fn monitor(
     sink: OutSink,
     handle: Arc<SessionHandle>,
-    mut child: Child,
+    mut owner: ChildOwner,
     exit_tx: oneshot::Sender<String>,
     exit_status: ExitObservation,
 ) {
-    let status = child.wait().await;
+    let status = owner.0.wait().await;
     let code = status.as_ref().ok().and_then(|s| s.code());
     #[cfg(unix)]
     let signal = {
@@ -2495,6 +2691,7 @@ pub(super) async fn stop_handle_with_source(
     handle: &Arc<SessionHandle>,
     source: &str,
 ) -> Result<(), String> {
+    let _transition = super::handoff::enter()?;
     {
         let _dispatch = handle.dispatch_lock.lock().await;
         if !handle.is_shutting_down() {

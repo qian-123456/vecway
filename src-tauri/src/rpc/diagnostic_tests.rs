@@ -248,6 +248,57 @@ async fn diagnostic_exit42_retains_original_error_without_stderr_capture() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn continuation_resume_routes_original_prompts_and_rejects_unexpected_switches() {
+    let mut shell = FakeShell::new(
+        r#"printf '%s\n' '{"type":"ready"}'
+while IFS= read -r line; do
+    id=${line#*\"id\":\"}
+    id=${id%%\"*}
+    case "$line" in
+        *'"type":"get_state"'*) printf '%s\n' '{"type":"response","id":"'"$id"'","success":true,"data":{"sessionId":"leaf","sessionFile":"latest.jsonl"}}' ;;
+        *'"type":"prompt"'*) printf '%s\n' '{"type":"response","id":"'"$id"'","success":true,"data":{"accepted":true}}' ;;
+        *) printf '%s\n' '{"type":"response","id":"'"$id"'","success":true}' ;;
+    esac
+done"#,
+    );
+    shell.opts.resume_file = Some("latest.jsonl".into());
+    let logical = uuid::Uuid::new_v4().to_string();
+    let target = |physical: &str| crate::catalog::ResumeTarget {
+        id: logical.clone(),
+        file: "latest.jsonl".into(),
+        physical_id: physical.into(),
+    };
+    let sink: OutSink = Arc::new(|_| {});
+    let err = spawn_bound(
+        &shell.opts,
+        &shell.settings,
+        sink.clone(),
+        Some(target("other")),
+    )
+    .await
+    .err()
+    .expect("an unrelated id must never become the requested session");
+    assert!(err.contains("另一份会话记录"));
+    let handle = spawn_bound(&shell.opts, &shell.settings, sink, Some(target("leaf")))
+        .await
+        .unwrap();
+    let state = send_command(&handle, json!({"type":"get_state"}))
+        .await
+        .unwrap();
+    apply_state(&handle, &state);
+    assert_eq!(handle.info().session_id, logical);
+    assert_eq!(handle.info().session_file, "latest.jsonl");
+    super::super::register_started(&handle, || {}).unwrap();
+    let live = crate::rpc::get_handle(&logical).expect("the original composer can dispatch");
+    let response = send_command(&live, json!({"type":"prompt", "message":"continue"}))
+        .await
+        .unwrap();
+    assert_eq!(response["data"]["accepted"], true);
+    stop_handle(&handle).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn resume_model_recovery_preserves_transcript_and_requires_explicit_override() {
     let mut shell = FakeShell::new(
         r#"printf '%s\n' "$@" > actual-args

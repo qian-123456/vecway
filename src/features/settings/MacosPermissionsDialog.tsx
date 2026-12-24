@@ -18,7 +18,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "../../components/Modal";
 import { errMsg } from "../../lib/dialogs";
 import {
-	appRelaunch,
 	macosOpenPermissionPane,
 	macosPermissionsStatus,
 	macosRevealCurrentApp,
@@ -27,6 +26,7 @@ import {
 	type MacosPermissionState,
 	type MacosPermissionsStatus,
 } from "../../lib/ipc";
+import { useAppUpdate } from "../../stores/appUpdate";
 import { useT } from "../../stores/language";
 import {
 	DETECTABLE_PERMISSIONS,
@@ -135,7 +135,8 @@ export function MacosPermissionsDialog({
 	const [status, setStatus] = useState<MacosPermissionsStatus | null>(initialStatus);
 	const [checking, setChecking] = useState(false);
 	const [revealing, setRevealing] = useState(false);
-	const [restarting, setRestarting] = useState(false);
+	const restarting = useAppUpdate((s) => s.restarting || s.downloading);
+	const cancelWait = useAppUpdate((s) => s.cancelWait);
 	const [openingId, setOpeningId] = useState<MacosPermissionId | null>(null);
 	const [activeGuideId, setActiveGuideId] = useState<MacosPermissionId | null>(null);
 	const [guidedQueue, setGuidedQueue] = useState<MacosPermissionId[]>([]);
@@ -401,13 +402,15 @@ export function MacosPermissionsDialog({
 
 	const handleRelaunch = async () => {
 		if (restarting) return;
-		setRestarting(true);
 		setError(null);
 		try {
-			await appRelaunch();
+			await useAppUpdate.getState().relaunchApp("permissions");
+			if (mountedRef.current) {
+				const update = useAppUpdate.getState();
+				if (update.error) throw new Error(update.error);
+			}
 		} catch (err) {
 			if (mountedRef.current) {
-				setRestarting(false);
 				setError(
 					t("settingsSections.general.permissionsDialog.relaunchFailed", {
 						appName,
@@ -529,10 +532,10 @@ export function MacosPermissionsDialog({
 							size="sm"
 							variant="primary"
 							icon={RotateCw}
-							loading={restarting}
-							onClick={() => void handleRelaunch()}
+							loading={restarting && !cancelWait}
+							onClick={cancelWait ?? (() => void handleRelaunch())}
 						>
-							{t("settingsSections.general.permissionsDialog.relaunchApp", { appName })}
+							{cancelWait ? t("settingsSections.about.appWaitCancel") : t("settingsSections.general.permissionsDialog.relaunchApp", { appName })}
 						</Button>
 					</div>
 				)}
