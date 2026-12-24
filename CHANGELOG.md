@@ -4,6 +4,11 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.10] - 2026-12-25
+
+### 修复与性能 / Fixes & Performance
+- **会话续接 / Session Continuity**：修复恢复会话或升级应用后对话无法连续接上的问题。 / Preserve conversation continuity when resuming sessions or updating the app.
+
 ## [v0.4.9] - 2026-12-24
 
 ### 修复与性能 / Fixes & Performance
