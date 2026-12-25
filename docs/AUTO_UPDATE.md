@@ -12,8 +12,8 @@
    - 客户端下载更新后会先校验签名，拒绝签名不匹配的更新包。
 
 2. **版本分发与清单（GitHub Release）**：
-   - 发布端（GitHub Actions）打包并上传 macOS 安装包（`.dmg`、`.tar.gz` 及签名 `.sig`）到 GitHub Releases。
-   - 自动在 Release 资源中附带 `latest.json` 清单。
+   - 正常由 GitHub Actions 打包并上传 macOS 安装包和更新包到 GitHub Releases；需要绕过 macOS 构建排队时，可按[发版指南](RELEASE_GUIDE.md)在本机签名打包并上传。
+   - 两条路径均提供 `latest.json` 清单，客户端不需要切换更新地址。
    - 客户端请求官方固定端点：
      `https://github.com/qian-123456/vecway/releases/latest/download/latest.json`
 

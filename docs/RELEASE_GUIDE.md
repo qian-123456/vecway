@@ -92,6 +92,44 @@
 5. 打标签：`git tag -a vx.y.z -m "Vecway vx.y.z"`；
 6. 推送代码与标签：`git push origin main && git push origin vx.y.z`；
 7. GitHub Actions (`.github/workflows/release.yml`) 自动校验、提取 `CHANGELOG.md` 条目、构建并发布 Release。
+
+### 3.4 GitHub macOS 排队时：本机打包备用流程
+
+常规发版仍走 GitHub Actions。只有 macOS 任务长期排队或失败时，才改由本机产出双架构安装包。打包不会推送标签、上传文件或发布；可以在云端任务排队时先准备本机产物。
+
+1. **锁定版本。** 从已通过发版前检查的同一标签创建独立、干净的工作树，不拿手头正在改的源码打包。新版备用脚本可以打旧标签，源工作树不需要带有该脚本。以下命令从包含本节的仓库根目录运行，每次使用一个新的工作树目录。
+
+   ```bash
+   TAG=vX.Y.Z
+   SOURCE="$PWD/.worktrees/local-release-$TAG"
+   git worktree add --detach "$SOURCE" "$TAG"
+   node scripts/release-local.mjs "$TAG" --source "$SOURCE" --check
+   ```
+
+2. **本机签名打包。** 需要 Xcode 命令行工具、Node.js、pnpm、`minisign`（用于核对更新包）和两个 Rust 目标：`rustup target add aarch64-apple-darwin x86_64-apple-darwin`。准备好钥匙串中的 Developer ID Application 签名身份，以及以下当前终端环境变量。凭据仅从安全存储加载，不贴到命令记录、不写入仓库，也不为备用流程换更新密钥。
+
+   - Apple：`APPLE_SIGNING_IDENTITY`、`APPLE_API_ISSUER`、`APPLE_API_KEY`、`APPLE_API_KEY_PATH`（原有公证 `.p8` 文件的绝对路径）。
+   - 更新器：`TAURI_SIGNING_PRIVATE_KEY`（原有私钥内容或绝对路径），如有密码再提供 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+
+   ```bash
+   node scripts/release-local.mjs "$TAG" --source "$SOURCE"
+   ```
+
+   同一工作树一次只运行一个打包任务。脚本复用 Tauri 构建入口和本地 Cargo 缓存，仍需联网完成 Apple 公证。脚本验证两个架构、应用签名和公证票据，并用应用内置公钥核验两份更新包。只有全部通过后，才输出就绪目录。就绪目录在 `~/Library/Caches/vecway-releases/`，包含两份 DMG、两份更新包及其签名、`latest.json` 和发布说明。失败时没有就绪提示，不要上传半成品。
+
+3. **切换发布方。** 若决定用本机产物，先停止同一标签的云端发版任务，并确认它已结束。核对 GitHub 上的标签与本机打包提交一致，也确认云端没有创建该版本的 Release。若已经公开，不要强行覆盖该 Release 的资产。完整则沿用；缺件则走新补丁版本，避免用户拿到安装包和更新清单不一致的同一版本。
+
+4. **先传草稿。** 只在确认要上传后运行下面的 GitHub CLI 命令。`OUT` 填脚本刚打印的就绪目录。保持草稿，核对上传清单并完成下文原生发布验收后再手动发布。
+
+   ```bash
+   gh release create "$TAG" --repo qian-123456/vecway --verify-tag --draft \
+     --title "Vecway $TAG" --notes-file "$OUT/release-notes.md" \
+     "$OUT"/Vecway_*.dmg "$OUT"/Vecway_*.app.tar.gz \
+     "$OUT"/Vecway_*.app.tar.gz.sig "$OUT/latest.json"
+   ```
+
+   本机发布不会触发原发版任务下游的官网部署，官网版本更新需要另行安排。若只是自己试包，不走本节，直接使用[隔离测试包](TESTING.md)。
+
 ## 4. macOS 应用身份与 Dock 验收
 
 ### 4.1 正式版与开发版分离
