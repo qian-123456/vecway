@@ -7,8 +7,8 @@ import { LocateFixed, X } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../stores/language";
 import { type AssignmentRow, matchesQuery } from "./agentModelAssignments";
-import { Summary } from "./AssignmentSummary";
 import type { AssignmentContext } from "./ModelRoleTables";
+import { splitRoleValue } from "./modelRoles";
 import { bindingKey, bindingTarget } from "./roleBindings";
 import { Button, INPUT_CLASS } from "./ui";
 import "./RoleBindingGraph.css";
@@ -97,6 +97,62 @@ function listHasOutOfView(list: HTMLElement | null, el: HTMLElement | undefined)
 	const er = el.getBoundingClientRect();
 	if (lr.height === 0) return true;
 	return er.bottom < lr.top + 4 || er.top > lr.bottom - 4;
+}
+
+/** Uniform second line for role/agent nodes: selector + thinking on the left, source/usage state on the right. */
+function NodeDetail({ row, ctx }: { row: AssignmentRow; ctx: AssignmentContext }) {
+	const { t } = useT();
+	const e = row.effective;
+	const usageUsers = row.kind === "role" && row.group === "custom" ? (ctx.roleUsers.get(row.name) ?? []) : null;
+	return (
+		<span className="rbg-detail">
+			{e.error ? (
+				<span className="rbg-detail-err">{e.error}</span>
+			) : e.model ? (
+				<span className="rbg-sel">{splitRoleValue(e.model).selector}</span>
+			) : (
+				<span className="rbg-detail-dim">
+					{e.level === 4
+						? ctx.sessionSelected
+							? t("settingsModels.followSessionUnset")
+							: t("settingsModels.followSessionNoSession")
+						: t("settingsModels.notSet")}
+				</span>
+			)}
+			{row.thinking && !e.error && (
+				<>
+					<span className="rbg-sep" aria-hidden>
+						·
+					</span>
+					<span className="rbg-think">{row.thinking}</span>
+				</>
+			)}
+			{row.projectShadowed && (
+				<span
+					className="rbg-warn"
+					title={t("settingsModels.globalShadowedBadge")}
+					aria-label={t("settingsModels.globalShadowedBadge")}
+				>
+					!
+				</span>
+			)}
+			{ctx.scope === "project" && e.inherited && <span className="rbg-side-note">{t("settingsModels.inheritGlobalChip")}</span>}
+			{usageUsers && (
+				<span
+					className="rbg-side-note"
+					title={
+						usageUsers.length === 0
+							? t("settingsModels.unreferencedRoleTitle")
+							: usageUsers.join(t("settingsModels.listSep"))
+					}
+				>
+					{usageUsers.length === 0
+						? t("settingsModels.unreferencedRoleBadge")
+						: t("settingsModels.usedByCountBadge", { count: usageUsers.length })}
+				</span>
+			)}
+		</span>
+	);
 }
 
 export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleBindingGraphProps) {
@@ -326,9 +382,9 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 			p.setAttribute("d", d);
 			p.setAttribute("fill", "none");
 			p.setAttribute("stroke", targetColor(tKey));
-			p.setAttribute("stroke-width", sel ? (act ? "2.2" : "1") : "1.2");
+			p.setAttribute("stroke-width", sel ? (act ? "2" : "1") : "1.25");
 			p.setAttribute("stroke-linecap", "round");
-			p.setAttribute("opacity", !sel ? "0.22" : act ? "0.95" : "0.06");
+			p.setAttribute("opacity", !sel ? "0.18" : act ? "0.95" : "0.05");
 			if (tKey.startsWith("model:")) p.setAttribute("stroke-dasharray", "4 3");
 			else p.removeAttribute("stroke-dasharray");
 			p.setAttribute("data-edge-from", ak);
@@ -435,27 +491,22 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 
 	useEffect(() => {
 		navRef.current = 0;
+		// Selection itself is already shown by the highlighted row and inspector strip;
+		// reserve the live status line for transient locate/align feedback so text never repeats.
+		setMsg("");
 		if (!selected) {
 			setOnlyRelated(false);
-			setMsg("");
 			return;
 		}
 		if (selected.startsWith("agent:")) {
-			setMsg(t("settingsModels.graphStatusSelectedAgent", { name: selected.slice(6) }));
 			const target = targetByAgentRef.current.get(selected) ?? null;
 			requestReveal(target ? [selected, target] : [selected], { center: true });
-		} else if (selected.startsWith("role:")) {
-			const users = referrersRef.current.get(selected) ?? [];
-			setMsg(t("settingsModels.graphStatusSelectedTarget", { name: `@${selected.slice(5)}`, count: users.length }));
-			const first = users[0] ? bindingKey(users[0]) : null;
-			requestReveal(first ? [selected, first] : [selected], { center: true });
 		} else {
 			const users = referrersRef.current.get(selected) ?? [];
-			setMsg(t("settingsModels.graphStatusSelectedTarget", { name: selected.slice(6), count: users.length }));
 			const first = users[0] ? bindingKey(users[0]) : null;
 			requestReveal(first ? [selected, first] : [selected], { center: true });
 		}
-	}, [selected, t, requestReveal]);
+	}, [selected, requestReveal]);
 
 	// Clear transient locate flash when selection moves elsewhere.
 	useEffect(() => {
@@ -576,16 +627,14 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 					onKeyDown={handleNodeKeyDown}
 					{...nodeStateProps(key)}
 				>
+					<span className="rbg-port" style={{ background: targetColor(target) }} aria-hidden />
 					<span className="rbg-nh">
-						<span className="rbg-port" style={{ background: targetColor(target) }} aria-hidden />
 						<span className="rbg-nm">{a.name}</span>
-						<span className="rbg-meta">
-							{target ? (target.startsWith("role:") ? `@${target.slice(5)}` : t("settingsModels.graphDirectTag")) : ""}
+						<span className={`rbg-meta${target ? "" : " rbg-meta-dim"}`}>
+							{target ? (target.startsWith("role:") ? `@${target.slice(5)}` : t("settingsModels.graphDirectTag")) : t("settingsModels.notSet")}
 						</span>
 					</span>
-					<div className="rbg-sum">
-						<Summary row={a} ctx={ctx} />
-					</div>
+					<NodeDetail row={a} ctx={ctx} />
 				</button>
 			</div>
 		);
@@ -618,14 +667,14 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 					onKeyDown={handleNodeKeyDown}
 					{...nodeStateProps(key)}
 				>
+					<span className="rbg-port" style={{ background: targetColor(key) }} aria-hidden />
 					<span className="rbg-nh">
-						<span className="rbg-port" style={{ background: targetColor(key) }} aria-hidden />
 						<span className="rbg-nm">@{r.name}</span>
-						<span className="rbg-meta">{count ? t("settingsModels.graphRefCount", { count }) : t("settingsModels.graphUnrefShort")}</span>
+						<span className={`rbg-meta${count ? "" : " rbg-meta-dim"}`}>
+							{count ? t("settingsModels.graphRefCount", { count }) : t("settingsModels.graphUnrefShort")}
+						</span>
 					</span>
-					<div className="rbg-sum">
-						<Summary row={r} ctx={ctx} />
-					</div>
+					<NodeDetail row={r} ctx={ctx} />
 				</button>
 			</div>
 		);
@@ -657,14 +706,16 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 					onKeyDown={handleNodeKeyDown}
 					{...nodeStateProps(tKey)}
 				>
+					<span className="rbg-port rbg-port-sq" style={{ background: "var(--rbg-direct)" }} aria-hidden />
 					<span className="rbg-nh">
-						<span className="rbg-port" style={{ background: "var(--text-dim)", borderRadius: 2 }} aria-hidden />
 						<span className="rbg-nm">{selector}</span>
 						<span className="rbg-meta">{t("settingsModels.graphDirectCount", { count: users.length })}</span>
 					</span>
-					{users.length > 0 && (
-						<span className="rbg-sub block">{users.map((u) => u.name).join(t("settingsModels.listSep"))}</span>
-					)}
+					<span className="rbg-detail">
+						<span className="rbg-detail-dim rbg-users-line">
+							{users.length > 0 ? users.map((u) => u.name).join(t("settingsModels.listSep")) : t("settingsModels.graphNoRefs")}
+						</span>
+					</span>
 				</button>
 			</div>
 		);
@@ -697,12 +748,22 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 	return (
 		<div ref={rootRef} className="rbg-root" data-testid="role-binding-graph" onKeyDown={handleRootKeyDown}>
 			<div className="rbg-bar">
-				<Button variant="ghost" size="sm" icon={LocateFixed} onClick={handleAlign} disabled={!selected} title={t("settingsModels.graphAlignTitle")}>
-					{t("settingsModels.graphAlign")}
-				</Button>
-				<Button variant="ghost" size="sm" icon={X} onClick={handleClear} disabled={!selected}>
-					{t("settingsModels.graphClear")}
-				</Button>
+				<div className="rbg-bar-actions">
+					<Button
+						variant="ghost"
+						size="sm"
+						className="rbg-bar-btn"
+						icon={LocateFixed}
+						onClick={handleAlign}
+						disabled={!selected}
+						title={t("settingsModels.graphAlignTitle")}
+					>
+						{t("settingsModels.graphAlign")}
+					</Button>
+					<Button variant="ghost" size="sm" className="rbg-bar-btn" icon={X} onClick={handleClear} disabled={!selected}>
+						{t("settingsModels.graphClear")}
+					</Button>
+				</div>
 				<div className="rbg-legend">
 					<span className="rbg-legend-item">
 						<span className="rbg-sw" aria-hidden />
@@ -712,13 +773,12 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 						<span className="rbg-sw rbg-sw-direct" aria-hidden />
 						{t("settingsModels.graphLegendDirect")}
 					</span>
-					<span className="rbg-hint">{t("settingsModels.graphHintClick")}</span>
 				</div>
 			</div>
 
 			<div className="rbg-stage" ref={stageRef} role="group" aria-label={t("settingsModels.graphStageAria")}>
 				<svg ref={svgRef} className="rbg-svg" fill="none" aria-hidden="true" />
-				<div className="rbg-col">
+				<div className="rbg-col rbg-col-left">
 					<div className="rbg-col-head">
 						<div className="rbg-col-top">
 							<span className="rbg-col-title">{t("settingsModels.graphAgentsTitle")}</span>
@@ -776,7 +836,7 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 
 				<div className="rbg-mid" aria-hidden="true" />
 
-				<div className="rbg-col">
+				<div className="rbg-col rbg-col-right">
 					<div className="rbg-col-head">
 						<div className="rbg-col-top">
 							<span className="rbg-col-title">{t("settingsModels.graphTargetsTitle")}</span>
@@ -820,12 +880,7 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 					</div>
 					<div className="rbg-list-wrap">
 						<div ref={rightListRef} className="rbg-list" role="group" aria-label={t("settingsModels.graphRightListAria")} onScroll={scheduleDraw}>
-							{visibleRoles.length > 0 && (
-								<>
-									<div className="rbg-gh">{t("settingsModels.graphGroupRoles")}</div>
-									{visibleRoles.map(renderRoleNode)}
-								</>
-							)}
+							{visibleRoles.map(renderRoleNode)}
 							{visibleModels.length > 0 && (
 								<>
 									<div className="rbg-gh">{t("settingsModels.graphGroupDirect")}</div>
@@ -844,12 +899,12 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 
 			<div className="rbg-insp">
 				{!selected || (selected.startsWith("agent:") && !selectedAgentRow) ? (
-					<div className="rbg-insp-muted">{t("settingsModels.graphOverviewHint")}</div>
+					<div className="rbg-insp-hint">{t("settingsModels.graphOverviewHint")}</div>
 				) : selectedAgentRow ? (
 					<div className="rbg-insp-row">
 						<span className="rbg-insp-title">{selectedAgentRow.name}</span>
 						<span className="rbg-insp-muted">{t("settingsModels.graphBoundToLabel")}:</span>
-						<span className="rbg-insp-title">
+						<span className="rbg-insp-target">
 							{selectedAgentTarget
 								? selectedAgentTarget.startsWith("role:")
 									? `@${selectedAgentTarget.slice(5)}`
@@ -861,6 +916,7 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 								<Button
 									variant="ghost"
 									size="sm"
+									className="rbg-insp-btn"
 									onClick={() => {
 										onSelect(selectedAgentTarget);
 									}}
@@ -872,6 +928,7 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 								<Button
 									variant="ghost"
 									size="sm"
+									className="rbg-insp-btn"
 									onClick={() => {
 										requestReveal([selectedAgentTarget], { center: true, force: true });
 										setMsg(
@@ -902,6 +959,7 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 									<Button
 										variant="ghost"
 										size="sm"
+										className="rbg-insp-btn"
 										onClick={() => requestReveal([selected], { center: true, force: true })}
 									>
 										{t("settingsModels.graphShowHidden")}
@@ -910,6 +968,8 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 								<Button
 									variant="ghost"
 									size="sm"
+									className="rbg-insp-btn"
+									icon={LocateFixed}
 									onClick={handleLocateNext}
 									disabled={!selectedRefs.length}
 									title={t("settingsModels.graphLocateNextTitle")}
@@ -948,15 +1008,15 @@ export function RoleBindingGraph({ rows, query, selected, onSelect, ctx }: RoleB
 								})}
 							</div>
 						) : (
-							<div className="rbg-insp-muted" style={{ marginTop: 3 }}>
-								{t("settingsModels.graphNoRefs")}
-							</div>
+							<div className="rbg-insp-empty">{t("settingsModels.graphNoRefs")}</div>
 						)}
 					</>
 				)}
-				<div className="rbg-status" aria-live="polite">
-					{msg}
-				</div>
+				{msg && (
+					<div className="rbg-status" aria-live="polite">
+						{msg}
+					</div>
+				)}
 			</div>
 		</div>
 	);
