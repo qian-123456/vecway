@@ -178,20 +178,23 @@ async function appendTranscriptWindow(sessionId: string): Promise<boolean> {
 	if (!current?.historyWindow || !current.nextOffset || isTreeNavigatedSession(sessionId)) {
 		return openTranscriptWindow(sessionId);
 	}
+	const baselineOffset = current.nextOffset;
+	const baselineTailId = current.tailId ?? null;
 	const request = Symbol(sessionId);
 	requests.set(sessionId, request);
 	try {
 		const page = await getTranscriptWindow(sessionId, null, null, {
-			offset: current.nextOffset,
-			tailId: current.tailId ?? null,
+			offset: baselineOffset,
+			tailId: baselineTailId,
 		});
 		if (requests.get(sessionId) !== request) return false;
 		if (!page.delta || page.reset || page.requiresFull) return openTranscriptWindow(sessionId);
 		const store = useLive.getState();
 		const live = store.sessions[sessionId];
-		const history = live?.historyWindow;
+		if (!live || live.nextOffset !== baselineOffset || (live.tailId ?? null) !== baselineTailId) return false;
+		const history = live.historyWindow;
 		if (!history) return false;
-		if (page.items.length === 0 && page.nextOffset === live.nextOffset && page.tailId === live.tailId) return true;
+		if (page.items.length === 0 && page.nextOffset === live.nextOffset && (page.tailId ?? null) === (live.tailId ?? null)) return true;
 		const partial = isPartialHistoryWindow(history);
 		const nextStats =
 			partial && page.statsItems?.length

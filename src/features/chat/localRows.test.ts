@@ -55,6 +55,11 @@ describe("withLocalRows", () => {
 		const out = withLocalRows(items, [], [output(1, 5_000, "gone"), output(2, 6_000, null)]);
 		expect(out.map((i) => i.id)).toEqual(["u1", "a1", "local-output-1", "local-output-2", "a2"]);
 	});
+	it("keeps a local row at the tail when persisted timestamps are unavailable", () => {
+		const malformed = items.map((current) => ({ ...current, ts: "invalid" }));
+		const out = withLocalRows(malformed, [], [output(1, 5_000, null)]);
+		expect(out.map((current) => current.id)).toEqual(["u1", "a1", "a2", "local-output-1"]);
+	});
 
 	it("keeps send-time order inside one slot", () => {
 		const out = withLocalRows(items, [], [output(2, 9_000, "u1"), output(1, 4_000, "u1")]);

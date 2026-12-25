@@ -256,6 +256,16 @@ describe("desktop history window", () => {
 		expect(ids()).toEqual(["recent", "new"]);
 		expect(current().historyWindow?.statsItems).toEqual(extended);
 	});
+	it("rejects a delta after another writer advanced the transcript cursor", async () => {
+		await open();
+		const hit = deferred<TranscriptWindowPage>();
+		h.getTranscriptWindow.mockReturnValueOnce(hit.promise);
+		const append = refreshTranscriptCache(sid, true);
+		useLive.getState().setItems(sid, [item("authoritative")], 120, "authoritative", current().historyWindow);
+		hit.resolve(delta("stale"));
+		expect(await append).toBe(false);
+		expect(ids()).toEqual(["authoritative"]);
+	});
 
 	it("requests a real latest page when the bottom was trimmed", async () => {
 		const tail = { ...latest, items: [item("middle"), item("recent")] };

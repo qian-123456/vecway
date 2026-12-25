@@ -652,6 +652,14 @@ pub async fn shutdown() {
 /// `opts.mode`/`opts.group_id` (new sessions) are persisted to `session_meta`
 /// after the child reports its sessionId; a group requires the 通用对话 (`chat`) mode.
 pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo, String> {
+    start_with_expected(state, opts, None).await
+}
+
+async fn start_with_expected(
+    state: &AppState,
+    opts: &StartOpts,
+    expected_session_id: Option<&str>,
+) -> Result<LiveSessionInfo, String> {
     let _transition = handoff::enter()?;
     let mut normalized = opts.clone();
     normalized.cwd = crate::services::files::resolve(&opts.cwd)?
@@ -715,6 +723,12 @@ pub async fn start(state: &AppState, opts: &StartOpts) -> Result<LiveSessionInfo
     if session_id.is_empty() {
         let _ = process::stop_handle_with_source(&handle, "startup_missing_session_id").await;
         return Err("omp did not report a sessionId".into());
+    }
+    if let Some(expected) = expected_session_id {
+        if let Err(error) = validate_live_session_id(expected, &handle.info()) {
+            let _ = process::stop_handle_with_source(&handle, "resume_identity_mismatch").await;
+            return Err(error);
+        }
     }
     // Stop any pre-existing live handle outside the global mutation lock.
     let old_handle = registry().read().get(&session_id).cloned();
@@ -947,7 +961,7 @@ pub async fn ensure_live(
         };
         // Ordinary resume never terminates an external writer. `start` refuses the
         // held file with SESSION_HELD; only explicit `takeover_external` may stop it.
-        let info = start(
+        let info = start_with_expected(
             state,
             &StartOpts {
                 cwd,
@@ -956,8 +970,18 @@ pub async fn ensure_live(
                 mode: persisted_mode,
                 ..Default::default()
             },
+            Some(session_id),
         )
         .await?;
+        if let Err(error) = validate_live_session_id(session_id, &info) {
+            // A resume that reports another physical session must never publish
+            // frames under an unrequested key. Stop the just-started handle before
+            // returning so callers can retry without leaving an orphan process.
+            if let Some(handle) = get_handle(&info.session_id) {
+                let _ = process::stop_handle_with_source(&handle, "resume_identity_mismatch").await;
+            }
+            return Err(error);
+        }
         set_suspended(state, session_id, false);
         Ok(info)
     }
@@ -981,6 +1005,14 @@ pub async fn ensure_live(
     }
     crate::diagnostics::emit(event);
     result
+}
+
+fn validate_live_session_id(requested: &str, info: &LiveSessionInfo) -> Result<(), String> {
+    if info.session_id == requested {
+        Ok(())
+    } else {
+        Err("OMP resumed a different session than the requested conversation".into())
+    }
 }
 
 /// The omp `prompt` command: `images` are native `ImageContent` blocks.
@@ -1952,5 +1984,14 @@ mod tests {
             ),
             vec!["s-a", "s-b", "s-c"]
         );
+    }
+    #[test]
+    fn ensure_live_rejects_a_different_resumed_session_id() {
+        let info = LiveSessionInfo {
+            session_id: "physical-session".into(),
+            ..Default::default()
+        };
+        assert!(validate_live_session_id("requested-session", &info).is_err());
+        assert!(validate_live_session_id("physical-session", &info).is_ok());
     }
 }

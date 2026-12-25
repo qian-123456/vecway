@@ -94,7 +94,10 @@ export function rowSlots(items: TranscriptItem[], window?: RowWindow) {
 			if (times[i] > ts) break;
 			if (Number.isFinite(times[i])) idx = i;
 		}
-		return idx;
+		// A malformed or transitional page has no usable time ordering. Keep a
+		// newly-created local row attached to the resident tail instead of making
+		// it appear before every persisted message.
+		return idx >= 0 || items.length === 0 ? idx : items.length - 1;
 	};
 	const add = (idx: number | undefined, ts: number, item: TranscriptItem) => {
 		if (idx === undefined || anchors.has(item.id)) return;
