@@ -4,6 +4,15 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.11] - 2026-12-26
+
+### 新特性 / Features
+- **子代理与模型角色绑定图 / Subagent & Model Role Binding Graph**：设置中以绑定图展示生效模型来源与关联分配，列表独立滚动，作用域内编辑与撤销与图并列，并防止过期撤销值。 / Show effective model sources and linked assignments in a binding graph with independently scrolling lists, keeping scoped edits and undo beside the graph and guarding against stale undo values.
+- **本机打包备用流程 / Local macOS Packaging Fallback**：macOS 云端构建排队时可在本地产出双架构签名与公证安装包，并核验发布源与更新签名后再生成上传产物。 / Prepare signed, notarized dual-architecture assets locally when macOS CI jobs are queued, verifying the release source and updater signatures before producing upload-ready files.
+
+### 修复与性能 / Fixes & Performance
+- **向上滚动阅读位置 / Upward Scroll Stability**：修正阅读位置时同步更新虚拟行高，连续向上滚动露出新回复时保持其挂载且不跳动。 / Update the virtual row height when correcting the reading position so newly visible replies stay mounted and the reading position stays stable across consecutive upward scrolls.
+
 ## [v0.4.10] - 2026-12-25
 
 ### 修复与性能 / Fixes & Performance
