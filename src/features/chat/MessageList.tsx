@@ -2598,9 +2598,16 @@ export function MessageList({
 			el.scrollTop = top;
 		}
 		if (before === el.scrollTop) return;
+		const v = virtualizerRef.current;
 		if (!successor) markProgrammaticScroll(Date.now());
-		if (virtualizerRef.current) virtualizerRef.current.scrollOffset = el.scrollTop;
+		if (v) v.scrollOffset = el.scrollTop;
 		recordReadingChange(sessionId, "layout", before, el.scrollTop, false);
+		const enteringKey = enteringRowKey.current;
+		const entering = successor?.node.previousElementSibling;
+		if (v && enteringKey !== null && entering && v.elementsCache.get(enteringKey) === entering) {
+			// The next scroll can recalculate the range before the row observer runs.
+			v.resizeItem(v.indexFromElement(entering), Math.round(entering.getBoundingClientRect().height));
+		}
 	}, [markProgrammaticScroll, readingOwner, sessionId]);
 	const prevTailRef = useRef<{
 		sessionId: string;
