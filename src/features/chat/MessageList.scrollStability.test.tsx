@@ -1289,7 +1289,7 @@ describe("MessageList streaming scroll stability", () => {
 		expect({ positions, writes }).toEqual({ positions: [120, 155, 190, 225, 260], writes: [] });
 	});
 
-	function mountReadingGrowth(sid: string, firstAnswer?: TranscriptItem) {
+	function mountReadingGrowth(sid: string, firstAnswer?: TranscriptItem, precedingHeight = 600) {
 		vi.useFakeTimers();
 		const observers = new Set<TestResizeObserver>();
 		class TestResizeObserver {
@@ -1303,7 +1303,6 @@ describe("MessageList streaming scroll stability", () => {
 			}
 		}
 		vi.stubGlobal("ResizeObserver", TestResizeObserver);
-		let precedingHeight = 600;
 		const rowHeight = 800;
 		const viewportHeight = 600;
 		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
@@ -1331,7 +1330,8 @@ describe("MessageList streaming scroll stability", () => {
 		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
 			if (this.dataset.index === undefined || !el.contains(this)) return rect.call(this);
 			const index = Number(this.dataset.index);
-			return new DOMRect(0, (index === 0 ? 0 : precedingHeight + (index - 1) * rowHeight) - el.scrollTop, 800, this.offsetHeight);
+			const prefix = el.querySelector('[data-index="0"]') ? precedingHeight : parseFloat(this.parentElement!.style.paddingTop);
+			return new DOMRect(0, (index === 0 ? 0 : prefix + (index - 1) * rowHeight) - el.scrollTop, 800, this.offsetHeight);
 		});
 		const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
 		Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (_x: number, y: number) =>
@@ -1361,6 +1361,7 @@ describe("MessageList streaming scroll stability", () => {
 					fireEvent.scroll(el);
 				});
 			},
+			measureList() { deliver(list, el.scrollHeight); },
 			measurePreceding() { deliver(row(0), precedingHeight); },
 			resizePreceding(delta: number) {
 				precedingHeight += delta;
@@ -1375,6 +1376,27 @@ describe("MessageList streaming scroll stability", () => {
 			},
 		};
 	}
+
+	it("keeps scrolling into a tall row when the next wheel frame beats its first measurement", () => {
+		const table = ["| Item | Result |", "| --- | --- |",
+			...Array.from({ length: 72 }, (_, i) => `| Row ${i} | Verified |`)].join("\n");
+		const fixture = mountReadingGrowth("continuous-scroll", makeItem({
+			id: "results", kind: "assistant", text: table, stopReason: "stop",
+		}), 3117);
+		try {
+			act(() => virtualizerCapture.current!.resizeItem(0, 2700));
+			fixture.scrollUpTo(2730);
+			expect(fixture.row(0)).toBeNull();
+			fixture.scrollUpTo(2682);
+			act(() => fixture.measureList());
+			expect(fixture.row(1).getBoundingClientRect().top).toBe(18);
+			fixture.scrollUpTo(fixture.el.scrollTop - 48);
+			expect(fixture.row(1).getBoundingClientRect().top).toBe(66);
+			act(() => fixture.measurePreceding());
+			act(() => vi.advanceTimersToNextFrame());
+			expect(fixture.row(1).getBoundingClientRect().top).toBe(66);
+		} finally { fixture.cleanup(); }
+	});
 
 	it("does not compensate twice when an idle reader's preceding row grows", () => {
 		const sid = "idle-reading-growth";
