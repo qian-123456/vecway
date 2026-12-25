@@ -1,15 +1,12 @@
 /**
- * [D] Settings ▸ 模型角色: the single 「角色分配」 table. One collapsed line per
- * role or sub-agent (final model + thinking level); expanding a row shows the two
- * ways to configure it — 1 专属模型, 2 复用角色模型 — and an ⓘ panel with the exact
- * config fields and the priority order.
+ * Model binding graph with one scoped editor for the selected role or agent.
  *
  * Only the scope in `ctx.scope` is written. Choosing a value saves at once to that
  * single scope; each control shows pending / saved / error beside it, and a failed
  * write leaves the stored value as it was. Complex stored values (candidate lists,
  * `@role:level`, unknown) are shown verbatim and never rewritten unless picked over.
  */
-import { Check, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
+import { Check, Loader2, Undo2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../stores/language";
 import { richT } from "./modelRoleScope";
@@ -26,11 +23,10 @@ import {
 	type AssignmentScope,
 	type AssignmentTable,
 	checkAssignmentValue,
-	matchesQuery,
 	type PriorityStep,
-	resolveRoleValue,
 } from "./agentModelAssignments";
-import { splitRoleValue } from "./modelRoles";
+import { bindingKey } from "./roleBindings";
+import { RoleBindingGraph } from "./RoleBindingGraph";
 import { Button, Chip, MODEL_PICKER_BUTTON_CLASS } from "./ui";
 import { ServiceRoleModelSelect } from "./ServiceRoleModelSelect";
 import { RoleDefinitionActions } from "./RoleDefinitionActions";
@@ -53,7 +49,7 @@ export interface AssignmentContext {
 	projectCwd: string | null;
 	/** A backend write is queued or running; every control is locked. */
 	busy: boolean;
-	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
+	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null, expected?: string | null) => Promise<void>;
 	previewDefinition: (name: string, expected: string, change: ModelRoleDefinitionChange) => Promise<ModelRoleDefinitionPreview>;
 	changeDefinition: (name: string, expected: string, change: ModelRoleDefinitionChange, token: string) => Promise<void>;
 	/** Role map for the shown scope (global, or project merged over global). */
@@ -61,17 +57,6 @@ export interface AssignmentContext {
 	/** Callers of each role in the shown scope (`roleUsers`): agents, other roles, `cycleOrder`. */
 	roleUsers: ReadonlyMap<string, readonly string[]>;
 }
-
-const THINKING_ZH: Record<string, string> = {
-	off: "off",
-	minimal: "minimal",
-	low: "low",
-	medium: "medium",
-	high: "high",
-	xhigh: "xhigh",
-	max: "max",
-	auto: "auto",
-};
 
 const isLiteral = (v: string | null): boolean => v !== null && !v.startsWith("@");
 
@@ -162,11 +147,11 @@ function Step({ win, label, children }: { win: boolean; label: string; children:
 	return (
 		<div
 			data-in-use={win ? "true" : undefined}
-			className={`flex flex-wrap items-center gap-2.5 rounded-lg px-3 py-2 ${
+			className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2 py-1.5 ${
 				win ? "bg-[color-mix(in_srgb,var(--status-success)_8%,transparent)]" : "bg-[var(--well-bg)]/50"
 			}`}
 		>
-			<span className={`w-24 shrink-0 text-xs font-medium ${win ? "text-[var(--text)]" : "text-[var(--text-muted)]"}`}>{label}</span>
+			<span className={`whitespace-nowrap text-xs font-medium ${win ? "text-[var(--text)]" : "text-[var(--text-muted)]"}`}>{label}</span>
 			{children}
 			{win && <Chip tone="success">{t("settingsModels.inUseBadge")}</Chip>}
 		</div>
@@ -297,11 +282,9 @@ function RowEditor({
 	};
 	const table: AssignmentTable = isAgent ? "agentModelOverrides" : "modelRoles";
 	const project = ctx.scope === "project";
-	const committed = isAgent ? (project ? row.projectOverride : row.globalOverride) : project ? row.projectValue : row.globalValue;
-	const shown = isAgent ? (row.steps[0]?.value ?? null) : project ? row.projectValue : row.globalValue;
-	const pinned = isLiteral(shown);
-	const selected = isAgent ? committed : shown;
-	const alias = selected?.startsWith("@") ? selected : "";
+	const committed = localValue(row, ctx.scope);
+	const pinned = isLiteral(committed);
+	const alias = committed?.startsWith("@") ? committed : "";
 	// The global override survives clearing the project layer. Otherwise use the same
 	// resolved priority steps as the collapsed row, starting at the agent declaration.
 	const fallThrough = isAgent ? row.steps.find((step) =>
@@ -314,7 +297,7 @@ function RowEditor({
 		(fallThrough?.level === 3 || row.effective.via !== null);
 	const usesRole = isAgent
 		? !pinned && row.effective.model !== null && (explicitRoleActive || fallbackRoleActive)
-		: shown !== null && !pinned;
+		: alias !== "" && row.effective.model !== null;
 
 	const literal = useSave(ctx, table, row.name);
 	const reuse = useSave(ctx, table, row.name);
@@ -365,8 +348,8 @@ function RowEditor({
 	const subject = isAgent ? t("settingsModels.subjectAgent", { name: row.name }) : t("settingsModels.subjectRole", { name: row.name });
 
 	return (
-		<div className="space-y-1.5">
-			<Step win={pinned && (!isAgent || row.effective.level === 1)} label={t("settingsModels.stepDedicated")}>
+		<div className="grid grid-cols-1 gap-1.5 @[820px]:grid-cols-2 [&>*:nth-child(n+3)]:col-span-full">
+			<Step win={pinned && row.effective.model !== null && (!isAgent || (row.effective.level === 1 && activeOverride.layer === ctx.scope))} label={t("settingsModels.stepDedicated")}>
 				<div className="min-w-0 max-w-full flex-1">
 					<div className="flex min-w-0 flex-wrap items-center gap-1.5">
 						{serviceRole !== null ? (
@@ -374,7 +357,7 @@ function RowEditor({
 								role={serviceRole}
 								scope={ctx.scope}
 								projectCwd={ctx.projectCwd}
-								currentValue={pinned ? (shown ?? "") : ""}
+								currentValue={pinned ? (committed ?? "") : ""}
 								effectiveValue={row.effective.model}
 								disabled={literal.locked}
 								onSelect={pickModel}
@@ -388,10 +371,10 @@ function RowEditor({
 								direction="down"
 								align="start"
 								widthClass="w-[360px] max-w-[calc(100vw-2rem)]"
-								label={pinned ? parseSelection(shown ?? "").selector : t("settingsModels.selectModelBtn")}
+								label={pinned ? parseSelection(committed ?? "").selector : t("settingsModels.selectModelBtn")}
 								buttonClass={`${MODEL_PICKER_BUTTON_CLASS} ${pinned ? "" : "italic text-[var(--text-muted)]"}`}
 								models={ctx.models}
-								currentValue={pinned ? (shown ?? "") : ""}
+								currentValue={pinned ? (committed ?? "") : ""}
 								thinking
 								allowCustom
 								onSelect={pickModel}
@@ -434,7 +417,7 @@ function RowEditor({
 							})}
 							{verbatim && (
 								<option value={alias}>
-									{alias}{alias === shown && (!isAgent || row.effective.level === 1) && row.effective.model ? ` → ${row.effective.model}` : ""}
+									{alias}{usesRole ? ` → ${row.effective.model}` : ""}
 								</option>
 							)}
 						</NativeSelect>
@@ -476,172 +459,98 @@ function RowEditor({
 	);
 }
 
-/** Collapsed line: final model (or follow-session hint), `@via`, inherited badge, thinking level. */
-function Summary({ row, ctx }: { row: AssignmentRow; ctx: AssignmentContext }) {
-	const { t } = useT();
-	const e = row.effective;
-	let final: ReactNode;
-	if (e.error) {
-		final = <span className="text-[var(--status-error)]">{e.error}</span>;
-	} else if (e.level === 4) {
-		final = (
-			<span className="text-[var(--text-dim)]">
-				{e.model ? t("settingsModels.followSessionModel", { model: e.model }) : ctx.sessionSelected ? t("settingsModels.followSessionUnset") : t("settingsModels.followSessionNoSession")}
-			</span>
-		);
-	} else if (e.model) {
-		final = (
-			<>
-				{splitRoleValue(e.model).selector}
-				{e.via && <small className="ml-1.5 text-[var(--text-dim)]">{e.via}</small>}
-			</>
-		);
-	} else {
-		final = <span className="text-[var(--text-dim)]">{t("settingsModels.notSet")}</span>;
-	}
-	const hasMeta =
-		Boolean(row.thinking) ||
-		(row.kind === "agent" && row.projectShadowed) ||
-		(ctx.scope === "project" && e.inherited) ||
-		row.group === "custom";
-	return (
-		<div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1 @[560px]:flex-nowrap">
-			<span className="min-w-[140px] flex-1 break-words [overflow-wrap:anywhere] font-mono text-[12px] text-[var(--text)]">
-				{final}
-			</span>
-			{hasMeta && (
-				<div className="flex shrink-0 flex-wrap items-center gap-1.5">
-					<span
-						className="whitespace-nowrap text-[11px] text-[var(--text-dim)] @[560px]:w-12"
-						title={row.thinking ?? undefined}
-					>
-						{row.thinking ? (THINKING_ZH[row.thinking] ?? row.thinking) : ""}
-					</span>
-					{row.kind === "agent" && row.projectShadowed && (
-						<span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--status-warning)]" title={t("settingsModels.globalShadowedBadgeTitle")}>
-							{t("settingsModels.globalShadowedBadge")}
-						</span>
-					)}
-					{ctx.scope === "project" && e.inherited && (
-						<Chip>{t("settingsModels.inheritGlobalChip")}</Chip>
-					)}
-					{row.group === "custom" && <UsageChip users={ctx.roleUsers.get(row.name) ?? []} />}
-				</div>
-			)}
-		</div>
-	);
+type AssignmentEdit = {
+	key: string;
+	table: AssignmentTable;
+	name: string;
+	before: string | null;
+	after: string | null;
+};
+
+function localValue(row: AssignmentRow, scope: AssignmentScope) {
+	if (row.kind === "agent") return scope === "global" ? row.globalOverride : row.projectOverride;
+	return scope === "global" ? row.globalValue : row.projectValue;
 }
 
-/** Collapsed custom-role badge summarizes the references visible in this view. */
-function UsageChip({ users }: { users: readonly string[] }) {
-	const { t } = useT();
-	if (users.length === 0) {
-		return (
-			<Chip title={t("settingsModels.unreferencedRoleTitle")}>
-				{t("settingsModels.unreferencedRoleBadge")}
-			</Chip>
-		);
-	}
-	return <Chip title={users.join(t("settingsModels.listSep"))}>{t("settingsModels.usedByCountBadge", { count: users.length })}</Chip>;
-}
-
-/** One 「角色分配」 table: roles and sub-agents in one list, filtered by `query`. */
-export function RoleAssignmentTable({ rows, query, ctx }: { rows: AssignmentRow[]; query: string; ctx: AssignmentContext }) {
+export function RoleAssignmentTable({ rows, query, ctx, added }: {
+	rows: AssignmentRow[];
+	query: string;
+	ctx: AssignmentContext;
+	added?: { name: string };
+}) {
 	const { t } = useT();
 	const { focusKey, focusRequest } = useSettingsNav();
-	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-	const [infoOpen, setInfoOpen] = useState<ReadonlySet<string>>(new Set());
-	useEffect(() => {
-		const role = focusKey?.startsWith("modelRole:") ? focusKey.slice("modelRole:".length) : null;
-		if (role && isServiceModelRole(role)) setOpen((previous) => new Set(previous).add(`role:${role}`));
-	}, [focusKey, focusRequest]);
-	const toggle = (set: ReadonlySet<string>, key: string): Set<string> => {
-		const next = new Set(set);
-		if (!next.delete(key)) next.add(key);
-		return next;
+	const [selection, setSelection] = useState<string | null | undefined>();
+	const [info, setInfo] = useState<string | null>(null);
+	const [history, setHistory] = useState<AssignmentEdit[]>([]);
+	const initial = rows.find((r) => r.kind === "agent" && r.name === "reviewer") ?? rows.find((r) => r.kind === "agent") ?? rows[0];
+	const selected = selection === undefined && initial ? bindingKey(initial) : selection ?? null;
+	const row = rows.find((r) => bindingKey(r) === selected);
+	const select = (key: string | null) => {
+		setInfo(null);
+		setSelection(key);
 	};
+	useEffect(() => {
+		if (focusKey?.startsWith("modelRole:")) select(`role:${focusKey.slice("modelRole:".length)}`);
+	}, [focusKey, focusRequest]);
+	useEffect(() => {
+		if (added) select(`role:${added.name}`);
+	}, [added]);
 
 	const choices = useMemo<RoleChoice[]>(
 		() =>
 			rows
 				.filter((r) => r.kind === "role")
-				.map((r) => {
-					const res = resolveRoleValue(r.name, [ctx.roles]);
-					return { name: r.name, model: res.status === "model" ? res.selector : null };
-				}),
-		[rows, ctx.roles],
+				.map((r) => ({ name: r.name, model: r.effective.model })),
+		[rows],
 	);
 
-	const visible = rows.filter((r) =>
-		matchesQuery(query, [
-			r.name,
-			r.label,
-			r.globalValue,
-			r.projectValue,
-			r.declared,
-			r.globalOverride,
-			r.projectOverride,
-			r.effective.model,
-		]),
-	);
-	if (visible.length === 0) {
-		return <p className="px-4 py-6 text-center text-xs text-[var(--text-dim)]">{t("settingsModels.noMatchingRolesOrAgents", { query })}</p>;
-	}
-
+	const last = history[history.length - 1];
+	const undoRow = last && rows.find((r) => bindingKey(r) === last.key);
+	const canUndo = last && undoRow && localValue(undoRow, ctx.scope) === last.after;
+	const undo = async () => {
+		if (!last || !canUndo || ctx.busy) return;
+		try {
+			await ctx.write(ctx.scope, last.table, last.name, last.before, last.after);
+			setHistory((edits) => edits.slice(0, -1));
+			select(last.key);
+		} catch (error) {
+			toast.error(errMsg(error));
+		}
+	};
+	const editor: AssignmentContext | undefined = row && {
+		...ctx,
+		write: async (scope, table, name, value) => {
+			const before = localValue(row, scope);
+			await ctx.write(scope, table, name, value);
+			if (before === null || checkAssignmentValue(before).ok) {
+				setHistory((edits) => [...edits.slice(-49), { key: bindingKey(row), table, name, before, after: value }]);
+			} else setHistory([]);
+		},
+		changeDefinition: async (name, expected, change, token) => {
+			await ctx.changeDefinition(name, expected, change, token);
+			setHistory([]);
+			if (change.action === "rename") select(`role:${change.to}`);
+		},
+	};
 	return (
-		// Rows only: the card, its divider and its clipping belong to the panel.
-		<div data-testid="role-table" data-scope={ctx.scope} className="@container">
-			{visible.map((r, i) => {
-				const key = `${r.kind}:${r.name}`;
-				const isOpen = open.has(key);
-				const gap = i > 0 && visible[i - 1].group !== r.group;
-				return (
-					<div key={key} data-row-kind={r.kind} data-row-name={r.name} data-field-id={r.kind === "role" ? `modelRole:${r.name}` : undefined}>
-						<div
-							role="button"
-							tabIndex={0}
-							aria-expanded={isOpen}
-							onClick={() => setOpen((s) => toggle(s, key))}
-							onKeyDown={(e) => {
-								if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-									e.preventDefault();
-									setOpen((s) => toggle(s, key));
-								}
-							}}
-							className={`flex cursor-pointer items-start @[560px]:items-center gap-2.5 @[560px]:gap-3 px-3.5 @[560px]:px-4 py-2.5 hover:bg-[var(--bg-hover)] ${
-								i === 0 ? "" : gap ? "border-t-[6px] border-[var(--well-bg)]" : "border-t border-[var(--border-divider)]"
-							}`}
-						>
-							{isOpen ? (
-								<ChevronDown className="mt-1 @[560px]:mt-0 h-3 w-3 shrink-0 text-[var(--text-dim)]" />
-							) : (
-								<ChevronRight className="mt-1 @[560px]:mt-0 h-3 w-3 shrink-0 text-[var(--text-dim)]" />
-							)}
-							<div className="flex min-w-0 flex-1 flex-col gap-1 @[560px]:flex-row @[560px]:items-center @[560px]:gap-3">
-								<span className="min-w-0 @[560px]:w-36 @[560px]:shrink-0">
-									<span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-										<span className="truncate font-mono text-[12px] font-semibold text-[var(--text)]">{r.name}</span>
-										<span className="text-[10px] text-[var(--text-dim)]">{t(r.kind === "agent" ? "settingsModels.subjectAgentBadge" : "settingsModels.subjectRoleBadge")}</span>
-									</span>
-									{r.label && isOpen && <span className="block truncate text-[11px] text-[var(--text-dim)]">{r.label}</span>}
-								</span>
-								<Summary row={r} ctx={ctx} />
-							</div>
-						</div>
-						{isOpen && (
-							<div className="bg-[var(--well-bg)]/40 py-1 pl-4 pr-3 @[560px]:pl-10 @[560px]:pr-4 pb-3.5">
-								<RowEditor
-									row={r}
-									ctx={ctx}
-									choices={choices}
-									infoOpen={infoOpen.has(key)}
-									onInfo={() => setInfoOpen((s) => toggle(s, key))}
-								/>
-							</div>
-						)}
-					</div>
-				);
-			})}
+		<div data-testid="role-table" data-scope={ctx.scope} className="@container" onKeyDown={(event) => {
+			if (event.defaultPrevented || (event.target as HTMLElement).closest("input,textarea,select,[contenteditable=true]")) return;
+			if (canUndo && (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
+				event.preventDefault();
+				void undo();
+			}
+		}}>
+			<RoleBindingGraph rows={rows} query={query} selected={selected} onSelect={select} ctx={ctx} />
+			{(row?.label || canUndo) && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-2 text-xs">
+				{row?.label && <span className="text-[var(--text-muted)]">{row.label}</span>}
+				{canUndo && <Button size="sm" variant="ghost" className="ml-auto" icon={Undo2} disabled={ctx.busy} aria-label={t("settingsModels.undoAssignment")} onClick={() => void undo()}>
+					{t("common.undo")} {last.table === "modelRoles" ? "@" : ""}{last.name}
+				</Button>}
+			</div>}
+			{row && editor && <div key={selected} data-testid="assignment-editor" data-selection={selected} className="px-3 pb-3">
+				<RowEditor row={row} ctx={editor} choices={choices} infoOpen={info === selected} onInfo={() => setInfo(info === selected ? null : selected)} />
+			</div>}
 		</div>
 	);
 }

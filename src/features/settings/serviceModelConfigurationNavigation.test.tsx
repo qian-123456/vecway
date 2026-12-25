@@ -103,12 +103,12 @@ async function openRolePage() {
 }
 
 function imageRow() {
-	return screen.getByTestId("role-table").querySelector<HTMLElement>('[data-row-name="image"]')!;
+	return screen.getByTestId("role-table").querySelector<HTMLElement>('[data-row-kind="role"][data-row-name="image"]')!;
 }
 
 function configureImage() {
-	fireEvent.click(imageRow().querySelector('[role="button"]')!);
-	fireEvent.click(within(imageRow()).getByRole("button", { name: "配置其他类型模型" }));
+	fireEvent.click(within(imageRow()).getByRole("button", { expanded: false }));
+	fireEvent.click(within(screen.getByTestId("assignment-editor")).getByRole("button", { name: "配置其他类型模型" }));
 }
 
 async function returnFromOtherModels() {
@@ -120,8 +120,10 @@ async function returnFromOtherModels() {
 	await waitFor(() => expect(scrollIntoView.mock.instances).toContain(anchor));
 	fireEvent.click(screen.getByRole("button", { name: "返回模型角色" }));
 	await screen.findByTestId("role-table");
-	await waitFor(() => expect(imageRow().querySelector('[role="button"]')?.getAttribute("aria-expanded")).toBe("true"));
-	expect(within(imageRow()).getByRole("button", { name: "配置其他类型模型" })).toBeTruthy();
+	await waitFor(() => expect(within(imageRow()).getByRole("button", { expanded: true })).toBeTruthy());
+	const editor = screen.getByTestId("assignment-editor");
+	expect(editor.getAttribute("data-selection")).toBe("role:image");
+	expect(within(editor).getByRole("button", { name: "配置其他类型模型" })).toBeTruthy();
 	expect(screen.queryByTestId("provider-panel-other")).toBeNull();
 	expect(useServiceModelConfiguration.getState().origin).toBeNull();
 	expect(useServiceModelConfiguration.getState().returning).toBe(false);
@@ -157,7 +159,7 @@ describe("service role configuration navigation", () => {
 		act(() => useUi.getState().openSettings("omp-roles"));
 		await screen.findByTestId("role-table");
 		expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("global");
-		expect(imageRow().querySelector('[role="button"]')?.getAttribute("aria-expanded")).toBe("false");
+		expect(within(imageRow()).getByRole("button", { expanded: false })).toBeTruthy();
 	});
 
 	it("retains the inactive project selection when returning to a global role", async () => {

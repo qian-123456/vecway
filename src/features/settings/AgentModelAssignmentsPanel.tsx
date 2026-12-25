@@ -36,7 +36,7 @@ interface ModelRoleState {
 	error: string | null;
 	writing: boolean;
 	reload: () => void;
-	write: (scope: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => Promise<void>;
+	write: AssignmentContext["write"];
 	previewDefinition: (scope: AssignmentScope, name: string, expected: string, change: ModelRoleDefinitionChange) => Promise<ModelRoleDefinitionPreview>;
 	changeDefinition: (scope: AssignmentScope, name: string, expected: string, change: ModelRoleDefinitionChange, token: string) => Promise<void>;
 }
@@ -63,6 +63,7 @@ function useModelRoleState(
 	sessionModel: string | null,
 	prefetchCwd: string | null,
 ): ModelRoleState {
+	const { t } = useT();
 	const [snapshots, setSnapshots] = useState<Record<string, ModelRoleSnapshot>>({});
 	const [error, setError] = useState<string | null>(null);
 	const [reads, setReads] = useState(0);
@@ -150,8 +151,19 @@ function useModelRoleState(
 		},
 		[cwd, sessionModel, enqueue],
 	);
-	const write: ModelRoleState["write"] = useCallback((scope, table, name, value) =>
-		mutate(() => ompModelRolesSet(cwd, scope, table, name, value, sessionModel)), [mutate, cwd, sessionModel]);
+	const write: ModelRoleState["write"] = useCallback((scope, table, name, value, expected) =>
+		mutate(async () => {
+			// Undo must not overwrite a different selection made outside this view.
+			if (expected !== undefined) {
+				const current = await ompModelRolesRead(cwd, sessionModel);
+				const layer = current[scope];
+				if (!layer || (Object.prototype.hasOwnProperty.call(layer[table], name) ? layer[table][name] : null) !== expected) {
+					setSnapshots({ [cacheKey(cwd, sessionModel)]: current });
+					throw new Error(t("settingsModels.roleChangeStale"));
+				}
+			}
+			return ompModelRolesSet(cwd, scope, table, name, value, sessionModel);
+		}), [mutate, cwd, sessionModel, t]);
 	const definitionCwd = cwd ?? prefetchCwd;
 	const previewDefinition: ModelRoleState["previewDefinition"] = useCallback(async (scope, name, expected, change) => {
 		try {
@@ -205,6 +217,7 @@ export function AgentModelAssignmentsPanel({
 	// The bulk-replace dialog is a nested modal over the whole panel; it owns its own state.
 	const [replaceOpen, setReplaceOpen] = useState(false);
 	const [adding, setAdding] = useState(false);
+	const [added, setAdded] = useState<{ name: string }>();
 	const { t } = useT();
 	const { scope, projectPath, projectName, pick } = roleScope;
 	// The scope the user can flip to next; warming its read keeps that flip from blanking the table.
@@ -223,12 +236,12 @@ export function AgentModelAssignmentsPanel({
 	const ompEntries = useOmpConfigStore((s) => s.entries);
 
 	const guardedWrite = useCallback(
-		(s: AssignmentScope, table: AssignmentTable, name: string, value: string | null) => {
+		(s: AssignmentScope, table: AssignmentTable, name: string, value: string | null, expected?: string | null) => {
 			// Never write the project layer without an explicitly chosen project.
 			if (s === "project" && projectPath === null) return Promise.reject(new Error(t("settingsModels.selectProjectFirstError")));
-			return write(s, table, name, value);
+			return write(s, table, name, value, expected);
 		},
-		[write, projectPath],
+		[write, projectPath, t],
 	);
 
 	const projectLayer: ModelRoleLayer | null = projectPath !== null ? (snapshot?.project ?? null) : null;
@@ -260,16 +273,15 @@ export function AgentModelAssignmentsPanel({
 	}, [rows, projectLayer, globalRoles, ompEntries]);
 
 	// The form writes into one scope; switching scope or project closes it.
-	useEffect(() => setAdding(false), [scope, projectPath]);
+	useEffect(() => {
+		setAdding(false);
+		setAdded(undefined);
+	}, [scope, projectPath]);
 
 	const onRoleAdded = (name: string) => {
 		setAdding(false);
 		toast.success(t("settingsModels.roleAddedToast", { name }));
-		requestAnimationFrame(() => {
-			// checkName only allows letters, digits and - _ ., so the attribute selector needs no escaping.
-			const row = document.querySelector<HTMLElement>(`[data-row-kind="role"][data-row-name="${name}"]`);
-			row?.scrollIntoView?.({ block: "nearest" });
-		});
+		setAdded({ name });
 	};
 
 	const ctx: AssignmentContext = {
@@ -280,7 +292,7 @@ export function AgentModelAssignmentsPanel({
 		globalPath: snapshot?.global.path ?? "",
 		projectPath: projectLayer?.path ?? null,
 		projectCwd: pick,
-		busy: writing,
+		busy: writing || error !== null,
 		write: guardedWrite,
 		previewDefinition: (name, expected, change) => previewDefinition(scope, name, expected, change),
 		changeDefinition: (name, expected, change, token) => changeDefinition(scope, name, expected, change, token),
@@ -299,7 +311,7 @@ export function AgentModelAssignmentsPanel({
 							variant="primary"
 							icon={Plus}
 							onClick={() => setAdding(true)}
-							disabled={snapshot === null || adding}
+							disabled={snapshot === null || adding || !!error || writing}
 							title={t("settingsModels.addRoleTitle")}
 						>
 							{t("settingsModels.addRoleBtn")}
@@ -352,7 +364,7 @@ export function AgentModelAssignmentsPanel({
 
 				{snapshot !== null && (
 					<div ref={tableRef} data-field-id="modelRolesTable">
-						<RoleAssignmentTable rows={rows} query={query.trim()} ctx={ctx} />
+						<RoleAssignmentTable key={projectPath ?? "global"} rows={rows} query={query.trim()} ctx={ctx} added={added} />
 					</div>
 				)}
 			</SettingsCard>

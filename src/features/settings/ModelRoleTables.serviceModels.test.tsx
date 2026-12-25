@@ -94,10 +94,17 @@ function Harness({
 	return <RoleAssignmentTable rows={rows} query="" ctx={ctx} />;
 }
 
-function expand(role: string) {
-	const row = screen.getByTestId("role-table").querySelector<HTMLElement>(`[data-row-name="${role}"]`)!;
-	fireEvent.click(row.querySelector('[role="button"]')!);
-	return row;
+function roleNode(role: string) {
+	return screen.getByTestId("role-table").querySelector<HTMLElement>(`[data-row-kind="role"][data-row-name="${role}"]`)!;
+}
+
+function selectRole(role: string) {
+	const node = within(roleNode(role));
+	const unselected = node.queryByRole("button", { expanded: false });
+	if (unselected) fireEvent.click(unselected);
+	const editor = screen.getByTestId("assignment-editor");
+	expect(editor.getAttribute("data-selection")).toBe(`role:${role}`);
+	return editor;
 }
 
 function openPicker(row: HTMLElement) {
@@ -135,8 +142,8 @@ describe("service role model selection", () => {
 		["judge", ["judge", "tiny", "chat"]],
 	] as const)("shows and saves only compatible catalog candidates for %s", async (role, visible) => {
 		render(<Harness />);
-		const row = expand(role);
-		openPicker(row);
+		const editor = selectRole(role);
+		openPicker(editor);
 		expect(load).toHaveBeenCalledWith();
 		for (const item of CATALOG) {
 			const id = item.selector.slice("catalog/".length);
@@ -145,14 +152,29 @@ describe("service role model selection", () => {
 		expect(screen.queryByRole("button", { name: "wrong-directory" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: visible[0] }));
 		await waitFor(() => expect(writes).toHaveBeenCalledWith("global", "modelRoles", role, `catalog/${visible[0]}`));
-		expect(row.textContent).toContain(`catalog/${visible[0]}`);
-		expect(within(row).getByRole("button", { name: "配置其他类型模型" })).toBeTruthy();
+		expect(roleNode(role).textContent).toContain(`catalog/${visible[0]}`);
+		expect(within(editor).getByRole("button", { name: "配置其他类型模型" })).toBeTruthy();
+	});
+
+	it("undoes a saved role model change in the same scope", async () => {
+		render(<Harness scope="project" globalRoles={{ image: "old/inherited" }} />);
+		const editor = selectRole("image");
+		openPicker(editor);
+		fireEvent.click(screen.getByRole("button", { name: "paint" }));
+		await waitFor(() => expect(writes).toHaveBeenLastCalledWith("project", "modelRoles", "image", "catalog/paint"));
+		const undo = (await screen.findByRole("button", { name: "撤销模型修改" })) as HTMLButtonElement;
+		await waitFor(() => expect(undo.disabled).toBe(false));
+		fireEvent.click(undo);
+		await waitFor(() => expect(writes).toHaveBeenLastCalledWith("project", "modelRoles", "image", null));
+		await waitFor(() => expect(roleNode("image").textContent).toContain("old/inherited"));
+		const picker = within(screen.getByTestId("assignment-editor")).getByRole("combobox") as HTMLSelectElement;
+		expect(picker.selectedOptions[0].textContent).toContain("继承全局");
 	});
 
 	it("groups compatible entries by provider without showing an unrelated provider", () => {
 		setCatalog([entry("first", "image", [], "alpha"), entry("second", "image", [], "beta"), entry("chat", "chat", [], "chat-only")]);
 		render(<Harness />);
-		openPicker(expand("image"));
+		openPicker(selectRole("image"));
 		expect(screen.getByRole("button", { name: "first" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "second" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: /beta/ }));
@@ -163,7 +185,7 @@ describe("service role model selection", () => {
 	it("does not offer a known incompatible ID as a manual search choice", () => {
 		setCatalog([...Array.from({ length: 6 }, (_, index) => entry(`paint-${index}`, "image")), entry("chat", "chat")]);
 		render(<Harness />);
-		openPicker(expand("image"));
+		openPicker(selectRole("image"));
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: "catalog/chat" } });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		expect(screen.queryByRole("button", { name: /catalog\/chat/ })).toBeNull();
@@ -172,7 +194,7 @@ describe("service role model selection", () => {
 
 	it("leaves conversation role candidates on the existing chat directory", async () => {
 		render(<Harness />);
-		openPicker(expand("default"));
+		openPicker(selectRole("default"));
 		expect(screen.queryByRole("button", { name: "paint" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "wrong-directory" }));
 		await waitFor(() => expect(writes).toHaveBeenCalledWith("global", "modelRoles", "default", "chat-only/wrong-directory"));
@@ -180,32 +202,32 @@ describe("service role model selection", () => {
 
 	it.each(["catalog/chat:high", "old-provider/unknown:high"])("preserves %s until explicitly replaced", async (stored) => {
 		render(<Harness globalRoles={{ image: stored }} />);
-		const row = expand("image");
-		expect(row.textContent).toContain(stored.split(":")[0]);
+		const row = selectRole("image");
+		expect(roleNode("image").textContent).toContain(stored.split(":")[0]);
 		expect(row.textContent).toContain(stored.startsWith("old-provider") ? "兼容性尚未验证" : "此模型不适用于该角色");
 		expect(within(row).queryByRole("button", { name: /思考/ })).toBeNull();
 		openPicker(row);
 		expect(writes).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: "paint" }));
 		await waitFor(() => expect(writes).toHaveBeenCalledWith("global", "modelRoles", "image", "catalog/paint"));
-		expect(row.textContent).toContain("catalog/paint");
-		expect(row.textContent).not.toContain(stored.split(":")[0]);
+		expect(roleNode("image").textContent).toContain("catalog/paint");
+		expect(roleNode("image").textContent).not.toContain(stored.split(":")[0]);
 	});
 
 	it("clears only the project override and reveals its global model", async () => {
 		render(<Harness scope="project" globalRoles={{ image: "catalog/paint" }} projectRoles={{ image: "old/unknown:high" }} />);
-		const row = expand("image");
+		const row = selectRole("image");
 		fireEvent.click(within(row).getByRole("button", { name: "恢复全局继承" }));
 		fireEvent.click(await within(row).findByRole("button", { name: "确认变更" }));
 		await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", "old/unknown:high", { action: "reset" }));
 		expect(writes).not.toHaveBeenCalled();
-		expect(row.textContent).toContain("catalog/paint");
-		expect(row.textContent).not.toContain("old/unknown");
+		expect(roleNode("image").textContent).toContain("catalog/paint");
+		expect(roleNode("image").textContent).not.toContain("old/unknown");
 	});
 
 	it("preserves a stored incompatible alias while filtering other incompatible aliases", async () => {
 		render(<Harness globalRoles={{ image: "@default", default: "catalog/chat", wrong: "catalog/voice", saved: "catalog/paint" }} />);
-		const row = expand("image");
+		const row = selectRole("image");
 		const select = within(row).getByRole("combobox") as HTMLSelectElement;
 		expect(select.value).toBe("@default");
 		expect([...select.options].some((option) => option.value === "@wrong")).toBe(false);
@@ -214,7 +236,7 @@ describe("service role model selection", () => {
 		expect(writes).not.toHaveBeenCalled();
 		fireEvent.change(select, { target: { value: "@saved" } });
 		await waitFor(() => expect(writes).toHaveBeenCalledWith("global", "modelRoles", "image", "@saved"));
-		expect(row.textContent).toContain("catalog/paint");
+		expect(roleNode("image").textContent).toContain("catalog/paint");
 	});
 
 	describe.each([
@@ -224,7 +246,7 @@ describe("service role model selection", () => {
 		it("disables new aliases and rejects change events for unavailable candidates", () => {
 			setCatalog(null, error, loading);
 			render(<Harness globalRoles={{ speech: "catalog/voice" }} />);
-			const row = expand("image");
+			const row = selectRole("image");
 			const select = within(row).getByRole("combobox") as HTMLSelectElement;
 			const speech = [...select.options].find((option) => option.value === "@speech")!;
 			expect(speech.disabled).toBe(true);
@@ -236,7 +258,7 @@ describe("service role model selection", () => {
 		it("keeps the configured alias visible and clearable but blocks replacing it", async () => {
 			setCatalog(null, error, loading);
 			render(<Harness globalRoles={{ image: "@saved", saved: "catalog/paint", speech: "catalog/voice" }} />);
-			const row = expand("image");
+			const row = selectRole("image");
 			const select = within(row).getByRole("combobox") as HTMLSelectElement;
 			expect(select.value).toBe("@saved");
 			expect([...select.options].find((option) => option.value === "@saved")!.disabled).toBe(false);
@@ -253,7 +275,7 @@ describe("service role model selection", () => {
 		it.each(["@saved", "old/unknown:high"])("allows clearing project value %s to inherit globally", async (stored) => {
 			setCatalog(null, error, loading);
 			render(<Harness scope="project" globalRoles={{ image: "catalog/paint", saved: "old/aliased" }} projectRoles={{ image: stored }} />);
-			const row = expand("image");
+			const row = selectRole("image");
 			if (stored.startsWith("@")) {
 				const select = within(row).getByRole("combobox") as HTMLSelectElement;
 				expect(select.value).toBe(stored);
@@ -262,21 +284,21 @@ describe("service role model selection", () => {
 			fireEvent.click(await within(row).findByRole("button", { name: "确认变更" }));
 			await waitFor(() => expect(definitionChanges).toHaveBeenCalledWith("project", "image", stored, { action: "reset" }));
 			expect(writes).not.toHaveBeenCalled();
-			expect(within(row).getByText("catalog/paint")).toBeTruthy();
+			expect(within(roleNode("image")).getByText("catalog/paint")).toBeTruthy();
 			expect((within(row).getByRole("combobox") as HTMLSelectElement).selectedOptions[0].textContent).toContain("继承全局");
 		});
 	});
 
 	it("keeps unresolved aliases verbatim instead of silently erasing them", () => {
 		render(<Harness globalRoles={{ speech: "@external-role:high" }} />);
-		const row = expand("speech");
+		const row = selectRole("speech");
 		expect((within(row).getByRole("combobox") as HTMLSelectElement).value).toBe("@external-role:high");
 		expect(writes).not.toHaveBeenCalled();
 	});
 
 	it("marks an existing web chat assignment unverified, not invalid, when capability metadata is absent", () => {
 		render(<Harness globalRoles={{ web: "@default", default: "catalog/chat:high" }} />);
-		const row = expand("web");
+		const row = selectRole("web");
 		expect(row.textContent).toContain("兼容性尚未验证，已保留原值");
 		expect(row.textContent).not.toContain("此模型不适用于该角色");
 		expect((within(row).getByRole("combobox") as HTMLSelectElement).value).toBe("@default");
@@ -291,7 +313,7 @@ describe("service role model selection", () => {
 		["judge", "catalog/tiny:high", true],
 	] as const)("offers thinking only for a compatible capable LLM: %s %s", (role, stored, visible) => {
 		render(<Harness globalRoles={{ [role]: stored }} />);
-		const row = expand(role);
+		const row = selectRole(role);
 		expect(within(row).queryByRole("button", { name: /思考/ }) !== null).toBe(visible);
 		expect(writes).not.toHaveBeenCalled();
 	});
@@ -301,7 +323,7 @@ describe("service role model selection", () => {
 		if (state === "loading") setCatalog(null, null, true);
 		if (state === "failed") setCatalog(null, "catalog unavailable");
 		render(<Harness />);
-		const row = expand("image");
+		const row = selectRole("image");
 		expect(document.querySelector('[data-layer="popover"]')).toBeNull();
 		const configure = within(row).getByRole("button", { name: "配置其他类型模型" });
 		expect((configure as HTMLButtonElement).disabled).toBe(false);
@@ -315,7 +337,7 @@ describe("service role model selection", () => {
 	it("keeps the single configuration action outside an empty candidate popup", () => {
 		setCatalog([entry("chat", "chat")]);
 		render(<Harness />);
-		const row = expand("image");
+		const row = selectRole("image");
 		openPicker(row);
 		expect(screen.getByText("暂无适用于此角色的模型。")).toBeTruthy();
 		const popup = document.querySelector<HTMLElement>('[data-layer="popover"]')!;
@@ -329,7 +351,7 @@ describe("service role model selection", () => {
 
 	it("keeps configuration accessible through loading and empty updates while the picker is open", () => {
 		render(<Harness />);
-		const row = expand("image");
+		const row = selectRole("image");
 		openPicker(row);
 		expect(screen.getByRole("button", { name: "paint" })).toBeTruthy();
 		act(() => setCatalog(null, null, true));
@@ -347,7 +369,7 @@ describe("service role model selection", () => {
 
 	it("keeps configuration separate from a populated grouped candidate list", () => {
 		render(<Harness />);
-		const row = expand("dictation");
+		const row = selectRole("dictation");
 		openPicker(row);
 		expect(screen.getByRole("button", { name: "transcribe" })).toBeTruthy();
 		const popup = document.querySelector<HTMLElement>('[data-layer="popover"]')!;
@@ -361,7 +383,7 @@ describe("service role model selection", () => {
 	it("keeps loading and request failure distinct from an empty catalog", () => {
 		setCatalog(null, null, true);
 		render(<Harness />);
-		openPicker(expand("image"));
+		openPicker(selectRole("image"));
 		expect(screen.getByRole("status").textContent).toContain("加载");
 		expect(screen.queryByText("暂无适用于此角色的模型。")).toBeNull();
 	});
@@ -369,14 +391,14 @@ describe("service role model selection", () => {
 	it("shows catalog failure and lets the user retry without replacing their value", () => {
 		setCatalog(null, "catalog unavailable");
 		render(<Harness globalRoles={{ image: "old/unknown" }} />);
-		const row = expand("image");
+		const row = selectRole("image");
 		openPicker(row);
 		expect(screen.getByRole("alert").textContent).toContain("catalog unavailable");
 		fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
 		expect(load).toHaveBeenCalledTimes(2);
 		expect(load).toHaveBeenNthCalledWith(1);
 		expect(load).toHaveBeenNthCalledWith(2, true);
-		expect(row.textContent).toContain("old/unknown");
+		expect(roleNode("image").textContent).toContain("old/unknown");
 		expect(writes).not.toHaveBeenCalled();
 	});
 });

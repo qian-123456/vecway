@@ -72,6 +72,19 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+function graphNode(kind: "agent" | "role", name: string) {
+	return screen.getByTestId("role-table").querySelector<HTMLElement>(`[data-row-kind="${kind}"][data-row-name="${name}"]`)!;
+}
+
+function selectNode(kind: "agent" | "role", name: string) {
+	const node = within(graphNode(kind, name));
+	const unselected = node.queryByRole("button", { expanded: false });
+	if (unselected) fireEvent.click(unselected);
+	const editor = screen.getByTestId("assignment-editor");
+	expect(editor.getAttribute("data-selection")).toBe(`${kind}:${name}`);
+	return within(editor);
+}
+
 describe("模型角色 scope row", () => {
 	it("disables the project scope and explains it once when there is no project", async () => {
 		render(<Harness />);
@@ -136,19 +149,18 @@ describe("模型角色 scope row", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
 		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
 
-		const defaultRow = screen.getByTestId("role-table").querySelector('[data-row-kind="role"][data-row-name="default"]')!;
-		fireEvent.click(defaultRow.querySelector('[role="button"]')!);
-		const reuseRole = defaultRow.querySelector("select") as HTMLSelectElement;
+		const editor = selectNode("role", "default");
+		const reuseRole = editor.getByRole("combobox") as HTMLSelectElement;
 		expect(reuseRole.value).toBe("@smol");
-		fireEvent.click(within(defaultRow as HTMLElement).getByRole("button", { name: "恢复全局继承" }));
-		const confirm = await within(defaultRow as HTMLElement).findByRole("button", { name: "确认变更" });
+		fireEvent.click(editor.getByRole("button", { name: "恢复全局继承" }));
+		const confirm = await editor.findByRole("button", { name: "确认变更" });
 		expect(changeDefinition).not.toHaveBeenCalled();
 		fireEvent.click(confirm);
 
 		await waitFor(() =>
 			expect(changeDefinition).toHaveBeenCalledWith("/repo/alpha", "project", "default", "@smol", { action: "reset" }, null, "reset-preview"),
 		);
-		await waitFor(() => expect(defaultRow.textContent).toContain("openai/gpt-5"));
+		await waitFor(() => expect(graphNode("role", "default").textContent).toContain("openai/gpt-5"));
 
 		currentSnapshot = {
 			...currentSnapshot,
@@ -159,7 +171,7 @@ describe("模型角色 scope row", () => {
 		await waitFor(() =>
 			expect(rolesRead.mock.calls.filter(([cwd]) => cwd === "/repo/alpha").length).toBe(projectReads + 1),
 		);
-		await waitFor(() => expect(defaultRow.textContent).toContain("openai/gpt-5.1"));
+		await waitFor(() => expect(graphNode("role", "default").textContent).toContain("openai/gpt-5.1"));
 	});
 
 	it("saves the selected model under its spaced provider key in the project slow role", async () => {
@@ -185,15 +197,14 @@ describe("模型角色 scope row", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
 		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
 
-		const row = screen.getByTestId("role-table").querySelector('[data-row-kind="role"][data-row-name="slow"]') as HTMLElement;
-		fireEvent.click(within(row).getByRole("button"));
-		fireEvent.click(within(row).getByRole("button", { name: old }));
+		const editor = selectNode("role", "slow");
+		fireEvent.click(editor.getByRole("button", { name: old }));
 		const search = screen.getByPlaceholderText("搜索模型，或直接输入模型标识…");
 		fireEvent.change(search, { target: { value: "gpt-6.3-astra" } });
 		fireEvent.click(screen.getByTitle(next));
 
 		await waitFor(() => expect(rolesSet).toHaveBeenCalledWith("/repo/alpha", "project", "modelRoles", "slow", next, null));
-		await waitFor(() => expect(within(row).getByRole("button", { name: next })).toBeTruthy());
+		await waitFor(() => expect(editor.getByRole("button", { name: next })).toBeTruthy());
 	});
 
 	it("re-reads the current scope from the header action", async () => {
@@ -205,7 +216,7 @@ describe("模型角色 scope row", () => {
 		// It is a page-level action: in the header, not inside the card.
 		const header = reload.parentElement!.parentElement!;
 		expect(header.contains(screen.getByRole("heading", { name: "模型角色" }))).toBe(true);
-		expect(screen.getByTestId("role-table").closest("section")!.contains(reload)).toBe(false);
+		expect(screen.getByTestId("role-table").contains(reload)).toBe(false);
 
 		fireEvent.click(reload);
 
@@ -242,38 +253,69 @@ describe("subagent model overrides", () => {
 		global: { ...SNAPSHOT.global, modelRoles: { task } },
 		agents: [{ name: "i18n-flash", source: "user", declaredModel: literal, effectiveModel: literal, effectiveSource: "agent", reason: "" }],
 	};
-	const expandAgent = async () => {
-		const table = await screen.findByTestId("role-table");
-		const row = table.querySelector<HTMLElement>('[data-row-kind="agent"][data-row-name="i18n-flash"]')!;
-		const summary = within(row).getByRole("button", { expanded: false });
-		fireEvent.click(summary);
-		return { row: within(row), summary };
+	const selectAgent = async () => {
+		await screen.findByTestId("role-table");
+		const editor = selectNode("agent", "i18n-flash");
+		const summary = graphNode("agent", "i18n-flash");
+		return { editor, summary };
 	};
 
-	it("shows the declared literal without marking @task active, then explicitly assigns and clears @task", async () => {
-		rolesRead.mockResolvedValue(snapshot);
-		rolesSet.mockResolvedValueOnce({ ...snapshot, global: { ...snapshot.global, agentModelOverrides: { "i18n-flash": "@task" } } })
-			.mockResolvedValueOnce(snapshot);
+	it("shows the declared literal, assigns and clears @task, then undoes the clear", async () => {
+		let current = snapshot;
+		rolesRead.mockImplementation(async () => current);
+		const assigned = { ...snapshot, global: { ...snapshot.global, agentModelOverrides: { "i18n-flash": "@task" } } };
+		rolesSet.mockImplementation(async (_cwd, _scope, _table, _name, value) => {
+			current = value === "@task" ? assigned : snapshot;
+			return current;
+		});
 		render(<Harness />);
-		const { row, summary } = await expandAgent();
-		const picker = row.getByRole("combobox", { name: /复用角色模型.*i18n-flash/ }) as HTMLSelectElement;
+		const { editor, summary } = await selectAgent();
+		const picker = editor.getByRole("combobox", { name: /复用角色模型.*i18n-flash/ }) as HTMLSelectElement;
 		expect(summary.textContent).toContain("gemini-edge/gemini-4-hydrogen");
 		expect(picker.value).toBe("");
 		expect(picker.selectedOptions[0].textContent).toBe(`跟随子代理定义 → ${literal}`);
-		expect(row.queryByText("正在使用")).toBeNull();
-		expect((row.getByRole("option", { name: `@task → ${task}` }) as HTMLOptionElement).value).toBe("@task");
+		expect(editor.queryByText("正在使用")).toBeNull();
+		expect((editor.getByRole("option", { name: `@task → ${task}` }) as HTMLOptionElement).value).toBe("@task");
 
 		fireEvent.change(picker, { target: { value: "@task" } });
 		await waitFor(() => expect(summary.textContent).toContain(task));
 		expect(rolesSet).toHaveBeenLastCalledWith(null, "global", "agentModelOverrides", "i18n-flash", "@task", null);
 		expect(picker.value).toBe("@task");
-		expect(row.getByText("正在使用")).toBeTruthy();
+		expect(editor.getByText("正在使用")).toBeTruthy();
 
 		fireEvent.change(picker, { target: { value: "" } });
 		await waitFor(() => expect(summary.textContent).toContain("gemini-edge/gemini-4-hydrogen"));
 		expect(rolesSet).toHaveBeenLastCalledWith(null, "global", "agentModelOverrides", "i18n-flash", null, null);
 		expect(picker.selectedOptions[0].textContent).toBe(`跟随子代理定义 → ${literal}`);
-		expect(row.queryByText("正在使用")).toBeNull();
+		expect(editor.queryByText("正在使用")).toBeNull();
+
+		const undo = (await screen.findByRole("button", { name: "撤销模型修改" })) as HTMLButtonElement;
+		await waitFor(() => expect(undo.disabled).toBe(false));
+		fireEvent.click(undo);
+		await waitFor(() => expect(summary.textContent).toContain(task));
+		expect(rolesSet).toHaveBeenLastCalledWith(null, "global", "agentModelOverrides", "i18n-flash", "@task", null);
+		expect(picker.value).toBe("@task");
+	});
+
+	it("preserves an external model change when undo rereads the assignment", async () => {
+		let current = snapshot;
+		rolesRead.mockImplementation(async () => current);
+		rolesSet.mockImplementationOnce(async () => {
+			current = { ...snapshot, global: { ...snapshot.global, agentModelOverrides: { "i18n-flash": "@task" } } };
+			return current;
+		});
+		render(<Harness />);
+		const { editor, summary } = await selectAgent();
+		fireEvent.change(editor.getByRole("combobox", { name: /复用角色模型.*i18n-flash/ }), { target: { value: "@task" } });
+		await waitFor(() => expect(summary.textContent).toContain(task));
+		const undo = (await screen.findByRole("button", { name: "撤销模型修改" })) as HTMLButtonElement;
+		await waitFor(() => expect(undo.disabled).toBe(false));
+
+		const external = "openai/external-model";
+		current = { ...current, global: { ...current.global, agentModelOverrides: { "i18n-flash": external } } };
+		fireEvent.click(undo);
+		await waitFor(() => expect(summary.textContent).toContain(external));
+		expect(rolesSet).toHaveBeenCalledTimes(1);
 	});
 
 	it("allows clearing the project alias without clearing the global override that wins", async () => {
@@ -291,22 +333,22 @@ describe("subagent model overrides", () => {
 		await screen.findByTestId("role-table");
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
 		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
-		const { row, summary } = await expandAgent();
-		const picker = row.getByRole("combobox", { name: /复用角色模型.*i18n-flash/ }) as HTMLSelectElement;
+		const { editor, summary } = await selectAgent();
+		const picker = editor.getByRole("combobox", { name: /复用角色模型.*i18n-flash/ }) as HTMLSelectElement;
 		expect(summary.textContent).toContain(task);
 		expect(picker.value).toBe("@slow");
-		expect(row.queryByText("正在使用")).toBeNull();
+		expect(editor.queryByText("正在使用")).toBeNull();
 		fireEvent.change(picker, { target: { value: "" } });
 		await waitFor(() => expect(picker.value).toBe(""));
 		expect(rolesSet).toHaveBeenLastCalledWith("/repo/alpha", "project", "agentModelOverrides", "i18n-flash", null, null);
 		expect(picker.selectedOptions[0].textContent).toBe(`跟随全局设置 → @task → ${task}`);
 		expect(summary.textContent).toContain(task);
-		expect(row.getByText("正在使用")).toBeTruthy();
+		expect(editor.getByText("正在使用")).toBeTruthy();
 	});
 });
 
 describe("模型角色 添加角色", () => {
-	it("writes a new custom role into the shown scope and lists it", async () => {
+	it("writes a new custom role into the shown scope and selects it", async () => {
 		rolesSet.mockResolvedValue({
 			...SNAPSHOT,
 			global: { ...SNAPSHOT.global, modelRoles: { default: "openai/gpt-5", reviewer: "openai/gpt-5.5" } },
@@ -315,17 +357,20 @@ describe("模型角色 添加角色", () => {
 		await waitFor(() => expect(screen.getByTestId("role-table")).toBeTruthy());
 
 		fireEvent.click(screen.getByRole("button", { name: /添加角色/ }));
-		fireEvent.change(screen.getByLabelText("新角色名称"), { target: { value: "reviewer" } });
-		fireEvent.click(screen.getByRole("button", { name: /选择模型/ }));
+		const form = within(screen.getByTestId("add-role-form"));
+		fireEvent.change(form.getByLabelText("新角色名称"), { target: { value: "reviewer" } });
+		fireEvent.click(form.getByRole("button", { name: /选择模型/ }));
 		const search = screen.getByPlaceholderText("搜索模型，或直接输入模型标识…");
 		fireEvent.change(search, { target: { value: "openai/gpt-5.5" } });
 		fireEvent.keyDown(search, { key: "Enter" });
-		fireEvent.click(screen.getByRole("button", { name: "添加" }));
+		fireEvent.click(form.getByRole("button", { name: "添加" }));
 
 		await waitFor(() => expect(screen.queryByTestId("add-role-form")).toBeNull());
 		expect(rolesSet).toHaveBeenCalledWith(null, "global", "modelRoles", "reviewer", "openai/gpt-5.5", null);
-		const row = document.querySelector('[data-row-kind="role"][data-row-name="reviewer"]');
+		const row = graphNode("role", "reviewer");
 		expect(row?.textContent).toContain("当前视图无引用");
+		expect(within(row).getByRole("button", { expanded: true })).toBeTruthy();
+		expect(screen.getByTestId("assignment-editor").getAttribute("data-selection")).toBe("role:reviewer");
 	});
 
 	it("refuses a name that is already a role without writing", async () => {
@@ -345,11 +390,9 @@ describe("model role definition previews", () => {
 	const otherProjectConfig = "/repo/beta/.omp/config.yml";
 	const global = { ...SNAPSHOT.global, modelRoles: { ...SNAPSHOT.global.modelRoles, review: "openai/review", backup: "openai/backup" } };
 	const configWithRole = { ...SNAPSHOT, global };
-	const expandReview = async () => {
-		const table = await screen.findByTestId("role-table");
-		const row = table.querySelector<HTMLElement>('[data-row-kind="role"][data-row-name="review"]')!;
-		fireEvent.click(within(row).getByRole("button", { expanded: false }));
-		return within(row);
+	const selectReview = async () => {
+		await screen.findByTestId("role-table");
+		return selectNode("role", "review");
 	};
 
 	it("shows cross-project rename changes and requires a fresh confirmation after a stale write", async () => {
@@ -368,8 +411,8 @@ describe("model role definition previews", () => {
 			...SNAPSHOT, global: { ...global, modelRoles: { ...SNAPSHOT.global.modelRoles, backup: "openai/backup", audit: "openai/review" } },
 		});
 		render(<Harness />);
-		const row = await expandReview();
-		expect(row.getByText("当前视图无引用")).toBeTruthy();
+		const row = await selectReview();
+		expect(graphNode("role", "review").textContent).toContain("当前视图无引用");
 		expect(previewDefinition).not.toHaveBeenCalled();
 		fireEvent.click(row.getByRole("button", { name: "重命名" }));
 		fireEvent.change(row.getByRole("textbox", { name: "角色 review的新名称" }), { target: { value: "audit" } });
@@ -389,7 +432,7 @@ describe("model role definition previews", () => {
 		expect(changeDefinition).toHaveBeenCalledTimes(1);
 		fireEvent.click(row.getByRole("button", { name: "确认变更" }));
 		await waitFor(() => expect(changeDefinition).toHaveBeenLastCalledWith(null, "global", "review", "openai/review", { action: "rename", to: "audit" }, null, "fresh"));
-		expect(await screen.findByText("audit")).toBeTruthy();
+		await waitFor(() => expect(graphNode("role", "audit")).toBeTruthy());
 	});
 
 	it("can cancel a replacement preview and then confirm a fresh replacement for a blocked delete", async () => {
@@ -404,7 +447,7 @@ describe("model role definition previews", () => {
 		});
 		changeDefinition.mockResolvedValue({ ...SNAPSHOT, global: { ...global, modelRoles: { ...SNAPSHOT.global.modelRoles, backup: "openai/backup" } } });
 		render(<Harness />);
-		const row = await expandReview();
+		const row = await selectReview();
 		const replace = async () => {
 			fireEvent.click(row.getByRole("button", { name: "删除" }));
 			expect(await row.findByText(`引用：${otherProjectConfig} · modelRoles.slow`)).toBeTruthy();
@@ -426,7 +469,7 @@ describe("model role definition previews", () => {
 		expect(changeDefinition).not.toHaveBeenCalled();
 		fireEvent.click(row.getByRole("button", { name: "确认删除" }));
 		await waitFor(() => expect(changeDefinition).toHaveBeenCalledWith(null, "global", "review", "openai/review", { action: "delete", replacement: "backup" }, null, "replace-preview"));
-		await waitFor(() => expect(screen.queryByText("review")).toBeNull());
+		await waitFor(() => expect(graphNode("role", "review")).toBeNull());
 	});
 
 	it("offers a way forward when a referenced role has no replacement", async () => {
@@ -435,7 +478,7 @@ describe("model role definition previews", () => {
 			files: [], blockers: [`引用：${otherProjectConfig} · modelRoles.slow`], canReplace: true, token: "blocked-preview",
 		});
 		render(<Harness />);
-		const row = await expandReview();
+		const row = await selectReview();
 		fireEvent.click(row.getByRole("button", { name: "删除" }));
 		expect(await row.findByText(/取消后先添加角色/)).toBeTruthy();
 		expect(row.queryByRole("combobox", { name: "替换引用的角色" })).toBeNull();
@@ -457,19 +500,21 @@ describe("model role definition previews", () => {
 		});
 		previewDefinition.mockResolvedValue({ files: [{ path: global.path, changes: ["移除 modelRoles.review"] }], blockers: [], canReplace: false, token: "global-only" });
 		render(<Harness />);
-		const row = await expandReview();
+		const row = await selectReview();
 		fireEvent.click(row.getByRole("button", { name: "删除" }));
 		await row.findByRole("button", { name: "确认删除" });
 		fireEvent.click(screen.getByRole("radio", { name: "项目" }));
-		fireEvent.click(await screen.findByRole("button", { name: "恢复全局继承" }));
+		await waitFor(() => expect(screen.getByTestId("role-table").getAttribute("data-scope")).toBe("project"));
+		const projectEditor = await selectReview();
 		expect(screen.queryByRole("button", { name: "确认删除" })).toBeNull();
-		await screen.findByRole("button", { name: "确认变更" });
+		fireEvent.click(projectEditor.getByRole("button", { name: "恢复全局继承" }));
+		await projectEditor.findByRole("button", { name: "确认变更" });
 		fireEvent.click(screen.getByRole("combobox", { name: "选择要配置的项目" }));
 		fireEvent.click(await screen.findByRole("option", { name: /beta/ }));
 		await screen.findAllByText("openai/beta-review");
 		expect(screen.queryByRole("button", { name: "确认变更" })).toBeNull();
 		fireEvent.click(screen.getByRole("radio", { name: "全局" }));
-		expect((await expandReview()).getByRole("button", { name: "删除" })).toBeTruthy();
+		expect((await selectReview()).getByRole("button", { name: "删除" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "确认删除" })).toBeNull();
 		expect(changeDefinition).not.toHaveBeenCalled();
 	});

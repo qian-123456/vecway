@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentModelAssignment } from "../../lib/contracts";
 import { type AssignmentRow, buildAssignmentRows, checkAssignmentValue, checkName, describeAliasValue, referencedRoles, resolveRoleValue, roleUsers } from "./agentModelAssignments";
 import { BUILTIN_ROLES } from "./modelRoles";
+import { bindingTarget } from "./roleBindings";
 
 function agent(name: string, declaredModel: string | null): AgentModelAssignment {
 	return {
@@ -450,6 +451,31 @@ describe("buildAssignmentRows", () => {
 		const row = find(rows({ global: { modelRoles: { default: "g/main" } } }), "default", "role");
 		expect(row.projectValue).toBeNull();
 		expect(row.effective.inherited).toBe(false);
+	});
+});
+
+describe("bindingTarget", () => {
+	it("uses the referenced role for aliases and connects a task fallback to @task itself", () => {
+		const list = rows({
+			global: { modelRoles: { task: "@slow:high", slow: "p/shared" }, agentModelOverrides: { scout: "@slow:low" } },
+			agents: [agent("scout", "p/direct"), agent("reviewer", "@task"), agent("fallback", "@smol")],
+		});
+		expect(bindingTarget(find(list, "scout"))).toBe("role:slow");
+		expect(bindingTarget(find(list, "reviewer"))).toBe("role:task");
+		expect(bindingTarget(find(list, "fallback"))).toBe("role:task");
+	});
+
+	it("groups explicit models by selector across thinking levels without connecting session fallbacks or invalid aliases", () => {
+		const list = rows({
+			global: { modelRoles: { default: "p/shared" }, agentModelOverrides: { reviewer: "p/shared:high" } },
+			agents: [agent("scout", "p/shared:low"), agent("reviewer", "@default"), agent("session", null), agent("broken", "@ghost")],
+			session: "p/shared:medium",
+		});
+		expect(bindingTarget(find(list, "scout"))).toBe("model:p/shared");
+		expect(bindingTarget(find(list, "reviewer"))).toBe("model:p/shared");
+		expect(bindingTarget(find(list, "session"))).toBeNull();
+		expect(bindingTarget(find(list, "broken"))).toBeNull();
+		expect(bindingTarget(find(list, "default", "role"))).toBeNull();
 	});
 });
 
