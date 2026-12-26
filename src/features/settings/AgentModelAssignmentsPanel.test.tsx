@@ -369,8 +369,10 @@ describe("模型角色 添加角色", () => {
 		expect(rolesSet).toHaveBeenCalledWith(null, "global", "modelRoles", "reviewer", "openai/gpt-5.5", null);
 		const row = graphNode("role", "reviewer");
 		expect(row?.textContent).toContain("当前视图无引用");
-		expect(within(row).getByRole("button", { expanded: true })).toBeTruthy();
-		expect(screen.getByTestId("assignment-editor").getAttribute("data-selection")).toBe("role:reviewer");
+		await waitFor(() => {
+			expect(within(graphNode("role", "reviewer")).getByRole("button", { expanded: true })).toBeTruthy();
+			expect(screen.getByTestId("assignment-editor").getAttribute("data-selection")).toBe("role:reviewer");
+		});
 	});
 
 	it("refuses a name that is already a role without writing", async () => {

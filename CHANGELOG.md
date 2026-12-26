@@ -4,6 +4,12 @@ All notable changes to Vecway are documented in this file.
 
 Each released version starts with a level-2 heading `## [vX.Y.Z] - YYYY-MM-DD` (newest first). Do not put `## ` subheadings inside a version entry; use `### ` for categories such as Features, Fixes, and Breaking Changes.
 
+## [v0.4.12] - 2026-12-26
+
+### 修复与性能 / Fixes & Performance
+- **会话身份与消息顺序 / Session Identity & Transcript Order**：恢复会话时拒绝身份不一致的进程，忽略过期转写增量，并在缺少持久化时间戳时把本地消息保持在列表尾部。 / Reject resumed processes reporting a mismatched session identity, ignore stale transcript deltas, and keep local rows at the resident tail when persisted timestamps are unavailable.
+- **模型角色绑定图 / Model Role Binding Graph**：对齐绑定图节点与连线端点，精简节点文案并收紧选中项编辑区。 / Align binding graph nodes and connection endpoints, remove diagnostic-looking node text, and tighten the selected-item editor.
+
 ## [v0.4.11] - 2026-12-26
 
 ### 新特性 / Features
